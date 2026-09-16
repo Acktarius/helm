@@ -444,6 +444,25 @@ impl VfsProvider for MountedProvider {
         self.mounted_undo_identity()
     }
 
+    fn recovery_attempt(&self, path: &VPath) -> Option<crate::provider::ProviderRecoveryRef> {
+        let (provider, relative) = self.route(path).ok()?;
+        provider.recovery_attempt(&relative)
+    }
+
+    fn stop_recovery_attempt(&self, path: &VPath, attempt_id: u64) -> bool {
+        let Ok((provider, relative)) = self.route(path) else {
+            return false;
+        };
+        provider.stop_recovery_attempt(&relative, attempt_id)
+    }
+
+    fn lost_provider_signal(&self, path: &VPath) -> bool {
+        let Ok((provider, relative)) = self.route(path) else {
+            return false;
+        };
+        provider.lost_provider_signal(&relative)
+    }
+
     fn capabilities(&self) -> crate::provider::Capabilities {
         // Conservative aggregate: never claim a flag any registered mount lacks.
         // Clone provider Arcs under a short read lock, then query flags after

@@ -17,8 +17,12 @@ use helm_platform::opener::{
 
 /// Attach the GTK/GIO opener on the production desktop open path.
 ///
-/// Must run before [`Workspace::run_auto_reconnect`] so startup remount uses
-/// the silent short-budget spawn rather than a credential dialog.
+/// Must run before [`Workspace::begin_auto_reconnect`] so startup remount
+/// uses the silent short-budget spawn rather than a credential dialog.
+/// (workspace-network-recovery task 3.1 renamed the desktop startup call
+/// from the blocking `run_auto_reconnect` to the non-waiting
+/// `begin_auto_reconnect` — this ordering requirement is unchanged, only the
+/// call it must precede is; see `production_open_attaches_gvfs_opener_before_auto_reconnect`.)
 pub(crate) fn attach_linux_gvfs_opener(workspace: &mut Workspace) {
     workspace.set_system_opener(Arc::new(GtkGvfsOpener::new()));
     workspace.set_smb_network(Arc::new(
@@ -251,6 +255,16 @@ mod tests {
 
     /// Production `open_with_injections` must attach the Linux opener before
     /// auto-reconnect, so startup remount uses the silent short path.
+    ///
+    /// workspace-network-recovery task 3.1: `state.rs` schedules startup
+    /// auto-reconnect through `Workspace::begin_auto_reconnect` now (it no
+    /// longer awaits a terminal outcome — `run_auto_reconnect` stays a real,
+    /// separate, still-blocking method other callers use), so the literal
+    /// text this guard `find()`s moved with it. Updated honestly rather than
+    /// silently going vacuous: a find() for text no longer present would
+    /// `.expect()`-panic loudly, not silently pass, so this was never at
+    /// risk of the guard rotting unnoticed — but the search target still had
+    /// to follow the renamed call to keep testing the real ordering.
     #[test]
     fn production_open_attaches_gvfs_opener_before_auto_reconnect() {
         let src = production_source(&src_path("state.rs"));
@@ -258,11 +272,11 @@ mod tests {
             .find("attach_linux_gvfs_opener")
             .expect("open_with_injections must call attach_linux_gvfs_opener");
         let reconnect = src
-            .find("run_auto_reconnect")
-            .expect("open_with_injections must still run auto-reconnect");
+            .find("begin_auto_reconnect")
+            .expect("open_with_injections must still schedule auto-reconnect");
         assert!(
             attach < reconnect,
-            "Linux GVfs opener must be attached before run_auto_reconnect"
+            "Linux GVfs opener must be attached before begin_auto_reconnect"
         );
     }
 

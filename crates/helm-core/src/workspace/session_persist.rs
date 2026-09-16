@@ -19,13 +19,14 @@ use helm_vfs::{MountTable, MountedProvider, ProviderKind, VPath, VfsName};
 use crate::clock::{Clock, SystemClock};
 use crate::command::PaneSide;
 use crate::error::{CoreError, Result};
+use crate::session::ListingUpdated;
 use crate::session_store::{PaneSession, Session, SessionError, SessionStore, TabSession};
 
 use super::pane::PaneColumn;
 use super::tab::{Tab, TabId};
 use super::{
     open_resolved_session, open_session, AutoReconnectOptions, AutoReconnectReport, EventBus,
-    Workspace,
+    TaggedEvent, Workspace, WorkspaceEvent,
 };
 
 /// Debounce window before a dirty session is written (~400 ms per design).
@@ -296,6 +297,7 @@ impl Workspace {
             share_browse_outstanding: 0,
             connection_attempts: super::connection_attempts::ConnectionAttempts::new(),
             next_routed_attempt: super::connection_attempts::ROUTED_ATTEMPT_BASE,
+            pending_auto_reconnect: super::connections::PendingAutoReconnect::default(),
             reported_opens: Vec::new(),
             pending_open_outcomes: Vec::new(),
             discovered_locations: super::locations::DiscoveryState::default(),
@@ -331,9 +333,32 @@ impl Workspace {
         Ok(ws)
     }
 
-    /// Reconnect saved remotes, then replace this workspace's panes from a
-    /// session snapshot. Configuration stores and providers must be attached
-    /// before this method is called.
+    /// Schedule silent auto-reconnect for saved remotes, then replace this
+    /// workspace's panes from a session snapshot WITHOUT waiting for any
+    /// scheduled attempt to settle. Configuration stores and providers must
+    /// be attached before this method is called.
+    ///
+    /// workspace-session spec, "Local and catalogue tabs SHALL become usable
+    /// without waiting for remote connection attempts" / "A slow remote does
+    /// not hold local restore": `auto_reconnect` is admitted on the bounded
+    /// attempt coordinator via [`Workspace::begin_auto_reconnect`] and this
+    /// method returns as soon as local panes are restored — it never awaits
+    /// a saved remote connect. A remote tab whose mount is not registered
+    /// yet (the ordinary case right after this returns, since its attempt is
+    /// still in flight) restores Unavailable, same as a genuinely
+    /// unreachable one; when the matching attempt later completes, the
+    /// coordinator's own reconnect-apply
+    /// ([`super::open_system::reconnect_unavailable_tabs_for`], run from
+    /// `apply_attempt_completion`) reopens it live.
+    ///
+    /// The returned report's `auto_reconnect` field is a best-effort
+    /// snapshot taken via [`Workspace::poll_auto_reconnect`] right before
+    /// this returns — almost always empty for a network attempt still in
+    /// flight. It is not a stub: an entry that failed at admission time
+    /// (unknown nickname, store I/O error) IS in it already, and every
+    /// nickname's SETTLED outcome remains readable afterward through
+    /// [`Workspace::poll_auto_reconnect`] — the retained core fact a later
+    /// wire-level snapshot/startup summary reads from, never re-derived.
     ///
     /// Remote restore failures are non-fatal: the affected tab opens at
     /// `safe_root`, drops its saved cursor/selection, and is included in the
@@ -353,9 +378,10 @@ impl Workspace {
         safe_root: VPath,
         auto_reconnect: Option<&AutoReconnectOptions>,
     ) -> Result<WorkspaceRestoreReport> {
-        let auto_reconnect = auto_reconnect
-            .map(|options| self.run_auto_reconnect(options))
-            .unwrap_or_default();
+        if let Some(options) = auto_reconnect {
+            self.begin_auto_reconnect(options);
+        }
+        let auto_reconnect = self.poll_auto_reconnect();
         if !store.path().is_file() {
             self.set_session_store(store);
             self.session_load_error = None;
@@ -449,6 +475,155 @@ impl Workspace {
         if self.quick_view_enabled && self.quick_view_session.is_none() {
             self.sync_quick_view();
         }
+    }
+
+    /// `Query::ListWindow`'s settle-time hook for the two deferrals this
+    /// task resolves (remote-recovery spec, "Permission failure" /
+    /// "Connection drops after listing"): when `tab`'s live listing has
+    /// settled [`crate::EnumerationPhase::Failed`], convert it into
+    /// Unavailable, classified from the real failure via
+    /// [`classify_unavailable_cause`], retaining up to
+    /// [`helm_api::MAX_ROW_WINDOW_LEN`] already-loaded rows as bounded
+    /// stale context.
+    ///
+    /// `open_session`/`open_sftp_session` never preflight a network target
+    /// (see `Workspace::navigate_tab`'s doc comment: "Network targets
+    /// intentionally skip that synchronous check"), so a missing/denied
+    /// folder on a reachable endpoint never returns a synchronous `Err` at
+    /// navigate time — the background listing failing is the ONLY place
+    /// this ever surfaces, which is why this lives on the poll every panel
+    /// already makes (`query_list_window`) rather than on navigation.
+    ///
+    /// A no-op for a local tab, a Catalogue/already-Unavailable tab, a
+    /// remote tab with no typed identity (a bare legacy path — never
+    /// guessed, same as restore's own rule), or a live remote tab whose
+    /// listing has not failed.
+    pub(super) fn settle_failed_remote_listing(&mut self, tab: TabId) {
+        let Some(found) = self.find_tab_mut(tab) else {
+            return;
+        };
+        let Ok(file) = found.file() else {
+            return;
+        };
+        if file.session().enumeration_phase() != crate::EnumerationPhase::Failed {
+            return;
+        }
+        let Some(err) = file.session().first_error() else {
+            return;
+        };
+        let cause = classify_unavailable_cause(&err);
+        let cached = file
+            .session()
+            .query_window(0, helm_api::MAX_ROW_WINDOW_LEN)
+            .rows;
+        let total = cached.len() as u64;
+        if found.fail_live_remote_to_unavailable(cause, cached) {
+            let generation = found.route_generation();
+            self.size_jobs.remove(&tab);
+            self.previous_selections.remove(&tab);
+            self.mark_session_dirty();
+            // Group-3 review fix 1: this conversion just dropped the tab's
+            // `ListingSession` (with it, the only pump that could otherwise
+            // ever emit for this tab), so the transition itself must
+            // publish — see `publish_unavailable_invalidation`'s doc
+            // comment.
+            self.publish_unavailable_invalidation(tab, generation, total);
+        }
+    }
+
+    /// `Query::ListWindow`'s other settle-time hook (task 3.4, deferred by
+    /// task 3.1): a live remote tab that already has loaded rows can never
+    /// itself observe `EnumerationPhase::Failed` — a per-entry stream error
+    /// after the first batch lands goes into `shared.errors`, never fails
+    /// the enumeration (`session.rs::enumerate_worker`) — so
+    /// [`Self::settle_failed_remote_listing`] can never catch "had rows,
+    /// then lost the provider". The retry handle's own exhausted-or-Stopped
+    /// outcome is the authoritative signal instead
+    /// ([`helm_vfs::VfsProvider::lost_provider_signal`], task 3.3/3.4):
+    /// when it is set for this tab's mount, convert to Unavailable with a
+    /// transport cause, retaining the rows already loaded as bounded stale
+    /// context (remote-recovery spec, "Connection drops after listing").
+    ///
+    /// A pure state read: `lost_provider_signal` never dials the network
+    /// (KF4, `workspace-network-connections` — provider I/O must never run
+    /// under the workspace lock this method is already called under).
+    ///
+    /// A no-op for a local tab, a Catalogue/already-Unavailable tab, a
+    /// remote tab with no typed identity, or a live remote tab whose
+    /// provider has not reported a lost session.
+    pub(super) fn settle_lost_provider_tab(&mut self, tab: TabId) {
+        let Some(found) = self.find_tab_mut(tab) else {
+            return;
+        };
+        let Some(path) = found.live_remote_path().cloned() else {
+            return;
+        };
+        if !self.vfs_provider().lost_provider_signal(&path) {
+            return;
+        }
+        let Some(found) = self.find_tab_mut(tab) else {
+            return;
+        };
+        let Ok(file) = found.file() else {
+            return;
+        };
+        let cached = file
+            .session()
+            .query_window(0, helm_api::MAX_ROW_WINDOW_LEN)
+            .rows;
+        let total = cached.len() as u64;
+        if found
+            .fail_live_remote_to_unavailable(helm_api::UnavailableCause::UnreachableHost, cached)
+        {
+            let generation = found.route_generation();
+            self.size_jobs.remove(&tab);
+            self.previous_selections.remove(&tab);
+            self.mark_session_dirty();
+            // Group-3 review fix 1 (the Important finding this round exists
+            // for): a lost provider is the ONE conversion path with no
+            // upstream event at all — the tab's own session is quiescent,
+            // so nothing else would ever wake an observer. Publish here or
+            // a pane never labels itself unavailable until unrelated
+            // interaction happens to re-issue `ListWindow` for this exact
+            // tab.
+            self.publish_unavailable_invalidation(tab, generation, total);
+        }
+    }
+
+    /// Publish the listing invalidation an Unavailable conversion needs
+    /// (group-3 review fix 1).
+    ///
+    /// `settle_failed_remote_listing` / `settle_lost_provider_tab` replace
+    /// `TabState::File` with `TabState::Unavailable`, which drops the tab's
+    /// `ListingSession` — and with it, the pump that was the ONLY thing
+    /// that ever emitted for this tab. Route observers (tab strip, pane
+    /// chrome, the other pane) read `PaneRoute` from `Query::Workspace`,
+    /// not `Query::ListWindow`, and the desktop shell is purely
+    /// event-driven (`main.tsx`'s `onListingInvalidated` is what triggers
+    /// its workspace refetch — there is no timer), so without this call
+    /// nothing ever tells a pane to relabel itself.
+    ///
+    /// Sent through the SAME tagged shape (`TaggedEvent::Listing`) every
+    /// other listing change already flows through — no new event type, no
+    /// timer. `generation`/`total` are not read for their content on this
+    /// path: `main.tsx`'s handler treats the tab id as an address, nothing
+    /// rendered comes from the event's payload, so a caller passes its own
+    /// tab's `route_generation` (bumped by the conversion this follows) and
+    /// the bounded stale row count just retained, for a value that is at
+    /// least locally meaningful rather than a fabricated placeholder.
+    ///
+    /// A no-op if `tab` cannot be found in either pane column (closed
+    /// concurrently with this settle) — there is then nowhere to tag the
+    /// event with, and no observer left to reach.
+    fn publish_unavailable_invalidation(&mut self, tab: TabId, generation: u64, total: u64) {
+        let Some(side) = self.find_tab_side(tab) else {
+            return;
+        };
+        let _ = self.global_event_sender().send(TaggedEvent::Listing {
+            side,
+            tab,
+            event: WorkspaceEvent::Listing(ListingUpdated { generation, total }),
+        });
     }
 
     /// Mark the session dirty and schedule a debounced write when a store is

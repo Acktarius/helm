@@ -140,11 +140,17 @@ pub(super) struct UnavailableTab {
     /// Intended selection basenames.
     selected_names: Vec<String>,
     /// Bounded last-loaded context: plain presentation rows, never a live
-    /// listing. `None` is a cold restart / no-cache state (nothing was ever
-    /// manufactured); `Some` (even an empty `Vec`) is a cached interruption
-    /// — a route that WAS live and lost its provider. Capped at
-    /// [`helm_api::MAX_ROW_WINDOW_LEN`]. Runtime-only: never persisted
-    /// (session schema carries destination/basename intent only).
+    /// listing. `None` when there is nothing meaningful to show — a cold
+    /// restart/no-cache state (task 2.x) OR a live route whose listing
+    /// failed before ever landing a row (task 3.1's deferral 1: a missing/
+    /// denied folder fails on the FIRST enumeration attempt, by
+    /// construction before any batch can land — see
+    /// `session::enumerate_worker`'s doc comment). `Some` (always non-
+    /// empty) is a genuine cached interruption — a route that WAS live,
+    /// HAD rows, and then lost its provider (task 3.1's deferral 2).
+    /// Capped at [`helm_api::MAX_ROW_WINDOW_LEN`]. Runtime-only: never
+    /// persisted (session schema carries destination/basename intent
+    /// only).
     cached: Option<Vec<Row>>,
 }
 
@@ -270,6 +276,24 @@ impl Tab {
         }
     }
 
+    /// This tab's live remote destination, when it is a `File` tab with a
+    /// known remote identity — `None` for a local tab, a Catalogue tab, or
+    /// one already `Unavailable`. The read-only precondition check task
+    /// 3.4's `settle_lost_provider_tab` (`session_persist.rs`) uses before
+    /// asking the provider whether this mount's retry has been lost, so a
+    /// local tab's poll never reaches the provider at all.
+    pub(super) fn live_remote_path(&self) -> Option<&VPath> {
+        match &self.state {
+            TabState::File {
+                file,
+                remote: Some(_),
+            } => Some(file.path()),
+            TabState::File { remote: None, .. }
+            | TabState::Catalogue(_)
+            | TabState::Unavailable(_) => None,
+        }
+    }
+
     /// This tab's [`UnavailableTab`] state, when it is one — the read-only
     /// counterpart to [`Self::file`] for the choke points that need the
     /// retained destination/basename intent instead of a refusal
@@ -388,6 +412,65 @@ impl Tab {
         if let TabState::Unavailable(u) = &mut self.state {
             u.cause = cause;
         }
+    }
+    /// A LIVE remote tab's listing settled [`crate::EnumerationPhase::Failed`]
+    /// (remote-recovery spec deferral: `open_session`/`open_sftp_session`
+    /// never preflight a network target, so a missing/denied folder on a
+    /// reachable endpoint only ever surfaces here, once the background
+    /// listing itself fails — never as a synchronous navigate-time `Err`).
+    /// Become Unavailable with `cause`, retaining THIS SAME destination and
+    /// a basename cursor/selection intent captured the same way session
+    /// capture does (`cursor_row_within_epoch` / `rows_within_epoch`), so a
+    /// later reconnect can rebind them exactly like a restored tab's.
+    ///
+    /// `cached`: up to [`helm_api::MAX_ROW_WINDOW_LEN`] rows the caller
+    /// already read from the failed listing before calling this — always
+    /// `Some` (even an empty `Vec`) here, never `None`: this method only
+    /// ever runs on a tab that WAS live, which is exactly the "stale
+    /// context" case [`UnavailableTab::cached`]'s doc comment
+    /// distinguishes from a cold restart's `None` (remote-recovery spec,
+    /// "Connection drops after listing").
+    ///
+    /// A no-op (returns `false`, changes nothing) unless this tab is
+    /// currently `File` with a known remote identity — never converts a
+    /// local or catalogue tab, and never touches an already-Unavailable one
+    /// (nothing here refines an existing cause; see
+    /// [`Self::reclassify_unavailable`] for that).
+    pub(super) fn fail_live_remote_to_unavailable(
+        &mut self,
+        cause: helm_api::UnavailableCause,
+        cached: Vec<Row>,
+    ) -> bool {
+        let TabState::File { file, remote } = &self.state else {
+            return false;
+        };
+        let Some(remote) = remote.clone() else {
+            return false;
+        };
+        let path = file.path().clone();
+        let cursor_name = file.cursor_row_within_epoch().map(|row| row.name);
+        let selection: Vec<_> = file.selection().iter().copied().collect();
+        let selected_names = file
+            .rows_within_epoch(&selection)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        self.state = TabState::Unavailable(Box::new(UnavailableTab {
+            path,
+            remote: Some(remote),
+            cause,
+            cursor_name,
+            selected_names,
+            // Empty is "nothing to show" — the same signal as a cold
+            // restart's `None`, not a cached interruption (a listing that
+            // fails before ever landing a row, task 3.1's deferral 1, is
+            // exactly this case; see `UnavailableTab::cached`'s doc
+            // comment).
+            cached: (!cached.is_empty()).then_some(cached),
+        }));
+        self.route_generation = self.route_generation.wrapping_add(1);
+        true
     }
     pub(super) fn apply_catalogue(
         &mut self,
@@ -1817,5 +1900,80 @@ mod tests {
             "selection must reset across a navigation (fresh EntryId space)"
         );
         assert_eq!(tab.history().back(), &[helm_api::PaneRoute::file("/a")]);
+    }
+
+    /// remote-recovery spec deferral (task 3.1): the retained-fact half of
+    /// the async-`Failed`-listing conversion. A guarding fixture: `rows`
+    /// carries a real entry (`keep.txt`), which is exactly what makes this
+    /// discriminating — a converter that always wrote `cached: None`
+    /// regardless of its `cached` argument would still pass every OTHER
+    /// assertion here but fail `has_cached_context`.
+    #[test]
+    fn fail_live_remote_to_unavailable_retains_destination_and_cached_rows() {
+        let vfs = FakeVfs::builder().dir("/a").file("/a/keep.txt", 1).build();
+        let mut tab = tab_at(1, vfs, "/a");
+        let remote = helm_api::RemoteRouteIdentity::Sftp {
+            host: "host.test".to_owned(),
+            port: 22,
+            username: "alice".to_owned(),
+            root: "/".to_owned(),
+            relative_path: "a".to_owned(),
+        };
+        tab.set_remote_identity(Some(remote.clone()));
+
+        let rows = tab.file().expect("file fixture").query_window(0, 16).rows;
+        assert!(
+            !rows.is_empty(),
+            "fixture: at least one row must have landed to retain"
+        );
+
+        let converted = tab.fail_live_remote_to_unavailable(
+            helm_api::UnavailableCause::TransportOther,
+            rows.clone(),
+        );
+        assert!(
+            converted,
+            "a File tab with a known remote identity must convert"
+        );
+        assert!(
+            tab.file().is_err(),
+            "the tab must no longer serve a live listing"
+        );
+
+        let helm_api::PaneRoute::Unavailable {
+            path,
+            remote: retained_remote,
+            cause,
+            has_cached_context,
+        } = tab.route()
+        else {
+            panic!("expected Unavailable, got {:?}", tab.route());
+        };
+        assert_eq!(path.as_str(), "/a");
+        assert_eq!(retained_remote, Some(remote));
+        assert_eq!(cause, helm_api::UnavailableCause::TransportOther);
+        assert!(
+            has_cached_context,
+            "rows landed before the failure — this must read as cached \
+             stale context, never a cold restart's None"
+        );
+    }
+
+    /// Never guesses an identity for a tab with none (design decision 1,
+    /// "never guess another share") — a no-op, not a fabricated Unavailable
+    /// route.
+    #[test]
+    fn fail_live_remote_to_unavailable_is_a_noop_without_a_remote_identity() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut tab = tab_at(1, vfs, "/a");
+        let converted = tab.fail_live_remote_to_unavailable(
+            helm_api::UnavailableCause::TransportOther,
+            Vec::new(),
+        );
+        assert!(
+            !converted,
+            "a tab with no remote identity must never be guessed into Unavailable"
+        );
+        assert!(tab.file().is_ok(), "must remain a live local tab");
     }
 }

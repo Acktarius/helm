@@ -149,6 +149,7 @@ fn observation_with_absent_current_item_round_trips_as_explicit_null() {
             rate_bytes_per_sec: None,
             eta_ms: None,
         },
+        waiting: None,
         generation: 8,
     };
 
@@ -192,6 +193,7 @@ fn observation_generation_is_wire_visible_and_distinguishes_two_snapshots() {
                 rate_bytes_per_sec: None,
                 eta_ms: None,
             },
+            waiting: None,
             generation,
         }
     }

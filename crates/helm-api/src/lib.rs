@@ -3164,6 +3164,28 @@ pub enum WorkUnit {
     Items,
 }
 
+/// Where a provider-owned recovery attempt is right now — wire mirror of
+/// `helm_vfs::ProviderRecoveryStage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderRecoveryStage {
+    Reconnecting,
+    Waiting,
+}
+
+/// Bounded, read-only reference to a live provider retry a job's execution
+/// is genuinely blocked on — wire mirror of `helm_vfs::ProviderRecoveryRef`.
+/// Carries only an id, a generation, a stage and a duration: never a host,
+/// credential or any other secret (`frontend-api` spec: "omit secrets").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderRecoveryRef {
+    pub attempt_id: u64,
+    pub generation: u64,
+    pub stage: ProviderRecoveryStage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_in_ms: Option<u64>,
+}
+
 /// A total that can be honestly unknown — wire mirror of
 /// `helm_ops::WorkTotal`. `Unknown` is not zero (see that type's own doc
 /// comment); this is exactly why it is its own variant rather than an
@@ -3254,6 +3276,17 @@ pub struct Observation {
     pub current_item: Option<CurrentItem>,
     pub file_outcomes: FileOutcomes,
     pub timing: Timing,
+    /// A bounded reference to the provider-owned recovery attempt this
+    /// job's execution is genuinely blocked on right now — wire mirror of
+    /// `helm_ops::Observation::waiting`. `None` whenever `phase` is not
+    /// [`Phase::Transferring`] or the provider is not currently retrying;
+    /// never fabricated, never set by a timer (`operation-engine` spec:
+    /// "Operations SHALL expose bounded references to a provider-owned
+    /// recovery attempt when their execution is actually waiting on it").
+    /// Additive field (task 3.5, `workspace-network-recovery`): existing
+    /// consumers that do not read it are unaffected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<ProviderRecoveryRef>,
     /// The same authoritative counter [`JobInfo::generation`] reports for
     /// this job, sourced from `helm_ops::Observation::generation` — the
     /// identical field `JobSummary::generation` (which `JobInfo::generation`
@@ -5026,6 +5059,7 @@ mod tests {
                     rate_bytes_per_sec: Some(2_048),
                     eta_ms: Some(750),
                 },
+                waiting: None,
                 generation: 5,
             }),
             query_result_file_outcome_window: QueryResult::FileOutcomeWindow(FileOutcomeWindow {

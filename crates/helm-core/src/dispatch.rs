@@ -2820,7 +2820,29 @@ fn to_api_observation(observation: &helm_ops::Observation) -> ApiObservation {
         current_item: observation.current_item.as_ref().map(to_api_current_item),
         file_outcomes: to_api_file_outcomes(observation.file_outcomes),
         timing: to_api_timing(observation.timing),
+        waiting: observation
+            .waiting
+            .as_ref()
+            .map(to_api_provider_recovery_ref),
         generation: observation.generation,
+    }
+}
+
+/// Map the VFS's [`helm_vfs::ProviderRecoveryRef`] onto the wire's
+/// [`helm_api::ProviderRecoveryRef`] — task 3.5, `workspace-network-recovery`.
+fn to_api_provider_recovery_ref(
+    recovery: &helm_vfs::ProviderRecoveryRef,
+) -> helm_api::ProviderRecoveryRef {
+    helm_api::ProviderRecoveryRef {
+        attempt_id: recovery.attempt_id,
+        generation: recovery.generation,
+        stage: match recovery.stage {
+            helm_vfs::ProviderRecoveryStage::Reconnecting => {
+                helm_api::ProviderRecoveryStage::Reconnecting
+            }
+            helm_vfs::ProviderRecoveryStage::Waiting => helm_api::ProviderRecoveryStage::Waiting,
+        },
+        next_retry_in_ms: recovery.next_retry_in.map(duration_as_ms),
     }
 }
 

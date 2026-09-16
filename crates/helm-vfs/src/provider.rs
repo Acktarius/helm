@@ -28,6 +28,29 @@ pub fn unsupported<T>(op: &'static str) -> Result<T> {
     Err(VfsError::Unsupported { op })
 }
 
+/// Where a provider-owned recovery attempt is right now — provider-agnostic
+/// mirror of `crate::sftp_conn::RetryStage`, so [`VfsProvider::recovery_attempt`]
+/// does not tie every implementor to SFTP's internal type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderRecoveryStage {
+    /// A connect attempt is in flight right now.
+    Reconnecting,
+    /// Between attempts, waiting out a backoff delay.
+    Waiting,
+}
+
+/// Bounded, read-only reference to a live retry a specific provider is
+/// running right now. See [`VfsProvider::recovery_attempt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderRecoveryRef {
+    /// Provider-scoped attempt id — never compared against another
+    /// provider's attempt ids (mirrors `RetryAttemptId`'s own doc comment).
+    pub attempt_id: u64,
+    pub generation: u64,
+    pub stage: ProviderRecoveryStage,
+    pub next_retry_in: Option<std::time::Duration>,
+}
+
 /// What a provider actually supports. Callers branch on this, not on type.
 ///
 /// # A flag is an obligation, not a hint
@@ -1347,6 +1370,48 @@ pub trait VfsProvider {
     /// explicit [`ProviderKind::Unknown`].
     fn kind(&self) -> ProviderKind {
         ProviderKind::Unknown
+    }
+
+    /// Bounded, read-only reference to a live, provider-owned recovery
+    /// attempt affecting `path` right now — `None` when nothing is
+    /// retrying. Reading this must never start, extend or cancel anything
+    /// (`frontend-api` spec: "a bounded snapshot... without launching
+    /// another retry").
+    ///
+    /// The default answers `None`: only a provider whose operations can
+    /// genuinely block on a recoverable transport failure overrides this
+    /// (today, [`crate::SftpProvider`]).
+    fn recovery_attempt(&self, path: &VPath) -> Option<ProviderRecoveryRef> {
+        let _ = path;
+        None
+    }
+
+    /// Stop the retry [`Self::recovery_attempt`] would report for `path`, if
+    /// `attempt_id` is still the live one. Every operation waiting on it
+    /// (including others sharing the same connection) settles with a typed
+    /// outcome; a stale/unknown attempt id is a no-op returning `false`.
+    ///
+    /// The default is a no-op: only a provider that can genuinely be
+    /// retrying overrides this.
+    fn stop_recovery_attempt(&self, path: &VPath, attempt_id: u64) -> bool {
+        let _ = (path, attempt_id);
+        false
+    }
+
+    /// True from the moment the retry attempt backing `path` settles
+    /// Exhausted or Stopped, until the next attempt genuinely Reconnects —
+    /// the authoritative "this provider's session is genuinely gone" fact
+    /// (task 3.4, `remote-recovery` spec, "Connection drops after
+    /// listing"). A pure state read — never dials the network, never
+    /// starts a retry — so it is safe to call under any lock that must not
+    /// hold provider I/O.
+    ///
+    /// The default answers `false`: only a provider whose operations can
+    /// genuinely lose a shared connection overrides this (today,
+    /// [`crate::SftpProvider`], via [`crate::SftpConnection::lost_provider_signal`]).
+    fn lost_provider_signal(&self, path: &VPath) -> bool {
+        let _ = path;
+        false
     }
 
     /// List directory entries at `path` as a stream.

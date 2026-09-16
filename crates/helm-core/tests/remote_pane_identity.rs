@@ -273,7 +273,24 @@ fn pane_chrome_roots_location_breadcrumbs_at_longest_mounted_sftp_location() {
 }
 
 #[test]
-fn auto_reconnect_mounts_before_session_restore_opens_the_remote_tab() {
+fn auto_reconnect_settles_after_restore_and_reopens_the_matching_unavailable_tab() {
+    // workspace-network-recovery task 3.1 renamed/rewrote this test in
+    // place (guard-allowances.json scope covers the Unavailable restore
+    // contract this exercises): the connections slice's promise was
+    // "saved SFTP reconnect precedes session restore" — auto-reconnect ran
+    // to completion, under `restore_session_with_auto_reconnect`'s own
+    // synchronous return, before any tab opened. design.md decision 2
+    // narrows that to "reconnect precedes live remote LISTING" — restore no
+    // longer awaits the saved connect at all, so a session tab whose mount
+    // is not registered yet (the ordinary case immediately after restore,
+    // since its attempt has only just been admitted) restores Unavailable
+    // like any other momentarily-unreachable remote, and the coordinator's
+    // own reconnect-apply sweep (`open_system::reconnect_unavailable_tabs_for`,
+    // run from `apply_attempt_completion`) reopens the EXACT matching tab
+    // once that attempt actually completes. This test now proves THAT
+    // contract end-to-end instead of the superseded synchronous one — the
+    // held/synthetic proof that restore itself never blocks lives in
+    // `remote_recovery_held.rs`'s `slow_remote_connect_does_not_hold_local_restore`.
     let server = FixtureServer::start(&[(
         "team",
         FixtureNode::Dir(&[("remote-marker.txt", FixtureNode::File(b"remote"))]),
@@ -291,6 +308,22 @@ fn auto_reconnect_mounts_before_session_restore_opens_the_remote_tab() {
         "/",
     );
     let remote_path = remote_root.join("team");
+    // A typed identity, exactly like the one a live remote tab's own
+    // navigation would resolve and capture (`Tab::set_remote_identity` /
+    // `capture_tab`) — the sweep's exact-endpoint match
+    // (`unavailable_matches_connected`) deliberately never guesses an
+    // identity for a bare legacy path (design decision 1, "never guess
+    // another share"), so this fixture must carry one to exercise the
+    // sweep at all; the bare-path "stays Unavailable forever" case is
+    // already covered by `missing_sftp_mount_refuses_a_same_shaped_local_path_and_reports_the_fallback`
+    // and `registered_but_unmounted_sftp_path_cannot_fall_through_to_local_data`.
+    let identity = helm_api::RemoteRouteIdentity::Sftp {
+        host: server.addr().ip().to_string(),
+        port: server.addr().port(),
+        username: FIXTURE_USER.to_owned(),
+        root: "/".to_owned(),
+        relative_path: "team".to_owned(),
+    };
     session_store
         .save(&Session {
             active_side: PaneSide::Left,
@@ -298,7 +331,10 @@ fn auto_reconnect_mounts_before_session_restore_opens_the_remote_tab() {
             left: PaneSession {
                 active_tab: 0,
                 tabs: vec![TabSession {
-                    route: helm_api::PaneRoute::file(remote_path.display().to_string()),
+                    route: helm_api::PaneRoute::File {
+                        path: remote_path.display().to_string().into(),
+                        remote: Some(identity),
+                    },
                     ..TabSession::default()
                 }],
             },
@@ -320,12 +356,46 @@ fn auto_reconnect_mounts_before_session_restore_opens_the_remote_tab() {
         )
         .expect("staged restore");
 
-    assert_eq!(report.auto_reconnect.connected_nicknames, vec![nickname]);
-    assert!(report.auto_reconnect.failures.is_empty());
-    assert!(report.tab_failures.is_empty());
+    // Restore itself never waited for the saved connect: the mount was not
+    // registered yet when the tab restored, so it is reported as a
+    // (self-healing) restore hiccup rather than a synchronously-connected
+    // success — the exact inversion of the superseded contract this test
+    // used to assert.
+    assert_eq!(report.tab_failures.len(), 1);
+
+    // The settled outcome is read back later, not from the synchronous
+    // return (`slow_remote_connect_does_not_hold_local_restore` proves why
+    // it cannot be): poll the retained core fact
+    // `Workspace::poll_auto_reconnect` until this attempt has actually
+    // settled, applying completions (and running the reconnect-apply sweep)
+    // under the workspace lock exactly like every other off-lock
+    // coordinator read already does.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let settled = loop {
+        let settled = workspace.poll_auto_reconnect();
+        if !settled.connected_nicknames.is_empty() || !settled.failures.is_empty() {
+            break settled;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "auto-reconnect must settle"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(settled.connected_nicknames, vec![nickname.to_owned()]);
+    assert!(
+        settled.failures.is_empty(),
+        "auto-reconnect must succeed, got {:?}",
+        settled.failures
+    );
+
+    // The sweep already ran inside that same `poll_auto_reconnect` call
+    // (`apply_attempt_completion` → `reconnect_unavailable_tabs_for`): the
+    // tab is live at its retained destination, through the SFTP provider,
+    // with no automatic pane navigation needed to observe it.
     let tab = workspace.column(PaneSide::Left).active();
     assert_eq!(
-        tab.file().expect("file fixture").path(),
+        tab.file().expect("reconnected file fixture").path(),
         &VPath::from_os_path(&remote_path).expect("remote VPath")
     );
     assert_eq!(
@@ -501,15 +571,12 @@ fn failed_auto_reconnect_report_is_bounded_non_fatal_and_secret_free() {
             }),
         )
         .expect("failed reconnect remains non-fatal");
-    let messages = report.failure_messages();
 
-    // Bounded, non-fatal, secret-free — unchanged by the Unavailable
-    // contract; only the tab's own tail state (below) changes.
-    assert_eq!(report.auto_reconnect.failures.len(), 1);
+    // task 3.1: restore no longer awaits the saved connect, so
+    // `report.auto_reconnect` (the synchronous return) is a best-effort
+    // snapshot — only `tab_failures` (decided entirely at restore time,
+    // never dependent on the attempt's own timing) is already final here.
     assert_eq!(report.tab_failures.len(), 1);
-    assert_eq!(messages.len(), 2, "one message per bounded failure");
-    assert!(messages.iter().any(|message| message.contains(nickname)));
-    assert!(messages.iter().all(|message| !message.contains(secret)));
 
     // remote-recovery task 2.3: the failed-to-reconnect saved SFTP path is a
     // KNOWN remote destination (the reserved `/remote/sftp` namespace), so
@@ -542,6 +609,39 @@ fn failed_auto_reconnect_report_is_bounded_non_fatal_and_secret_free() {
         "a legacy path-only route retains unresolved intent, never a guessed identity"
     );
     assert_eq!(cause, helm_api::UnavailableCause::UnresolvedEndpoint);
+
+    // The auto-reconnect failure itself is read back once the rejected
+    // attempt has actually settled — the same retained-fact read
+    // `auto_reconnect_settles_after_restore_and_reopens_the_matching_unavailable_tab`
+    // uses, not the synchronous return (which today's SFTP auth-reject is
+    // fast enough to often race, but must never be relied on to contain).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let settled = loop {
+        let settled = workspace.poll_auto_reconnect();
+        if !settled.failures.is_empty() || !settled.connected_nicknames.is_empty() {
+            break settled;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "auto-reconnect must settle"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(settled.failures.len(), 1);
+    assert!(
+        settled.connected_nicknames.is_empty(),
+        "a rejected credential must never register as connected"
+    );
+
+    // Bounded, non-fatal, secret-free.
+    let messages = WorkspaceRestoreReport {
+        auto_reconnect: settled,
+        tab_failures: report.tab_failures,
+    }
+    .failure_messages();
+    assert_eq!(messages.len(), 2, "one message per bounded failure");
+    assert!(messages.iter().any(|message| message.contains(nickname)));
+    assert!(messages.iter().all(|message| !message.contains(secret)));
 }
 
 #[test]

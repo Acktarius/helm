@@ -5040,6 +5040,17 @@ expression: rendered
         },
         "unit": {
           "$ref": "#/definitions/WorkUnit"
+        },
+        "waiting": {
+          "description": "A bounded reference to the provider-owned recovery attempt this job's execution is genuinely blocked on right now — wire mirror of `helm_ops::Observation::waiting`. `None` whenever `phase` is not [`Phase::Transferring`] or the provider is not currently retrying; never fabricated, never set by a timer (`operation-engine` spec: \"Operations SHALL expose bounded references to a provider-owned recovery attempt when their execution is actually waiting on it\"). Additive field (task 3.5, `workspace-network-recovery`): existing consumers that do not read it are unaffected.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProviderRecoveryRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -5532,6 +5543,46 @@ expression: rendered
         "Sftp",
         "Archive",
         "Virtual"
+      ]
+    },
+    "ProviderRecoveryRef": {
+      "description": "Bounded, read-only reference to a live provider retry a job's execution is genuinely blocked on — wire mirror of `helm_vfs::ProviderRecoveryRef`. Carries only an id, a generation, a stage and a duration: never a host, credential or any other secret (`frontend-api` spec: \"omit secrets\").",
+      "type": "object",
+      "required": [
+        "attempt_id",
+        "generation",
+        "stage"
+      ],
+      "properties": {
+        "attempt_id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "next_retry_in_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "stage": {
+          "$ref": "#/definitions/ProviderRecoveryStage"
+        }
+      }
+    },
+    "ProviderRecoveryStage": {
+      "description": "Where a provider-owned recovery attempt is right now — wire mirror of `helm_vfs::ProviderRecoveryStage`.",
+      "type": "string",
+      "enum": [
+        "reconnecting",
+        "waiting"
       ]
     },
     "Query": {

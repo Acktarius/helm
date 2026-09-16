@@ -152,6 +152,20 @@ impl Workspace {
         if let Some(found) = self.find_tab_mut(tab) {
             found.try_rebind_pending();
         }
+        // remote-recovery spec, "Permission failure" / "Connection drops
+        // after listing": a live remote tab's listing that has settled
+        // Failed becomes Unavailable here, classified from the real
+        // failure — see `settle_failed_remote_listing`'s doc comment for
+        // why this is the earliest (and only) place it can happen. Past
+        // this point `tab` may already be Unavailable; every read below
+        // already refuses that state through `Tab::file`'s typed error,
+        // same as any other Unavailable tab queried by id.
+        self.settle_failed_remote_listing(tab);
+        // task 3.4 deferral: a live remote tab that already has rows loaded
+        // can never itself settle `EnumerationPhase::Failed` (see
+        // `settle_lost_provider_tab`'s own doc comment) — the provider's own
+        // retry handle is the only place that loss ever becomes observable.
+        self.settle_lost_provider_tab(tab);
         // After the ordinary epoch reconciliation above, never before it:
         // an operation that finished while the user was away clears the
         // marks it proved copied, and this poll is the earliest moment a

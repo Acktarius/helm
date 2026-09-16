@@ -58,6 +58,8 @@ pub struct FixtureServer {
     host_public_key: PublicKey,
     root: TempDir,
     clients: Arc<ClientRegistry>,
+    /// Signals the accept loop to stop permanently — see [`Self::stop_accepting`].
+    stop_accept: Arc<tokio::sync::Notify>,
     _join: std::thread::JoinHandle<()>,
 }
 
@@ -80,6 +82,8 @@ impl FixtureServer {
         let serve_root = root.path().to_path_buf();
         let clients = Arc::new(ClientRegistry::default());
         let clients_for_loop = Arc::clone(&clients);
+        let stop_accept = Arc::new(tokio::sync::Notify::new());
+        let stop_accept_for_loop = Arc::clone(&stop_accept);
         let join = std::thread::Builder::new()
             .name("helm-sftp-fixture".into())
             .spawn(move || {
@@ -91,8 +95,14 @@ impl FixtureServer {
                 rt.block_on(async move {
                     let tokio_listener =
                         tokio::net::TcpListener::from_std(listener).expect("tokio listener");
-                    run_fixture_server(tokio_listener, serve_root, host_key, clients_for_loop)
-                        .await;
+                    run_fixture_server(
+                        tokio_listener,
+                        serve_root,
+                        host_key,
+                        clients_for_loop,
+                        stop_accept_for_loop,
+                    )
+                    .await;
                 });
             })
             .expect("spawn fixture thread");
@@ -110,6 +120,7 @@ impl FixtureServer {
             host_public_key,
             root,
             clients,
+            stop_accept,
             _join: join,
         }
     }
@@ -172,6 +183,19 @@ impl FixtureServer {
     pub fn disconnect_clients(&self) {
         self.clients.disconnect_all();
     }
+
+    /// Permanently stop accepting new connections (the accept loop itself
+    /// exits) and kill every currently live client, so a subsequent
+    /// reconnect-with-backoff against this same host/port genuinely
+    /// exhausts instead of healing on its immediate first attempt —
+    /// [`Self::disconnect_clients`] deliberately leaves the accept loop up
+    /// (see its own doc comment / `sftp_fixture_disconnect_clients_kills_
+    /// session_accept_loop_stays_up`); this is the other half, for tests
+    /// that need a truly, permanently lost endpoint.
+    pub fn stop_accepting(&self) {
+        self.stop_accept.notify_one();
+        self.clients.disconnect_all();
+    }
 }
 
 pub enum FixtureNode {
@@ -203,6 +227,7 @@ async fn run_fixture_server(
     root: PathBuf,
     host_key: PrivateKey,
     clients: Arc<ClientRegistry>,
+    stop_accept: Arc<tokio::sync::Notify>,
 ) {
     let config = russh::server::Config {
         auth_rejection_time: Duration::from_secs(0),
@@ -213,9 +238,12 @@ async fn run_fixture_server(
     let config = Arc::new(config);
     let mut server = FixtureSsh { root };
     loop {
-        let (socket, _) = match listener.accept().await {
-            Ok(v) => v,
-            Err(_) => break,
+        let (socket, _) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(v) => v,
+                Err(_) => break,
+            },
+            () = stop_accept.notified() => break,
         };
         let config = Arc::clone(&config);
         let handler = server.new_client(Some(socket.peer_addr().ok().unwrap_or(addr_dummy())));

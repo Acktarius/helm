@@ -23,8 +23,13 @@
 //! immediately; a bad target is then reported by the background listing as
 //! `Failed`"), so it cannot be observed through a synchronous
 //! `navigate_tab`/restore call the way this file's other scenarios are.
-//! Converting an async-`Failed` live route back to Unavailable is out of
-//! this task's scope — see the final report for detail.
+//!
+//! workspace-network-recovery task 3.1 closed that gap:
+//! `live_remote_listing_that_settles_failed_on_a_missing_folder_becomes_classified_unavailable`
+//! (below) drives the real async path end-to-end (`Workspace::navigate_route`
+//! → `Query::ListWindow` polled to settlement →
+//! `Workspace::settle_failed_remote_listing` →
+//! `Tab::fail_live_remote_to_unavailable`, in `session_persist.rs`/`tab.rs`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -39,7 +44,8 @@ use helm_core::{
     SessionStore, TabSession, Workspace,
 };
 use helm_testkit::FakeVfs;
-use helm_vfs::{LocalProvider, MountTable, VPath, VfsName, VfsProvider};
+use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+use helm_vfs::{LocalProvider, MountTable, SftpConnectOptions, VPath, VfsName, VfsProvider};
 
 const HOST: &str = "host.recovery.test";
 const PORT: u16 = 22;
@@ -551,5 +557,529 @@ fn reclassify_unavailable_on_deliberate_disconnect_persists_through_session_drop
          must stay disconnected until explicit connect, which depends on \
          the persisted cause never reverting to a stale one that could make \
          the tab look eligible for startup auto-reconnect again)"
+    );
+}
+
+/// workspace-network-recovery task 3.1, deferral 1 ("Async `Failed` listing
+/// -> classified Unavailable"): resolves the exact gap this file's own
+/// module doc used to describe as out of scope ("Converting an async-Failed
+/// live route back to Unavailable is out of this task's scope").
+///
+/// `open_session`/`navigate_tab` never preflight a network target (that
+/// same module doc, quoting `workspace::mod::open_session`'s own comment):
+/// navigating to a missing folder on an ALREADY-CONNECTED endpoint succeeds
+/// synchronously (a session is opened), and the background listing then
+/// fails asynchronously once its `list()` call actually runs. This is the
+/// remote-recovery spec's "Permission failure" scenario end-to-end, through
+/// the real production entry points (`Workspace::navigate_route`,
+/// `Query::ListWindow`) — never a test-only constructor for the Unavailable
+/// state.
+#[test]
+fn live_remote_listing_that_settles_failed_on_a_missing_folder_becomes_classified_unavailable() {
+    // A REAL SFTP fixture server, not a `LocalProvider` stand-in:
+    // `resolve_remote_route`'s SFTP arm additionally requires the mounted
+    // provider's OWN kind to be `ProviderKind::Sftp` (never just the
+    // Location's `kind` field), and only the genuine connect path
+    // (`Workspace::connect_sftp`) populates `remote_route_identities` at
+    // all -- both of which a bare `register_remote` skips. "team" exists;
+    // "team/ghost" does not.
+    let server = FixtureServer::start(&[(
+        "team",
+        FixtureNode::Dir(&[("marker.txt", FixtureNode::File(b"remote"))]),
+    )]);
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), base_provider());
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+
+    let host = server.addr().ip().to_string();
+    let port = server.addr().port();
+    let location_id = ws
+        .connect_sftp(SftpConnectOptions {
+            host: host.clone(),
+            port,
+            username: FIXTURE_USER.to_owned(),
+            password: FIXTURE_PASS.to_owned(),
+            remote_root: "/".to_owned(),
+            insecure_accept_any_host_key: true,
+            accept_new_host_key: false,
+            known_hosts_path: None,
+        })
+        .expect("connect fixture SFTP server");
+    let mount_root = VPath::from_os_path(
+        &ws.list_locations(false)
+            .into_iter()
+            .find(|location| location.id == location_id)
+            .expect("registered remote location")
+            .root,
+    )
+    .expect("remote mount root VPath");
+
+    let mut target = mount_root;
+    target.push(VfsName::from("team"));
+    target.push(VfsName::from("ghost"));
+    let target_identity = RemoteRouteIdentity::Sftp {
+        host: host.clone(),
+        port,
+        username: FIXTURE_USER.to_owned(),
+        root: "/".to_owned(),
+        relative_path: "team/ghost".to_owned(),
+    };
+    ws.navigate_route(
+        PaneSide::Left,
+        PaneRoute::File {
+            path: target.display().to_string().into(),
+            remote: Some(target_identity.clone()),
+        },
+    )
+    .expect(
+        "navigation to a missing folder on a connected endpoint must not fail \
+         synchronously -- the async-Failed path only exists because it doesn't",
+    );
+
+    let tab_id = left_active_tab(&mut ws).tab;
+    let registry = build_registry().expect("registry");
+    let keymap = default_keymap().expect("keymap");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let err = loop {
+        match handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::ListWindow {
+                tab: tab_id,
+                offset: 0,
+                len: 16,
+            },
+        ) {
+            Ok(_) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the missing-folder listing must eventually fail"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(err) => break err,
+        }
+    };
+    assert_eq!(
+        err.kind,
+        helm_api::ApiErrorKind::UnavailableRoute {
+            cause: UnavailableCause::MissingFolder
+        },
+        "a live remote listing that settles Failed on a missing folder must \
+         convert to the SPECIFIC classified cause, not a generic refusal, \
+         got {err:?}"
+    );
+
+    let tab = left_active_tab(&mut ws);
+    let PaneRoute::Unavailable {
+        path,
+        remote,
+        cause,
+        has_cached_context,
+    } = tab.route
+    else {
+        panic!(
+            "expected the tab to become Unavailable, got {:?}",
+            tab.route
+        );
+    };
+    assert_eq!(
+        path.as_str(),
+        target.display().to_string(),
+        "destination intent is retained verbatim"
+    );
+    assert_eq!(
+        remote,
+        Some(target_identity),
+        "the exact endpoint identity is retained, never dropped"
+    );
+    assert_eq!(cause, UnavailableCause::MissingFolder);
+    assert!(
+        !has_cached_context,
+        "nothing had loaded before this navigation's listing failed"
+    );
+}
+
+/// Task 3.4 deferral (task 3.1's own note; remote-recovery spec, "Connection
+/// drops after listing"): a live remote tab that already has rows loaded can
+/// never itself observe `EnumerationPhase::Failed` — a per-entry stream
+/// error after the first batch lands goes into `shared.errors`, never fails
+/// the enumeration (`session.rs::enumerate_worker`). The retry handle's own
+/// exhausted outcome (task 3.3/3.4, `SftpConnection`'s shared
+/// reconnect-with-backoff) is the only place this loss ever becomes
+/// observable — `Workspace::settle_lost_provider_tab` (`session_persist.rs`),
+/// reached from `query_list_window` (`find.rs`), reads it and converts.
+///
+/// Drives every step through real production entry points: `connect_sftp`,
+/// `navigate_route`, `Query::ListWindow` polled to settlement, a real
+/// provider op that genuinely exhausts against a permanently stopped fixture
+/// (`FixtureServer::stop_accepting` — distinct from `disconnect_clients`,
+/// which deliberately leaves the accept loop up so a reconnect heals on its
+/// immediate first attempt and would never exhaust), then `Query::ListWindow`
+/// polled again to observe the conversion.
+#[test]
+fn connection_lost_after_rows_loaded_becomes_unavailable_with_retained_stale_context() {
+    let server = FixtureServer::start(&[(
+        "docs",
+        FixtureNode::Dir(&[
+            ("a.txt", FixtureNode::File(b"AAA")),
+            ("b.txt", FixtureNode::File(b"BBB")),
+        ]),
+    )]);
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), base_provider());
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+
+    let host = server.addr().ip().to_string();
+    let port = server.addr().port();
+    let location_id = ws
+        .connect_sftp(SftpConnectOptions {
+            host: host.clone(),
+            port,
+            username: FIXTURE_USER.to_owned(),
+            password: FIXTURE_PASS.to_owned(),
+            remote_root: "/".to_owned(),
+            insecure_accept_any_host_key: true,
+            accept_new_host_key: false,
+            known_hosts_path: None,
+        })
+        .expect("connect fixture SFTP server");
+    let mount_root = VPath::from_os_path(
+        &ws.list_locations(false)
+            .into_iter()
+            .find(|location| location.id == location_id)
+            .expect("registered remote location")
+            .root,
+    )
+    .expect("remote mount root VPath");
+
+    let mut target = mount_root;
+    target.push(VfsName::from("docs"));
+    let target_identity = RemoteRouteIdentity::Sftp {
+        host: host.clone(),
+        port,
+        username: FIXTURE_USER.to_owned(),
+        root: "/".to_owned(),
+        relative_path: "docs".to_owned(),
+    };
+    ws.navigate_route(
+        PaneSide::Left,
+        PaneRoute::File {
+            path: target.display().to_string().into(),
+            remote: Some(target_identity.clone()),
+        },
+    )
+    .expect("navigation to a real, populated remote folder must succeed");
+
+    let tab_id = left_active_tab(&mut ws).tab;
+    settle_left(&mut ws, tab_id);
+
+    let registry = build_registry().expect("registry");
+    let keymap = default_keymap().expect("keymap");
+
+    // Fixture: both rows really did load before the connection is lost.
+    let loaded = match handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        Query::ListWindow {
+            tab: tab_id,
+            offset: 0,
+            len: 16,
+        },
+    )
+    .expect("list window query")
+    {
+        QueryResult::Window(window) => window
+            .rows
+            .iter()
+            .map(|row| row.name.clone())
+            .collect::<Vec<_>>(),
+        other => panic!("expected QueryResult::Window, got {other:?}"),
+    };
+    assert!(
+        loaded.iter().any(|name| name == "a.txt") && loaded.iter().any(|name| name == "b.txt"),
+        "fixture: both files must have loaded before the connection is lost, got {loaded:?}"
+    );
+
+    // Permanently stop the fixture (not `disconnect_clients`, which
+    // deliberately leaves the accept loop up), then drive a real op on the
+    // SAME shared mount so the connection's retry genuinely exhausts —
+    // the same retry path a size job, a sibling tab or this very tab's next
+    // poll would hit.
+    server.stop_accepting();
+    let vfs = ws.vfs_provider();
+    let lost = vfs.metadata(&target);
+    assert!(
+        lost.is_err(),
+        "metadata against a permanently stopped endpoint must exhaust and fail, not heal"
+    );
+
+    // Poll the SAME tab's listing: the exhausted retry is the authoritative
+    // signal that converts it, without ever re-listing or re-failing this
+    // tab's own enumeration.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let err = loop {
+        match handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::ListWindow {
+                tab: tab_id,
+                offset: 0,
+                len: 16,
+            },
+        ) {
+            Ok(_) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the tab must settle Unavailable once the provider is lost"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(err) => break err,
+        }
+    };
+    assert_eq!(
+        err.kind,
+        helm_api::ApiErrorKind::UnavailableRoute {
+            cause: UnavailableCause::UnreachableHost,
+        },
+        "a lost provider must convert the tab with a transport cause, got {err:?}"
+    );
+
+    let tab = left_active_tab(&mut ws);
+    let PaneRoute::Unavailable {
+        path,
+        remote,
+        cause,
+        has_cached_context,
+    } = tab.route
+    else {
+        panic!(
+            "expected the tab to become Unavailable, got {:?}",
+            tab.route
+        );
+    };
+    assert_eq!(
+        path.as_str(),
+        target.display().to_string(),
+        "destination intent is retained verbatim"
+    );
+    assert_eq!(
+        remote,
+        Some(target_identity.clone()),
+        "the exact endpoint identity is retained"
+    );
+    assert_eq!(cause, UnavailableCause::UnreachableHost);
+    assert!(
+        has_cached_context,
+        "rows had already loaded before the provider was lost — they must be \
+         retained as bounded stale context, never dropped to empty"
+    );
+
+    // File actions against the stale tab are refused with the same typed
+    // unavailable error every other Unavailable route refuses through.
+    let refused = execute(&mut ws, "file.copy", serde_json::Value::Null)
+        .expect_err("copy against a stale Unavailable tab must be refused");
+    assert_eq!(
+        refused.kind,
+        helm_api::ApiErrorKind::UnavailableRoute {
+            cause: UnavailableCause::UnreachableHost,
+        },
+        "stale rows must never accept a file action, got {refused:?}"
+    );
+
+    // Cold restart: the SAME tab, persisted then reopened fresh, never
+    // manufactures rows — `PaneRoute::Unavailable`'s wire shape carries only
+    // `has_cached_context: bool`, never the rows themselves, so a restored
+    // tab's cache is always empty by construction. Proven against the REAL
+    // captured session, not a hand-built fixture.
+    let snapshot = ws.session_snapshot();
+    let session_directory = tempfile::tempdir().expect("session dir");
+    let store = SessionStore::at(session_directory.path().join("session.toml"));
+    store.save(&snapshot).expect("save captured session");
+    let mut cold_mounts = MountTable::new();
+    cold_mounts.mount(VPath::root(), base_provider());
+    let mut cold_ws = Workspace::open_from_session(cold_mounts, store, VPath::root())
+        .expect("cold restart must open");
+    let cold_tab = left_active_tab(&mut cold_ws);
+    let PaneRoute::Unavailable {
+        has_cached_context: cold_has_cached_context,
+        cause: cold_cause,
+        ..
+    } = cold_tab.route
+    else {
+        panic!(
+            "expected the restored tab to still be Unavailable, got {:?}",
+            cold_tab.route
+        );
+    };
+    assert_eq!(cold_cause, UnavailableCause::UnreachableHost);
+    assert!(
+        !cold_has_cached_context,
+        "a cold restart must never manufacture rows that were never durably \
+         persisted — empty cache is the only honest restored state"
+    );
+}
+
+/// Group-3 review fix 1 (the Important finding this round exists for):
+/// `settle_lost_provider_tab`'s conversion is the ONE Unavailable path with
+/// no upstream event at all — the tab's own listing session is quiescent
+/// once the provider is lost (nothing left to fail its enumeration), so
+/// nothing else ever wakes an observer. Route observers (tab strip, pane
+/// chrome, the other pane) read `PaneRoute` from `Query::Workspace`, not
+/// `Query::ListWindow`, and the desktop shell is purely event-driven
+/// (`main.tsx`'s `onListingInvalidated` is what triggers its workspace
+/// refetch — there is no timer).
+///
+/// The scenario above
+/// (`connection_lost_after_rows_loaded_becomes_unavailable_with_retained_stale_context`)
+/// already proves the ROUTE flips. An assertion that only checks the route
+/// would pass whether or not the conversion publishes anything — this
+/// test's whole point is the EVENT: subscribe to the workspace bus before
+/// the loss, drive the same real retry-exhaustion path, and assert a
+/// listing invalidation for THIS EXACT tab id was published once the tab
+/// settles Unavailable.
+#[test]
+fn connection_lost_after_rows_loaded_publishes_a_listing_invalidation_for_the_tab() {
+    let server = FixtureServer::start(&[(
+        "docs",
+        FixtureNode::Dir(&[
+            ("a.txt", FixtureNode::File(b"AAA")),
+            ("b.txt", FixtureNode::File(b"BBB")),
+        ]),
+    )]);
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), base_provider());
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+
+    let host = server.addr().ip().to_string();
+    let port = server.addr().port();
+    let location_id = ws
+        .connect_sftp(SftpConnectOptions {
+            host: host.clone(),
+            port,
+            username: FIXTURE_USER.to_owned(),
+            password: FIXTURE_PASS.to_owned(),
+            remote_root: "/".to_owned(),
+            insecure_accept_any_host_key: true,
+            accept_new_host_key: false,
+            known_hosts_path: None,
+        })
+        .expect("connect fixture SFTP server");
+    let mount_root = VPath::from_os_path(
+        &ws.list_locations(false)
+            .into_iter()
+            .find(|location| location.id == location_id)
+            .expect("registered remote location")
+            .root,
+    )
+    .expect("remote mount root VPath");
+
+    let mut target = mount_root;
+    target.push(VfsName::from("docs"));
+    let target_identity = RemoteRouteIdentity::Sftp {
+        host: host.clone(),
+        port,
+        username: FIXTURE_USER.to_owned(),
+        root: "/".to_owned(),
+        relative_path: "docs".to_owned(),
+    };
+    ws.navigate_route(
+        PaneSide::Left,
+        PaneRoute::File {
+            path: target.display().to_string().into(),
+            remote: Some(target_identity.clone()),
+        },
+    )
+    .expect("navigation to a real, populated remote folder must succeed");
+
+    let tab_id = left_active_tab(&mut ws).tab;
+    settle_left(&mut ws, tab_id);
+
+    let registry = build_registry().expect("registry");
+    let keymap = default_keymap().expect("keymap");
+
+    // Fixture: rows really did load before the connection is lost.
+    match handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        Query::ListWindow {
+            tab: tab_id,
+            offset: 0,
+            len: 16,
+        },
+    )
+    .expect("list window query")
+    {
+        QueryResult::Window(window) => assert!(
+            !window.rows.is_empty(),
+            "fixture: rows must have loaded before the connection is lost"
+        ),
+        other => panic!("expected QueryResult::Window, got {other:?}"),
+    }
+
+    // Subscribe AFTER the initial listing settled, so the opening
+    // enumeration's own backlogged batches are not what this test observes
+    // — only whatever the loss-of-provider conversion itself publishes.
+    let events = ws.subscribe();
+    let _ = events.drain();
+
+    // Permanently stop the fixture (not `disconnect_clients`, which leaves
+    // the accept loop up), then drive a real op on the SAME shared mount so
+    // the connection's retry genuinely exhausts.
+    server.stop_accepting();
+    let vfs = ws.vfs_provider();
+    let lost = vfs.metadata(&target);
+    assert!(
+        lost.is_err(),
+        "metadata against a permanently stopped endpoint must exhaust and fail, not heal"
+    );
+
+    // Poll the SAME tab's listing until it settles Unavailable — the exact
+    // call that must also publish the invalidation.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        Query::ListWindow {
+            tab: tab_id,
+            offset: 0,
+            len: 16,
+        },
+    )
+    .is_ok()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the tab must settle Unavailable once the provider is lost"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let publish_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let published = loop {
+        if let Some(event) = events.try_recv() {
+            if event.tab() == Some(tab_id) {
+                break true;
+            }
+            continue;
+        }
+        if std::time::Instant::now() >= publish_deadline {
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(
+        published,
+        "settle_lost_provider_tab's conversion must publish a listing \
+         invalidation for this tab id — route observers read PaneRoute \
+         from Query::Workspace, not Query::ListWindow, and the desktop \
+         shell is purely event-driven, so with no publish a pane would \
+         never label itself unavailable on its own"
     );
 }

@@ -75,6 +75,107 @@ fn unavailable_matches_connected(
     }
 }
 
+/// Reopen the Unavailable tab at `(side, index)` through its retained
+/// folder, if it is currently Unavailable AND its retained identity is
+/// EXACTLY `location` ([`unavailable_matches_connected`]) — otherwise a
+/// no-op returning `false`.
+///
+/// Shared by [`Workspace::navigate_captured_open`] (a captured single-tab
+/// intent) and [`reconnect_unavailable_tabs_for`] (the auto-reconnect
+/// sweep, no captured intent at all — task 3.1): the match, the folder
+/// reopen, the basename rebind and the denied-folder-in-place
+/// reclassification are identical regardless of how the caller learned
+/// this tab was worth trying. Both callers operate on the tab's CURRENT
+/// state read fresh from the column, so there is no staleness for a
+/// generation guard to catch here — that guard lives in
+/// `navigate_captured_open`, against the OLDER captured intent, not here.
+fn reopen_matching_unavailable_tab(
+    ws: &mut Workspace,
+    side: PaneSide,
+    index: usize,
+    location: &crate::Location,
+) -> bool {
+    let retained = ws
+        .column(side)
+        .tab(index)
+        .and_then(super::tab::Tab::unavailable_state)
+        .filter(|state| unavailable_matches_connected(state.remote(), location))
+        .map(|state| {
+            (
+                state.path().clone(),
+                state.cursor_name().map(str::to_owned),
+                state.selected_names().to_vec(),
+            )
+        });
+    let Some((path, cursor_name, selected_names)) = retained else {
+        return false;
+    };
+    match ws.navigate_tab(side, index, path, super::history::HistoryMode::Push) {
+        Ok(()) => {
+            if let Some(file) = ws
+                .column_mut(side)
+                .tab_mut(index)
+                .and_then(|tab| tab.file_mut().ok())
+            {
+                file.set_pending_rebind(cursor_name, selected_names);
+            }
+            true
+        }
+        Err(err) => {
+            // The endpoint reconnected but the retained folder itself is
+            // unavailable for a specific, classified reason (missing/
+            // denied/…): refine the cause in place — never a silent
+            // transport retry, and never a discarded destination/basename
+            // intent (remote-recovery spec, "Permission failure").
+            let cause = super::session_persist::classify_unavailable_cause(&err);
+            if let Some(tab) = ws.column_mut(side).tab_mut(index) {
+                tab.reclassify_unavailable(cause);
+            }
+            // The cause just changed in place; without marking the session
+            // dirty a later flush (or a drop with nothing else dirty) can
+            // persist the cause this just replaced — see
+            // `Tab::reclassify_unavailable`'s doc comment.
+            ws.mark_session_dirty();
+            false
+        }
+    }
+}
+
+/// Reopen every Unavailable tab, across both panes, whose retained identity
+/// is the EXACT endpoint `location_id` just connected as (task 3.1, design
+/// decision 2: "when its attempt later completes, the matching Unavailable
+/// tab becomes live through the existing exact-endpoint reconnect-apply").
+///
+/// Called from `apply_attempt_completion` for EVERY attempt that resolves a
+/// connected location — including a silent auto-reconnect admitted with no
+/// captured [`OpenIntent`] at all (`pane: None`), which is the ordinary
+/// startup case: a saved remote session tab restores Unavailable because
+/// its mount is not registered yet, and this is what reopens it once the
+/// matching attempt actually lands, with no automatic PANE NAVIGATION
+/// (reopening a tab in place is not switching the active pane/tab to it —
+/// design decision 2, "no startup prompt, automatic pane navigation").
+///
+/// A tab a captured-intent open already reopened this same completion is
+/// simply not matched a second time here (it is no longer Unavailable), and
+/// a captured-intent open running AFTER this sweep sees its route
+/// generation already bumped, so its own generation guard reports the
+/// intent stale rather than double-navigating.
+pub(super) fn reconnect_unavailable_tabs_for(ws: &mut Workspace, location_id: &str) {
+    let Some(location) = ws
+        .list_locations(false)
+        .into_iter()
+        .find(|candidate| candidate.id == location_id)
+    else {
+        return;
+    };
+    for side in [PaneSide::Left, PaneSide::Right] {
+        let count = ws.column(side).tabs().len();
+        for index in 0..count {
+            reopen_matching_unavailable_tab(ws, side, index, &location);
+        }
+    }
+}
+
 /// What one finished open did.
 #[derive(Debug)]
 pub struct OpenOutcome {
@@ -266,55 +367,26 @@ impl Workspace {
         // the basenames still found there, instead of landing on the bare
         // mount root — design.md decision 1, "resolve the exact endpoint/
         // mount, open the intended folder... rebind only valid names
-        // before enabling file commands."
-        let retained = self
+        // before enabling file commands." Shared with the auto-reconnect
+        // sweep ([`reconnect_unavailable_tabs_for`]) — same match, same
+        // reopen, same denied-folder reclassification, regardless of
+        // whether the caller learned about this tab from a captured intent
+        // or from iterating every open tab.
+        if reopen_matching_unavailable_tab(self, intent.pane, index, &location) {
+            return Ok(true);
+        }
+        if self
             .column(intent.pane)
             .tab(index)
             .and_then(super::tab::Tab::unavailable_state)
-            .filter(|state| unavailable_matches_connected(state.remote(), &location))
-            .map(|state| {
-                (
-                    state.path().clone(),
-                    state.cursor_name().map(str::to_owned),
-                    state.selected_names().to_vec(),
-                )
-            });
-        if let Some((path, cursor_name, selected_names)) = retained {
-            return match self.navigate_tab(
-                intent.pane,
-                index,
-                path,
-                super::history::HistoryMode::Push,
-            ) {
-                Ok(()) => {
-                    if let Some(file) = self
-                        .column_mut(intent.pane)
-                        .tab_mut(index)
-                        .and_then(|tab| tab.file_mut().ok())
-                    {
-                        file.set_pending_rebind(cursor_name, selected_names);
-                    }
-                    Ok(true)
-                }
-                Err(err) => {
-                    // The endpoint reconnected but the retained folder
-                    // itself is unavailable for a specific, classified
-                    // reason (missing/denied/…): refine the cause in place
-                    // — never a silent transport retry, and never a
-                    // discarded destination/basename intent (remote-
-                    // recovery spec, "Permission failure").
-                    let cause = super::session_persist::classify_unavailable_cause(&err);
-                    if let Some(tab) = self.column_mut(intent.pane).tab_mut(index) {
-                        tab.reclassify_unavailable(cause);
-                    }
-                    // The cause just changed in place; without marking the
-                    // session dirty a later flush (or a drop with nothing
-                    // else dirty) can persist the cause this just replaced —
-                    // see `Tab::reclassify_unavailable`'s doc comment.
-                    self.mark_session_dirty();
-                    Ok(false)
-                }
-            };
+            .is_some_and(|state| unavailable_matches_connected(state.remote(), &location))
+        {
+            // Matched but the reopen itself failed (denied/missing folder):
+            // already reclassified in place by the helper above — never
+            // fall through to the "connected but never retained anything"
+            // mount-root open below, which would discard the destination
+            // intent this match just proved still applies.
+            return Ok(false);
         }
 
         let target = VPath::from_os_path(&location.root).map_err(CoreError::Path)?;

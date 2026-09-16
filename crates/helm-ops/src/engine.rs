@@ -671,6 +671,22 @@ pub struct Observation {
     pub current_item: Option<CurrentItem>,
     pub file_outcomes: FileOutcomes,
     pub timing: Timing,
+    /// A bounded reference to the provider-owned recovery attempt this
+    /// job's execution is genuinely blocked on right now — `None` unless
+    /// [`Self::phase`] is [`Phase::Transferring`] **and** the provider
+    /// backing [`Self::current_item`]'s path reports it is actively
+    /// retrying (`operation-engine` spec, "Provider recovery observation
+    /// preserves operation safety": "SHALL expose bounded references... when
+    /// their execution is actually waiting on it").
+    ///
+    /// Computed at read time straight from the provider
+    /// (`VfsProvider::recovery_attempt`) — the same live fact
+    /// [`crate::Engine::jobs_waiting_on`] reads to disclose every job a Stop
+    /// retrying would affect. Never a second, engine-maintained copy that
+    /// could drift from the provider's own retry state, and never set by a
+    /// timer: a terminal or paused job is never labelled waiting (`phase`
+    /// alone rules that out — only `Transferring` is ever checked).
+    pub waiting: Option<helm_vfs::ProviderRecoveryRef>,
     /// The same authoritative counter [`JobSummary::generation`] reports for
     /// this job, read from the identical field at the identical moment
     /// (task 3.2, `workspace-operations-redesign`) — never a second copy
@@ -1172,6 +1188,46 @@ fn timing_snapshot(shared: &Shared, record: &JobRecord, phase: Phase, total: Wor
         rate_bytes_per_sec,
         eta,
     }
+}
+
+/// Read time only, never stored: a bounded reference to the provider-owned
+/// recovery attempt `record`'s execution is genuinely blocked on right now,
+/// or `None`.
+///
+/// Gated on `phase == Phase::Transferring` first — a `Phase` agrees with
+/// [`JobState`] by construction (settled ⇒ `Phase::Settled`), so a terminal
+/// or not-yet-running job can never reach the provider check at all
+/// (`operation-engine` spec: "Terminal job stays terminal"). Re-parses
+/// [`CurrentItem::path`] back into a [`helm_vfs::VPath`] rather than
+/// threading a second, parallel path field through every `current_item`
+/// assignment/clear site in `run_job` — the display form already round-trips
+/// (both come from the same [`helm_vfs::VPath::display`]), and a path that
+/// fails to parse (never expected in practice) simply reports no waiting
+/// rather than panicking.
+///
+/// This is a PROXY, not a literal "is this exact op suspended" check:
+/// `VfsProvider::recovery_attempt` is keyed by mount, not by path — for
+/// [`helm_vfs::SftpProvider`] it ignores its `path` argument entirely and
+/// reports the mount's one shared retry, if any, for every path under it.
+/// `waiting_ref` therefore links any `Transferring` job whose current
+/// item's path routes to a provider that reports a retry, not specifically
+/// a job proven to be blocked on that retry. For SFTP this proxy holds
+/// exactly: `SftpConnection::run_retry_loop` drops the shared session
+/// before it does anything else (see its own doc comment), so every op on
+/// that mount really is stuck for the retry's whole duration. A future
+/// provider whose retry does NOT imply "every op on this mount is
+/// blocked" would need a narrower check here, not just a new match arm.
+fn waiting_ref(
+    provider: &Arc<dyn VfsProvider + Send + Sync>,
+    record: &JobRecord,
+    phase: Phase,
+) -> Option<helm_vfs::ProviderRecoveryRef> {
+    if phase != Phase::Transferring {
+        return None;
+    }
+    let current = record.current_item.as_ref()?;
+    let path = helm_vfs::VPath::parse(&current.path).ok()?;
+    provider.recovery_attempt(&path)
 }
 
 /// A bounded summary of a path list: how many, plus the first — never the
@@ -2905,12 +2961,35 @@ impl Engine {
                     == record.files_settled_total,
             },
             timing: timing_snapshot(&self.shared, record, phase, total),
+            waiting: waiting_ref(&self.shared.provider, record, phase),
             // Same field, same lock hold as `summary()`'s `generation:
             // self.generation` a few lines above — so this can never
             // disagree with the `JobSummary` a caller reads for the same
             // job at the same moment.
             generation: record.generation,
         })
+    }
+
+    /// Every job whose execution is genuinely blocked on `attempt_id` right
+    /// now — the affected-job disclosure a shared-connection Stop retrying
+    /// must show **before** it acts (`design.md` decision 3: "stopping a
+    /// shared connection retry... clearly show affected jobs and do not
+    /// claim this is a harmless view-only action").
+    ///
+    /// Reads the identical live fact [`Self::observation`]'s
+    /// [`Observation::waiting`] does, for every job at once — never a cached
+    /// or engine-maintained list that could go stale between disclosure and
+    /// the caller acting on it.
+    pub fn jobs_waiting_on(&self, attempt_id: u64) -> Vec<JobId> {
+        let jobs = lock(&self.shared.jobs);
+        jobs.iter()
+            .filter(|(_, record)| {
+                let phase = phase(record);
+                waiting_ref(&self.shared.provider, record, phase)
+                    .is_some_and(|waiting| waiting.attempt_id == attempt_id)
+            })
+            .map(|(id, _)| JobId::new(*id))
+            .collect()
     }
 
     /// Every job the queue holds, oldest first.

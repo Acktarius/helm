@@ -275,8 +275,18 @@ impl ShellState {
         #[cfg(target_os = "linux")]
         crate::gvfs_mount::attach_linux_gvfs_opener(&mut workspace);
 
-        let auto_reconnect =
-            workspace.run_auto_reconnect(&helm_core::AutoReconnectOptions::default());
+        // workspace-network-recovery task 3.1: local/catalogue readiness
+        // must never wait on a saved remote connect. `begin_auto_reconnect`
+        // admits every flagged entry on the bounded attempt coordinator and
+        // returns immediately — it does not await a terminal outcome, so
+        // this call (like `restore_session_with_auto_reconnect` below) no
+        // longer holds startup hostage to a slow or held remote. The
+        // settled outcome is read back afterward via `poll_auto_reconnect`,
+        // a best-effort snapshot at that point (almost always incomplete
+        // for a network attempt still in flight) — the retained, readable
+        // core fact a later wire-level snapshot/startup summary exposes
+        // properly (tasks 4.1/5.2), not a stub.
+        workspace.begin_auto_reconnect(&helm_core::AutoReconnectOptions::default());
         let (session_error, session_load_error, tab_failures) = match resolve_session_store() {
             Ok(store) => {
                 let report = workspace
@@ -289,7 +299,7 @@ impl ShellState {
         };
         connection_reasons.extend(
             helm_core::WorkspaceRestoreReport {
-                auto_reconnect,
+                auto_reconnect: workspace.poll_auto_reconnect(),
                 tab_failures,
             }
             .failure_messages(),

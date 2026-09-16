@@ -1923,6 +1923,15 @@ fn apply_attempt_completion(ws: &mut Workspace, completion: AppliedCompletion) -
         None
     };
     let resolved = connected.as_ref().ok().cloned();
+    // Task 3.1: reopen every Unavailable tab whose retained identity is
+    // THIS EXACT endpoint, across both panes — including a silent
+    // auto-reconnect completion with no captured `OpenIntent` at all (the
+    // ordinary startup case). No provider I/O of its own: it only replays
+    // the already-computed connect, exactly like `navigate_tab` does for a
+    // captured-intent open a few lines below.
+    if let Some(id) = resolved.as_deref() {
+        super::open_system::reconnect_unavailable_tabs_for(ws, id);
+    }
     // The folder half is the worker's own pre-computed result: the probe is
     // provider I/O and never runs here, under the workspace lock.
     let folder = match resolved.as_deref() {
@@ -2225,6 +2234,33 @@ impl Workspace {
             await_sftp,
             Some(handoff_budget),
         )
+    }
+
+    /// Admit a routed attempt with NO inline wait at all — not even the one
+    /// `begin_routed_attempt`/`begin_routed_attempt_with_handoff` fall into
+    /// for a paneless SMB request (`await_completion` is hardcoded `true`
+    /// there because their only existing callers, `connect_saved`/
+    /// `connect_saved_smb` → `routed_connect_id`, always intend to wait
+    /// right after anyway).
+    ///
+    /// workspace-network-recovery task 3.1: [`Workspace::begin_auto_reconnect`]
+    /// reads every admitted attempt's terminal outcome back later, off this
+    /// call entirely, through [`Workspace::poll_auto_reconnect`] — an inline
+    /// wait here (even SMB's short silent handoff bound) would put local
+    /// startup readiness right back on the remote attempt's clock, undoing
+    /// the whole point of scheduling it.
+    ///
+    /// Returns the same [`Admission`] generation `begin_routed_attempt`
+    /// does — callers that need the CALLER-NAMED attempt id use the
+    /// `args.attempt` they minted before calling this, same as
+    /// `routed_connect_id` already does for its own addressed wait.
+    pub(super) fn begin_routed_attempt_unawaited(
+        &mut self,
+        args: ConnectionAttemptBeginArgs,
+        reuse_listed: bool,
+        handoff_budget: Option<Duration>,
+    ) -> Result<u64> {
+        self.begin_prepared_attempt(args, reuse_listed, false, false, false, handoff_budget)
     }
 
     /// Admit an attempt and start its worker, without waiting for provider or

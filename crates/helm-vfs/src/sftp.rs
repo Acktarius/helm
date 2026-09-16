@@ -57,6 +57,18 @@ impl SftpProvider {
         Ok(Self { conn, remote_root })
     }
 
+    /// Like [`Self::connect`] with an explicit reconnect backoff policy —
+    /// mirrors [`SftpConnection::connect_with_policy`], for a caller (or
+    /// test) that needs a non-default schedule on the shared handle.
+    pub fn connect_with_policy(
+        opts: SftpConnectOptions,
+        policy: crate::SftpReconnectPolicy,
+    ) -> Result<Self> {
+        let remote_root = normalize_remote_root(&opts.remote_root);
+        let conn = Arc::new(SftpConnection::connect_with_policy(opts, policy)?);
+        Ok(Self { conn, remote_root })
+    }
+
     fn remote_path(&self, path: &VPath) -> Result<String> {
         for segment in path.segments() {
             if segment.as_os_str() == OsStr::new("..") {
@@ -143,6 +155,37 @@ fn normalize_remote_root(root: &str) -> String {
 impl VfsProvider for SftpProvider {
     fn kind(&self) -> crate::ProviderKind {
         crate::ProviderKind::Sftp
+    }
+
+    /// Every path under this mount shares the one connection handle, so
+    /// `path` does not select between attempts — there is only ever one.
+    fn recovery_attempt(&self, _path: &VPath) -> Option<crate::provider::ProviderRecoveryRef> {
+        self.conn
+            .observe_retry()
+            .map(|obs| crate::provider::ProviderRecoveryRef {
+                attempt_id: obs.attempt_id.get(),
+                generation: obs.generation,
+                stage: match obs.stage {
+                    crate::sftp_conn::RetryStage::Connecting => {
+                        crate::provider::ProviderRecoveryStage::Reconnecting
+                    }
+                    crate::sftp_conn::RetryStage::Backoff => {
+                        crate::provider::ProviderRecoveryStage::Waiting
+                    }
+                },
+                next_retry_in: obs.next_retry_in,
+            })
+    }
+
+    fn stop_recovery_attempt(&self, _path: &VPath, attempt_id: u64) -> bool {
+        self.conn
+            .stop_retry(crate::sftp_conn::RetryAttemptId::from_raw(attempt_id))
+    }
+
+    /// Every path under this mount shares the one connection handle, so
+    /// `path` does not select between sessions — there is only ever one.
+    fn lost_provider_signal(&self, _path: &VPath) -> bool {
+        self.conn.lost_provider_signal()
     }
 
     fn capabilities(&self) -> Capabilities {

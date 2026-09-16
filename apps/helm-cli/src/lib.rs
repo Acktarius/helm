@@ -8423,11 +8423,31 @@ fn detail_line(observation: &Observation) -> String {
             ),
             None => ("(none)".to_owned(), "n/a".to_owned(), "n/a".to_owned()),
         };
+    // Task 3.5, `workspace-network-recovery`: `waiting` is present only
+    // while this job's execution is genuinely blocked on a provider retry
+    // (`operation-engine` spec) — `(none)` here means "not waiting right
+    // now", the same honest-absence convention `current_item` above uses,
+    // never a fabricated "not retrying" claim about the provider itself.
+    let (waiting_attempt, waiting_stage, waiting_next_retry_ms) = match &observation.waiting {
+        Some(recovery) => (
+            recovery.attempt_id.to_string(),
+            format!("{:?}", recovery.stage),
+            recovery
+                .next_retry_in_ms
+                .map_or_else(|| "unavailable".to_owned(), |ms| ms.to_string()),
+        ),
+        None => (
+            "(none)".to_owned(),
+            "(none)".to_owned(),
+            "(none)".to_owned(),
+        ),
+    };
     format!(
         "detail phase={:?} current_item={current_item} current_item_total={current_item_total} \
          current_item_transferred={current_item_transferred} files_succeeded={} \
          files_skipped={} files_failed={} files_pending={} files_split_known={} elapsed_ms={} \
-         rate_bytes_per_sec={} eta_ms={}\n",
+         rate_bytes_per_sec={} eta_ms={} waiting_attempt={waiting_attempt} \
+         waiting_stage={waiting_stage} waiting_next_retry_ms={waiting_next_retry_ms}\n",
         observation.phase,
         observation.file_outcomes.succeeded,
         observation.file_outcomes.skipped,
@@ -9888,6 +9908,26 @@ mod tests {
         assert_eq!(attached.path(), custom.as_path());
     }
 
+    /// workspace-network-recovery task 3.1 rewrote this test in place (not
+    /// glob-guarded — inline under `src/`, per the implementer brief's own
+    /// note): the connections slice's promise was "saved SFTP reconnect
+    /// precedes session restore", checked synchronously on
+    /// `open_workspace_from_session`'s own return. design.md decision 2
+    /// narrows that to "reconnect precedes live remote LISTING" —
+    /// `restore_session_with_auto_reconnect` no longer awaits the saved
+    /// connect, so the CLI's own `report.auto_reconnect` (checked right at
+    /// this call's return) is a best-effort snapshot, almost always still
+    /// empty. The settled outcome is read back afterward through
+    /// `Workspace::poll_auto_reconnect`, and the matching Unavailable tab
+    /// reopens live once that attempt actually completes (the reconnect-
+    /// apply sweep, `open_system::reconnect_unavailable_tabs_for`) — this
+    /// test now proves THAT contract, the same rewrite
+    /// `remote_pane_identity.rs`'s
+    /// `auto_reconnect_settles_after_restore_and_reopens_the_matching_unavailable_tab`
+    /// applied to the equivalent `helm-core` test. A typed `remote` identity
+    /// is now saved on the tab (a bare legacy path never auto-reconnects —
+    /// design decision 1, "never guess another share" — so it would no
+    /// longer exercise this contract at all).
     #[test]
     fn cli_startup_reconnects_before_restoring_a_remote_tab() {
         use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
@@ -9916,6 +9956,13 @@ mod tests {
             "/",
         )
         .join("team");
+        let identity = helm_api::RemoteRouteIdentity::Sftp {
+            host: server.addr().ip().to_string(),
+            port: server.addr().port(),
+            username: FIXTURE_USER.to_owned(),
+            root: "/".to_owned(),
+            relative_path: "team".to_owned(),
+        };
         let session_store = helm_core::SessionStore::at(stores.path().join("session.toml"));
         session_store
             .save(&helm_core::Session {
@@ -9924,9 +9971,10 @@ mod tests {
                 left: helm_core::PaneSession {
                     active_tab: 0,
                     tabs: vec![helm_core::TabSession {
-                        route: helm_api::PaneRoute::file(
-                            remote_path.to_string_lossy().into_owned(),
-                        ),
+                        route: helm_api::PaneRoute::File {
+                            path: remote_path.to_string_lossy().into_owned().into(),
+                            remote: Some(identity),
+                        },
                         ..helm_core::TabSession::default()
                     }],
                 },
@@ -9956,7 +10004,7 @@ mod tests {
             fake_credentials: true,
         };
 
-        let (ws, _, report) = open_workspace_from_session(
+        let (mut ws, _, report) = open_workspace_from_session(
             local.path(),
             DriveCache::native(),
             session_store,
@@ -9967,8 +10015,31 @@ mod tests {
         )
         .expect("staged CLI startup");
 
-        assert_eq!(report.auto_reconnect.connected_nicknames, ["CLI Vault"]);
-        assert!(report.tab_failures.is_empty());
+        // Restore itself never waited for the saved connect: the mount was
+        // not registered yet when the tab restored, so it is reported as a
+        // (self-healing) restore hiccup rather than a synchronously-
+        // connected success.
+        assert_eq!(report.tab_failures.len(), 1);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let settled = loop {
+            let settled = ws.poll_auto_reconnect();
+            if !settled.connected_nicknames.is_empty() || !settled.failures.is_empty() {
+                break settled;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "auto-reconnect must settle"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(settled.connected_nicknames, ["CLI Vault"]);
+        assert!(
+            settled.failures.is_empty(),
+            "auto-reconnect must succeed, got {:?}",
+            settled.failures
+        );
+
         let tab = ws.column(PaneSide::Left).active();
         assert_eq!(
             tab.file().expect("file fixture").path().display(),
@@ -11822,5 +11893,63 @@ mod tests {
         let cancelled = format_listing_status(&window(EnumerationPhase::Cancelled, None));
         assert!(!cancelled.contains("Failed"));
         assert!(cancelled.contains("listing_error: (none)"));
+    }
+
+    fn sample_observation(waiting: Option<helm_api::ProviderRecoveryRef>) -> Observation {
+        Observation {
+            route: helm_api::RouteSummary::Transfer {
+                sources: helm_api::SourceSummary {
+                    count: 1,
+                    representative: VPathRepr::from("/src/a.txt"),
+                },
+                destination: VPathRepr::from("/dst"),
+            },
+            phase: helm_api::Phase::Transferring,
+            unit: helm_api::WorkUnit::Bytes,
+            total: WorkTotal::Known(10),
+            current_item: None,
+            file_outcomes: helm_api::FileOutcomes {
+                succeeded: 0,
+                skipped: 0,
+                failed: 0,
+                pending: 1,
+                split_known: true,
+            },
+            timing: helm_api::Timing {
+                elapsed: ElapsedTime::KnownMs(10),
+                rate_bytes_per_sec: None,
+                eta_ms: None,
+            },
+            waiting,
+            generation: 1,
+        }
+    }
+
+    /// Task 3.5, `workspace-network-recovery`: `detail_line` names the exact
+    /// provider attempt a job's execution is genuinely blocked on — and
+    /// prints the same `(none)` honest-absence convention its other
+    /// unrecorded fields already use when nothing is waiting.
+    #[test]
+    fn detail_line_reports_the_linked_waiting_attempt_or_none() {
+        let idle = detail_line(&sample_observation(None));
+        assert!(
+            idle.contains("waiting_attempt=(none)"),
+            "idle job must report no waiting attempt, got {idle:?}"
+        );
+        assert!(idle.contains("waiting_stage=(none)"));
+        assert!(idle.contains("waiting_next_retry_ms=(none)"));
+
+        let waiting = detail_line(&sample_observation(Some(helm_api::ProviderRecoveryRef {
+            attempt_id: 42,
+            generation: 42,
+            stage: helm_api::ProviderRecoveryStage::Waiting,
+            next_retry_in_ms: Some(250),
+        })));
+        assert!(
+            waiting.contains("waiting_attempt=42"),
+            "must name the live attempt id, got {waiting:?}"
+        );
+        assert!(waiting.contains("waiting_stage=Waiting"));
+        assert!(waiting.contains("waiting_next_retry_ms=250"));
     }
 }

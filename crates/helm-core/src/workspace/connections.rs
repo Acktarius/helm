@@ -38,6 +38,32 @@ pub struct AutoReconnectReport {
     pub failures: Vec<(String, String)>,
 }
 
+/// Auto-reconnect attempts [`Workspace::begin_auto_reconnect`] admitted on
+/// the coordinator without waiting for a terminal outcome, plus the
+/// [`AutoReconnectReport`] accumulated from every one that has settled since.
+///
+/// workspace-session spec, "Local and catalogue tabs SHALL become usable
+/// without waiting for remote connection attempts": nothing on the startup
+/// path reads `pending` synchronously — [`Workspace::poll_auto_reconnect`]
+/// is the only reader, and it is read later, on the same pull-based cadence
+/// every other off-lock coordinator result already uses
+/// (`Workspace::take_attempt_completions`).
+#[derive(Debug, Default)]
+pub(super) struct PendingAutoReconnect {
+    /// `(attempt id, saved nickname)` pairs with no terminal outcome yet.
+    pending: Vec<(u64, String)>,
+    /// Accumulated across every [`Workspace::poll_auto_reconnect`] call for
+    /// the life of this `Workspace` — a read never clears an
+    /// already-settled entry, and [`Workspace::begin_auto_reconnect`] never
+    /// resets this field either (it only ever appends new `pending`
+    /// attempts and immediate-failure entries). Harmless today, since
+    /// production calls `begin_auto_reconnect` exactly once per process at
+    /// startup; a second call in the same process would duplicate every
+    /// nickname already settled from the first batch into this same
+    /// report.
+    settled: AutoReconnectReport,
+}
+
 impl Workspace {
     /// Inject a connections store (tests use a temp TOML path).
     pub fn set_connection_store(&mut self, store: ConnectionStore) {
@@ -284,6 +310,186 @@ impl Workspace {
             }
         }
         report
+    }
+
+    /// Schedule silent auto-reconnect for every saved `auto_reconnect =
+    /// true` entry through the same bounded attempt coordinator
+    /// [`Self::run_auto_reconnect`] uses, WITHOUT waiting for any attempt's
+    /// terminal outcome.
+    ///
+    /// workspace-session spec: "Local and catalogue tabs SHALL become
+    /// usable without waiting for remote connection attempts."
+    /// `run_auto_reconnect` awaits each entry's own bounded completion in
+    /// turn (`connect_saved` / `connect_saved_smb` → `routed_connect_id` →
+    /// `wait_routed_attempt`) — exactly the wait startup must not inherit.
+    /// This admits each attempt on the coordinator's off-lock worker
+    /// (`begin_routed_attempt_unawaited` — NOT `begin_routed_attempt` /
+    /// `begin_routed_attempt_with_handoff`, which still fall into an inline
+    /// wait for a paneless SMB request; see that method's doc comment) and
+    /// returns immediately. [`Self::poll_auto_reconnect`]
+    /// reads whatever has settled so far, applying completions under the
+    /// workspace lock the same pull-based way every other off-lock
+    /// coordinator result already is (`Workspace::take_attempt_completions`,
+    /// `Query::ConnectionAttempts`).
+    ///
+    /// No store → nothing scheduled (mirrors `run_auto_reconnect`'s empty
+    /// report). A begin-time failure (unknown nickname, no SMB share
+    /// configured) is recorded as an immediate failure: no attempt was ever
+    /// admitted for it, so there is nothing to poll for later.
+    pub fn begin_auto_reconnect(&mut self, opts: &AutoReconnectOptions) {
+        let flagged: Vec<SavedConnection> = match &self.connection_store {
+            Some(store) => match store.list() {
+                Ok(entries) => entries.into_iter().filter(|c| c.auto_reconnect).collect(),
+                Err(err) => {
+                    self.pending_auto_reconnect
+                        .settled
+                        .failures
+                        .push(("<store>".to_owned(), err.to_string()));
+                    return;
+                }
+            },
+            None => return,
+        };
+
+        for saved in flagged {
+            let nickname = saved.nickname.clone();
+            let began = match saved.kind {
+                ConnectionKind::Sftp => self.begin_saved_sftp(&nickname, opts),
+                ConnectionKind::Smb => self.begin_saved_smb(saved),
+            };
+            match began {
+                Ok(attempt) => self
+                    .pending_auto_reconnect
+                    .pending
+                    .push((attempt, nickname)),
+                Err(err) => self
+                    .pending_auto_reconnect
+                    .settled
+                    .failures
+                    .push((nickname, err.to_string())),
+            }
+        }
+    }
+
+    /// Read the auto-reconnect batch [`Self::begin_auto_reconnect`]
+    /// scheduled, applying whatever the coordinator's off-lock workers have
+    /// already completed (the same drain [`Self::take_attempt_completions`]
+    /// performs) and folding each newly-settled attempt into the
+    /// accumulated report.
+    ///
+    /// Cumulative across calls: a nickname that settled on an earlier call
+    /// stays in the report, so a caller that reads this once after several
+    /// attempts have landed still sees all of them, not just the newest
+    /// delta. This is the retained, readable core fact a later wire-level
+    /// snapshot (task 4.1) / startup summary (task 5.2) reads from — never a
+    /// stub, since every entry here was written by a real attempt settling
+    /// on the coordinator.
+    pub fn poll_auto_reconnect(&mut self) -> AutoReconnectReport {
+        if !self.pending_auto_reconnect.pending.is_empty() {
+            let _ = self.take_attempt_completions();
+            let pending = std::mem::take(&mut self.pending_auto_reconnect.pending);
+            let mut still_pending = Vec::with_capacity(pending.len());
+            for (attempt, nickname) in pending {
+                match self.connection_attempts.terminal_attempt(attempt) {
+                    Some(terminal) => match terminal.connection {
+                        Ok(_) => self
+                            .pending_auto_reconnect
+                            .settled
+                            .connected_nicknames
+                            .push(nickname),
+                        Err(failure) => self
+                            .pending_auto_reconnect
+                            .settled
+                            .failures
+                            .push((nickname, routed_attempt_error(&failure).to_string())),
+                    },
+                    None => still_pending.push((attempt, nickname)),
+                }
+            }
+            self.pending_auto_reconnect.pending = still_pending;
+        }
+        self.pending_auto_reconnect.settled.clone()
+    }
+
+    /// Admit a saved SFTP record's connect attempt on the coordinator
+    /// without waiting — the non-blocking half of [`Self::connect_saved`]'s
+    /// Sftp arm, used by [`Self::begin_auto_reconnect`]. Same
+    /// [`ConnectionAttemptBeginArgs`] shape; never opens a pane (`pane:
+    /// None`), matching `connect_saved`'s own auto-reconnect call
+    /// (`connect_saved_with_pane(nickname, opts, None)`).
+    fn begin_saved_sftp(&mut self, nickname: &str, opts: &AutoReconnectOptions) -> Result<u64> {
+        let saved = match &self.connection_store {
+            Some(store) => store.get(nickname)?,
+            None => return Err(CoreError::ConnectionsNotFound(nickname.to_owned())),
+        };
+        let attempt = self.next_routed_attempt();
+        let args = ConnectionAttemptBeginArgs {
+            attempt,
+            action: None,
+            kind: "sftp".to_owned(),
+            host: saved.host,
+            port: Some(saved.port),
+            username: Some(saved.username),
+            password: None,
+            remote_root: Some(saved.remote_root.unwrap_or_else(|| "/".to_owned())),
+            share: None,
+            pane: None,
+            store_secret: false,
+            accept_new_host_key: opts.accept_new_host_key,
+            insecure_accept_any_host_key: opts.insecure_accept_any_host_key,
+            save: None,
+            reuse_listed: false,
+            command_id: Some("connections.connect".to_owned()),
+            known_hosts_path: opts.known_hosts_path.clone(),
+            report_open: false,
+            label: Some(saved.nickname),
+        };
+        // `begin_routed_attempt` returns the attempt's GENERATION, not its
+        // caller-named id (`Admission::{Started,Joined}`'s `generation` —
+        // every routed caller that needs the id back, `routed_connect_id`
+        // included, keeps its OWN copy of `args.attempt` from before the
+        // call rather than reading it off the return value). `attempt` here
+        // is that same already-minted id, captured before `args` moves.
+        self.begin_routed_attempt_unawaited(args, true, None)?;
+        Ok(attempt)
+    }
+
+    /// Admit a saved SMB record's connect attempt on the coordinator
+    /// without waiting — the non-blocking half of [`Self::connect_saved_smb`],
+    /// used by [`Self::begin_auto_reconnect`]. Carries the SAME short
+    /// silent handoff bound (`SMB_URL_WAIT_BUDGET`) `run_auto_reconnect`
+    /// passes today, and the same `open_pane = false` (`pane: None`): the
+    /// worker still applies that bound as ITS OWN deadline once admitted —
+    /// this call only stops WAITING for it inline, it does not touch what
+    /// the attempt itself does once running.
+    fn begin_saved_smb(&mut self, saved: SavedConnection) -> Result<u64> {
+        let share = require_smb_share(&saved)?.to_owned();
+        let attempt = self.next_routed_attempt();
+        let args = ConnectionAttemptBeginArgs {
+            attempt,
+            action: None,
+            kind: "smb".to_owned(),
+            host: saved.host.clone(),
+            port: None,
+            username: None,
+            password: None,
+            remote_root: None,
+            share: Some(share.clone()),
+            pane: None,
+            store_secret: false,
+            accept_new_host_key: false,
+            insecure_accept_any_host_key: false,
+            save: None,
+            reuse_listed: true,
+            command_id: Some("connections.connect".to_owned()),
+            known_hosts_path: None,
+            report_open: false,
+            label: None,
+        };
+        // Same non-blocking id caveat as `begin_saved_sftp` — `attempt` was
+        // already minted above, before `args` moved.
+        self.begin_routed_attempt_unawaited(args, true, Some(SMB_URL_WAIT_BUDGET))?;
+        Ok(attempt)
     }
 }
 
@@ -1436,6 +1642,49 @@ mod tests {
             saved.budgets(),
             vec![SMB_INTERACTIVE_MOUNT_WAIT],
             "an explicit saved SMB connect keeps the interactive bound"
+        );
+    }
+
+    /// task 3.2: the SAME short silent SMB handoff bound the test above
+    /// measures on `run_auto_reconnect` must survive task 3.1's move to the
+    /// non-blocking startup scheduler (`Workspace::begin_auto_reconnect` /
+    /// `begin_saved_smb`) — measured on the budget actually handed to the
+    /// opener, never assumed from `SMB_URL_WAIT_BUDGET`'s name (KF10: this
+    /// constant's name previously lied when a routing bug applied the
+    /// interactive bound instead).
+    #[test]
+    fn begin_auto_reconnect_smb_handoff_budget_is_silent_and_non_blocking() {
+        let host = "nas.local";
+        let share = "Public";
+        let reconnect = Arc::new(BudgetRecordingOpener::default());
+        let (_dir, mut ws) = smb_budget_workspace(
+            host,
+            share,
+            true,
+            Arc::clone(&reconnect) as Arc<dyn SystemOpener>,
+        );
+
+        ws.begin_auto_reconnect(&AutoReconnectOptions::default());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let settled = loop {
+            let settled = ws.poll_auto_reconnect();
+            if !settled.connected_nicknames.is_empty() || !settled.failures.is_empty() {
+                break settled;
+            }
+            assert!(Instant::now() < deadline, "auto-reconnect must settle");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(
+            settled.failures.is_empty(),
+            "failures={:?}",
+            settled.failures
+        );
+        assert_eq!(
+            reconnect.budgets(),
+            vec![SMB_URL_WAIT_BUDGET],
+            "the non-blocking startup scheduler must still hand the opener \
+             the short silent SMB handoff bound, not the interactive one"
         );
     }
 

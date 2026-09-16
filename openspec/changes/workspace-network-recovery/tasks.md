@@ -14,11 +14,11 @@
 
 ## 3. Make startup and provider recovery observable
 
-- [ ] 3.1 Separate local/catalogue readiness from remote live-listing readiness; schedule silent opted-in attempts through the coordinator and prove local commands finish while fake remote work remains held.
-- [ ] 3.2 Retain SMB short silent waits, skip-if-listed, Location-wins and opt-out; expose actionable missing-credential/trust outcomes without startup modal prompts.
-- [ ] 3.3 Instrument the existing SFTP retry handle with bounded stage/generation and next-retry observations; prove non-disconnect errors do not retry and there is no second UI or core retry scheduler.
-- [ ] 3.4 Implement Stop retrying by attempt ID with affected-job disclosure and typed waiter outcomes; test shared consumers, job-scoped Cancel, exhausted retry and late completion.
-- [ ] 3.5 Link provider waiting to authoritative operation observations without changing journals, write cleanup, Undo or byte-exact SFTP resume; test metrics and terminal jobs remaining terminal after reconnect.
+- [x] 3.1 Separate local/catalogue readiness from remote live-listing readiness; schedule silent opted-in attempts through the coordinator and prove local commands finish while fake remote work remains held.
+- [x] 3.2 Retain SMB short silent waits, skip-if-listed, Location-wins and opt-out; expose actionable missing-credential/trust outcomes without startup modal prompts.
+- [x] 3.3 Instrument the existing SFTP retry handle with bounded stage/generation and next-retry observations; prove non-disconnect errors do not retry and there is no second UI or core retry scheduler.
+- [x] 3.4 Implement Stop retrying by attempt ID with affected-job disclosure and typed waiter outcomes; test shared consumers, job-scoped Cancel, exhausted retry and late completion.
+- [x] 3.5 Link provider waiting to authoritative operation observations without changing journals, write cleanup, Undo or byte-exact SFTP resume; test metrics and terminal jobs remaining terminal after reconnect.
 
 ## 4. Expose and prove the shared contract
 

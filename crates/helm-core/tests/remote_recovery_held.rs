@@ -2,20 +2,10 @@
 //! (group 1, task 1.2): they define the targets the implementing groups land.
 //!
 //! `unavailable_restored_remote_tab_refuses_stale_file_actions` landed with
-//! group 2 (task 2.3), and `deliberate_disconnect_retains_destination_intent_without_reconnect`
-//! landed with group 2 (task 2.5) — neither is ignored any more. One stays
-//! `#[ignore]`d so the routine suite stays green; it FAILS when run
-//! unignored today, for the intended reason:
-//!
-//! - `slow_remote_connect_does_not_hold_local_restore`: restore awaits each
-//!   saved remote connect before opening any tab, so a held connect blocks
-//!   local readiness (see `inventory.md` § Startup ordering).
-//!
-//! Run the still-ignored one explicitly with:
-//!
-//! ```text
-//! cargo test -p helm-core --test remote_recovery_held -- --ignored
-//! ```
+//! group 2 (task 2.3), `deliberate_disconnect_retains_destination_intent_without_reconnect`
+//! landed with group 2 (task 2.5), and `slow_remote_connect_does_not_hold_local_restore`
+//! landed with group 3 (task 3.1, `Workspace::begin_auto_reconnect` +
+//! `poll_auto_reconnect`) — none is `#[ignore]`d any more.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -116,7 +106,6 @@ fn default_right_pane() -> PaneSession {
 /// accepted session, which fails the connect. Restore runs on its own thread;
 /// the test asserts it completes *before* the release.
 #[test]
-#[ignore = "workspace-network-recovery group 3 lands this"]
 fn slow_remote_connect_does_not_hold_local_restore() {
     let local = tempfile::tempdir().expect("local tempdir");
     std::fs::create_dir_all(local.path().join("local")).expect("seed local dir");
@@ -212,22 +201,46 @@ fn slow_remote_connect_does_not_hold_local_restore() {
          today restore awaits the remote attempt before opening any tab"
     );
 
-    let report = report.expect("restore stays non-fatal");
-    assert!(
-        report
-            .auto_reconnect
-            .failures
-            .iter()
-            .any(|(name, _)| name == nickname),
-        "the released-then-failed reconnect must be reported, got {:?}",
-        report.auto_reconnect.failures
-    );
+    let _report = report.expect("restore stays non-fatal");
 
     let tab = workspace.column(PaneSide::Left).active();
     assert_eq!(
         tab.file().expect("local file tab").path(),
         &VPath::parse("/local").expect("local path"),
         "the local tab must restore at its saved path"
+    );
+
+    // task 3.1: this is the deliberate rewrite of the original body's
+    // contradiction. That version asserted BOTH that restore returns while
+    // the connect is still held (`completed_while_held`, just proven above
+    // — the heart of this test, and untouched) AND that the SAME return
+    // value's `report.auto_reconnect.failures` already names `nickname` —
+    // but that failure only exists once the held listener is released,
+    // which happens AFTER restore already returned. A synchronous return
+    // cannot carry an outcome that has not happened yet; the two could not
+    // both hold. The connection-manager delta says failures "MUST remain
+    // available to the caller as a bounded, secret-free report" —
+    // available, not necessarily in the synchronous return — so the honest
+    // fix reads the settled outcome AFTER release, from the retained core
+    // fact `Workspace::poll_auto_reconnect` exposes (the same read
+    // `remote_pane_identity.rs`'s rewritten auto-reconnect tests use), not
+    // from `report`. Assertion 1 (`completed_while_held`) is UNCHANGED.
+    let settle_deadline = Instant::now() + RESTORE_JOIN_BUDGET;
+    let settled = loop {
+        let settled = workspace.poll_auto_reconnect();
+        if !settled.failures.is_empty() {
+            break settled;
+        }
+        assert!(
+            Instant::now() < settle_deadline,
+            "the released connect must settle"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        settled.failures.iter().any(|(name, _)| name == nickname),
+        "the released-then-failed reconnect must be reported, got {:?}",
+        settled.failures
     );
 
     // Local listing and commands are usable: the listing enumerates the

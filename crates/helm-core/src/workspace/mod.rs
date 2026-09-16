@@ -364,6 +364,12 @@ pub struct Workspace {
     /// ([`connection_attempts::ROUTED_ATTEMPT_BASE`]), out of reach of a
     /// caller-named wire id.
     next_routed_attempt: u64,
+    /// Attempts [`Workspace::begin_auto_reconnect`] admitted without
+    /// waiting, plus the accumulated settled report
+    /// [`Workspace::poll_auto_reconnect`] reads back — see
+    /// [`connections::PendingAutoReconnect`]. Startup readiness (local and
+    /// catalogue tabs) must never be hostage to these settling.
+    pending_auto_reconnect: connections::PendingAutoReconnect,
     /// Finished opens no host has read yet, bounded by
     /// [`open_system::MAX_REPORTED_OPENS`].
     reported_opens: Vec<helm_api::OpenAttempt>,
@@ -728,6 +734,7 @@ impl Workspace {
             share_browse_outstanding: 0,
             connection_attempts: connection_attempts::ConnectionAttempts::new(),
             next_routed_attempt: connection_attempts::ROUTED_ATTEMPT_BASE,
+            pending_auto_reconnect: connections::PendingAutoReconnect::default(),
             reported_opens: Vec::new(),
             pending_open_outcomes: Vec::new(),
             discovered_locations: locations::DiscoveryState::default(),
@@ -988,6 +995,19 @@ impl Workspace {
             }
         }
         None
+    }
+
+    /// Which pane column currently holds `id`, if any.
+    ///
+    /// The counterpart to [`Self::find_tab`]/[`Self::find_tab_mut`] for a
+    /// producer that also needs to tag an event with where the tab lives
+    /// (group-3 review fix 1: an Unavailable conversion publishes a listing
+    /// invalidation for its own tab, and [`super::events::TaggedEvent::Listing`]
+    /// carries a side, not just a tab id).
+    pub(super) fn find_tab_side(&self, id: TabId) -> Option<PaneSide> {
+        [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .find(|side| self.column(*side).tabs().iter().any(|tab| tab.id() == id))
     }
 }
 
