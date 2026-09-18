@@ -74,6 +74,16 @@ describe("commandForAction — dispatch mapping", () => {
     expect(commandForAction(7, "reopenConflict")).toBeNull();
   });
 
+  it("keeps every JobAction job-scoped — Stop retrying is attempt-addressed (StopRecoveryAttempt) and never enters this mapping", () => {
+    const actions: JobAction[] = ["pause", "resume", "resumeRecovered", "cancel", "showErrors", "reopenConflict"];
+    for (const action of actions) {
+      expect(JSON.stringify(commandForAction(7, action))).not.toContain("StopRecoveryAttempt");
+    }
+    // A running job's per-job controls stay Pause/Cancel while it waits on a
+    // reconnect: the shared Stop retrying control lives on the attempt, not here.
+    expect(controlsFor(job("Running"))).toEqual(["pause", "cancel"]);
+  });
+
   it("maps recovered Queued Resume to ResumeRecovered, not ResumeJob", () => {
     const action = controlsFor(job("Queued", { awaiting_resume: true })).find(
       (a) => a === "resumeRecovered",

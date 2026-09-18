@@ -515,7 +515,10 @@ function SingleRow(props: {
                   separate two titles sharing one line. */}
               <span
                 class="activity-row__state"
-                classList={{ "activity-row__state--attention": isAttentionState(currentJob()) }}
+                classList={{
+                  "activity-row__state--attention": isAttentionState(currentJob()),
+                  "activity-row__state--waiting": presentation()?.waiting != null,
+                }}
               >
                 {presentation()?.headline}
               </span>
@@ -589,7 +592,10 @@ function CompactRow(props: {
             />
             <span
               class="activity-row__state activity-row__state--badge"
-              classList={{ "activity-row__state--attention": isAttentionState(currentJob()) }}
+              classList={{
+                "activity-row__state--attention": isAttentionState(currentJob()),
+                "activity-row__state--waiting": presentation()?.waiting != null,
+              }}
             >
               {presentation()?.headline}
             </span>

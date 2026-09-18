@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 const source = readFileSync(new URL("./UnavailablePanel.tsx", import.meta.url), "utf8");
 const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
 
 describe("UnavailablePanel wiring", () => {
   it("keeps the FilePanel chrome testids the shell and e2e locate", () => {
@@ -43,6 +44,11 @@ describe("UnavailablePanel wiring", () => {
     expect(source).not.toContain(".focus()");
     expect(source).not.toContain("<dialog");
   });
+
+  it("reuses the pane's scrolling breadcrumb chrome, so a long retained remote path scrolls instead of clipping (task 5.4)", () => {
+    expect(source).toContain('class="panel__breadcrumbs"');
+    expect(styles).toMatch(/\.panel__breadcrumbs\s*\{[^}]*overflow-x:\s*auto/s);
+  });
 });
 
 describe("main.tsx recovery dispatch wiring", () => {
@@ -71,7 +77,7 @@ describe("main.tsx recovery dispatch wiring", () => {
   it("queries the bounded snapshots core exposes", () => {
     expect(main).toContain("RecoverySnapshot: { window: { offset: 0, len: 128 } }");
     expect(main).toContain('query("RestoreSnapshot")');
-    expect(main).toContain("StopRecoveryAttempt: { path: row.path, attempt: retry.attempt_id }");
+    expect(main).toContain("StopRecoveryAttempt: { path: row.path, attempt: attemptId }");
   });
 
   it("polls the restore report after startup instead of blocking on it", () => {

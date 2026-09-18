@@ -103,6 +103,21 @@ describe("createQueueStore — TransferDetail (Observation), bounded per job", (
     });
     await expect(store.refreshTransferDetail(7)).rejects.toThrow();
   });
+
+  it("serves the waiting provider-retry ref verbatim — the band/details read the wait from here, never from an event payload", async () => {
+    const waiting = { attempt_id: 41, generation: 3, stage: "waiting" as const, next_retry_in_ms: 8000 };
+    const store = createQueueStore({
+      query: async (q: Query): Promise<QueryResult> => {
+        if (typeof q === "object" && "TransferDetail" in q) {
+          return { TransferDetail: observation({ waiting }) };
+        }
+        throw new Error(`unexpected ${JSON.stringify(q)}`);
+      },
+    });
+
+    await store.refreshTransferDetail(7);
+    expect(store.transferDetail(7)()?.waiting).toEqual(waiting);
+  });
 });
 
 describe("createQueueStore — command pending/refusal feedback", () => {

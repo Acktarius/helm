@@ -14,6 +14,7 @@ import {
   speedEtaText,
   stateCountsSummary,
   track,
+  waitingCopy,
 } from "./bandText";
 
 function job(state: JobState, extras: Partial<JobInfo> = {}): JobInfo {
@@ -313,5 +314,64 @@ describe("rowPresentation — composes the above for one job", () => {
       currentFile: "reel.mov",
       speedEta: "128 B/s · About 6s left",
     });
+  });
+});
+
+describe("waiting on a provider reconnect — N13 band state (workspace-network-recovery, task 5.3)", () => {
+  const retry = { attempt_id: 7, generation: 2, stage: "reconnecting" as const, next_retry_in_ms: null };
+
+  it("headline reads 'Waiting for connection' while a Running job's Observation names a live retry", () => {
+    expect(headline(job("Running"), observation({ waiting: retry }))).toBe("Waiting for connection");
+  });
+
+  it("headline reads plain 'Running' for the same job once the retry ref is gone", () => {
+    expect(headline(job("Running"), observation({ waiting: null }))).toBe("Running");
+  });
+
+  it("never claims a wait before Observation has loaded — absent waiting degrades to ordinary state text", () => {
+    expect(headline(job("Running"), undefined)).toBe("Running");
+  });
+
+  it("a Paused job still reads 'Paused' even if a stale Observation still names a retry", () => {
+    expect(headline(job("Paused"), observation({ waiting: retry }))).toBe("Paused");
+  });
+
+  it("recovery never erases failure — Failed stays 'Failed' even if a stale Observation still names a retry", () => {
+    expect(headline(job("Failed"), observation({ waiting: retry }))).toBe("Failed");
+  });
+
+  it("bytes stay at their frozen authoritative counters during the wait — the wait never invents progress", () => {
+    const waiting = job("Running", { progress: { items_done: 1, items_total: 4, bytes_done: 250, bytes_total: 1000 } });
+    expect(bytesText(waiting, observation({ waiting: retry, total: { Known: 1000 }, unit: "Bytes" }))).toBe(
+      "250 B of 1000 B",
+    );
+  });
+
+  it("speed/ETA are suppressed during the wait even when Observation still carries a pre-interruption rate", () => {
+    const live = observation({
+      waiting: retry,
+      timing: { elapsed: { KnownMs: 500 }, eta_ms: 4000, rate_bytes_per_sec: 20 * 1024 * 1024 },
+    });
+    expect(speedEtaText(job("Running"), live)).toBeUndefined();
+    // Same timing without the retry ref still produces speed/ETA — otherwise
+    // this test could not tell "waiting suppresses" from "always undefined".
+    expect(speedEtaText(job("Running"), { ...live, waiting: null })).toBeDefined();
+  });
+
+  it("rowPresentation carries the retry ref so rows can style/address the wait", () => {
+    const presented = rowPresentation(job("Running"), observation({ waiting: retry }));
+    expect(presented.waiting).toEqual(retry);
+    expect(presented.headline).toBe("Waiting for connection");
+    expect(rowPresentation(job("Running"), observation()).waiting).toBeUndefined();
+  });
+
+  it("waitingCopy phrases the provider's own next-retry observation, never a UI countdown", () => {
+    expect(waitingCopy(retry)).toEqual({ label: "Waiting for connection", hint: undefined });
+    expect(waitingCopy({ ...retry, stage: "waiting", next_retry_in_ms: 4200 })).toEqual({
+      label: "Waiting for connection",
+      hint: "Next retry in 5 s",
+    });
+    // Sub-second delays still read as a real upcoming retry, never "0 s".
+    expect(waitingCopy({ ...retry, next_retry_in_ms: 200 }).hint).toBe("Next retry in 1 s");
   });
 });

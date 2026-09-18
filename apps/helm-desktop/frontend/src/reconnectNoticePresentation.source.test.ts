@@ -11,7 +11,7 @@ describe("desktop reconnect notice presentation", () => {
     const styles = readFileSync(new URL("./styles/base.css", import.meta.url), "utf8");
 
     expect(component).toContain('class="statusbar__reconnect-notice"');
-    expect(component).toContain("Open Connections");
+    expect(component).toContain("Saved connections");
     expect(component).toContain("Dismiss");
     expect(main).toContain("loadReconnectNotice(");
     expect(main).toContain("diagnostics.connectionsError");

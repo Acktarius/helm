@@ -294,3 +294,27 @@ describe("total work — the fourth stat the mockup shows beside speed/remaining
     expect(detailsPresentation(job(), undefined).totalWork).toBe("Unavailable");
   });
 });
+
+describe("waiting on a provider reconnect — N13 for one job (workspace-network-recovery, task 5.3)", () => {
+  const retry = { attempt_id: 7, generation: 2, stage: "waiting" as const, next_retry_in_ms: 12_000 };
+
+  it("surfaces the waiting copy from Observation.waiting, with the provider's next-retry hint", () => {
+    const presented = detailsPresentation(job(), observation({ waiting: retry }));
+    expect(presented.waiting).toEqual({ label: "Waiting for connection", hint: "Next retry in 12 s" });
+    expect(presented.stateLabel).toBe("Waiting for connection");
+  });
+
+  it("is absent when the engine reports no wait — no invented waiting block", () => {
+    const presented = detailsPresentation(job(), observation());
+    expect(presented.waiting).toBeUndefined();
+    expect(detailsPresentation(job(), undefined).waiting).toBeUndefined();
+  });
+
+  it("suppresses the live speed/remaining stats during the wait — a pre-interruption sample is not progress", () => {
+    const presented = detailsPresentation(job(), observation({ waiting: retry }));
+    expect(presented.speed).toBeUndefined();
+    expect(presented.remaining).toBeUndefined();
+    // Elapsed stays truthful — time genuinely passed.
+    expect(presented.elapsed).toBeDefined();
+  });
+});

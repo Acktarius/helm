@@ -8,10 +8,11 @@
  */
 import { For, Index, Show, createEffect, createSignal, onMount } from "solid-js";
 
-import type { FileOutcomeWindow, JobErrorWindow, JobInfo, Observation } from "../generated/api";
+import type { FileOutcomeWindow, JobErrorWindow, JobInfo, Observation, ProviderRecoveryRef } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { closeShellDialog } from "../overlays/dialog";
 import { Glyph } from "../overlays/Glyph";
+import { waitingRef } from "./bandText";
 import { controlsFor, type JobAction } from "./controls";
 import type { PendingAction } from "./store";
 import {
@@ -44,6 +45,16 @@ export interface TransferDetailsProps {
   onLoadFileOutcomes: (jobId: number, offset: number, len: number) => void;
   onNeedJobErrors: (jobId: number) => void;
   onAcknowledgeIssues: (jobId: number, version: number) => void;
+  /**
+   * Resolve the addressed Stop-retrying run for a live waiting ref
+   * (workspace-network-recovery, task 5.3), or undefined when the shell
+   * cannot address that attempt — then no control is offered rather than a
+   * dead button. The run resolves to the shared-scope disclosure text
+   * (`recoveryStopCopy`): this is attempt-addressed (`StopRecoveryAttempt`),
+   * never the footer's per-job Cancel (`CancelJob`), and deliberately not
+   * part of `controls.ts`'s per-job `JobAction` gating.
+   */
+  stopRetryFor?: (ref: ProviderRecoveryRef) => (() => Promise<string>) | undefined;
 }
 
 function trackPercent(track: DetailsTrack): number {
@@ -79,6 +90,9 @@ function RouteRow(props: { label: string; path: string }) {
 export function TransferDetails(props: TransferDetailsProps) {
   let dialogRef: HTMLDialogElement | undefined;
   const [tab, setTab] = createSignal<"files" | "issues">("files");
+  const [stopBusy, setStopBusy] = createSignal(false);
+  const [stopOutcome, setStopOutcome] = createSignal<{ attempt: number; text: string } | null>(null);
+  const [stopError, setStopError] = createSignal<string | null>(null);
   const presented = () => detailsPresentation(props.job, props.observation);
   const actions = () => controlsFor(props.job);
   const middleAction = (): JobAction | undefined =>
@@ -130,6 +144,40 @@ export function TransferDetails(props: TransferDetailsProps) {
     closeShellDialog(dialogRef);
   }
 
+  /** The addressed Stop run for the current waiting ref, when the shell can address it. */
+  const stopRetryRun = () => {
+    const ref = waitingRef(props.observation);
+    return ref != null && props.stopRetryFor != null ? props.stopRetryFor(ref) : undefined;
+  };
+
+  /**
+   * A stored Stop outcome stays readable only while it still describes this
+   * attempt: a newer attempt id on the same job makes it a lie (the same
+   * rule `recoveryPane.ts`'s `visibleStopOutcome` applies pane-side).
+   */
+  const visibleStopOutcome = () => {
+    const outcome = stopOutcome();
+    if (outcome == null) return null;
+    const ref = waitingRef(props.observation);
+    if (ref != null && ref.attempt_id !== outcome.attempt) return null;
+    return outcome.text;
+  };
+
+  async function runStopRetrying(run: () => Promise<string>): Promise<void> {
+    const ref = waitingRef(props.observation);
+    if (ref == null || stopBusy()) return;
+    setStopBusy(true);
+    setStopError(null);
+    try {
+      const text = await run();
+      setStopOutcome({ attempt: ref.attempt_id, text });
+    } catch (err) {
+      setStopError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStopBusy(false);
+    }
+  }
+
   function onDialogClose() {
     props.onClose();
     queueMicrotask(() => {
@@ -179,6 +227,63 @@ export function TransferDetails(props: TransferDetailsProps) {
             </Show>
             <Show when={presented().to}>
               {(leg) => <RouteRow label="To" path={leg().path} />}
+            </Show>
+          </section>
+        </Show>
+
+        {/* N13 for one job (task 5.3): the provider retry this operation is
+            genuinely blocked on. The section stays mounted while its Stop
+            outcome is readable so the dialog's footer — Cancel included —
+            does not jump the moment the wait ends. Stop retrying is
+            attempt-addressed and discloses its shared scope; the footer's
+            Cancel stays the per-job action. */}
+        <Show when={presented().waiting != null || visibleStopOutcome() != null}>
+          <section class="transfer-details__waiting" aria-label="Connection recovery">
+            <Show when={presented().waiting}>
+              {(waiting) => (
+                <div class="transfer-details__waiting-line">
+                  <svg
+                    class="transfer-details__waiting-icon"
+                    viewBox={PHOSPHOR_VIEWBOX}
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d={phosphorPaths.warning} />
+                  </svg>
+                  <span class="transfer-details__waiting-label">{waiting().label}</span>
+                  <Show when={waiting().hint}>
+                    {(hint) => <span class="transfer-details__waiting-hint">{hint()}</span>}
+                  </Show>
+                  <Show when={stopRetryRun()}>
+                    {(run) => (
+                      <button
+                        type="button"
+                        class="shell-overlay__btn"
+                        data-action="stop-retrying"
+                        disabled={stopBusy()}
+                        aria-busy={stopBusy()}
+                        onClick={() => void runStopRetrying(run())}
+                      >
+                        Stop retrying
+                      </button>
+                    )}
+                  </Show>
+                </div>
+              )}
+            </Show>
+            <Show when={visibleStopOutcome()}>
+              {(text) => (
+                <p class="transfer-details__waiting-outcome" role="status">
+                  {text()}
+                </p>
+              )}
+            </Show>
+            <Show when={stopError()}>
+              {(text) => (
+                <p class="transfer-details__error" role="alert">
+                  {text()}
+                </p>
+              )}
             </Show>
           </section>
         </Show>

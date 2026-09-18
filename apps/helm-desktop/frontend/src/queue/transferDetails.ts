@@ -8,7 +8,7 @@
  */
 import type { JobInfo, Observation, RouteSummary } from "../generated/api";
 import { formatBytes } from "../panel/format";
-import { bytesText, headline } from "./bandText";
+import { bytesText, headline, waitingCopy, waitingRef, type WaitingCopy } from "./bandText";
 import { operationTitle } from "./operationTitle";
 
 export const OVERALL_PROGRESS_LABEL = "Overall progress";
@@ -32,6 +32,13 @@ export interface RouteLeg {
 export interface DetailsPresentation {
   title: string;
   stateLabel: string;
+  /**
+   * N13 (task 5.3): the provider retry this job is genuinely blocked on,
+   * as display copy — undefined unless `Observation.waiting` carries one.
+   * The dialog renders this with the attempt-addressed Stop retrying
+   * control, distinct from the footer's per-job Cancel.
+   */
+  waiting?: WaitingCopy;
   from?: RouteLeg;
   to?: RouteLeg;
   overall: DetailsTrack;
@@ -94,8 +101,11 @@ function formatClock(ms: number): string {
   return `${Math.round(totalMinutes / 60)} hr`;
 }
 
-function suppressSpeedEta(job: JobInfo): boolean {
-  return job.state === "Paused" || job.state === "AwaitingDecision";
+function suppressSpeedEta(job: JobInfo, observation?: Observation): boolean {
+  // Paused/blocked jobs report no live rate; a job waiting on a provider
+  // reconnect is frozen the same way — a pre-interruption sample would
+  // read as live progress (design decision 3).
+  return job.state === "Paused" || job.state === "AwaitingDecision" || waitingRef(observation) != null;
 }
 
 function outcomeCountsText(job: JobInfo, observation: Observation): string | undefined {
@@ -133,6 +143,7 @@ export function detailsPresentation(
   const percent = overallPercent(job, observation);
   const filePercent = currentFilePercent(observation);
   const legs = routeLegs(observation?.route);
+  const waiting = waitingRef(observation);
   const overall: DetailsTrack = {
     label: OVERALL_PROGRESS_LABEL,
     kind: observation == null ? "omitted" : percent == null ? "indeterminate" : "known",
@@ -159,7 +170,7 @@ export function detailsPresentation(
     elapsed = observation.timing.elapsed === "Unavailable"
       ? "Unavailable"
       : formatClock(observation.timing.elapsed.KnownMs);
-    if (!suppressSpeedEta(job) && observation.unit === "Bytes") {
+    if (!suppressSpeedEta(job, observation) && observation.unit === "Bytes") {
       if (observation.timing.rate_bytes_per_sec != null) {
         speed = `${formatBytes(observation.timing.rate_bytes_per_sec)}/s`;
       } else if (job.state === "Running") {
@@ -176,6 +187,7 @@ export function detailsPresentation(
   return {
     title: operationTitle(job, observation),
     stateLabel: headline(job, observation),
+    waiting: waiting ? waitingCopy(waiting) : undefined,
     from: legs.from,
     to: legs.to,
     overall,

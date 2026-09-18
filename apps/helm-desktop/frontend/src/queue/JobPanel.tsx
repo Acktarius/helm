@@ -288,7 +288,10 @@ function ActiveRow(props: {
             </button>
             <span
               class="job-panel__state"
-              classList={{ "job-panel__state--attention": isAttentionState(currentJob()) }}
+              classList={{
+                "job-panel__state--attention": isAttentionState(currentJob()),
+                "job-panel__state--waiting": presentation()?.waiting != null,
+              }}
             >
               <Show when={isAttentionState(currentJob())}>
                 <svg class="job-panel__attention-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">

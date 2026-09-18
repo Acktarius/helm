@@ -29,10 +29,10 @@
 
 ## 5. Build pane, startup and operation recovery views
 
-- [ ] 5.1 Render N13 retry and N14 unavailable states with retained breadcrumbs, stale-context labels, truthful capacity and cause-specific actions; preserve sibling pane usability and keyboard focus.
-- [ ] 5.2 Add one dismissible startup count summary with per-record reasons/actions in Saved connections and retained General diagnostics; keep shell config-path ownership and core recovery decisions distinct.
-- [ ] 5.3 Connect operation bands/queue/details to actual Waiting/failed/attention states and addressed retry/location controls; distinguish shared Stop retrying from per-job Cancel.
-- [ ] 5.4 Adapt narrow splits, both desktop sizes, long remote paths, Daylight/Night/Dark/System, enlarged text and reduced motion; prevent status updates from shifting focused actions.
+- [x] 5.1 Render N13 retry and N14 unavailable states with retained breadcrumbs, stale-context labels, truthful capacity and cause-specific actions; preserve sibling pane usability and keyboard focus.
+- [x] 5.2 Add one dismissible startup count summary with per-record reasons/actions in Saved connections and retained General diagnostics; keep shell config-path ownership and core recovery decisions distinct.
+- [x] 5.3 Connect operation bands/queue/details to actual Waiting/failed/attention states and addressed retry/location controls; distinguish shared Stop retrying from per-job Cancel.
+- [x] 5.4 Adapt narrow splits, both desktop sizes, long remote paths, Daylight/Night/Dark/System, enlarged text and reduced motion; prevent status updates from shifting focused actions.
 
 ## 6. Verify the complete networking journey and finish
 

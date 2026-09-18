@@ -304,6 +304,7 @@ import type {
   ConnectionInfo,
   PaneSnapshot,
   PaneSide,
+  ProviderRecoveryRef,
   QueryResult,
   RecoveryTabSnapshot,
   RestoreSnapshotResult,
@@ -1037,26 +1038,60 @@ function App(props: AppProps) {
   }
 
   /**
-   * Stop retrying, addressed by attempt id — the provider-owned attempt,
-   * never a job-scoped Cancel. The returned outcome (including the affected
-   * jobs/tabs scope core snapshotted before acting) is kept for the pane to
+   * The shared Stop-retrying dispatch, addressed by attempt id — the
+   * provider-owned attempt, never a job-scoped Cancel. Resolves to the
+   * disclosure copy (`recoveryStopCopy`: the real outcome plus the affected
+   * jobs/tabs scope core snapshotted before acting), or null when core did
+   * not answer with a RecoveryStop result. Throws on dispatch failure so an
+   * in-dialog caller can show the error beside the control.
+   */
+  async function dispatchStopRecoveryAttempt(
+    row: RecoveryTabSnapshot,
+    attemptId: number,
+  ): Promise<string | null> {
+    const result = await coreCommands.dispatch({
+      StopRecoveryAttempt: { path: row.path, attempt: attemptId },
+    });
+    const text = result != null && "RecoveryStop" in result
+      ? recoveryStopCopy(result.RecoveryStop)
+      : null;
+    if (text != null) {
+      setStopOutcomes((previous) => ({ ...previous, [row.tab]: { attempt: attemptId, text } }));
+    }
+    await refreshRecoverySnapshot();
+    return text;
+  }
+
+  /**
+   * Stop retrying from a pane surface. The pane reports errors through the
+   * shell message line and keeps the outcome for the banner/pane to
    * disclose.
    */
   async function stopRecoveryAttempt(row: RecoveryTabSnapshot): Promise<void> {
     const retry = liveRetryFor(row);
     if (retry == null) return;
     try {
-      const result = await coreCommands.dispatch({
-        StopRecoveryAttempt: { path: row.path, attempt: retry.attempt_id },
-      });
-      if (result != null && "RecoveryStop" in result) {
-        const text = recoveryStopCopy(result.RecoveryStop);
-        setStopOutcomes((previous) => ({ ...previous, [row.tab]: { attempt: retry.attempt_id, text } }));
-      }
+      await dispatchStopRecoveryAttempt(row, retry.attempt_id);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
     }
-    await refreshRecoverySnapshot();
+  }
+
+  /**
+   * The transfer-details dialog's Stop retrying (workspace-network-recovery,
+   * task 5.3). The attempt's `path` comes from the recovery-snapshot row
+   * currently reporting this attempt id — the same routing core documents
+   * for the pane path — never guessed from the job's route legs. When no
+   * row carries the attempt the resolver returns undefined and the dialog
+   * offers no control rather than a dead one.
+   */
+  function jobStopRetryRun(ref: ProviderRecoveryRef): (() => Promise<string>) | undefined {
+    const row = recoveryRows().find((entry) => entry.retry?.attempt_id === ref.attempt_id);
+    if (row == null) return undefined;
+    return async () => {
+      const text = await dispatchStopRecoveryAttempt(row, ref.attempt_id);
+      return text ?? "Stop request sent — the queue shows the latest state.";
+    };
   }
 
   /**
@@ -5507,6 +5542,7 @@ function App(props: AppProps) {
                       // Acknowledgement is session-scoped; a refusal is not a UI crash.
                     });
                   }}
+                  stopRetryFor={(ref) => jobStopRetryRun(ref)}
                 />
               )}
             </Show>

@@ -13,7 +13,7 @@
  * job to obtain it (`store.ts`'s `transferDetail` is a per-job, bounded
  * fetch, called only for the at-most-two jobs a band mode names).
  */
-import type { JobInfo, Observation, QueueStateCounts } from "../generated/api";
+import type { JobInfo, Observation, ProviderRecoveryRef, QueueStateCounts } from "../generated/api";
 import type { PhosphorIconName } from "../icons/phosphor";
 import { formatBytes } from "../panel/format";
 
@@ -33,6 +33,14 @@ export interface RowPresentation {
   currentFile?: string;
   /** Undefined while paused/blocked or genuinely unavailable — never invented. */
   speedEta?: string;
+  /**
+   * The provider retry this job is genuinely blocked on (workspace-network-
+   * recovery, task 5.3), straight from `Observation.waiting` — undefined
+   * whenever the engine is not reporting one (including before Observation
+   * has loaded: absent degrades to the ordinary Running text, never an
+   * invented wait).
+   */
+  waiting?: ProviderRecoveryRef;
 }
 
 /** The compact band's track label next to the current filename (OPERATIONS.md). */
@@ -69,6 +77,37 @@ function basename(path: string): string {
   return segments[segments.length - 1] ?? path;
 }
 
+/**
+ * The provider retry this job is genuinely blocked on, or undefined.
+ * `Observation.waiting` is set only while the engine is actually waiting on
+ * a recoverable provider attempt (task 3.5) — this helper adds nothing,
+ * it just keeps the null-to-undefined narrowing in one place.
+ */
+export function waitingRef(observation: Observation | undefined): ProviderRecoveryRef | undefined {
+  return observation?.waiting ?? undefined;
+}
+
+export interface WaitingCopy {
+  /** The N13 band/details state text — the mockup's exact words. */
+  label: string;
+  /** The next-retry hint when the provider publishes a delay, else undefined. */
+  hint?: string;
+}
+
+/**
+ * N13 operation-waiting copy from the provider's own retry observation —
+ * the same fact the pane banner (`recoveryPane.ts`'s `retryBannerCopy`)
+ * reads, never a UI timer.
+ */
+export function waitingCopy(ref: ProviderRecoveryRef): WaitingCopy {
+  return {
+    label: "Waiting for connection",
+    hint: ref.next_retry_in_ms != null
+      ? `Next retry in ${Math.max(1, Math.ceil(ref.next_retry_in_ms / 1000))} s`
+      : undefined,
+  };
+}
+
 /** "notes.txt already exists" — OPERATIONS.md's Awaiting decision example. */
 export function conflictReason(job: JobInfo): string | undefined {
   const target = job.parked_on?.target;
@@ -92,6 +131,10 @@ export function headline(
       if (job.awaiting_resume) return "Interrupted · Resume required";
       return opts.upNext ? "Queued · Up next" : "Queued";
     case "Running":
+      // A provider-owned reconnect the engine is genuinely blocked on
+      // outranks the plain state word (N13; design decision 3) — the job is
+      // still Running, "Waiting for connection" is what it is doing.
+      if (waitingRef(observation)) return "Waiting for connection";
       if (observation?.phase === "Preparing") return "Preparing files…";
       return "Running";
     case "Paused":
@@ -171,9 +214,14 @@ function formatEta(ms: number): string {
   return `About ${hours}h left`;
 }
 
-/** Undefined while paused or blocked (AwaitingDecision), or genuinely not yet known — never invented. */
+/** Undefined while paused, blocked (AwaitingDecision) or waiting on a reconnect, or genuinely not yet known — never invented. */
 export function speedEtaText(job: JobInfo, observation?: Observation): string | undefined {
   if (job.state === "Paused" || job.state === "AwaitingDecision") return undefined;
+  // Bytes stay frozen at their last authoritative counters while the engine
+  // waits on a provider retry; a rate/ETA measured before the interruption
+  // would read as live progress, so the wait shows neither (design
+  // decision 3: "bytes/rate/ETA do not progress during wait").
+  if (waitingRef(observation)) return undefined;
   if (!observation) return undefined;
   const { rate_bytes_per_sec, eta_ms } = observation.timing;
   const parts: string[] = [];
@@ -208,5 +256,6 @@ export function rowPresentation(
     bytesText: bytesText(job, observation),
     currentFile: currentFileName(observation),
     speedEta: speedEtaText(job, observation),
+    waiting: waitingRef(observation),
   };
 }
