@@ -384,31 +384,64 @@ impl Workspace {
     /// snapshot (task 4.1) / startup summary (task 5.2) reads from — never a
     /// stub, since every entry here was written by a real attempt settling
     /// on the coordinator.
+    /// M4 fix (group-4 review): bumps and publishes the shared recovery
+    /// generation exactly when this call actually folds in a new completion
+    /// — the same "publish only when a read actually applied something"
+    /// discipline `Query::ConnectionAttempts` uses for
+    /// [`Workspace::take_attempt_completions`]. Previously only the
+    /// wire-facing [`Self::poll_auto_reconnect_for_wire`] bumped, so an
+    /// in-process caller of this public method (CLI/desktop/TUI, and
+    /// `Self::restore_session_with_auto_reconnect`'s own best-effort read)
+    /// silently missed the invalidation a completion it just folded in
+    /// should have produced. One path now serves both: this method bumps,
+    /// and `poll_auto_reconnect_for_wire` is a thin alias.
     pub fn poll_auto_reconnect(&mut self) -> AutoReconnectReport {
         if !self.pending_auto_reconnect.pending.is_empty() {
             let _ = self.take_attempt_completions();
             let pending = std::mem::take(&mut self.pending_auto_reconnect.pending);
             let mut still_pending = Vec::with_capacity(pending.len());
+            let mut folded_in_new = false;
             for (attempt, nickname) in pending {
                 match self.connection_attempts.terminal_attempt(attempt) {
-                    Some(terminal) => match terminal.connection {
-                        Ok(_) => self
-                            .pending_auto_reconnect
-                            .settled
-                            .connected_nicknames
-                            .push(nickname),
-                        Err(failure) => self
-                            .pending_auto_reconnect
-                            .settled
-                            .failures
-                            .push((nickname, routed_attempt_error(&failure).to_string())),
-                    },
+                    Some(terminal) => {
+                        folded_in_new = true;
+                        match terminal.connection {
+                            Ok(_) => self
+                                .pending_auto_reconnect
+                                .settled
+                                .connected_nicknames
+                                .push(nickname),
+                            Err(failure) => self
+                                .pending_auto_reconnect
+                                .settled
+                                .failures
+                                .push((nickname, routed_attempt_error(&failure).to_string())),
+                        }
+                    }
                     None => still_pending.push((attempt, nickname)),
                 }
             }
             self.pending_auto_reconnect.pending = still_pending;
+            if folded_in_new {
+                self.bump_recovery_generation();
+                self.publish_recovery_changed();
+            }
         }
         self.pending_auto_reconnect.settled.clone()
+    }
+
+    /// Auto-reconnect attempts admitted at startup that have not settled
+    /// yet — the wire's `RestoreSnapshotResult::pending` (task 4.1).
+    pub(crate) fn pending_auto_reconnect_count(&self) -> usize {
+        self.pending_auto_reconnect.pending.len()
+    }
+
+    /// Thin alias kept for the wire call site's own name/doc anchor
+    /// ([`Query::RestoreSnapshot`]) — see [`Self::poll_auto_reconnect`]'s
+    /// own doc comment (M4 fix): the bump now lives in the single shared
+    /// path both callers go through.
+    pub(crate) fn poll_auto_reconnect_for_wire(&mut self) -> AutoReconnectReport {
+        self.poll_auto_reconnect()
     }
 
     /// Admit a saved SFTP record's connect attempt on the coordinator
@@ -1281,6 +1314,233 @@ mod tests {
                 .path(),
             &vp("/home"),
             "inactive pane must stay put"
+        );
+    }
+
+    /// G2 (group-4 review): `design.md` Verification requires "reconnect
+    /// exact shares"; nothing in this change drove `open_system.rs`'s SMB
+    /// identity match (`unavailable_matches_connected`) at core level.
+    /// Proven here with the SAME `FakeSmbNetwork` / drive-probe fakes
+    /// `connect_saved_smb_opens_matching_network_location_without_password`
+    /// already uses (a real `FixtureMountOpener`-style held-OS-mount is
+    /// desktop-only — see this file's own note at the end for what that
+    /// gap actually is).
+    ///
+    /// Scenario: an SMB tab opens on share A, is deliberately disconnected
+    /// (Unavailable, retains its exact host/share identity), then an
+    /// explicit connect of a DIFFERENT share B on the SAME host must NOT
+    /// reopen it (the tab stays Unavailable) — only an explicit connect of
+    /// the SAME share A remounts and reopens the SAME tab at its retained
+    /// folder. Nothing here claims byte-offset resume: SMB has no
+    /// provider-owned retry state at all (no engine attached, no
+    /// `recovery_attempt`), unlike SFTP.
+    #[test]
+    fn explicit_smb_reconnect_remounts_the_exact_share_and_ignores_a_different_share() {
+        let host = "atheneum";
+        let share_a = "multimedia";
+        let share_b = "backups";
+        let (matching_root, other_root) = smb_network_roots(host, share_a);
+        let share_b_root = format!("/mnt/{host}/{share_b}");
+
+        // A mutable shared snapshot (not `FixedProbe`): disconnecting share
+        // A must actually remove it here, and reconnecting must find it
+        // again — `disconnect_network_or_remote` re-probes to CONFIRM the
+        // OS removal before it reports success (same reason
+        // `disconnect_refuses_while_an_active_job_uses_the_mount` above
+        // uses `SharedProbe`, not `FixedProbe`).
+        //
+        // Share B's entry is DELIBERATELY absent from this initial
+        // snapshot (added later, right before its own connect): the
+        // `reuse_listed` fast path (`resolve_listed_smb_location`) answers
+        // from the workspace's CACHED listing, not a fresh probe, so a
+        // share present from the very start resolves through
+        // `open_attempt_location` alone — which navigates only the
+        // CAPTURED intent's own pane/tab, never runs
+        // `reconnect_unavailable_tabs_for`'s cross-tab identity-match sweep
+        // at all. Found while building this test: with B pre-listed, the
+        // "different share must not reopen" assertion below passed
+        // vacuously (confirmed by temporarily making
+        // `unavailable_matches_connected` always return `true` for SMB —
+        // the assertion still passed, proving the sweep never ran). Adding
+        // B's entry only after the workspace's cache is already primed
+        // forces its connect through the full attempt/re-probe path
+        // (`resolve_smb_listing_after_attempt` — always a fresh probe),
+        // which DOES run the sweep.
+        let snapshot = Arc::new(Mutex::new(DriveSnapshot {
+            entries: vec![
+                entry("/", "/", VolumeKind::System),
+                entry(&other_root, "fileserver.lan", VolumeKind::Network),
+                entry(&matching_root, host, VolumeKind::Network),
+            ],
+            errors: Vec::new(),
+        }));
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/home")
+            .dir("/mnt")
+            .dir("/mnt/fileserver.lan")
+            .dir(&other_root)
+            .dir(&format!("/mnt/{host}"))
+            .dir(&matching_root)
+            .file_with_content(&format!("{matching_root}/keep.txt"), "keep")
+            .dir(&share_b_root)
+            .build();
+        let mut ws = workspace_with_drives(
+            vfs,
+            "/home",
+            "/home",
+            DriveCache::new(Box::new(SharedProbe(Arc::clone(&snapshot)))),
+        );
+        ws.set_system_opener(Arc::new(FakeOpener::new()) as Arc<dyn SystemOpener>);
+
+        let (_dir, store) = temp_connection_store();
+        store
+            .save(sample_smb("media-a", host, share_a, false))
+            .expect("save smb a");
+        store
+            .save(sample_smb("media-b", host, share_b, false))
+            .expect("save smb b");
+        ws.set_connection_store(store.clone());
+
+        // A working SMB disconnect capability whose handler actually
+        // removes share A's mount from the shared snapshot — the same
+        // "the disconnect handler removes the mount from the same snapshot
+        // the workspace's refresh() reads" pattern `SharedProbe`'s own doc
+        // comment describes.
+        let smb_network = Arc::new(helm_platform::smb_network::FakeSmbNetwork::new());
+        let snapshot_for_disconnect = Arc::clone(&snapshot);
+        let matching_root_for_disconnect = matching_root.clone();
+        smb_network.set_disconnect_handler(move |_target| {
+            let mut snap = snapshot_for_disconnect.lock().expect("probe");
+            snap.entries
+                .retain(|e| e.root != std::path::Path::new(&matching_root_for_disconnect));
+            Ok(())
+        });
+        ws.set_smb_network(
+            Arc::clone(&smb_network) as Arc<dyn helm_platform::smb_network::SmbNetwork>
+        );
+
+        // Share A opens on the LEFT pane; share B (below) opens on the
+        // RIGHT — two distinct tabs, so opening B can never merely
+        // overwrite A's own tab regardless of identity matching.
+        let location_a = ws
+            .connect_saved_with_pane(
+                "media-a",
+                &AutoReconnectOptions::default(),
+                Some(PaneSide::Left),
+            )
+            .expect("initial smb connect to share A");
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .path(),
+            &vp(&matching_root),
+            "fixture: the left tab stands on share A's mount before disconnect"
+        );
+
+        ws.disconnect_location(&location_a)
+            .expect("deliberate disconnect of share A");
+
+        let unavailable_route = ws.column(PaneSide::Left).active().route();
+        match &unavailable_route {
+            helm_api::PaneRoute::Unavailable {
+                remote:
+                    Some(helm_api::RemoteRouteIdentity::Smb {
+                        host: h, share: s, ..
+                    }),
+                cause,
+                ..
+            } => {
+                assert_eq!(h, host, "{unavailable_route:?}");
+                assert_eq!(s, share_a, "{unavailable_route:?}");
+                assert_eq!(
+                    *cause,
+                    helm_api::UnavailableCause::DeliberateDisconnect,
+                    "{unavailable_route:?}"
+                );
+            }
+            other => panic!("expected an Unavailable SMB route retaining share A, got {other:?}"),
+        }
+
+        // Explicit connect of a DIFFERENT share on the SAME host must NOT
+        // reopen the left tab still retaining share A's identity. Uses
+        // `run_auto_reconnect` (silent, `open_pane: false` for SMB) rather
+        // than `connect_saved`/`connect_saved_with_pane` DELIBERATELY: the
+        // latter's own "open this pane at the connected root" behavior
+        // would reopen a pane regardless of any identity match, which
+        // would make this assertion pass for the wrong reason (found while
+        // building this test — the direct API alone cannot isolate the
+        // identity-match sweep from its own explicit-open behavior).
+        store
+            .save(sample_smb("media-b", host, share_b, true))
+            .expect("flag smb b for auto-reconnect");
+        // Share B's mount "appears" only now — see the snapshot's own doc
+        // comment above for why this ordering matters.
+        snapshot.lock().expect("probe").entries.push(entry(
+            &share_b_root,
+            host,
+            VolumeKind::Network,
+        ));
+        let report_b = ws.run_auto_reconnect(&AutoReconnectOptions::default());
+        assert_eq!(
+            report_b.connected_nicknames,
+            vec!["media-b".to_owned()],
+            "fixture: share B's auto-reconnect must succeed, got {report_b:?}"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left).active().route(),
+            unavailable_route,
+            "auto-reconnecting a DIFFERENT share on the same host must not \
+             reopen a tab retaining a different share's identity"
+        );
+
+        // The OS (or the user, out of band) remounts share A: its entry
+        // reappears in the very snapshot `connect_saved`'s `reuse_listed`
+        // check reads.
+        snapshot.lock().expect("probe").entries.push(entry(
+            &matching_root,
+            host,
+            VolumeKind::Network,
+        ));
+
+        // Now flag share A too and auto-reconnect again — same silent,
+        // no-pane-touched path, so any reopening of the left tab can only
+        // come from the identity-match sweep.
+        store
+            .save(sample_smb("media-a", host, share_a, true))
+            .expect("flag smb a for auto-reconnect");
+        let report_a = ws.run_auto_reconnect(&AutoReconnectOptions::default());
+        assert!(
+            report_a
+                .connected_nicknames
+                .iter()
+                .any(|name| name == "media-a"),
+            "fixture: share A's auto-reconnect must succeed, got {report_a:?}"
+        );
+        let reopened_route = ws.column(PaneSide::Left).active().route();
+        assert_eq!(
+            reopened_route,
+            helm_api::PaneRoute::File {
+                path: matching_root.clone().into(),
+                remote: Some(helm_api::RemoteRouteIdentity::Smb {
+                    host: host.to_owned(),
+                    share: share_a.to_owned(),
+                    relative_path: String::new(),
+                }),
+            },
+            "an explicit connect of the EXACT same share must remount and \
+             reopen the same tab at its retained folder"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture must be present after remount")
+                .path(),
+            &vp(&matching_root),
+            "the reopened tab must genuinely be usable, not merely labelled File"
         );
     }
 

@@ -1619,7 +1619,8 @@ body {
    listing-state overlay. Failed Retry remains in its existing pane slot. */
 .panel__cancel,
 .panel__retry,
-.panel__back {
+.panel__back,
+.panel__recovery-stop {
   margin: 0;
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--border-strong);
@@ -1647,7 +1648,9 @@ body {
 .panel__retry:hover,
 .panel__retry:focus-visible,
 .panel__back:hover,
-.panel__back:focus-visible {
+.panel__back:focus-visible,
+.panel__recovery-stop:hover,
+.panel__recovery-stop:focus-visible {
   color: var(--accent);
   background: var(--row-hover);
 }
@@ -2098,6 +2101,65 @@ img.row__icon {
   font-size: var(--text-sm);
 }
 
+/* N13 (workspace-network-recovery task 5.1): the provider-retry banner above
+   a live remote listing — the same attention tint and left stripe the
+   queue's needs-attention row already wears (`.job-panel__row--attention`),
+   computed from `--attention` at the point of use. */
+.panel__recovery {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-inline-start: 3px solid var(--attention);
+  background: color-mix(in oklab, var(--attention) 12%, var(--surface-raised));
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.panel__recovery-icon {
+  flex: 0 0 auto;
+  width: 1rem;
+  height: 1rem;
+  color: var(--attention);
+}
+
+.panel__recovery-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.panel__recovery-hint {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.panel__recovery-stop {
+  flex: 0 0 auto;
+}
+
+/* The inline Stop-retrying outcome — the affected jobs/tabs disclosure is
+   information, not a failure, so it is quiet text rather than an alert. */
+.panel__recovery-outcome {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* N14: the stale-context line under the cause copy ("Last loaded … Not
+   current"). Quiet by design — it labels retained context, it never reads
+   as a live listing. */
+.panel__stale-context {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.panel__breadcrumb-static {
+  color: var(--text-secondary);
+}
+
 /* Shared chrome-entrance signature: fade + a small rise. Both properties are
    compositor-only (no layout/paint invalidation), used by every overlay/
    panel that mounts rather than always being present (`.empty-state`,
@@ -2177,6 +2239,16 @@ img.row__icon {
   margin: 0;
   max-width: 28rem;
   font-size: var(--text-sm);
+}
+
+/* The action row under an empty state (the N14 unavailable pane's cause
+   actions) — centred like the copy above it. */
+.empty-state__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
 }
 
 /* Modifier for the two call sites that are genuine failures (workspace load
@@ -4067,6 +4139,8 @@ img.row__icon {
 .name-prompt__btn--primary:hover,
 .intro-overlay__btn--primary,
 .intro-overlay__btn--primary:hover,
+.empty-state__action--primary,
+.empty-state__action--primary:hover,
 .shell-overlay__btn--primary,
 .shell-overlay__btn--primary:hover {
   border-color: transparent;
@@ -4077,6 +4151,7 @@ img.row__icon {
 
 .name-prompt__btn--primary:hover,
 .intro-overlay__btn--primary:hover,
+.empty-state__action--primary:hover,
 .shell-overlay__btn--primary:hover {
   background: var(--action-hover);
 }
@@ -7148,6 +7223,14 @@ img.row__icon {
   flex-wrap: wrap;
   gap: var(--space-1);
   margin-left: auto;
+}
+
+/* The per-record startup auto-reconnect reason (task 5.2) — attention, not
+   danger: most such states are invitations (sign in) rather than faults. */
+.connections-row__failure {
+  color: var(--attention);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
 }
 
 .connections-prompt,

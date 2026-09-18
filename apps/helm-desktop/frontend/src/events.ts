@@ -56,10 +56,18 @@ export function affectedLocationsGeneration(event: CoreEvent): number | null {
   return null;
 }
 
+/** The shared recovery generation, or `null` for other events. */
+export function affectedRecoveryGeneration(event: CoreEvent): number | null {
+  if ("RecoveryChanged" in event) return event.RecoveryChanged.generation;
+  return null;
+}
+
 export interface CoreEventHandlers {
   onListing: (tab: number) => void;
   onJob: (job: number) => void;
   onLocations: (generation: number) => void;
+  /** Recovery invalidation; optional until a shell surface consumes it. */
+  onRecovery?: (generation: number) => void;
 }
 
 /**
@@ -90,6 +98,15 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     // poll while a connect is in flight, so nothing in this shell consumes the
     // invalidation directly — but the variant must stay handled, or a future
     // event would slip past the exhaustiveness check below.
+    return;
+  }
+  if ("RecoveryChanged" in event) {
+    // Task 5.1/5.2 (workspace-network-recovery): an Unavailable tab appeared,
+    // was reclassified or reopened live, a retry attempt was stopped, or the
+    // startup restore report gained a settled entry. Carries only a
+    // generation, never data — consumers recover via `Query::RecoverySnapshot`
+    // / `Query::RestoreSnapshot`, so a missed event costs latency only.
+    handlers.onRecovery?.(event.RecoveryChanged.generation);
     return;
   }
   event satisfies never;
@@ -137,6 +154,20 @@ export async function onLocationsChanged(
 ): Promise<UnlistenFn> {
   return listen<CoreEvent>(CHANNEL, (message) => {
     const generation = affectedLocationsGeneration(message.payload);
+    if (generation !== null) onInvalidated(generation);
+  });
+}
+
+/**
+ * Call `onInvalidated` with the generation address of every recovery change.
+ * Same invalidation-only contract as {@link onLocationsChanged}: the recovery
+ * and restore snapshots are re-queried, so a missed event stays recoverable.
+ */
+export async function onRecoveryChanged(
+  onInvalidated: (generation: number) => void,
+): Promise<UnlistenFn> {
+  return listen<CoreEvent>(CHANNEL, (message) => {
+    const generation = affectedRecoveryGeneration(message.payload);
     if (generation !== null) onInvalidated(generation);
   });
 }

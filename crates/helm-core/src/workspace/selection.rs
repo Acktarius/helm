@@ -1667,7 +1667,8 @@ mod tests {
             } => (*side, *tab) == expected && update.generation > after,
             TaggedEvent::Job { .. }
             | TaggedEvent::LocationsChanged { .. }
-            | TaggedEvent::ConnectionAttemptsChanged { .. } => false,
+            | TaggedEvent::ConnectionAttemptsChanged { .. }
+            | TaggedEvent::RecoveryChanged { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
             TaggedEvent::Listing {
@@ -1676,7 +1677,8 @@ mod tests {
             } => Some(update),
             TaggedEvent::Job { .. }
             | TaggedEvent::LocationsChanged { .. }
-            | TaggedEvent::ConnectionAttemptsChanged { .. } => None,
+            | TaggedEvent::ConnectionAttemptsChanged { .. }
+            | TaggedEvent::RecoveryChanged { .. } => None,
         }
     }
 

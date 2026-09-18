@@ -55,7 +55,7 @@ import {
   type ContextMenuAutorunObservation,
 } from "./context-menu/contextMenuAutorun";
 import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
-import { onJobUpdated, onListingInvalidated, onLocationsChanged } from "./events";
+import { onJobUpdated, onListingInvalidated, onLocationsChanged, onRecoveryChanged } from "./events";
 import {
   eventCount,
   panelUnderTest,
@@ -168,6 +168,17 @@ import {
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
 import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel";
+import { UnavailablePanel } from "./panel/UnavailablePanel";
+import { RecoveryBanner } from "./panel/RecoveryBanner";
+import {
+  findRecoveryRow,
+  liveRetryFor,
+  recoveryStopCopy,
+  unavailableRoute,
+  visibleStopOutcome,
+  type StopOutcomeLine,
+} from "./panel/recoveryPane";
+import { restoreSummaryText, summarizeRestore } from "./overlays/restoreSummary";
 import { MountChoiceOverlay } from "./overlays/MountChoiceOverlay";
 import { ambiguousMountCandidates } from "./overlays/mountChoice";
 import { inlineRenameTestId, isRenameRow, type RenameTarget } from "./panel/inlineRename";
@@ -290,9 +301,12 @@ import {
 } from "./multirename-autorun";
 import type {
   CatalogueMount,
+  ConnectionInfo,
   PaneSnapshot,
   PaneSide,
   QueryResult,
+  RecoveryTabSnapshot,
+  RestoreSnapshotResult,
   SettingsSnapshot,
   ViewResult,
   WorkspaceSnapshot,
@@ -410,6 +424,18 @@ function Pane(props: {
     onOpened: () => void;
     onOpenFailure: (pane: PaneSide, target: OpenTarget, error: unknown) => void;
   };
+  /**
+   * Everything the recovery views need from the shell (workspace-network-
+   * recovery, task 5.1): the N14 Unavailable pane and the N13 retry banner.
+   * `rowOf` is a getter, not a snapshot — it must stay reactive so a
+   * `RecoveryChanged` re-query re-renders the banner/pane in place.
+   */
+  recovery: {
+    rowOf: (pane: PaneSide, tab: number) => RecoveryTabSnapshot | null;
+    stopOutcomeOf: (tab: number) => StopOutcomeLine | null;
+    onStopRetrying: (row: RecoveryTabSnapshot) => void;
+    onOpenConnections: () => void;
+  };
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
   quickViewRevision: number;
@@ -494,6 +520,26 @@ function Pane(props: {
     event.preventDefault();
     event.dataTransfer.dropEffect = feedback.effect;
     return request;
+  };
+
+  /**
+   * The N13 retry banner for a live `file` route genuinely mid-retry — a
+   * recovery row with no cause and a live retry ref. Unavailable tabs are
+   * handled by `UnavailablePanel` instead; a live tab with nothing retrying
+   * renders no banner at all.
+   */
+  const recoveryBannerFor = (tab: number) => {
+    const row = props.recovery.rowOf(props.pane.side, tab);
+    const retry = liveRetryFor(row);
+    if (row == null || row.cause != null || retry == null) return null;
+    return (
+      <RecoveryBanner
+        side={props.pane.side}
+        retry={retry}
+        stopOutcome={visibleStopOutcome(props.recovery.stopOutcomeOf(tab), row)}
+        onStopRetrying={() => props.recovery.onStopRetrying(row)}
+      />
+    );
   };
 
   return (
@@ -593,18 +639,40 @@ function Pane(props: {
       >
         {(tab) => (
           <Show when={fileTabSnapshot(tab())} fallback={
-            <CataloguePanel
-              route={tab().route}
-              side={props.pane.side}
-              revision={props.catalogue.revision}
-              commandGateway={coreCommands}
-              refreshWorkspace={props.refreshWorkspace}
-              onBack={props.catalogue.onBack}
-              onNetworkLocation={props.catalogue.onNetworkLocation}
-              onChooseMount={props.catalogue.onChooseMount}
-              onOpened={props.catalogue.onOpened}
-              onOpenFailure={props.catalogue.onOpenFailure}
-            />
+            <Show
+              when={unavailableRoute(tab().route)}
+              fallback={
+                <CataloguePanel
+                  route={tab().route}
+                  side={props.pane.side}
+                  revision={props.catalogue.revision}
+                  commandGateway={coreCommands}
+                  refreshWorkspace={props.refreshWorkspace}
+                  onBack={props.catalogue.onBack}
+                  onNetworkLocation={props.catalogue.onNetworkLocation}
+                  onChooseMount={props.catalogue.onChooseMount}
+                  onOpened={props.catalogue.onOpened}
+                  onOpenFailure={props.catalogue.onOpenFailure}
+                />
+              }
+            >
+              {(route) => (
+                <UnavailablePanel
+                  route={route()}
+                  side={props.pane.side}
+                  tab={tab().tab}
+                  row={props.recovery.rowOf(props.pane.side, tab().tab)}
+                  stopOutcome={visibleStopOutcome(
+                    props.recovery.stopOutcomeOf(tab().tab),
+                    props.recovery.rowOf(props.pane.side, tab().tab),
+                  )}
+                  commandGateway={coreCommands}
+                  refreshWorkspace={props.refreshWorkspace}
+                  onOpenConnections={props.recovery.onOpenConnections}
+                  onStopRetrying={props.recovery.onStopRetrying}
+                />
+              )}
+            </Show>
           }>
             {(fileTab) => (
           <Show
@@ -613,6 +681,7 @@ function Pane(props: {
               <FilePanel
                 tab={fileTab().tab}
                 total={fileTab().total}
+                banner={recoveryBannerFor(fileTab().tab)}
                 chromeIdentity={`${fileTab().path}\u0000${fileTab().listing_kind ?? ""}\u0000${fileTab().sort_key}\u0000${fileTab().sort_direction}`}
                 revision={props.revisionOf(fileTab().tab)}
                 capacityRevision={props.capacityRevision}
@@ -885,10 +954,9 @@ function App(props: AppProps) {
     if (ws == null) return null;
     const pane = ws.active_side === "left" ? ws.left : ws.right;
     const route = pane.tabs.find((tab) => tab.tab === pane.active_tab)?.route;
-    // Compile-level only (workspace-network-recovery task 2.1): an
-    // Unavailable route is not a catalogue either — it stays outside this
-    // narrow "network | server" check exactly as before. Presenting it (and
-    // gating file commands on it in the shell) is group 5's task.
+    // An Unavailable route is not a catalogue either — it renders through
+    // `UnavailablePanel` (workspace-network-recovery task 5.1), not through
+    // this narrow "network | server" check.
     return route == null || (route.kind !== "network" && route.kind !== "server")
       ? null
       : route.kind;
@@ -936,6 +1004,133 @@ function App(props: AppProps) {
   const [locationsListenerReady, setLocationsListenerReady] = createSignal(false);
   const [paneCapacityPending, setPaneCapacityPending] = createSignal(true);
   const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0);
+  /**
+   * workspace-network-recovery (tasks 5.1/5.2): the shared recovery snapshot
+   * and the startup restore report. `Event::RecoveryChanged` carries only a
+   * generation — both are always re-queried on it, so a missed event costs
+   * latency, never truth (same contract as `locationsRevision` above).
+   */
+  const [recoveryRows, setRecoveryRows] = createSignal<RecoveryTabSnapshot[]>([]);
+  const [restoreSnapshot, setRestoreSnapshot] = createSignal<RestoreSnapshotResult | null>(null);
+  /**
+   * The last Stop-retrying outcome per tab. Stored shell-side (not in the
+   * banner/panel) so it survives the N13 banner unmounting into the N14
+   * pane; `visibleStopOutcome` clears it the moment it would describe a
+   * newer attempt or a tab that left the recovery set.
+   */
+  const [stopOutcomes, setStopOutcomes] = createSignal<Record<number, StopOutcomeLine>>({});
+
+  /** Re-read the bounded recovery snapshot (default window covers any real tab count). */
+  async function refreshRecoverySnapshot(): Promise<void> {
+    try {
+      const result = await query({ RecoverySnapshot: { window: { offset: 0, len: 128 } } });
+      if (!("RecoverySnapshot" in result)) return;
+      const snapshot = result.RecoverySnapshot;
+      if (snapshot.status === "window") setRecoveryRows(snapshot.tabs);
+    } catch {
+      // Best-effort: a failed read leaves the last truthful rows on screen.
+    }
+  }
+
+  function recoveryRowOf(pane: PaneSide, tab: number): RecoveryTabSnapshot | null {
+    return findRecoveryRow(recoveryRows(), pane, tab);
+  }
+
+  /**
+   * Stop retrying, addressed by attempt id — the provider-owned attempt,
+   * never a job-scoped Cancel. The returned outcome (including the affected
+   * jobs/tabs scope core snapshotted before acting) is kept for the pane to
+   * disclose.
+   */
+  async function stopRecoveryAttempt(row: RecoveryTabSnapshot): Promise<void> {
+    const retry = liveRetryFor(row);
+    if (retry == null) return;
+    try {
+      const result = await coreCommands.dispatch({
+        StopRecoveryAttempt: { path: row.path, attempt: retry.attempt_id },
+      });
+      if (result != null && "RecoveryStop" in result) {
+        const text = recoveryStopCopy(result.RecoveryStop);
+        setStopOutcomes((previous) => ({ ...previous, [row.tab]: { attempt: retry.attempt_id, text } }));
+      }
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+    await refreshRecoverySnapshot();
+  }
+
+  /**
+   * Re-read the startup restore report and feed the one dismissible count
+   * summary (task 5.2). The query itself folds in settled auto-reconnect
+   * attempts core-side, so this poll is what moves `pending` entries into
+   * `connected`/`reconnect_failures` — polling it IS the startup driver,
+   * not a second observer.
+   */
+  async function refreshRestoreSummary(): Promise<void> {
+    let snapshot: RestoreSnapshotResult;
+    try {
+      const result = await query("RestoreSnapshot");
+      if (!("RestoreSnapshot" in result)) return;
+      snapshot = result.RestoreSnapshot;
+    } catch {
+      return;
+    }
+    setRestoreSnapshot(snapshot);
+    let connections: ConnectionInfo[] = [];
+    try {
+      const listed = await query("Connections");
+      if ("Connections" in listed) connections = [...listed.Connections];
+    } catch {
+      // Without the records, every failure classifies as a plain failure —
+      // the count summary stays truthful, just less specific.
+      connections = [];
+    }
+    const text = restoreSummaryText(summarizeRestore(snapshot, connections));
+    if (text != null) {
+      setReconnectNotice((state) => loadReconnectNotice(state, text));
+    }
+  }
+
+  /** Startup poll: restore no longer blocks startup, so settled reconnects
+   *  arrive after the first paint. Bounded — pending attempts have their
+   *  own core-side timeouts; this loop only re-reads their outcomes. */
+  let restorePolling = false;
+  async function pollRestoreSummary(): Promise<void> {
+    if (restorePolling) return;
+    restorePolling = true;
+    try {
+      for (let round = 0; round < 40; round += 1) {
+        await refreshRestoreSummary();
+        const latest = restoreSnapshot();
+        if (latest == null || latest.pending === 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    } finally {
+      restorePolling = false;
+    }
+  }
+
+  /**
+   * While any tab is genuinely mid-retry, re-read the retry observation on a
+   * slow poll: core documents that a live retry's stage/next-retry fields
+   * move WITHOUT a recovery generation bump, so events alone would leave the
+   * N13 banner's hint stale. This only re-reads state — it never starts,
+   * schedules or counts down a retry; the provider is the one retry owner.
+   */
+  createEffect(() => {
+    if (!recoveryRows().some((row) => liveRetryFor(row) != null)) return;
+    const timer = setInterval(() => void refreshRecoverySnapshot(), 2000);
+    onCleanup(() => clearInterval(timer));
+  });
+
+  /** The recovery half of the pane shell — a getter surface, like `catalogueShell`. */
+  const recoveryShell = {
+    rowOf: (pane: PaneSide, tab: number) => recoveryRowOf(pane, tab),
+    stopOutcomeOf: (tab: number) => stopOutcomes()[tab] ?? null,
+    onStopRetrying: (row: RecoveryTabSnapshot) => void stopRecoveryAttempt(row),
+    onOpenConnections: () => setConnectionsOpen(true),
+  };
+
   // Config UI overlay (group 3 — empty shell; sections' contents are
   // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
   // membership as the other discoverability overlays.
@@ -4777,6 +4972,33 @@ function App(props: AppProps) {
       unlistenLocations?.();
     });
 
+    // RecoveryChanged re-queries both recovery surfaces: the pane rows
+    // (N13 banner / N14 pane) and the startup restore summary (task 5.2).
+    // The Workspace snapshot rides along because the same event can mean a
+    // route changed kind — a tab settled Unavailable or reopened live after
+    // a reconnect — and the route is what the pane dispatch reads.
+    let disposedRecoveryListener = false;
+    let unlistenRecovery: (() => void) | undefined;
+    void onRecoveryChanged(() => {
+      recordEvent();
+      void refreshRecoverySnapshot();
+      void refreshRestoreSummary();
+      requestListingWorkspaceRefresh();
+    }).then((unlisten) => {
+      if (disposedRecoveryListener) unlisten();
+      else unlistenRecovery = unlisten;
+    });
+    onCleanup(() => {
+      disposedRecoveryListener = true;
+      unlistenRecovery?.();
+    });
+
+    // Initial reads: tabs restored Unavailable at startup are already facts
+    // before any event, and the restore report is what drives the count
+    // summary's settle polling.
+    void refreshRecoverySnapshot();
+    void pollRestoreSummary();
+
     void queue.refreshJobs().catch(() => {
       // Engine may be absent in some test fixtures; strip stays idle.
     });
@@ -4847,6 +5069,7 @@ function App(props: AppProps) {
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("left")}
                   catalogue={catalogueShell}
+                  recovery={recoveryShell}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickViewEnabled(),
@@ -4895,6 +5118,7 @@ function App(props: AppProps) {
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("right")}
                   catalogue={catalogueShell}
+                  recovery={recoveryShell}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickViewEnabled(),

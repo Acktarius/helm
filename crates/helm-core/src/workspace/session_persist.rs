@@ -328,6 +328,9 @@ impl Workspace {
             pending_cut: None,
             next_cut_offer: 0,
             last_reconciliations: Default::default(),
+            recovery_generation: 0,
+            restore_tab_failures: Vec::new(),
+            live_retry_notice: std::collections::HashMap::new(),
         };
         ws.apply_pending_session_rebinds();
         Ok(ws)
@@ -382,9 +385,31 @@ impl Workspace {
             self.begin_auto_reconnect(options);
         }
         let auto_reconnect = self.poll_auto_reconnect();
+        // KF3 (coordinator refutation): bump/publish only when the retained
+        // restore facts this call is about to set actually differ from what
+        // they already were — never unconditionally at either exit below.
+        // `bump_recovery_generation`'s own doc comment says "never a read",
+        // and this is the write-side equivalent: a clean restore that
+        // changes nothing `Query::RestoreSnapshot` would answer must not
+        // publish (the same "publish only when it applies a completion"
+        // discipline `connection_attempt_wire.rs` documents) — the exact
+        // read→event→read spin that rule exists to forbid.
+        let restore_facts_before = (
+            self.session_load_error.clone(),
+            self.restore_tab_failures.clone(),
+        );
         if !store.path().is_file() {
             self.set_session_store(store);
             self.session_load_error = None;
+            self.restore_tab_failures = Vec::new();
+            if (
+                self.session_load_error.clone(),
+                self.restore_tab_failures.clone(),
+            ) != restore_facts_before
+            {
+                self.bump_recovery_generation();
+                self.publish_recovery_changed();
+            }
             return Ok(WorkspaceRestoreReport {
                 auto_reconnect,
                 tab_failures: Vec::new(),
@@ -415,11 +440,30 @@ impl Workspace {
         self.session_dirty = false;
         self.session_load_error = load_error;
         self.apply_pending_session_rebinds();
+        // Task 4.1: retain this restore's tab failures for the wire
+        // (`Query::RestoreSnapshot`) — `restore_panes` returns them once and
+        // this is otherwise the only place that ever sees them.
+        self.restore_tab_failures = tab_failures.clone();
+        if (
+            self.session_load_error.clone(),
+            self.restore_tab_failures.clone(),
+        ) != restore_facts_before
+        {
+            self.bump_recovery_generation();
+            self.publish_recovery_changed();
+        }
 
         Ok(WorkspaceRestoreReport {
             auto_reconnect,
             tab_failures,
         })
+    }
+
+    /// Saved remote tabs that could not restore, from the most recent
+    /// [`Self::restore_session_with_auto_reconnect`] call — the wire's
+    /// `RestoreSnapshotResult::tab_failures` (task 4.1).
+    pub(crate) fn restore_tab_failures(&self) -> &[SessionTabRestoreFailure] {
+        &self.restore_tab_failures
     }
 
     /// Capture the current workspace as a v1 [`Session`] snapshot (paths as
@@ -528,6 +572,10 @@ impl Workspace {
             // publish — see `publish_unavailable_invalidation`'s doc
             // comment.
             self.publish_unavailable_invalidation(tab, generation, total);
+            // Task 4.1: the Unavailable-tab set `Query::RecoverySnapshot`
+            // pages over just changed.
+            self.bump_recovery_generation();
+            self.publish_recovery_changed();
         }
     }
 
@@ -587,7 +635,59 @@ impl Workspace {
             // interaction happens to re-issue `ListWindow` for this exact
             // tab.
             self.publish_unavailable_invalidation(tab, generation, total);
+            // Task 4.1: the Unavailable-tab set `Query::RecoverySnapshot`
+            // pages over just changed.
+            self.bump_recovery_generation();
+            self.publish_recovery_changed();
         }
+    }
+
+    /// `Query::ListWindow`'s settle-time hook for a retry running against a
+    /// tab that HAS NOT settled Unavailable (coordinator review, task 4.1
+    /// follow-up): detects the start/settle edge of a live provider retry
+    /// on a still-`file` remote tab and publishes
+    /// [`TaggedEvent::RecoveryChanged`] exactly on that edge, so a pane
+    /// mid-retry (N13) invalidates promptly without a second scheduler or
+    /// timer — the same "pure state read drives an invalidation" shape
+    /// [`Self::settle_lost_provider_tab`] already uses.
+    ///
+    /// Runs AFTER [`Self::settle_lost_provider_tab`] in the caller: once
+    /// that call has converted a tab to Unavailable in this same poll,
+    /// [`super::tab::Tab::live_remote_path`] answers `None` for it here, so
+    /// this method never double-publishes for that same transition — it
+    /// only clears its own now-stale tracking for that tab silently.
+    ///
+    /// A pure state read, exactly like `settle_lost_provider_tab`:
+    /// `recovery_attempt` never dials the network (KF4).
+    pub(super) fn settle_retrying_live_tab(&mut self, tab: TabId) {
+        let Some(path) = self
+            .find_tab_mut(tab)
+            .and_then(|found| found.live_remote_path().cloned())
+        else {
+            // Not a live remote `file` tab right now (local, catalogue, or
+            // just converted to Unavailable this same poll — that
+            // transition already published its own invalidation above).
+            self.live_retry_notice.remove(&tab);
+            return;
+        };
+        let current = self
+            .vfs_provider()
+            .recovery_attempt(&path)
+            .map(|observation| observation.attempt_id);
+        let previous = self.live_retry_notice.get(&tab).copied();
+        if current == previous {
+            return;
+        }
+        match current {
+            Some(attempt_id) => {
+                self.live_retry_notice.insert(tab, attempt_id);
+            }
+            None => {
+                self.live_retry_notice.remove(&tab);
+            }
+        }
+        self.bump_recovery_generation();
+        self.publish_recovery_changed();
     }
 
     /// Publish the listing invalidation an Unavailable conversion needs

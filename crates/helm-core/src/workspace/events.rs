@@ -95,6 +95,16 @@ pub enum TaggedEvent {
     /// the id it already holds). The event stream never becomes load-bearing
     /// (ADR-0004).
     ConnectionAttemptsChanged { generation: u64 },
+    /// The workspace's recovery/restore state changed: an Unavailable tab
+    /// appeared, was reclassified or reopened live, a provider retry
+    /// attempt was stopped, or the startup auto-reconnect/restore report
+    /// gained a newly settled entry (task 4.1, `workspace-network-recovery`).
+    ///
+    /// Global and invalidation-only, exactly like [`Self::LocationsChanged`]
+    /// / [`Self::ConnectionAttemptsChanged`]: a generation and nothing else,
+    /// so a consumer that missed it recovers by reading
+    /// `Query::RecoverySnapshot` / `Query::RestoreSnapshot`.
+    RecoveryChanged { generation: u64 },
 }
 
 impl TaggedEvent {
@@ -104,7 +114,8 @@ impl TaggedEvent {
             Self::Listing { side, .. } => Some(*side),
             Self::Job { .. }
             | Self::LocationsChanged { .. }
-            | Self::ConnectionAttemptsChanged { .. } => None,
+            | Self::ConnectionAttemptsChanged { .. }
+            | Self::RecoveryChanged { .. } => None,
         }
     }
 
@@ -114,7 +125,8 @@ impl TaggedEvent {
             Self::Listing { tab, .. } => Some(*tab),
             Self::Job { .. }
             | Self::LocationsChanged { .. }
-            | Self::ConnectionAttemptsChanged { .. } => None,
+            | Self::ConnectionAttemptsChanged { .. }
+            | Self::RecoveryChanged { .. } => None,
         }
     }
 }
@@ -424,7 +436,8 @@ mod tests {
             } => update.generation,
             TaggedEvent::Job { generation, .. } => *generation,
             TaggedEvent::LocationsChanged { generation }
-            | TaggedEvent::ConnectionAttemptsChanged { generation } => *generation,
+            | TaggedEvent::ConnectionAttemptsChanged { generation }
+            | TaggedEvent::RecoveryChanged { generation } => *generation,
         });
 
         assert_eq!(

@@ -509,6 +509,29 @@ pub struct Workspace {
     /// forever. **Not** dropped by navigation: it describes a finished job,
     /// not the current view, and its counts stay true after the user moves.
     last_reconciliations: HashMap<helm_api::TabId, reconcile::OperationReconciliation>,
+    /// Shared recovery/restore generation (task 4.1, `workspace-network-recovery`):
+    /// bumps whenever the set of Unavailable tabs changes, a provider retry
+    /// attempt is stopped, or the startup auto-reconnect/restore report
+    /// gains a newly settled entry. The wire-level staleness fact behind
+    /// `Query::RecoverySnapshot` / `Query::RestoreSnapshot` and
+    /// `TaggedEvent::RecoveryChanged`.
+    recovery_generation: u64,
+    /// Saved remote tabs that could not restore, captured once by
+    /// [`Self::restore_session_with_auto_reconnect`] — the retained half of
+    /// [`session_persist::WorkspaceRestoreReport::tab_failures`] a later wire
+    /// read (`Query::RestoreSnapshot`) answers from, since that report is
+    /// otherwise returned once and never stored. Bounded: at most one entry
+    /// per saved tab that failed to restore.
+    restore_tab_failures: Vec<session_persist::SessionTabRestoreFailure>,
+    /// The live provider retry attempt id last observed for a still-`file`
+    /// remote tab, keyed by tab — coordinator review, task 4.1 follow-up:
+    /// lets `Query::ListWindow`'s settle-time hook detect the START/SETTLE
+    /// edge of a retry running against a tab that has not (or never)
+    /// settled Unavailable, so it can publish `TaggedEvent::RecoveryChanged`
+    /// exactly on that edge rather than on every poll. Bounded: at most one
+    /// entry per open tab, cleared on navigation and tab close (the same
+    /// choke points `previous_selections` already uses).
+    live_retry_notice: HashMap<TabId, u64>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -765,6 +788,9 @@ impl Workspace {
             pending_cut: None,
             next_cut_offer: 0,
             last_reconciliations: Default::default(),
+            recovery_generation: 0,
+            restore_tab_failures: Vec::new(),
+            live_retry_notice: HashMap::new(),
         })
     }
 
@@ -945,6 +971,35 @@ impl Workspace {
     /// The attached operation queue, if there is one.
     pub fn engine(&self) -> Option<&std::sync::Arc<helm_ops::Engine>> {
         self.engine.as_ref()
+    }
+
+    /// The shared recovery/restore generation (task 4.1) — the current value
+    /// of [`Self::bump_recovery_generation`]'s counter.
+    pub fn recovery_generation(&self) -> u64 {
+        self.recovery_generation
+    }
+
+    /// Bump the shared recovery/restore generation. Called by every mutation
+    /// that changes what `Query::RecoverySnapshot` / `Query::RestoreSnapshot`
+    /// would answer (a tab became Unavailable, was reclassified or reopened
+    /// live; a provider retry attempt was stopped; a new auto-reconnect
+    /// completion or restore tab failure was folded in) — never by a read,
+    /// matching the "publish only when something actually changed"
+    /// discipline `Query::ConnectionAttempts` already uses.
+    pub(crate) fn bump_recovery_generation(&mut self) -> u64 {
+        self.recovery_generation = self.recovery_generation.wrapping_add(1);
+        self.recovery_generation
+    }
+
+    /// Publish [`TaggedEvent::RecoveryChanged`] at the current recovery
+    /// generation. Always call this immediately after
+    /// [`Self::bump_recovery_generation`] — never on its own, so the
+    /// published generation and the readable one can never disagree.
+    pub(crate) fn publish_recovery_changed(&self) {
+        let generation = self.recovery_generation;
+        let _ = self
+            .global_event_sender()
+            .send(TaggedEvent::RecoveryChanged { generation });
     }
 
     /// Take an owned subscription to this workspace's event stream.

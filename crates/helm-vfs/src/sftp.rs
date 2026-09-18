@@ -177,9 +177,23 @@ impl VfsProvider for SftpProvider {
             })
     }
 
-    fn stop_recovery_attempt(&self, _path: &VPath, attempt_id: u64) -> bool {
-        self.conn
+    fn stop_recovery_attempt(
+        &self,
+        _path: &VPath,
+        attempt_id: u64,
+    ) -> crate::provider::ProviderRecoveryOutcome {
+        use crate::provider::ProviderRecoveryOutcome as Wire;
+        use crate::sftp_conn::StopRetryOutcome;
+        match self
+            .conn
             .stop_retry(crate::sftp_conn::RetryAttemptId::from_raw(attempt_id))
+        {
+            StopRetryOutcome::Stopped => Wire::Stopped,
+            StopRetryOutcome::AlreadyReconnected => Wire::AlreadyReconnected,
+            StopRetryOutcome::AlreadyExhausted => Wire::AlreadyExhausted,
+            StopRetryOutcome::AlreadyStopped => Wire::AlreadyStopped,
+            StopRetryOutcome::UnknownOrStale => Wire::UnknownOrStale,
+        }
     }
 
     /// Every path under this mount shares the one connection handle, so

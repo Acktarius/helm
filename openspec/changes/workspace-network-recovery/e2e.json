@@ -9,7 +9,7 @@
     },
     {
       "name": "Core held-recovery targets landed and green",
-      "cmd": "cargo test -p helm-core --test remote_recovery_held -- --ignored --test-threads 1",
+      "cmd": "cargo test -p helm-core --test remote_recovery_held -- --include-ignored --test-threads 1",
       "timeoutMs": 420000
     },
     {

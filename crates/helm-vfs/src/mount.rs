@@ -449,9 +449,13 @@ impl VfsProvider for MountedProvider {
         provider.recovery_attempt(&relative)
     }
 
-    fn stop_recovery_attempt(&self, path: &VPath, attempt_id: u64) -> bool {
+    fn stop_recovery_attempt(
+        &self,
+        path: &VPath,
+        attempt_id: u64,
+    ) -> crate::provider::ProviderRecoveryOutcome {
         let Ok((provider, relative)) = self.route(path) else {
-            return false;
+            return crate::provider::ProviderRecoveryOutcome::UnknownOrStale;
         };
         provider.stop_recovery_attempt(&relative, attempt_id)
     }

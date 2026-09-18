@@ -40,6 +40,59 @@
 //! Schema snapshot (`src/snapshots/`), the generated TypeScript bindings and
 //! every exhaustive desktop/CLI/TUI match move together with this union —
 //! that is the P2 regression contract, not an inconvenience.
+//!
+//! # Recovery/restore state and controls (workspace-network-recovery)
+//!
+//! [`PaneRoute::Unavailable`] (workspace-network-recovery, group 2) already
+//! put the typed route on the wire; this slice adds the shared read/control
+//! surface around it plus the **changed startup/restore behavior** it
+//! depends on. What that means for an existing caller:
+//!
+//! - **The Unavailable route and its typed refusal are unchanged here.** A
+//!   pane on [`PaneRoute::Unavailable`] still refuses legacy file-only
+//!   commands with [`ApiErrorKind::UnavailableRoute`] — this slice adds
+//!   nothing to that contract, only ways to observe and act on *why*.
+//! - **Additive on the wire.** [`Query::RecoverySnapshot`],
+//!   [`Query::RestoreSnapshot`], [`Command::StopRecoveryAttempt`] and
+//!   [`Event::RecoveryChanged`] are new variants; [`Observation::waiting`]
+//!   (group 3.5) and the recovery-window constants
+//!   ([`CONNECTION_ATTEMPT_DEFAULT_WINDOW`]/[`CONNECTION_ATTEMPT_MAX_WINDOW`],
+//!   reused rather than duplicated) are likewise additive. No existing
+//!   variant, field or refusal was removed, renamed or narrowed, so an older
+//!   frontend keeps working against a newer core for everything it already
+//!   asked for. The reverse is not true: a newer frontend asking for a
+//!   recovery snapshot or Stop is refused by an older core as an unknown
+//!   variant.
+//! - **What an older client (built before this slice) now observes at
+//!   startup — this is the one real behavior change, not merely an
+//!   addition:**
+//!   - Restore no longer waits for saved remote connects to settle before
+//!     returning. An older client that assumed "the synchronous restore
+//!     return already reflects every reconnect outcome" now sees a
+//!     `WorkspaceRestoreReport.auto_reconnect` that is a **best-effort
+//!     snapshot, almost always empty for an attempt still in flight** — it
+//!     must poll afterward (now possible on the wire via
+//!     [`Query::RestoreSnapshot`]; in-process callers already had
+//!     `Workspace::poll_auto_reconnect`) to see the settled outcome. Local
+//!     and catalogue tabs are usable immediately either way — that part
+//!     only got faster, never slower.
+//!   - A known-remote tab that cannot open at restore time now becomes
+//!     [`PaneRoute::Unavailable`] (retaining its destination/endpoint
+//!     intent) instead of silently falling back to a local safe root. An
+//!     older client that assumed "a restored tab is always a `file` route"
+//!     must handle the Unavailable route the same way it already must for
+//!     a live connection loss — this is not a new *kind* of route to
+//!     handle, only a new *moment* it can appear.
+//! - **Events stay invalidation-shaped.** [`Event::RecoveryChanged`] carries
+//!   only a generation, exactly like [`Event::LocationsChanged`] /
+//!   [`Event::ConnectionAttemptsChanged`]; [`Query::RecoverySnapshot`] /
+//!   [`Query::RestoreSnapshot`] are authoritative on re-read, and a read
+//!   that finds nothing new never republishes (the same discipline
+//!   `Query::ConnectionAttempts` already documents).
+//!
+//! Schema snapshot, generated TypeScript bindings and every exhaustive
+//! desktop/CLI/TUI match move together with this surface, same as the route
+//! union above.
 
 mod catalogue;
 mod routes;
@@ -372,6 +425,26 @@ pub enum Command {
     /// version and SHALL NOT erase newer issues, failures or history"). An
     /// unknown job is refused with [`ApiErrorKind::UnknownJob`].
     AcknowledgeIssues { job: JobId, version: u64 },
+    /// Stop the provider-owned retry attempt at `attempt`, addressed by
+    /// attempt id — never job-scoped (`remote-connect` spec: "Stop retrying
+    /// SHALL address that attempt... UI and job observers MUST NOT start
+    /// competing retry loops"; contrast [`Self::CancelJob`], which stays
+    /// job-scoped). `path` is any route currently addressing the same
+    /// mount — ordinarily the exact `path` a [`RecoveryTabSnapshot`] row
+    /// just reported, which is what routes this to the right provider.
+    ///
+    /// Answers [`QueryResult::RecoveryStop`] with the attempt's real settled
+    /// outcome (stopped / already reconnected / already exhausted / already
+    /// stopped / unknown-or-stale — never a bare success) plus the bounded
+    /// window of jobs and other tabs it affects — the disclosure IS the
+    /// default-64/max-128 window (queue-ui spec: "Stop retrying SHALL
+    /// disclose its shared-job scope").
+    StopRecoveryAttempt {
+        path: VPathRepr,
+        attempt: u64,
+        #[serde(default)]
+        window: ConnectionAttemptWindow,
+    },
 
     // --------------------------------------------------------- settings ---
     /// Update user settings. Every field is optional: a field present in the
@@ -1117,6 +1190,62 @@ pub enum Query {
         /// The token the caller captured when its editor opened.
         entry_token: String,
     },
+    /// One bounded page over every tab this snapshot has something to say
+    /// about: every Unavailable tab, and every still-live `file` route that
+    /// is genuinely mid-retry — each paired with its live provider retry
+    /// (attempt id, generation, stage, next retry) when one is currently
+    /// running — see [`RecoveryTabSnapshot`]. A live `file`-route tab with
+    /// nothing retrying is not a row here at all: this is not a listing of
+    /// every remote tab, only of the ones with a fact worth reporting.
+    ///
+    /// A settled retry (reconnected, exhausted or stopped) is not retained
+    /// as a second fact here: a reconnected tab that was Unavailable simply
+    /// leaves this list (it is no longer Unavailable), a `file`-route tab
+    /// whose retry reconnected leaves it the same way (nothing left to
+    /// report), and an exhausted/stopped Unavailable tab's outcome is
+    /// already captured durably as that tab's own `cause` — reading this
+    /// snapshot after missing an event still answers "what is true right
+    /// now" without launching another retry (frontend-api spec: "Reconnect
+    /// observer resynchronizes"), which is the resynchronization guarantee
+    /// this query exists to provide, for a retrying pane exactly as much as
+    /// an already-Unavailable one.
+    ///
+    /// `window.len` defaults to [`CONNECTION_ATTEMPT_DEFAULT_WINDOW`] and is
+    /// refused above [`CONNECTION_ATTEMPT_MAX_WINDOW`] with
+    /// [`ApiErrorKind::WindowLenExceeded`] **before** any result allocation
+    /// — the exact idiom [`Query::ConnectionAttempts`] already uses for its
+    /// own window, reused rather than reinvented. A stale `window.generation`
+    /// answers [`RecoverySnapshotResult::ReAnchor`] — data, not an error.
+    ///
+    /// Performs no provider I/O: every retry reference comes from
+    /// [`helm_vfs::VfsProvider::recovery_attempt`]'s pure state read, never a
+    /// fresh connect or reconnect (KF4: "provider I/O ran under the
+    /// workspace lock from a read query" — this query never does).
+    ///
+    /// Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).
+    RecoverySnapshot {
+        #[serde(default)]
+        window: ConnectionAttemptWindow,
+    },
+    /// The settled startup outcome: which saved auto-reconnect connections
+    /// connected or failed, and which saved remote tabs could not restore —
+    /// the wire answer to what core's `Workspace::poll_auto_reconnect` and
+    /// `WorkspaceRestoreReport::tab_failures` hold in-process today (task
+    /// 4.1). Bounded (at most one entry per saved auto-reconnect connection
+    /// or saved tab) and secret-free — no password, keychain value or host
+    /// credential ever appears.
+    ///
+    /// The restore call itself never waits for a saved remote connect to
+    /// settle (workspace-session spec: "Local and catalogue tabs SHALL
+    /// become usable without waiting for remote connection attempts"), so
+    /// this is a snapshot taken fresh on every read, not a one-shot report:
+    /// a caller that reads it again later sees connections that have since
+    /// settled. See the "Route union compatibility" doc section on this
+    /// module for exactly what an older client observes now that startup no
+    /// longer waits.
+    ///
+    /// Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).
+    RestoreSnapshot,
 }
 
 /// The answer to a [`Query`] — one variant per `Query` case, so a transport
@@ -1250,6 +1379,16 @@ pub enum QueryResult {
     /// Answers [`Query::RenameTargetValidate`] — the identity evidence behind
     /// one captured listing row.
     RenameTarget(RenameTargetIdentity),
+    /// Answers [`Query::RecoverySnapshot`] — a bounded window over
+    /// recovery-worthy tabs (every Unavailable tab, plus every still-live
+    /// `file` route genuinely mid-retry), or a re-anchoring generation.
+    RecoverySnapshot(RecoverySnapshotResult),
+    /// Answers [`Query::RestoreSnapshot`] — the settled startup auto-reconnect
+    /// and remote-tab restore outcome.
+    RestoreSnapshot(RestoreSnapshotResult),
+    /// Answers [`Command::StopRecoveryAttempt`] — the attempt's real settled
+    /// outcome plus the bounded jobs/tabs it affects.
+    RecoveryStop(RecoveryStopResult),
 }
 
 /// Object-identity evidence for one row captured from a listing window.
@@ -1795,6 +1934,180 @@ pub const MAX_CONNECTION_ATTEMPT_PENDING: u32 = 32;
 /// `helm_core::workspace::MAX_ATTEMPT_SUBSCRIBERS`.
 pub const MAX_CONNECTION_ATTEMPT_SUBSCRIBERS: u32 = 32;
 
+/// One tab this snapshot has something to say about, paired with its live
+/// provider retry when one is currently running — one row of
+/// [`RecoverySnapshotWindow`].
+///
+/// Two kinds of row share this one shape (coordinator review, task 4.1
+/// follow-up): an Unavailable tab (`cause: Some(..)`, always included,
+/// exactly as before) and a still-live `file` route that is genuinely
+/// mid-retry (`cause: None`, included only while `retry` is `Some` — a live
+/// tab with nothing retrying contributes no new fact here). The second kind
+/// closes a real gap: without it, a retry running against a tab that has
+/// not yet exhausted was invisible to this snapshot, so a client could
+/// never resynchronize onto it (frontend-api spec: "expose … provider-owned
+/// retry observations") and a UI could never discover the attempt ID to
+/// offer Stop retrying on a still-retrying pane (task 5.1's N13).
+///
+/// Carries only what `PaneRoute::Unavailable`/`PaneRoute::File` already
+/// carry plus addressing (`pane`/`tab`) and this tab's own route
+/// generation; never a cached row, credential or secret (frontend-api spec:
+/// "omit secrets and cached file contents").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecoveryTabSnapshot {
+    pub pane: PaneSide,
+    pub tab: TabId,
+    /// The retained destination path (mirrors `PaneRoute::Unavailable.path`
+    /// / `PaneRoute::File.path`).
+    pub path: VPathRepr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteRouteIdentity>,
+    /// `Some` for an Unavailable tab; `None` for a still-live `file` route
+    /// that is merely retrying mid-operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<UnavailableCause>,
+    #[serde(default)]
+    pub has_cached_context: bool,
+    /// This tab's own route generation — bumps on every route change, so a
+    /// caller can tell whether the row it is looking at is still current
+    /// even between reads of the outer window `generation`.
+    pub generation: u64,
+    /// The live provider retry affecting this tab's path, when one is
+    /// currently running. `None` once it settles on an Unavailable tab — a
+    /// reconnected tab is no longer Unavailable at all (it leaves this
+    /// list), and an exhausted/stopped one is already captured as `cause`
+    /// above. Always `Some` on a live `file`-route row (that is the only
+    /// reason such a row exists at all).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<ProviderRecoveryRef>,
+}
+
+/// One bounded page over the workspace's recovery-worthy tabs — the answer
+/// to [`Query::RecoverySnapshot`]. Since the live-retry extension (task
+/// 4.1 follow-up) this covers every Unavailable tab (`cause: Some`) AND
+/// every still-live `file` route genuinely mid-retry (`cause: None`) — not
+/// only Unavailable tabs (M2, group-4 review).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecoverySnapshotWindow {
+    /// Generation this page was taken at — bumps whenever the set of rows
+    /// this snapshot answers changes (a tab became Unavailable,
+    /// reclassified, or reopened live; a live retry started or settled).
+    pub generation: u64,
+    /// The requested page of rows (Unavailable tabs and live-retry tabs
+    /// alike), stable pane-then-index order.
+    pub tabs: Vec<RecoveryTabSnapshot>,
+    pub offset: u32,
+    /// The `len` this page was taken with (the requested value, or
+    /// [`CONNECTION_ATTEMPT_DEFAULT_WINDOW`] when none was given).
+    pub len: u32,
+    /// Rows in total (Unavailable tabs and live-retry tabs alike), before
+    /// the window.
+    pub total: u32,
+}
+
+/// The bounded answer to [`Query::RecoverySnapshot`].
+///
+/// `ReAnchor` is data, not an error — same shape
+/// [`ConnectionAttemptsResult::ReAnchor`] documents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "status")]
+pub enum RecoverySnapshotResult {
+    Window(RecoverySnapshotWindow),
+    ReAnchor {
+        /// Current generation to page against.
+        generation: u64,
+    },
+}
+
+/// One saved auto-reconnect connection that failed at startup — sanitized
+/// nickname plus reason, never a password or keychain value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RestoreReconnectFailure {
+    pub nickname: String,
+    pub reason: String,
+}
+
+/// One saved remote tab that could not restore — wire mirror of core's
+/// `SessionTabRestoreFailure`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RestoreTabFailure {
+    pub pane: PaneSide,
+    pub tab_index: u64,
+    pub saved_path: String,
+    pub reason: String,
+}
+
+/// The bounded, secret-free answer to [`Query::RestoreSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RestoreSnapshotResult {
+    /// Bumps whenever a new auto-reconnect completion or restore tab
+    /// failure is folded in.
+    pub generation: u64,
+    /// Saved-connection nicknames that reconnected successfully.
+    pub connected: Vec<String>,
+    /// Saved-connection auto-reconnect attempts that failed, sanitized.
+    pub reconnect_failures: Vec<RestoreReconnectFailure>,
+    /// Saved remote tabs that could not restore.
+    pub tab_failures: Vec<RestoreTabFailure>,
+    /// Auto-reconnect attempts admitted at startup that have not settled
+    /// yet — best-effort visibility; poll again to see them move into
+    /// `connected`/`reconnect_failures`.
+    pub pending: u32,
+}
+
+/// [`SftpConnection::stop_retry`]'s real result, on the wire — wire mirror
+/// of `helm_vfs::ProviderRecoveryOutcome` (task 4.1, closes the filed "Stop
+/// reports true after success" finding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryStopOutcome {
+    Stopped,
+    AlreadyReconnected,
+    AlreadyExhausted,
+    AlreadyStopped,
+    UnknownOrStale,
+}
+
+/// One bounded page of jobs a Stop retrying command affected — the
+/// `Engine::jobs_waiting_on` disclosure, windowed with the same
+/// default-64/max-128 discipline as [`ConnectionAttemptWindow`] rather than
+/// crossing the wire as an unbounded `Vec`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AffectedJobWindow {
+    pub offset: u32,
+    pub len: u32,
+    pub total: u32,
+    pub jobs: Vec<JobId>,
+}
+
+/// One bounded page of other Unavailable tabs sharing the same stopped
+/// attempt (same retained remote identity) — the tab half of the
+/// shared-scope disclosure, same window discipline as [`AffectedJobWindow`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AffectedTabWindow {
+    pub offset: u32,
+    pub len: u32,
+    pub total: u32,
+    pub tabs: Vec<TabId>,
+}
+
+/// The answer to [`Command::StopRecoveryAttempt`] — the attempt's real
+/// settled outcome plus the bounded jobs/tabs it affects (queue-ui spec:
+/// "Stop retrying SHALL disclose its shared-job scope; ordinary Cancel
+/// SHALL remain job-scoped").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecoveryStopResult {
+    pub outcome: RecoveryStopOutcome,
+    /// The shared recovery generation after this call — bumped only when
+    /// `outcome` is `Stopped` (a real recovery-state change). A replayed or
+    /// bogus Stop (`UnknownOrStale`, `AlreadyReconnected`,
+    /// `AlreadyExhausted`, `AlreadyStopped`) leaves this unchanged, matching
+    /// "a read that finds nothing new never republishes".
+    pub generation: u64,
+    pub affected_jobs: AffectedJobWindow,
+    pub affected_tabs: AffectedTabWindow,
+}
+
 /// Wire answer for [`Query::MultiRenamePreview`].
 ///
 /// Rows mirror core's last preview (source / destination / status). The apply
@@ -2217,6 +2530,17 @@ pub enum Event {
     /// [`Query::ConnectionAttempt`] for the id it already holds) without the
     /// event stream ever becoming load-bearing (ADR-0004).
     ConnectionAttemptsChanged { generation: u64 },
+    /// The workspace's recovery/restore state changed: an Unavailable tab
+    /// appeared, was reclassified or reopened live, a provider retry
+    /// attempt was stopped, or the startup auto-reconnect/restore report
+    /// gained a newly settled entry (task 4.1, `workspace-network-recovery`).
+    ///
+    /// Global and invalidation-only, exactly like [`Self::LocationsChanged`]
+    /// / [`Self::ConnectionAttemptsChanged`]: one monotonic generation and
+    /// nothing else, so a consumer that missed it recovers by reading
+    /// [`Query::RecoverySnapshot`] or [`Query::RestoreSnapshot`] — the event
+    /// stream never becomes load-bearing (ADR-0004).
+    RecoveryChanged { generation: u64 },
 }
 
 /// One row in a directory listing window.

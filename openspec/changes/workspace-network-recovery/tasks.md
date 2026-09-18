@@ -22,10 +22,10 @@
 
 ## 4. Expose and prove the shared contract
 
-- [ ] 4.1 Add bounded recovery/restore snapshots and addressed controls with default-64/max-128 affected-reference windows, count-only and oversize errors; preserve catalogue/listing bounds and secret redaction.
-- [ ] 4.2 Update API schemas, generated bindings, CLI/TUI/desktop exhaustive route/job consumers and compatibility notes for the changed startup/restore behavior.
-- [ ] 4.3 Extend actual CLI entry-point tests for flushed/reopened remote intent, local collision refusal, local readiness, explicit remount and stop/stale outcomes; assert real route and job effects.
-- [ ] 4.4 Run the existing SFTP fixture through interrupted transfer and verify exact destination bytes, final outcome, retry ownership and artifact cleanup; do not infer equivalent SMB offset resume.
+- [x] 4.1 Add bounded recovery/restore snapshots and addressed controls with default-64/max-128 affected-reference windows, count-only and oversize errors; preserve catalogue/listing bounds and secret redaction.
+- [x] 4.2 Update API schemas, generated bindings, CLI/TUI/desktop exhaustive route/job consumers and compatibility notes for the changed startup/restore behavior.
+- [x] 4.3 Extend actual CLI entry-point tests for flushed/reopened remote intent, local collision refusal, local readiness, explicit remount and stop/stale outcomes; assert real route and job effects.
+- [x] 4.4 Run the existing SFTP fixture through interrupted transfer and verify exact destination bytes, final outcome, retry ownership and artifact cleanup; do not infer equivalent SMB offset resume.
 
 ## 5. Build pane, startup and operation recovery views
 

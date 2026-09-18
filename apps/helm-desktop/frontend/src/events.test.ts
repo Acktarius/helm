@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   affectedJob,
   affectedLocationsGeneration,
+  affectedRecoveryGeneration,
   affectedTab,
   isJobUpdated,
   routeCoreEvent,
@@ -35,8 +36,9 @@ describe("reading an invalidation event", () => {
       { JobUpdated: { job: 3, generation: 9 } },
       { LocationsChanged: { generation: 4 } },
       { ConnectionAttemptsChanged: { generation: 5 } },
+      { RecoveryChanged: { generation: 6 } },
     ];
-    expect(variants.map(affectedTab)).toEqual([0, 0, null, null, null]);
+    expect(variants.map(affectedTab)).toEqual([0, 0, null, null, null, null]);
   });
 });
 
@@ -157,5 +159,44 @@ describe("a connection-attempts event reaches no desktop consumer yet", () => {
     expect(listings).toEqual([]);
     expect(jobs).toEqual([]);
     expect(locations).toEqual([]);
+  });
+});
+
+describe("a recovery event invalidates the recovery snapshots", () => {
+  it("carries only the generation address", () => {
+    expect(affectedRecoveryGeneration({ RecoveryChanged: { generation: 12 } })).toBe(12);
+    expect(affectedRecoveryGeneration({ LocationsChanged: { generation: 12 } })).toBeNull();
+  });
+
+  it("routes RecoveryChanged to the recovery path and nowhere else", () => {
+    const listings: number[] = [];
+    const jobs: number[] = [];
+    const locations: number[] = [];
+    const recoveries: number[] = [];
+
+    routeCoreEvent({ RecoveryChanged: { generation: 12 } }, {
+      onListing: (tab) => listings.push(tab),
+      onJob: (job) => jobs.push(job),
+      onLocations: (generation) => locations.push(generation),
+      onRecovery: (generation) => recoveries.push(generation),
+    });
+
+    expect(recoveries).toEqual([12]);
+    expect(listings).toEqual([]);
+    expect(jobs).toEqual([]);
+    expect(locations).toEqual([]);
+  });
+
+  it("stays handled when no recovery consumer is registered", () => {
+    // The shell surfaces consuming RecoveryChanged (task 5.1/5.2) mount after
+    // the event listener exists; a consumer-less handler set must not turn
+    // the event into an unhandled variant.
+    expect(() =>
+      routeCoreEvent({ RecoveryChanged: { generation: 3 } }, {
+        onListing: () => undefined,
+        onJob: () => undefined,
+        onLocations: () => undefined,
+      }),
+    ).not.toThrow();
   });
 });

@@ -420,6 +420,15 @@ fn handle_command_core(
                 .ok_or(CoreError::UnknownJob(job))?;
             Ok(None)
         }
+        Command::StopRecoveryAttempt {
+            path,
+            attempt,
+            window,
+        } => {
+            let path = VPath::parse(path.as_str())?;
+            stop_recovery_attempt(workspace, &path, attempt, &window)
+                .map(|result| Some(QueryResult::RecoveryStop(result)))
+        }
 
         // Settings ride on the store handle injected into the workspace (the
         // same pattern as the connections store). The update is
@@ -1259,6 +1268,16 @@ fn handle_query_core(
             Ok(QueryResult::ConnectionAttemptSubscribers {
                 subscribers: subscribers as u64,
             })
+        }
+        Query::RecoverySnapshot { window } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::RecoverySnapshot(recovery_snapshot(
+                workspace, &window,
+            )?))
+        }
+        Query::RestoreSnapshot => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::RestoreSnapshot(restore_snapshot(workspace)))
         }
     }
 }
@@ -2154,6 +2173,287 @@ fn connection_attempts_page(
     ))
 }
 
+/// One bounded page over the workspace's Unavailable tabs — the answer to
+/// [`Query::RecoverySnapshot`]. Validates the window **before** any
+/// allocation, same discipline as [`connection_attempts_page`], reusing the
+/// exact same [`helm_api::ConnectionAttemptWindow`] shape and constants
+/// rather than inventing a second window type (task 4.1's own instruction).
+///
+/// Never touches provider I/O beyond [`helm_vfs::VfsProvider::recovery_attempt`]'s
+/// pure state read (KF4: "provider I/O ran under the workspace lock from a
+/// read query" — this reads only already-computed state).
+fn recovery_snapshot(
+    workspace: &Workspace,
+    window: &helm_api::ConnectionAttemptWindow,
+) -> Result<helm_api::RecoverySnapshotResult> {
+    let len = window.len.unwrap_or(MAX_ATTEMPT_WINDOW_DEFAULT);
+    // M1 fix (group-4 review): reject an oversized request BEFORE checking
+    // the generation — a stale request naming an oversized `len` (e.g. 129)
+    // must answer `WindowLenExceeded`, matching "reject oversized requests"
+    // consistently regardless of the caller's generation.
+    if len > helm_api::CONNECTION_ATTEMPT_MAX_WINDOW {
+        return Err(CoreError::WindowLenExceeded {
+            requested: len,
+            max: helm_api::CONNECTION_ATTEMPT_MAX_WINDOW,
+        });
+    }
+    let generation = workspace.recovery_generation();
+    if let Some(expected) = window.generation {
+        if expected != generation {
+            return Ok(helm_api::RecoverySnapshotResult::ReAnchor { generation });
+        }
+    }
+    let all = recovery_tab_rows(workspace);
+    let total = all.len() as u32;
+    let offset = window.offset as usize;
+    let tabs: Vec<_> = all.into_iter().skip(offset).take(len as usize).collect();
+    Ok(helm_api::RecoverySnapshotResult::Window(
+        helm_api::RecoverySnapshotWindow {
+            generation,
+            tabs,
+            offset: window.offset,
+            len,
+            total,
+        },
+    ))
+}
+
+/// Every tab across both panes with a recovery fact worth reporting, stable
+/// pane-then-index order: every Unavailable tab (always — `cause: Some`),
+/// and every still-live `file` route with a genuinely live provider retry
+/// (`cause: None`, included only when [`helm_vfs::VfsProvider::recovery_attempt`]
+/// answers `Some` — coordinator review, task 4.1 follow-up: a live retry
+/// must be visible whether or not its tab has settled Unavailable yet).
+///
+/// `recovery_attempt` is a pure state read (KF4): this never dials the
+/// network, never starts or extends a retry, regardless of which kind of
+/// row it is answering for.
+///
+/// M3 (group-4 review), two documented, harmless quirks of reading live
+/// rows fresh on every call rather than caching them behind the window
+/// generation:
+/// - The window `generation` only moves when a `Query::ListWindow` poll
+///   notices a live retry's start/settle edge — a live retry's `stage` /
+///   `next_retry_in` fields (read fresh here every call) can therefore
+///   differ between two pages taken under the same reported generation.
+///   Callers that page against a generation should treat it as "the set of
+///   *rows* has not changed", not "every live-retry field is frozen".
+/// - Two tabs open on the SAME mount each bump the shared generation once
+///   for the very same underlying retry (`settle_retrying_live_tab` runs
+///   per tab, not per mount), so one disconnect can be observed as more
+///   than one generation bump. Harmless — a caller re-reads the same
+///   current snapshot either way — just not a 1:1 count of distinct
+///   retries.
+fn recovery_tab_rows(workspace: &Workspace) -> Vec<helm_api::RecoveryTabSnapshot> {
+    let provider = workspace.vfs_provider();
+    let mut rows = Vec::new();
+    for side in [PaneSide::Left, PaneSide::Right] {
+        for tab in workspace.column(side).tabs() {
+            match tab.route() {
+                helm_api::PaneRoute::Unavailable {
+                    path,
+                    remote,
+                    cause,
+                    has_cached_context,
+                } => {
+                    let retry = VPath::parse(path.as_str())
+                        .ok()
+                        .and_then(|vpath| provider.recovery_attempt(&vpath))
+                        .map(|recovery| to_api_provider_recovery_ref(&recovery));
+                    rows.push(helm_api::RecoveryTabSnapshot {
+                        pane: side,
+                        tab: tab.id(),
+                        path,
+                        remote,
+                        cause: Some(cause),
+                        has_cached_context,
+                        generation: tab.route_generation(),
+                        retry,
+                    });
+                }
+                helm_api::PaneRoute::File {
+                    path,
+                    remote: Some(remote),
+                } => {
+                    let Some(retry) = VPath::parse(path.as_str())
+                        .ok()
+                        .and_then(|vpath| provider.recovery_attempt(&vpath))
+                    else {
+                        // A live tab with nothing retrying contributes no
+                        // fact to this snapshot — this is not a listing of
+                        // every remote tab.
+                        continue;
+                    };
+                    rows.push(helm_api::RecoveryTabSnapshot {
+                        pane: side,
+                        tab: tab.id(),
+                        path,
+                        remote: Some(remote),
+                        cause: None,
+                        has_cached_context: false,
+                        generation: tab.route_generation(),
+                        retry: Some(to_api_provider_recovery_ref(&retry)),
+                    });
+                }
+                helm_api::PaneRoute::File { remote: None, .. }
+                | helm_api::PaneRoute::Network { .. }
+                | helm_api::PaneRoute::Server { .. } => {}
+            }
+        }
+    }
+    rows
+}
+
+/// The bounded, secret-free answer to [`Query::RestoreSnapshot`] — the wire
+/// projection of [`Workspace::poll_auto_reconnect`] plus the retained
+/// [`Workspace::restore_tab_failures`] (task 4.1).
+fn restore_snapshot(workspace: &mut Workspace) -> helm_api::RestoreSnapshotResult {
+    let report = workspace.poll_auto_reconnect_for_wire();
+    let pending = workspace.pending_auto_reconnect_count() as u32;
+    helm_api::RestoreSnapshotResult {
+        generation: workspace.recovery_generation(),
+        connected: report.connected_nicknames,
+        reconnect_failures: report
+            .failures
+            .into_iter()
+            .map(|(nickname, reason)| helm_api::RestoreReconnectFailure { nickname, reason })
+            .collect(),
+        tab_failures: workspace
+            .restore_tab_failures()
+            .iter()
+            .map(|failure| helm_api::RestoreTabFailure {
+                pane: failure.pane,
+                tab_index: failure.tab_index as u64,
+                saved_path: failure.saved_path.clone(),
+                reason: failure.reason.clone(),
+            })
+            .collect(),
+        pending,
+    }
+}
+
+/// [`Command::StopRecoveryAttempt`]'s handler: snapshot the jobs and tabs
+/// genuinely affected **before** acting (`Engine::jobs_waiting_on`'s own doc
+/// comment: "the affected-job disclosure... must show before it acts"),
+/// then stop the attempt and report its real settled outcome — never a bare
+/// success (closes the filed "Stop reports true after success" finding).
+///
+/// The window is validated before either snapshot is taken, same
+/// refuse-before-allocate discipline as every other bounded read here.
+fn stop_recovery_attempt(
+    workspace: &mut Workspace,
+    path: &VPath,
+    attempt: u64,
+    window: &helm_api::ConnectionAttemptWindow,
+) -> Result<helm_api::RecoveryStopResult> {
+    let len = window.len.unwrap_or(MAX_ATTEMPT_WINDOW_DEFAULT);
+    if len > helm_api::CONNECTION_ATTEMPT_MAX_WINDOW {
+        return Err(CoreError::WindowLenExceeded {
+            requested: len,
+            max: helm_api::CONNECTION_ATTEMPT_MAX_WINDOW,
+        });
+    }
+    let offset = window.offset as usize;
+
+    // Snapshot scope BEFORE acting: once stopped, the provider's own
+    // `recovery_attempt` read (and every job's `waiting` observation)
+    // immediately stops naming this attempt, so reading afterward would
+    // under-report exactly the callers this disclosure exists to name.
+    let all_jobs: Vec<helm_api::JobId> = workspace
+        .engine()
+        .map(|engine| engine.jobs_waiting_on(attempt))
+        .unwrap_or_default();
+    let all_tabs = affected_recovery_tabs(workspace, path);
+
+    let outcome = to_api_recovery_stop_outcome(
+        workspace
+            .vfs_provider()
+            .stop_recovery_attempt(path, attempt),
+    );
+
+    // F3 fix (group-4 review): bump and publish only on a REAL change —
+    // `UnknownOrStale` / `AlreadyReconnected` / `AlreadyExhausted` /
+    // `AlreadyStopped` leave the recovery/restore facts exactly as they
+    // were, so a replayed or bogus Stop must not invalidate every recovery
+    // reader (matches `bump_recovery_generation`'s own doc: "publish only
+    // when something actually changed").
+    if outcome == helm_api::RecoveryStopOutcome::Stopped {
+        workspace.bump_recovery_generation();
+        workspace.publish_recovery_changed();
+    }
+
+    let jobs_total = all_jobs.len() as u32;
+    let jobs: Vec<_> = all_jobs
+        .into_iter()
+        .skip(offset)
+        .take(len as usize)
+        .collect();
+    let tabs_total = all_tabs.len() as u32;
+    let tabs: Vec<_> = all_tabs
+        .into_iter()
+        .skip(offset)
+        .take(len as usize)
+        .collect();
+
+    Ok(helm_api::RecoveryStopResult {
+        outcome,
+        generation: workspace.recovery_generation(),
+        affected_jobs: helm_api::AffectedJobWindow {
+            offset: window.offset,
+            len,
+            total: jobs_total,
+            jobs,
+        },
+        affected_tabs: helm_api::AffectedTabWindow {
+            offset: window.offset,
+            len,
+            total: tabs_total,
+            tabs,
+        },
+    })
+}
+
+/// Other tabs sharing `path`'s exact retained remote identity — Unavailable
+/// or a still-live `file` route genuinely mid-retry alike — the tab half of
+/// a Stop's shared-scope disclosure. `path` itself is included when it
+/// names such a tab: from the caller's point of view it, too, is
+/// "affected" by this Stop.
+///
+/// Identity equality (never a mount-table pointer comparison) is enough:
+/// two tabs only ever carry the same [`helm_api::RemoteRouteIdentity`] when
+/// they name the same connected endpoint, and a tab with `remote: None`
+/// (unresolved endpoint) never matches another — core never guesses a
+/// shared identity for either.
+fn affected_recovery_tabs(workspace: &Workspace, path: &VPath) -> Vec<helm_api::TabId> {
+    let target_path = path.display();
+    let rows = recovery_tab_rows(workspace);
+    let Some(target_remote) = rows
+        .iter()
+        .find(|row| row.path.as_str() == target_path)
+        .and_then(|row| row.remote.clone())
+    else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter(|row| row.remote.as_ref() == Some(&target_remote))
+        .map(|row| row.tab)
+        .collect()
+}
+
+fn to_api_recovery_stop_outcome(
+    outcome: helm_vfs::ProviderRecoveryOutcome,
+) -> helm_api::RecoveryStopOutcome {
+    use helm_api::RecoveryStopOutcome as Wire;
+    use helm_vfs::ProviderRecoveryOutcome as Core;
+    match outcome {
+        Core::Stopped => Wire::Stopped,
+        Core::AlreadyReconnected => Wire::AlreadyReconnected,
+        Core::AlreadyExhausted => Wire::AlreadyExhausted,
+        Core::AlreadyStopped => Wire::AlreadyStopped,
+        Core::UnknownOrStale => Wire::UnknownOrStale,
+    }
+}
+
 /// One attempt as a caller observes it, addressed by its caller-named id.
 ///
 /// A `generation` the registry has moved past still answers — with the current
@@ -2917,6 +3217,7 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
         TaggedEvent::ConnectionAttemptsChanged { generation } => {
             Some(Event::ConnectionAttemptsChanged { generation })
         }
+        TaggedEvent::RecoveryChanged { generation } => Some(Event::RecoveryChanged { generation }),
     }
 }
 

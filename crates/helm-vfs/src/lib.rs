@@ -36,10 +36,10 @@ pub use provider::{
     unsupported, Capabilities, DeleteMode, DirEntry, FastCopyMechanism, FastCopyOptions,
     FastCopyProgress, FastCopyReport, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
     GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ObjectIdentity,
-    ProviderKind, ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle, ReadSource,
-    RenameOptions, RenamePublication, StagingTag, TargetKind, TryRecvResult, UndoBackupTag,
-    VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream, WriteHandle,
-    WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
+    ProviderKind, ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle,
+    ReadSource, RenameOptions, RenamePublication, StagingTag, TargetKind, TryRecvResult,
+    UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream,
+    WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{SftpConnectOptions, SftpConnection, SftpReconnectPolicy};

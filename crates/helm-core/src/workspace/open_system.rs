@@ -119,6 +119,10 @@ fn reopen_matching_unavailable_tab(
             {
                 file.set_pending_rebind(cursor_name, selected_names);
             }
+            // Task 4.1: this tab just left the Unavailable set
+            // `Query::RecoverySnapshot` pages over.
+            ws.bump_recovery_generation();
+            ws.publish_recovery_changed();
             true
         }
         Err(err) => {
@@ -136,6 +140,10 @@ fn reopen_matching_unavailable_tab(
             // persist the cause this just replaced — see
             // `Tab::reclassify_unavailable`'s doc comment.
             ws.mark_session_dirty();
+            // Task 4.1: the tab's own `cause` (part of its
+            // `RecoveryTabSnapshot` row) just changed in place.
+            ws.bump_recovery_generation();
+            ws.publish_recovery_changed();
             false
         }
     }

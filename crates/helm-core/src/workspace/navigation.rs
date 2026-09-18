@@ -271,6 +271,11 @@ impl Workspace {
         // too — a generic refresh is exactly one of the two things
         // `selection-model`'s restore requirement names as invalidating.
         self.previous_selections.remove(&tab_id);
+        // Same again for the live-retry edge tracking behind
+        // `settle_retrying_live_tab` (task 4.1 follow-up): a navigation may
+        // leave the mount entirely, so any attempt id remembered for this
+        // tab belongs to the enumeration this navigation just superseded.
+        self.live_retry_notice.remove(&tab_id);
         // Same again for a cursor landing this tab was still owed: its captured
         // ids and its former ordered position both belong to the enumeration
         // this navigation just superseded.
@@ -326,6 +331,42 @@ impl Workspace {
                 // substitution.
                 let target = VPath::parse(path.as_str())?;
                 let count = self.column(side).tabs().len();
+                let tab_ref =
+                    self.column(side)
+                        .tab(index)
+                        .ok_or(CoreError::TabIndexOutOfRange {
+                            side: side_label(side),
+                            index,
+                            count,
+                        })?;
+                let id = tab_ref.id();
+                let identity_matches = match (&remote, tab_ref.route()) {
+                    (
+                        Some(identity),
+                        helm_api::PaneRoute::File {
+                            path: live_path,
+                            remote: Some(live_identity),
+                        },
+                    ) => live_identity == *identity && live_path.as_str() == target.display(),
+                    _ => false,
+                };
+                let (cursor_name, selected_names) = if identity_matches {
+                    if let Ok(file) = tab_ref.file() {
+                        let selected_ids: Vec<_> = file.selection().iter().copied().collect();
+                        (
+                            file.cursor_row_within_epoch().map(|row| row.name),
+                            file.rows_within_epoch(&selected_ids)
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|row| row.name)
+                                .collect(),
+                        )
+                    } else {
+                        (None, Vec::new())
+                    }
+                } else {
+                    (None, Vec::new())
+                };
                 let tab =
                     self.column_mut(side)
                         .tab_mut(index)
@@ -334,8 +375,7 @@ impl Workspace {
                             index,
                             count,
                         })?;
-                let id = tab.id();
-                tab.apply_unavailable(target, remote, cause, mode);
+                tab.apply_unavailable(target, remote, cause, mode, cursor_name, selected_names);
                 self.size_jobs.remove(&id);
                 self.previous_selections.remove(&id);
                 self.cancel_pending_cursor_continuity(id);

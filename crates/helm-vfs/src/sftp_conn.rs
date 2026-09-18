@@ -5,7 +5,7 @@
 
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -117,6 +117,33 @@ impl RetryAttemptId {
     }
 }
 
+/// Process-wide monotonic counter minting every [`RetryAttemptId`] value
+/// (F1 fix, group-4 review): a *per-connection* counter let two
+/// [`SftpConnection`]s retrying at the same time both mint "attempt 1", so
+/// `Engine::jobs_waiting_on(attempt_id)` — which filters on the bare id
+/// across every provider — could disclose one mount's jobs on a Stop
+/// addressed at a different mount, and a stale id from an old connection
+/// could address a brand-new connection's first attempt. Minting from one
+/// process-wide counter instead makes every id unique regardless of which
+/// connection (or how many, concurrently) ever mints one, so the existing
+/// bare-id filters are simply correct.
+static NEXT_GLOBAL_ATTEMPT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Mint the next globally-unique attempt id. Never 0 (matches the previous
+/// per-connection scheme's first value), monotonic, never reused.
+fn mint_global_attempt_id() -> u64 {
+    NEXT_GLOBAL_ATTEMPT_ID.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// [`RetryState::settle_gate`]'s three states (F2 fix, group-4 review): a
+/// small state machine making "Stop" and "the owner settling on its own"
+/// mutually exclusive in one place, closing the race the plain
+/// `stop_requested` boolean left open (see that field's own doc comment for
+/// the exact gap). Represented as `u8` for a lock-free `compare_exchange`.
+const SETTLE_LIVE: u8 = 0;
+const SETTLE_STOPPING: u8 = 1;
+const SETTLE_SETTLING: u8 = 2;
+
 /// Where a live retry attempt is right now — a typed enum, never text parsed
 /// from a log line, so a caller can render "reconnecting" vs "waiting to
 /// retry" without interpreting a message.
@@ -160,6 +187,17 @@ pub(crate) enum RetryOutcome {
     Stopped,
 }
 
+/// Map an already-settled [`RetryOutcome`] to the `Already*` shape
+/// [`SftpConnection::stop_retry`] reports when it did not itself win the
+/// settle race — never a bare success.
+fn map_already_settled(outcome: RetryOutcome) -> StopRetryOutcome {
+    match outcome {
+        RetryOutcome::Reconnected => StopRetryOutcome::AlreadyReconnected,
+        RetryOutcome::Exhausted(_) => StopRetryOutcome::AlreadyExhausted,
+        RetryOutcome::Stopped => StopRetryOutcome::AlreadyStopped,
+    }
+}
+
 fn outcome_to_result(outcome: RetryOutcome) -> Result<()> {
     match outcome {
         RetryOutcome::Reconnected => Ok(()),
@@ -168,6 +206,44 @@ fn outcome_to_result(outcome: RetryOutcome) -> Result<()> {
             message: "SFTP retry attempt was stopped".to_owned(),
         }),
     }
+}
+
+/// [`SftpConnection::stop_retry`]'s real result — the attempt's actual
+/// settled outcome, never a bare `bool`.
+///
+/// Closes a filed finding: the owner branch of
+/// [`SftpConnection::reconnect_with_backoff_async`] sends the settled
+/// outcome on [`RetryState::outcome`] and only clears the shared `retry`
+/// slot afterward (see that method's own doc comment on why the ordering is
+/// deliberate — a caller subscribing for the first time in that exact
+/// window must still observe the value). A `stop_retry` landing in that
+/// window used to read only "is `attempt_id` still the live slot's id",
+/// find yes, and report `true` — even though the attempt had already
+/// reconnected. A control that says "stopped" for a connection that
+/// actually reconnected is exactly the dishonesty this change exists to
+/// remove, so `stop_retry` now reads the same settled value before deciding
+/// what it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopRetryOutcome {
+    /// The attempt was genuinely live and is now stopped: no subsequent
+    /// scheduled retry starts for it, and every waiter joined to it
+    /// (including this call's own, if it is one) settles
+    /// [`RetryOutcome::Stopped`].
+    Stopped,
+    /// `attempt_id` named the live attempt, but it had already reconnected
+    /// before this call reached it — nothing was stopped.
+    AlreadyReconnected,
+    /// `attempt_id` named the live attempt, but it had already exhausted its
+    /// backoff schedule before this call reached it.
+    AlreadyExhausted,
+    /// `attempt_id` named the live attempt, but an earlier `stop_retry` call
+    /// already stopped it.
+    AlreadyStopped,
+    /// `attempt_id` names no attempt this connection recognizes right now:
+    /// never minted, already settled and cleared, or a different (older or
+    /// newer) attempt than the one currently live. Cannot reach back and
+    /// stop a newer attempt.
+    UnknownOrStale,
 }
 
 /// One shared, in-flight (or just-settled) retry — the single owner of
@@ -192,6 +268,43 @@ struct RetryState {
     /// it to finish its delay before noticing.
     stop_notify: Notify,
     outcome: tokio::sync::watch::Sender<Option<RetryOutcome>>,
+    /// F2 fix (group-4 review): the exclusive settle gate. `stop_requested`
+    /// alone left a real gap open — in `run_retry_loop`'s `Ok(new_state)`
+    /// arm, the owner used to check `stop_requested` (false), install the
+    /// session and return `Reconnected`, and only *afterwards* did
+    /// `reconnect_with_backoff_async` call `send_replace`. A `stop_retry`
+    /// landing in that gap read `outcome == None`, set `stop_requested` and
+    /// reported `Stopped` — while the owner went on to publish `Reconnected`
+    /// moments later, so the caller was told "stopped" for a connection that
+    /// was actually live.
+    ///
+    /// This gate closes it: both `SftpConnection::stop_retry` and every
+    /// owner exit path that is about to declare a final outcome
+    /// (`Reconnected`, `Exhausted`, or a late-connect discard) must first
+    /// win a `compare_exchange(SETTLE_LIVE, target)` here. Only one of the
+    /// two `compare_exchange`s in flight at once can ever succeed — the
+    /// loser discards whatever it was about to do and reports/returns the
+    /// winner's real outcome instead, so "stop" and "settle" can never both
+    /// believe they won.
+    settle_gate: AtomicU8,
+}
+
+impl RetryState {
+    /// Attempt to become the exclusive owner of this attempt's final
+    /// outcome as the connect-succeeded (or exhausted) branch. See
+    /// [`Self::settle_gate`]'s own doc comment. Mirrored by
+    /// [`SftpConnection::stop_retry`]'s own `compare_exchange` into
+    /// [`SETTLE_STOPPING`] — whichever call's CAS lands first wins.
+    fn claim_settle(&self) -> bool {
+        self.settle_gate
+            .compare_exchange(
+                SETTLE_LIVE,
+                SETTLE_SETTLING,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
 }
 
 /// Fail-closed safety net for the owner branch of
@@ -234,16 +347,44 @@ impl Drop for RetrySettleGuard<'_> {
         // Same fact an ordinary Exhausted/Stopped settle would record: this
         // provider's session is genuinely gone, not merely mid-retry.
         self.conn.lost_provider.store(true, Ordering::SeqCst);
+        // F2 follow-up (group-4 review, round 2): the outcome this drop
+        // publishes must agree with whatever a concurrent `stop_retry`
+        // already told its own caller. Claim the settle gate here too — the
+        // same `compare_exchange(SETTLE_LIVE, ...)` every other exit path
+        // uses. Winning it means the gate was still `SETTLE_LIVE` (nobody
+        // else is settling this attempt): a genuine unclaimed crash,
+        // published as `Exhausted` exactly as before. Losing it because
+        // `stop_retry` already claimed `SETTLE_STOPPING` means that call
+        // already returned `Stopped` to its caller — publish `Stopped` here
+        // too, so a shared waiter reading this channel never disagrees with
+        // what Stop already reported (the bug this closes: the old
+        // unconditional `Exhausted` here could contradict a `Stopped` a
+        // `stop_retry` caller had already been given). The remaining case —
+        // the owner's OWN normal exit already won `SETTLE_SETTLING` an
+        // instant before this same panic — cannot be told apart from a
+        // Stop here; its intended `Reconnected`/`Exhausted` value is gone
+        // with the unwind, so it falls back to `Exhausted`, the same
+        // best-effort default this guard has always used for a genuine
+        // crash (and a window with no I/O or panic-risk operations in it,
+        // per the normal exit paths' own code between their `claim_settle`
+        // and their `return`).
+        let outcome = if self.state.claim_settle() {
+            RetryOutcome::Exhausted(VfsError::Io {
+                message: "SFTP retry attempt panicked before settling".to_owned(),
+            })
+        } else if self.state.settle_gate.load(Ordering::SeqCst) == SETTLE_STOPPING {
+            RetryOutcome::Stopped
+        } else {
+            RetryOutcome::Exhausted(VfsError::Io {
+                message: "SFTP retry attempt panicked before settling".to_owned(),
+            })
+        };
         // Send before clearing, and `send_replace` (not `send`) — same
         // reasoning as the ordinary settle path just above: a caller that
         // subscribes for the first time in the window this drop is running
         // must still observe the failure, not a stale `None` a
         // receiver-gated `send` would silently drop.
-        self.state
-            .outcome
-            .send_replace(Some(RetryOutcome::Exhausted(VfsError::Io {
-                message: "SFTP retry attempt panicked before settling".to_owned(),
-            })));
+        self.state.outcome.send_replace(Some(outcome));
         let mut retry = self
             .conn
             .retry
@@ -293,6 +434,21 @@ struct TestHooks {
     /// `true` for exactly the duration of the pause above, so a test can
     /// wait for the window to open instead of guessing a sleep.
     settle_pause_active: AtomicBool,
+    /// F2 fix (group-4 review): artificial pause right after a connect
+    /// resolves successfully, BEFORE the owner attempts to claim the settle
+    /// gate — pins the exact gap the old `stop_requested` boolean check left
+    /// open. A `stop_retry` landing during this pause is guaranteed to win
+    /// the gate (the owner has not tried yet).
+    pre_claim_pause_ms: AtomicU64,
+    /// `true` for exactly the duration of the pause above.
+    pre_claim_pause_active: AtomicBool,
+    /// F2 fix: artificial pause right after the owner WINS the settle gate,
+    /// before installing the new session. A `stop_retry` landing during this
+    /// pause is guaranteed to lose the gate (the owner already claimed it)
+    /// and must block for the owner's real settled outcome instead.
+    post_claim_pause_ms: AtomicU64,
+    /// `true` for exactly the duration of the pause above.
+    post_claim_pause_active: AtomicBool,
 }
 
 /// Shared remote-connection handle used by [`crate::SftpProvider`].
@@ -305,7 +461,13 @@ pub struct SftpConnection {
     /// exactly while a retry is in flight; cleared back to `None` the
     /// instant it settles so the next disconnect starts a fresh attempt.
     retry: StdMutex<Option<Arc<RetryState>>>,
-    next_attempt_id: AtomicU64,
+    /// How many attempts THIS connection has ever minted (F1 fix, group-4
+    /// review) — test-observable evidence that "two overlapping waiters
+    /// share one attempt" / "no attempt is minted for an ordinary status
+    /// error", now that the actual [`RetryAttemptId`] value comes from the
+    /// process-wide [`NEXT_GLOBAL_ATTEMPT_ID`] counter instead of this
+    /// field. Never itself the source of an id.
+    local_attempts_minted: AtomicU64,
     /// True from the moment a retry attempt settles Exhausted or Stopped
     /// until the next attempt Reconnects — the authoritative "this
     /// provider's session is genuinely gone" fact the remote-recovery
@@ -348,7 +510,7 @@ impl SftpConnection {
             rt,
             state: Mutex::new(Some(state)),
             retry: StdMutex::new(None),
-            next_attempt_id: AtomicU64::new(0),
+            local_attempts_minted: AtomicU64::new(0),
             lost_provider: AtomicBool::new(false),
             #[cfg(test)]
             test_hooks: TestHooks::default(),
@@ -438,7 +600,7 @@ impl SftpConnection {
             rt,
             state: Mutex::new(None),
             retry: StdMutex::new(None),
-            next_attempt_id: AtomicU64::new(0),
+            local_attempts_minted: AtomicU64::new(0),
             lost_provider: AtomicBool::new(false),
             #[cfg(test)]
             test_hooks: TestHooks::default(),
@@ -503,18 +665,69 @@ impl SftpConnection {
     /// settles with [`RetryOutcome::Stopped`] (task 3.4, `remote-connect`
     /// spec: "Stop a shared retry").
     ///
-    /// A stale or unknown attempt id (already settled, already stopped, or
-    /// never minted) is a no-op returning `false` — it cannot reach back and
-    /// stop a *newer* attempt.
-    pub fn stop_retry(&self, attempt_id: RetryAttemptId) -> bool {
-        let retry = self.retry.lock().unwrap_or_else(|err| err.into_inner());
-        match retry.as_ref() {
-            Some(state) if state.attempt_id == attempt_id => {
+    /// A stale or unknown attempt id (already settled and cleared, or never
+    /// minted) answers [`StopRetryOutcome::UnknownOrStale`] — it cannot
+    /// reach back and stop a *newer* attempt. An attempt that matched but
+    /// had already settled (by the time this call reached it, not because
+    /// of this call) answers with that real settled outcome instead of
+    /// claiming to have stopped it — see [`StopRetryOutcome`]'s own doc
+    /// comment for the race this closes.
+    pub fn stop_retry(&self, attempt_id: RetryAttemptId) -> StopRetryOutcome {
+        let state = {
+            let retry = self.retry.lock().unwrap_or_else(|err| err.into_inner());
+            match retry.as_ref() {
+                Some(state) if state.attempt_id == attempt_id => Arc::clone(state),
+                _ => return StopRetryOutcome::UnknownOrStale,
+            }
+        };
+
+        // Fast path (group-3 review fix): the owner sends the settled
+        // outcome on this channel before clearing the shared slot, so a
+        // Stop can still find `state` here after the attempt already
+        // reconnected, exhausted or was already stopped. Read the settled
+        // value itself rather than trusting the slot's mere presence.
+        if let Some(settled) = state.outcome.borrow().clone() {
+            return map_already_settled(settled);
+        }
+
+        // F2 fix: claim the exclusive settle gate. Only one of "this Stop"
+        // and "the owner declaring a final outcome" can ever win this
+        // `compare_exchange` — see `RetryState::settle_gate`'s own doc
+        // comment for the exact gap this closes.
+        match state.settle_gate.compare_exchange(
+            SETTLE_LIVE,
+            SETTLE_STOPPING,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => {
                 state.stop_requested.store(true, Ordering::SeqCst);
                 state.stop_notify.notify_waiters();
-                true
+                StopRetryOutcome::Stopped
             }
-            _ => false,
+            Err(_) => {
+                // The owner won the gate in the tiny window between our
+                // fast-path read above and this `compare_exchange` — block
+                // (via this connection's own runtime) for its REAL settled
+                // outcome rather than guessing. Guaranteed to resolve:
+                // `RetrySettleGuard` sends a value even if the retry loop
+                // itself panics after winning the gate.
+                let settled = self.rt.block_on(async {
+                    let mut rx = state.outcome.subscribe();
+                    loop {
+                        if let Some(settled) = rx.borrow().clone() {
+                            return settled;
+                        }
+                        if rx.changed().await.is_err() {
+                            return RetryOutcome::Exhausted(VfsError::Io {
+                                message: "SFTP retry coordinator closed without a result"
+                                    .to_owned(),
+                            });
+                        }
+                    }
+                });
+                map_already_settled(settled)
+            }
         }
     }
 
@@ -532,7 +745,11 @@ impl SftpConnection {
             match retry.as_ref() {
                 Some(existing) => (Arc::clone(existing), false),
                 None => {
-                    let minted = self.next_attempt_id.fetch_add(1, Ordering::SeqCst) + 1;
+                    // F1 fix: mint from the process-wide counter, not a
+                    // per-connection one — see `NEXT_GLOBAL_ATTEMPT_ID`'s own
+                    // doc comment.
+                    let minted = mint_global_attempt_id();
+                    self.local_attempts_minted.fetch_add(1, Ordering::SeqCst);
                     let (tx, _rx) = tokio::sync::watch::channel(None);
                     let fresh = Arc::new(RetryState {
                         attempt_id: RetryAttemptId(minted),
@@ -542,6 +759,7 @@ impl SftpConnection {
                         stop_requested: AtomicBool::new(false),
                         stop_notify: Notify::new(),
                         outcome: tx,
+                        settle_gate: AtomicU8::new(SETTLE_LIVE),
                     });
                     *retry = Some(Arc::clone(&fresh));
                     (fresh, true)
@@ -682,19 +900,40 @@ impl SftpConnection {
 
             match connect_sftp(self.opts.clone()).await {
                 Ok(new_state) => {
-                    if state.stop_requested.load(Ordering::SeqCst) {
-                        // Stop landed while the connect was in flight: the
-                        // session this just opened is discarded, never
-                        // installed — task 3.4: "a connect that completes
-                        // after Stop must not revive anything". Settling
-                        // through `settle_stopped()` (not a bare
+                    // F2 fix (group-4 review): the old `stop_requested`
+                    // boolean check and the session install below were two
+                    // separate, non-atomic steps — a Stop landing in the gap
+                    // between them used to read `outcome == None`, report
+                    // `Stopped`, and then watch the owner install the
+                    // session and publish `Reconnected` anyway. Claiming the
+                    // settle gate FIRST closes that: only one of "this
+                    // connect" and a concurrent `stop_retry` can ever win.
+                    #[cfg(test)]
+                    self.pause_on(
+                        &self.test_hooks.pre_claim_pause_ms,
+                        &self.test_hooks.pre_claim_pause_active,
+                    )
+                    .await;
+
+                    if !state.claim_settle() {
+                        // Stop already won the gate: the session this just
+                        // opened must never be installed — task 3.4: "a
+                        // connect that completes after Stop must not revive
+                        // anything". `settle_stopped()` (not a bare
                         // `RetryOutcome::Stopped`) matters here just like
                         // every other Stop path: it is what sets
                         // `lost_provider`, the signal
                         // `settle_lost_provider_tab` reads to convert this
                         // mount's tabs (group-3 review fix 2).
+                        drop(new_state);
                         return self.settle_stopped();
                     }
+                    #[cfg(test)]
+                    self.pause_on(
+                        &self.test_hooks.post_claim_pause_ms,
+                        &self.test_hooks.post_claim_pause_active,
+                    )
+                    .await;
                     let mut live = self.state.lock().await;
                     *live = Some(new_state);
                     self.lost_provider.store(false, Ordering::SeqCst);
@@ -704,11 +943,32 @@ impl SftpConnection {
             }
         }
 
+        // F2 fix: the same exclusive claim guards the exhaustion exit too —
+        // a Stop landing in the tiny gap after the last attempt's connect
+        // fails but before this declares Exhausted must win exactly like it
+        // would against the Reconnected arm above, for the same reason.
+        if !state.claim_settle() {
+            return self.settle_stopped();
+        }
         let err = last_err.unwrap_or_else(|| VfsError::Io {
             message: "SFTP reconnect exhausted backoff with no error detail".to_owned(),
         });
         self.lost_provider.store(true, Ordering::SeqCst);
         RetryOutcome::Exhausted(err)
+    }
+
+    /// Test-only pause helper shared by the two F2 hooks: sleeps `ms`
+    /// milliseconds (no-op at 0, the production default) while `active` is
+    /// `true`, so a test can wait for the window to open instead of
+    /// guessing a sleep of its own.
+    #[cfg(test)]
+    async fn pause_on(&self, ms: &AtomicU64, active: &AtomicBool) {
+        let delay = ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            active.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            active.store(false, Ordering::SeqCst);
+        }
     }
 
     fn settle_stopped(&self) -> RetryOutcome {
@@ -983,7 +1243,8 @@ mod tests {
     use std::thread;
 
     use super::{
-        is_reconnectable, RetryStage, SftpConnectOptions, SftpConnection, SftpReconnectPolicy,
+        is_reconnectable, RetryAttemptId, RetryStage, SftpConnectOptions, SftpConnection,
+        SftpReconnectPolicy, StopRetryOutcome,
     };
     use crate::VfsError;
 
@@ -1195,7 +1456,7 @@ mod tests {
         // Reading twice must not itself mint an attempt.
         assert!(conn.observe_retry().is_none());
         assert_eq!(
-            conn.next_attempt_id.load(Ordering::SeqCst),
+            conn.local_attempts_minted.load(Ordering::SeqCst),
             0,
             "merely observing must never mint an attempt id"
         );
@@ -1214,12 +1475,19 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(5));
         };
-        assert_eq!(
-            obs.attempt_id.get(),
-            1,
-            "first attempt on a fresh connection is id 1"
+        // F1 fix: attempt ids mint from a process-wide counter shared with
+        // every other test in this binary, so a "fresh" connection's first
+        // attempt is no longer necessarily id 1 — only that an id was
+        // minted at all, and that generation mints alongside it (unchanged).
+        assert!(
+            obs.attempt_id.get() > 0,
+            "an attempt id must have been minted"
         );
-        assert_eq!(obs.generation, 1, "generation mints alongside the attempt");
+        assert_eq!(
+            obs.generation,
+            obs.attempt_id.get(),
+            "generation mints alongside the attempt"
+        );
 
         let _ = handle.join().expect("worker thread must not panic");
     }
@@ -1279,7 +1547,7 @@ mod tests {
         );
 
         assert_eq!(
-            conn.next_attempt_id.load(Ordering::SeqCst),
+            conn.local_attempts_minted.load(Ordering::SeqCst),
             1,
             "two overlapping waiters must share exactly one retry attempt, not start a second"
         );
@@ -1310,7 +1578,7 @@ mod tests {
             "an ordinary status error must never start a retry"
         );
         assert_eq!(
-            conn.next_attempt_id.load(Ordering::SeqCst),
+            conn.local_attempts_minted.load(Ordering::SeqCst),
             0,
             "no attempt id may ever be minted for a non-disconnect error"
         );
@@ -1330,6 +1598,8 @@ mod tests {
         delay: bool,
         panic_on_connect: bool,
         settle_pause: bool,
+        pre_claim_pause: bool,
+        post_claim_pause: bool,
     }
     impl<'a> TestHookGuard<'a> {
         fn connect_delay(conn: &'a SftpConnection, ms: u64) -> Self {
@@ -1339,6 +1609,8 @@ mod tests {
                 delay: true,
                 panic_on_connect: false,
                 settle_pause: false,
+                pre_claim_pause: false,
+                post_claim_pause: false,
             }
         }
 
@@ -1352,6 +1624,8 @@ mod tests {
                 delay: true,
                 panic_on_connect: true,
                 settle_pause: false,
+                pre_claim_pause: false,
+                post_claim_pause: false,
             }
         }
 
@@ -1362,6 +1636,43 @@ mod tests {
                 delay: false,
                 panic_on_connect: false,
                 settle_pause: true,
+                pre_claim_pause: false,
+                post_claim_pause: false,
+            }
+        }
+
+        /// F2 fix: pause right after a connect resolves, BEFORE the owner
+        /// attempts to claim the settle gate — a `stop_retry` landing during
+        /// this pause is guaranteed to win it (the owner has not tried yet).
+        fn pre_claim_pause(conn: &'a SftpConnection, ms: u64) -> Self {
+            conn.test_hooks
+                .pre_claim_pause_ms
+                .store(ms, Ordering::SeqCst);
+            Self {
+                conn,
+                delay: false,
+                panic_on_connect: false,
+                settle_pause: false,
+                pre_claim_pause: true,
+                post_claim_pause: false,
+            }
+        }
+
+        /// F2 fix: pause right after the owner WINS the settle gate, before
+        /// installing the session — a `stop_retry` landing during this
+        /// pause is guaranteed to lose it and must report the owner's real
+        /// (delayed) outcome instead.
+        fn post_claim_pause(conn: &'a SftpConnection, ms: u64) -> Self {
+            conn.test_hooks
+                .post_claim_pause_ms
+                .store(ms, Ordering::SeqCst);
+            Self {
+                conn,
+                delay: false,
+                panic_on_connect: false,
+                settle_pause: false,
+                pre_claim_pause: false,
+                post_claim_pause: true,
             }
         }
     }
@@ -1383,6 +1694,18 @@ mod tests {
                 self.conn
                     .test_hooks
                     .settle_pause_ms
+                    .store(0, Ordering::SeqCst);
+            }
+            if self.pre_claim_pause {
+                self.conn
+                    .test_hooks
+                    .pre_claim_pause_ms
+                    .store(0, Ordering::SeqCst);
+            }
+            if self.post_claim_pause {
+                self.conn
+                    .test_hooks
+                    .post_claim_pause_ms
                     .store(0, Ordering::SeqCst);
             }
         }
@@ -1427,13 +1750,17 @@ mod tests {
         // deterministic enough: it only needs to reach the retry mutex,
         // which is uncontended and fast; the assertions below hold either
         // way (joins the live attempt or, in the worst case, a vanishingly
-        // unlikely already-settled one — which `stop_retry`'s own id check
-        // would then report `false` for, catching the flake instead of
-        // silently passing).
+        // unlikely already-settled one — which `stop_retry`'s own settled-
+        // outcome read would then report instead, catching the flake
+        // instead of silently passing).
         thread::sleep(Duration::from_millis(20));
 
         let stopped = conn.stop_retry(attempt_id);
-        assert!(stopped, "stop_retry must find the still-live attempt");
+        assert_eq!(
+            stopped,
+            StopRetryOutcome::Stopped,
+            "stop_retry must find the still-live attempt and actually stop it"
+        );
 
         let result_a = handle_a.join().expect("thread a must not panic");
         let result_b = handle_b.join().expect("thread b must not panic");
@@ -1516,8 +1843,9 @@ mod tests {
             }
         };
         thread::sleep(Duration::from_millis(30));
-        assert!(
+        assert_eq!(
             conn.stop_retry(attempt_id),
+            StopRetryOutcome::Stopped,
             "stop must find the in-flight attempt"
         );
 
@@ -1541,6 +1869,100 @@ mod tests {
         assert!(
             conn.observe_retry().is_none(),
             "the stopped attempt must not still be scheduled"
+        );
+    }
+
+    /// Task 4.1: closes the filed finding that `stop_retry` returned a bare
+    /// `true` for a connection that had already reconnected. The owner
+    /// branch of `reconnect_with_backoff_async` sends `Reconnected` on the
+    /// shared channel and only clears the `retry` slot afterward (group-3
+    /// review fix 3); a `stop_retry` landing in exactly that window used to
+    /// find `attempt_id` still matching the (about-to-clear) slot and report
+    /// success. Uses this connection's own `settle_pause` hook — the same
+    /// one `a_caller_arriving_between_settle_and_send_must_not_mint_a_second_attempt`
+    /// uses — to hold the owner deterministically inside that window rather
+    /// than reintroducing a second hook.
+    #[test]
+    fn stop_retry_reports_already_reconnected_when_it_loses_the_race_to_a_settling_owner() {
+        let marker = b"stop-race-marker";
+        let server = crate::sftp_fixture::FixtureServer::start(&[(
+            "marker.txt",
+            crate::sftp_fixture::FixtureNode::File(marker),
+        )]);
+        let conn = Arc::new(
+            SftpConnection::connect(SftpConnectOptions {
+                host: server.addr().ip().to_string(),
+                port: server.addr().port(),
+                username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
+                password: crate::sftp_fixture::FIXTURE_PASS.to_owned(),
+                remote_root: "/".to_owned(),
+                insecure_accept_any_host_key: true,
+                accept_new_host_key: false,
+                known_hosts_path: None,
+            })
+            .expect("initial connect"),
+        );
+
+        server.disconnect_clients();
+        let _pause_guard = TestHookGuard::settle_pause(&conn, 300);
+
+        let owner = Arc::clone(&conn);
+        let owner_handle = thread::spawn(move || owner.reconnect_with_backoff());
+
+        // Capture the live attempt id before the owner reaches its settle
+        // window — exactly what a real caller would have read from
+        // `observe_retry` (or a recovery snapshot) moments earlier.
+        let attempt_id = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(obs) = conn.observe_retry() {
+                    break obs.attempt_id;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "attempt never became observable"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+
+        // Wait until the owner is genuinely inside the settle window: its
+        // own connect already succeeded and `Reconnected` has been sent on
+        // the shared channel, but the `retry` slot has not been cleared yet.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !conn.test_hooks.settle_pause_active.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the owner never reached the settle window"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        // A Stop landing in exactly this window must not claim it stopped a
+        // connection that had already reconnected.
+        let outcome = conn.stop_retry(attempt_id);
+        assert_eq!(
+            outcome,
+            StopRetryOutcome::AlreadyReconnected,
+            "a Stop racing the settle window must report the attempt's real \
+             settled outcome, not a bare success"
+        );
+
+        owner_handle
+            .join()
+            .expect("owner thread must not panic")
+            .expect("the owner's own reconnect must succeed despite the race");
+
+        // The connection must genuinely be usable — a Stop that lost this
+        // race must not have torn anything down.
+        let post = conn.with_session(|sftp| async move {
+            let _ = sftp;
+            Ok(())
+        });
+        assert!(
+            post.is_ok(),
+            "a Stop that lost the race to a real reconnect must not disturb \
+             the session it reports as already reconnected"
         );
     }
 
@@ -1663,8 +2085,9 @@ mod tests {
             }
         };
         thread::sleep(Duration::from_millis(30));
-        assert!(
+        assert_eq!(
             conn.stop_retry(attempt_id),
+            StopRetryOutcome::Stopped,
             "stop must find the in-flight attempt"
         );
 
@@ -1694,9 +2117,11 @@ mod tests {
     /// This connection's own `settle_pause` hook holds the real settle
     /// window open so this test can deterministically land a second
     /// caller inside it, then proves no *extra* attempt was minted —
-    /// `next_attempt_id` is this connection's own count of how many times
-    /// an owner was ever taken, so anything beyond the one attempt this
-    /// scenario needs is exactly the bug.
+    /// `local_attempts_minted` is this connection's own count of how many
+    /// times an owner was ever taken (F1 fix: the actual id now comes from
+    /// a process-wide counter, so this local count is what stays `1`), so
+    /// anything beyond the one attempt this scenario needs is exactly the
+    /// bug.
     #[test]
     fn a_caller_arriving_between_settle_and_send_must_not_mint_a_second_attempt() {
         let marker = b"settle-race-marker";
@@ -1749,7 +2174,7 @@ mod tests {
             .expect("a caller racing the settle window must still observe success");
 
         assert_eq!(
-            conn.next_attempt_id.load(Ordering::SeqCst),
+            conn.local_attempts_minted.load(Ordering::SeqCst),
             1,
             "exactly one attempt should ever have been minted for this \
              single disconnect — a second one means a caller in the \
@@ -1823,6 +2248,450 @@ mod tests {
             conn.observe_retry().is_none(),
             "a panicked attempt must not be left occupying the shared \
              retry slot"
+        );
+    }
+
+    // ----------------------------------------------------- F1 (group-4) ---
+
+    /// F1: two DIFFERENT connections retrying at the same time must never
+    /// mint the same attempt id. Under the old per-connection counter, each
+    /// connection's own first-ever attempt was unconditionally id 1 — the
+    /// exact collision that let a Stop on one mount disclose another
+    /// mount's jobs (`Engine::jobs_waiting_on` filters on the bare id
+    /// across every provider). Both connections here are fresh (first
+    /// attempt each), held in `Backoff` at the same time, so this is a
+    /// deterministic proof, not a probabilistic one.
+    #[test]
+    fn two_connections_retrying_at_the_same_time_get_different_attempt_ids() {
+        let policy = SftpReconnectPolicy {
+            initial_delay: Duration::from_millis(300),
+            max_delay: Duration::from_millis(300),
+            max_attempts: 2,
+        };
+        let conn_a = Arc::new(
+            SftpConnection::disconnected_for_test(dead_port_opts(), policy)
+                .expect("build connection A"),
+        );
+        let conn_b = Arc::new(
+            SftpConnection::disconnected_for_test(dead_port_opts(), policy)
+                .expect("build connection B"),
+        );
+
+        let worker_a = Arc::clone(&conn_a);
+        let handle_a = thread::spawn(move || worker_a.reconnect_with_backoff());
+        let worker_b = Arc::clone(&conn_b);
+        let handle_b = thread::spawn(move || worker_b.reconnect_with_backoff());
+
+        fn wait_backoff(conn: &SftpConnection) -> RetryAttemptId {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(obs) = conn.observe_retry() {
+                    if obs.stage == RetryStage::Backoff {
+                        return obs.attempt_id;
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "connection never reached Backoff stage"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let id_a = wait_backoff(&conn_a);
+        let id_b = wait_backoff(&conn_b);
+
+        assert_ne!(
+            id_a, id_b,
+            "two connections retrying concurrently must never mint the \
+             same attempt id — under the old per-connection counter both \
+             would be id 1"
+        );
+
+        let _ = handle_a.join().expect("thread a must not panic");
+        let _ = handle_b.join().expect("thread b must not panic");
+    }
+
+    /// F1: a new connection's first-ever attempt must never reuse an id an
+    /// older (unrelated) connection already handed out, and a Stop naming
+    /// that stale id against the NEW connection must answer
+    /// `UnknownOrStale` — never `Stopped`. Mirrors the review's exact
+    /// concern: "an explicit reconnect creates a new `SftpConnection`, and
+    /// its counter starts again at 0... a stale id can address the new
+    /// connection's attempt 1".
+    #[test]
+    fn a_stale_id_from_an_older_connection_never_addresses_a_newer_connections_attempt() {
+        let policy = SftpReconnectPolicy {
+            initial_delay: Duration::from_millis(300),
+            max_delay: Duration::from_millis(300),
+            max_attempts: 2,
+        };
+
+        // Older connection: mint its one attempt, capture the id, clean up.
+        let conn_old = Arc::new(
+            SftpConnection::disconnected_for_test(dead_port_opts(), policy)
+                .expect("build older connection"),
+        );
+        let worker_old = Arc::clone(&conn_old);
+        let handle_old = thread::spawn(move || worker_old.reconnect_with_backoff());
+        let old_id = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(obs) = conn_old.observe_retry() {
+                    if obs.stage == RetryStage::Backoff {
+                        break obs.attempt_id;
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "older connection never reached Backoff stage"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        assert_eq!(conn_old.stop_retry(old_id), StopRetryOutcome::Stopped);
+        let _ = handle_old
+            .join()
+            .expect("older connection thread must not panic");
+
+        // A brand-new, unrelated connection ("created after a reconnect" —
+        // same effect as an explicit reconnect swapping in a fresh
+        // `SftpConnection`): its own first attempt must not reuse `old_id`.
+        let conn_new = Arc::new(
+            SftpConnection::disconnected_for_test(dead_port_opts(), policy)
+                .expect("build newer connection"),
+        );
+        let worker_new = Arc::clone(&conn_new);
+        let handle_new = thread::spawn(move || worker_new.reconnect_with_backoff());
+        let new_id = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(obs) = conn_new.observe_retry() {
+                    if obs.stage == RetryStage::Backoff {
+                        break obs.attempt_id;
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "newer connection never reached Backoff stage"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        assert_ne!(
+            new_id, old_id,
+            "a new connection's first attempt must never reuse an older, \
+             unrelated connection's id"
+        );
+
+        // The stale id, addressed at the NEW connection, must never claim
+        // to have stopped its live attempt.
+        assert_eq!(
+            conn_new.stop_retry(old_id),
+            StopRetryOutcome::UnknownOrStale,
+            "a stale id from a different connection must never address (let \
+             alone stop) this connection's live attempt"
+        );
+
+        // Clean up the still-live new attempt with its own real id.
+        assert_eq!(conn_new.stop_retry(new_id), StopRetryOutcome::Stopped);
+        let _ = handle_new
+            .join()
+            .expect("newer connection thread must not panic");
+    }
+
+    // ----------------------------------------------------- F2 (group-4) ---
+
+    /// F2, "Stop wins": a `stop_retry` landing BEFORE the owner attempts to
+    /// claim the settle gate (i.e. in the exact gap the old `stop_requested`
+    /// boolean check left open) must win — the session the connect just
+    /// opened is discarded, never installed, every waiter settles
+    /// `Stopped`, and the lost-provider signal is set.
+    #[test]
+    fn stop_landing_before_the_owner_claims_the_settle_gate_wins_and_discards_the_new_session() {
+        let marker = b"f2-stop-wins-marker";
+        let server = crate::sftp_fixture::FixtureServer::start(&[(
+            "marker.txt",
+            crate::sftp_fixture::FixtureNode::File(marker),
+        )]);
+        let policy = SftpReconnectPolicy {
+            initial_delay: Duration::from_millis(500),
+            max_delay: Duration::from_millis(500),
+            max_attempts: 3,
+        };
+        let conn = Arc::new(
+            SftpConnection::connect_with_policy(
+                SftpConnectOptions {
+                    host: server.addr().ip().to_string(),
+                    port: server.addr().port(),
+                    username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
+                    password: crate::sftp_fixture::FIXTURE_PASS.to_owned(),
+                    remote_root: "/".to_owned(),
+                    insecure_accept_any_host_key: true,
+                    accept_new_host_key: false,
+                    known_hosts_path: None,
+                },
+                policy,
+            )
+            .expect("initial connect"),
+        );
+
+        server.disconnect_clients();
+        // The fixture accept loop stays up, so the reconnect genuinely
+        // succeeds — this is what proves the discard is deliberate, not
+        // just "it never got the chance to reconnect".
+        let _pause_guard = TestHookGuard::pre_claim_pause(&conn, 300);
+
+        let owner = Arc::clone(&conn);
+        let owner_handle = thread::spawn(move || owner.reconnect_with_backoff());
+
+        let attempt_id = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(obs) = conn.observe_retry() {
+                    break obs.attempt_id;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "attempt never became observable"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+
+        // Wait until the owner is genuinely paused right after its connect
+        // resolved, before it has attempted to claim the settle gate.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !conn
+            .test_hooks
+            .pre_claim_pause_active
+            .load(Ordering::SeqCst)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the owner never reached the pre-claim pause"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        let outcome = conn.stop_retry(attempt_id);
+        assert_eq!(
+            outcome,
+            StopRetryOutcome::Stopped,
+            "a Stop landing before the owner claims the settle gate must win"
+        );
+
+        let result = owner_handle.join().expect("owner thread must not panic");
+        assert!(
+            result.is_err(),
+            "the owner must settle Err(Stopped) once it loses the gate, \
+             even though its own connect had already succeeded"
+        );
+
+        let post = conn.with_session(|sftp| async move {
+            let _ = sftp;
+            Ok(())
+        });
+        assert!(
+            post.is_err(),
+            "the session the losing owner opened must never have been \
+             installed"
+        );
+        assert!(
+            conn.lost_provider_signal(),
+            "a Stop-wins settle must set the lost-provider signal like \
+             every other Stopped settle"
+        );
+        assert!(
+            conn.observe_retry().is_none(),
+            "the stopped attempt must not still be scheduled"
+        );
+    }
+
+    /// F2, "owner wins": a `stop_retry` landing AFTER the owner has already
+    /// won the settle gate (but before it has finished installing the
+    /// session and publishing the outcome) must lose — it reports the
+    /// owner's real outcome (`AlreadyReconnected`), and the connection ends
+    /// up genuinely usable.
+    #[test]
+    fn stop_landing_after_the_owner_claims_the_settle_gate_loses_and_reports_the_real_outcome() {
+        let marker = b"f2-owner-wins-marker";
+        let server = crate::sftp_fixture::FixtureServer::start(&[(
+            "marker.txt",
+            crate::sftp_fixture::FixtureNode::File(marker),
+        )]);
+        let conn = Arc::new(
+            SftpConnection::connect(SftpConnectOptions {
+                host: server.addr().ip().to_string(),
+                port: server.addr().port(),
+                username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
+                password: crate::sftp_fixture::FIXTURE_PASS.to_owned(),
+                remote_root: "/".to_owned(),
+                insecure_accept_any_host_key: true,
+                accept_new_host_key: false,
+                known_hosts_path: None,
+            })
+            .expect("initial connect"),
+        );
+
+        server.disconnect_clients();
+        let _pause_guard = TestHookGuard::post_claim_pause(&conn, 300);
+
+        let owner = Arc::clone(&conn);
+        let owner_handle = thread::spawn(move || owner.reconnect_with_backoff());
+
+        let attempt_id = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(obs) = conn.observe_retry() {
+                    break obs.attempt_id;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "attempt never became observable"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+
+        // Wait until the owner has ALREADY won the settle gate and is
+        // paused right before installing the session.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !conn
+            .test_hooks
+            .post_claim_pause_active
+            .load(Ordering::SeqCst)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the owner never reached the post-claim pause"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        // This call blocks (via the connection's own runtime) until the
+        // owner finishes installing and publishes — see `stop_retry`'s own
+        // doc comment for why that block is bounded and safe.
+        let outcome = conn.stop_retry(attempt_id);
+        assert_eq!(
+            outcome,
+            StopRetryOutcome::AlreadyReconnected,
+            "a Stop landing after the owner already won the gate must \
+             report the owner's real outcome, not a bare success"
+        );
+
+        owner_handle
+            .join()
+            .expect("owner thread must not panic")
+            .expect("the owner's own reconnect must succeed despite the race");
+
+        let post = conn.with_session(|sftp| async move {
+            let _ = sftp;
+            Ok(())
+        });
+        assert!(
+            post.is_ok(),
+            "a Stop that lost the race to a real reconnect must not \
+             disturb the session it reports as already reconnected"
+        );
+        assert!(
+            !conn.lost_provider_signal(),
+            "the owner's genuine Reconnected settle must clear the \
+             lost-provider signal"
+        );
+    }
+
+    /// F2 follow-up (group-4 review, round 2): if `stop_retry` wins the
+    /// settle gate and the owner then panics before it can run its own
+    /// normal settle, the fail-closed drop guard (`RetrySettleGuard`) must
+    /// publish the SAME outcome (`Stopped`) `stop_retry`'s own caller was
+    /// already told — not the unconditional `Exhausted` it used to send
+    /// regardless of who, if anyone, already claimed the gate.
+    ///
+    /// Reaches into the connection's private `retry` slot directly (this is
+    /// the same-file `mod tests`, not the public API) to subscribe to the
+    /// attempt's outcome channel before Stop and the panic race — the
+    /// public API alone cannot observe the settled value once the slot is
+    /// cleared, since a later `reconnect_with_backoff` call would just mint
+    /// a brand new attempt instead of reporting the old one's fate.
+    #[test]
+    fn a_panic_after_stop_has_claimed_the_settle_gate_still_settles_stopped() {
+        let policy = SftpReconnectPolicy {
+            initial_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(1),
+            max_attempts: 1,
+        };
+        let conn = Arc::new(
+            SftpConnection::disconnected_for_test(dead_port_opts(), policy)
+                .expect("build disconnected handle"),
+        );
+        // Long enough that `stop_retry` below can land well before the
+        // simulated panic fires.
+        let _hook_guard = TestHookGuard::connect_delay_then_panic(&conn, 300);
+
+        let owner = Arc::clone(&conn);
+        let owner_handle = thread::spawn(move || owner.reconnect_with_backoff());
+
+        let (attempt_id, outcome_rx) = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let found = {
+                    let retry = conn.retry.lock().unwrap_or_else(|err| err.into_inner());
+                    retry
+                        .as_ref()
+                        .map(|state| (state.attempt_id, state.outcome.subscribe()))
+                };
+                if let Some(found) = found {
+                    break found;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the owner never started a retry attempt"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+
+        // Stop while the owner is still mid-delay, well before its
+        // simulated panic fires — this call must win the settle gate.
+        let stop_outcome = conn.stop_retry(attempt_id);
+        assert_eq!(
+            stop_outcome,
+            StopRetryOutcome::Stopped,
+            "Stop must win the gate while the owner is still delayed pre-panic"
+        );
+
+        let owner_result = owner_handle.join();
+        assert!(
+            owner_result.is_err(),
+            "the simulated connect panic must still unwind the owner's thread"
+        );
+
+        let settled = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(settled) = outcome_rx.borrow().clone() {
+                    break settled;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the panicked attempt never settled"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        match settled {
+            super::RetryOutcome::Stopped => {}
+            other => panic!(
+                "a panic after Stop already claimed the settle gate must \
+                 publish Stopped, matching what stop_retry's own caller was \
+                 already told, got {other:?}"
+            ),
+        }
+
+        assert!(
+            conn.observe_retry().is_none(),
+            "a settled (panicked) attempt must not be left occupying the \
+             shared retry slot"
         );
     }
 }

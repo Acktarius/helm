@@ -17,7 +17,7 @@ import { registerFileSource } from "./fileSource";
  *   hazard ADR-0011 records for `EntryId`s.
  * - **sort or filter.** Both are commands; the panel only renders the result.
  */
-import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show, type JSX } from "solid-js";
 
 import { query } from "../api";
 import {
@@ -198,6 +198,12 @@ export interface FilePanelProps {
   capacityPending?: boolean;
   /** Owning pane side — drives the stable `data-testid` on the row scroller. */
   side: PaneSide;
+  /**
+   * Optional banner rendered between the pane chrome and the listing (the
+   * N13 provider-retry banner, workspace-network-recovery task 5.1). The
+   * shell composes it; the panel only gives it this one slot.
+   */
+  banner?: JSX.Element;
   /** Drive-menu button: open this pane's locations dropdown (shell routes it). */
   onDriveMenu: () => void;
   /** Workspace-wide exclusive product-command gateway. */
@@ -1162,6 +1168,9 @@ export function FilePanel(props: FilePanelProps) {
         </span>
       </div>
       </div>
+      {/* Provider-retry banner slot (N13) — between the chrome it belongs
+          under and the listing it speaks about. */}
+      {props.banner}
       <p
         class="panel__status"
         classList={{

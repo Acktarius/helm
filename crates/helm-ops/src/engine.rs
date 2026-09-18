@@ -388,6 +388,15 @@ pub enum WorkTotal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurrentItem {
     pub path: String,
+    /// The entry this item reads from, when it has one
+    /// ([`crate::job::PlanItem::source`]) — `None` for actions with no
+    /// source (mkdir, create-file). Read-only plumbing for [`waiting_ref`]:
+    /// a copy can be genuinely blocked on either side of the transfer, and
+    /// [`Self::path`] alone (always the *destination*) cannot name the
+    /// source's mount (KF10, `workspace-network-recovery` group-4 review,
+    /// round 2 — a download's SFTP source was never checked at all, only
+    /// its always-local destination).
+    pub source: Option<String>,
     pub total: WorkTotal,
     pub transferred: WorkTotal,
 }
@@ -1210,13 +1219,26 @@ fn timing_snapshot(shared: &Shared, record: &JobRecord, phase: Phase, total: Wor
 /// [`helm_vfs::SftpProvider`] it ignores its `path` argument entirely and
 /// reports the mount's one shared retry, if any, for every path under it.
 /// `waiting_ref` therefore links any `Transferring` job whose current
-/// item's path routes to a provider that reports a retry, not specifically
-/// a job proven to be blocked on that retry. For SFTP this proxy holds
-/// exactly: `SftpConnection::run_retry_loop` drops the shared session
-/// before it does anything else (see its own doc comment), so every op on
-/// that mount really is stuck for the retry's whole duration. A future
-/// provider whose retry does NOT imply "every op on this mount is
+/// item's source or destination routes to a provider that reports a retry,
+/// not specifically a job proven to be blocked on that retry. For SFTP this
+/// proxy holds exactly: `SftpConnection::run_retry_loop` drops the shared
+/// session before it does anything else (see its own doc comment), so every
+/// op on that mount really is stuck for the retry's whole duration. A
+/// future provider whose retry does NOT imply "every op on this mount is
 /// blocked" would need a narrower check here, not just a new match arm.
+///
+/// Checks [`CurrentItem::source`] before [`CurrentItem::path`] (KF10,
+/// `workspace-network-recovery` group-4 review, round 2): every chunk of a
+/// copy reads before it writes, so a source that is itself mid-retry is the
+/// side actually blocking a fresh chunk. [`CurrentItem::path`] is *always*
+/// the destination (`PlanItem::target`), which is why checking it alone
+/// worked for every upload (SFTP destination) but never for a download
+/// (SFTP source, local destination) — the destination's local provider
+/// never has a retry to report. A job whose source and destination are
+/// *both* genuinely retrying at once (a cross-mount SFTP→SFTP copy with
+/// both connections down) reports the source's attempt — one truthful ref,
+/// chosen by the same read-before-write reasoning, not a claim that the
+/// other side isn't also stuck.
 fn waiting_ref(
     provider: &Arc<dyn VfsProvider + Send + Sync>,
     record: &JobRecord,
@@ -1226,6 +1248,13 @@ fn waiting_ref(
         return None;
     }
     let current = record.current_item.as_ref()?;
+    if let Some(source) = current.source.as_deref() {
+        if let Ok(source) = helm_vfs::VPath::parse(source) {
+            if let Some(attempt) = provider.recovery_attempt(&source) {
+                return Some(attempt);
+            }
+        }
+    }
     let path = helm_vfs::VPath::parse(&current.path).ok()?;
     provider.recovery_attempt(&path)
 }
@@ -3668,6 +3697,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 if let Some(record) = jobs.get_mut(&id) {
                     record.current_item = Some(CurrentItem {
                         path: item.target().display(),
+                        source: item.source().map(helm_vfs::VPath::display),
                         total: current_item_total,
                         transferred: if streams_bytes {
                             WorkTotal::Known(0)

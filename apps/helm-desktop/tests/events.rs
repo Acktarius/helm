@@ -145,6 +145,9 @@ fn opening_a_workspace_produces_listing_events() {
             Event::ConnectionAttemptsChanged { .. } => {
                 panic!("opening a workspace must not emit connection-attempt events")
             }
+            Event::RecoveryChanged { .. } => {
+                panic!("opening a workspace must not emit recovery events")
+            }
         }
     }
 }
@@ -171,7 +174,8 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             }
             Event::JobUpdated { .. }
             | Event::LocationsChanged { .. }
-            | Event::ConnectionAttemptsChanged { .. } => false,
+            | Event::ConnectionAttemptsChanged { .. }
+            | Event::RecoveryChanged { .. } => false,
         })
     });
 
@@ -181,7 +185,8 @@ fn a_directory_change_produces_an_event_for_that_tab() {
                 *t == tab,
             Event::JobUpdated { .. }
             | Event::LocationsChanged { .. }
-            | Event::ConnectionAttemptsChanged { .. } => false,
+            | Event::ConnectionAttemptsChanged { .. }
+            | Event::RecoveryChanged { .. } => false,
         }),
         "a change under the watched directory must invalidate that tab; saw {events:?}"
     );

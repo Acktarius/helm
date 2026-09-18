@@ -959,6 +959,8 @@ Stdin grammar:
   query connection-attempts [--offset N] [--len N] [--generation G]
   query connection-attempt-subscribe <attempt>
   query hotlist|find|view|quick-view|tab-history|session
+  query-api <JSON-encoded Query>   # any Query variant, e.g. RecoverySnapshot/RestoreSnapshot
+  command <JSON-encoded Command>   # any Command variant, e.g. StopRecoveryAttempt
 
 Pane directives require the literal side `left` or `right`."
     )]
@@ -2927,34 +2929,45 @@ fn all_tab_windows(
             "Query::Workspace always answers with QueryResult::Workspace, got {other:?}"
         ),
     };
-    snapshot
-        .left
-        .tabs
-        .iter()
-        .chain(snapshot.right.tabs.iter())
-        .filter(|tab| matches!(tab.route, helm_api::PaneRoute::File { .. }))
-        .map(|tab_snapshot| {
-            match handle_query(
-                Some(ws),
-                &ctx.registry,
-                &ctx.keymap,
-                Query::ListWindow {
-                    tab: tab_snapshot.tab,
-                    offset: 0,
-                    len: 0,
-                },
-            )
-            .map_err(|e| CliError::Msg(describe_api_error(&e)))?
-            {
-                QueryResult::Window(window) => Ok(window),
-                other => {
-                    unreachable!(
-                        "Query::ListWindow always answers with QueryResult::Window, got {other:?}"
-                    )
-                }
-            }
-        })
-        .collect()
+    let mut windows = Vec::new();
+    for tab_snapshot in snapshot.left.tabs.iter().chain(snapshot.right.tabs.iter()) {
+        if !matches!(tab_snapshot.route, helm_api::PaneRoute::File { .. }) {
+            continue;
+        }
+        match handle_query(
+            Some(ws),
+            &ctx.registry,
+            &ctx.keymap,
+            Query::ListWindow {
+                tab: tab_snapshot.tab,
+                offset: 0,
+                len: 0,
+            },
+        ) {
+            Ok(QueryResult::Window(window)) => windows.push(window),
+            Ok(other) => unreachable!(
+                "Query::ListWindow always answers with QueryResult::Window, got {other:?}"
+            ),
+            // This exact query is what runs `settle_failed_remote_listing`/
+            // `settle_lost_provider_tab` (`helm_core::workspace::find`): a
+            // tab that was a live file route in the snapshot taken above can
+            // settle into Unavailable right here, inside this same read. That
+            // is an ordinary recovery transition — remote-recovery spec,
+            // "Connection drops after listing": the pane labels itself
+            // unavailable while the application keeps running — never a
+            // reason to end the whole CLI session on a tab the script may
+            // not have even asked about. It is also no longer a file tab
+            // this wait should block on, so it is dropped from the result
+            // rather than counted as incomplete. Every other error still
+            // propagates exactly as before.
+            Err(ApiError {
+                kind: ApiErrorKind::UnavailableRoute { .. },
+                ..
+            }) => {}
+            Err(e) => return Err(CliError::Msg(describe_api_error(&e))),
+        }
+    }
+    Ok(windows)
 }
 
 /// Poll every currently open tab (both columns) until [`WindowResult::complete`]
@@ -3880,6 +3893,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
             }
             Some(Event::ConnectionAttemptsChanged { generation }) => {
                 println!("ConnectionAttemptsChanged generation={generation}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
+            Some(Event::RecoveryChanged { generation }) => {
+                println!("RecoveryChanged generation={generation}");
                 io::stdout().flush()?;
                 printed += 1;
             }

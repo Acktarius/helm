@@ -66,3 +66,28 @@ export function paneRetryTestId(side: PaneSide): string {
 export function paneBackTestId(side: PaneSide): string {
   return `pane-${side}-back`;
 }
+
+/** The N14 unavailable-route state region inside the pane body. */
+export function paneUnavailableTestId(side: PaneSide): string {
+  return `pane-${side}-unavailable`;
+}
+
+/** The N13 retry banner above a live remote listing. */
+export function paneRecoveryTestId(side: PaneSide): string {
+  return `pane-${side}-recovery`;
+}
+
+/** Stop retrying, in the N13 banner and on the N14 pane while a retry is live. */
+export function paneStopRetryTestId(side: PaneSide): string {
+  return `pane-${side}-stop-retry`;
+}
+
+/** The stale-context line on an Unavailable pane ("Last loaded … Not current"). */
+export function paneStaleContextTestId(side: PaneSide): string {
+  return `pane-${side}-stale-context`;
+}
+
+/** The inline Stop-retrying outcome disclosure. */
+export function paneRecoveryOutcomeTestId(side: PaneSide): string {
+  return `pane-${side}-recovery-outcome`;
+}

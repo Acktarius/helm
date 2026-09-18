@@ -25,8 +25,8 @@ use std::time::{Duration, Instant};
 use helm_ops::{ConflictPolicy, Engine, JobRequest, JobSpec, JobState, Phase, WorkTotal};
 use helm_testkit::FakeVfs;
 use helm_vfs::{
-    Capabilities, DeleteMode, ListOptions, ProviderRecoveryRef, ProviderRecoveryStage,
-    RenameOptions, StagingTag, VPath, VfsError, VfsProvider,
+    Capabilities, DeleteMode, ListOptions, ProviderRecoveryOutcome, ProviderRecoveryRef,
+    ProviderRecoveryStage, RenameOptions, StagingTag, VPath, VfsError, VfsProvider,
 };
 
 fn vp(path: &str) -> VPath {
@@ -178,16 +178,111 @@ impl VfsProvider for RecoveringProvider {
         *self.recovery.lock().expect("lock")
     }
 
-    fn stop_recovery_attempt(&self, path: &VPath, attempt_id: u64) -> bool {
+    fn stop_recovery_attempt(&self, path: &VPath, attempt_id: u64) -> ProviderRecoveryOutcome {
         let _ = path;
         let mut current = self.recovery.lock().expect("lock");
         if current.is_some_and(|ref_| ref_.attempt_id == attempt_id) {
             self.stopped.lock().expect("lock").push(attempt_id);
             *current = None;
-            true
+            ProviderRecoveryOutcome::Stopped
         } else {
-            false
+            ProviderRecoveryOutcome::UnknownOrStale
         }
+    }
+}
+
+/// Like [`RecoveringProvider`], but gates and reports a retry keyed to the
+/// item's SOURCE path rather than its destination — a download's shape
+/// (SFTP source, local destination), where `CurrentItem::path` (always
+/// `item.target()`) never names the mount that is actually retrying.
+///
+/// KF10 (group-4 review, round 2): `waiting_ref` originally read only
+/// `CurrentItem::path`, so a job genuinely blocked reading its SFTP source
+/// was never linked at all — not a timing gap, a real one (uploads always
+/// linked because their *destination* is the SFTP mount; downloads never
+/// could). This is the regression test for that fix, independent of the
+/// CLI-level fixture test that first measured it as a real, not flaky, 0/6.
+struct SourceRecoveringProvider {
+    inner: Arc<FakeVfs>,
+    gate: Arc<Gate>,
+    source: VPath,
+    recovery: Mutex<Option<ProviderRecoveryRef>>,
+}
+
+impl SourceRecoveringProvider {
+    fn new(inner: Arc<FakeVfs>, gate: Arc<Gate>, source: VPath) -> Self {
+        Self {
+            inner,
+            gate,
+            source,
+            recovery: Mutex::new(None),
+        }
+    }
+
+    fn set_recovery_attempt(&self, attempt: Option<ProviderRecoveryRef>) {
+        *self.recovery.lock().expect("lock") = attempt;
+    }
+}
+
+impl VfsProvider for SourceRecoveringProvider {
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
+        self.inner.metadata(path)
+    }
+
+    fn list(&self, path: &VPath, opts: ListOptions) -> Result<helm_vfs::ListingStream, VfsError> {
+        self.inner.list(path, opts)
+    }
+
+    fn read(&self, path: &VPath) -> Result<helm_vfs::ReadHandle, VfsError> {
+        // The read side is where a download genuinely blocks on its SFTP
+        // source — the mirror image of `RecoveringProvider::write` above.
+        self.gate.arrive();
+        self.inner.read(path)
+    }
+
+    fn write(
+        &self,
+        path: &VPath,
+        opts: helm_vfs::WriteOptions,
+    ) -> Result<helm_vfs::WriteHandle, VfsError> {
+        self.inner.write(path, opts)
+    }
+
+    fn mkdir(&self, path: &VPath) -> Result<(), VfsError> {
+        self.inner.mkdir(path)
+    }
+
+    fn delete(&self, path: &VPath, mode: DeleteMode) -> Result<(), VfsError> {
+        self.inner.delete(path, mode)
+    }
+
+    fn rename(&self, from: &VPath, to: &VPath, opts: RenameOptions) -> Result<(), VfsError> {
+        self.inner.rename(from, to, opts)
+    }
+
+    fn discard_incomplete(&self, path: &VPath, tag: &StagingTag) -> Result<(), VfsError> {
+        self.inner.discard_incomplete(path, tag)
+    }
+
+    fn recovery_attempt(&self, path: &VPath) -> Option<ProviderRecoveryRef> {
+        // Scoped to the source path only — unlike `RecoveringProvider`
+        // (which answers for any path, matching the real per-mount SFTP
+        // provider), this fake proves the link is genuinely keyed to the
+        // source, not a coincidence of "answers for everything".
+        if path == &self.source {
+            *self.recovery.lock().expect("lock")
+        } else {
+            None
+        }
+    }
+
+    fn stop_recovery_attempt(&self, path: &VPath, attempt_id: u64) -> ProviderRecoveryOutcome {
+        let _ = (path, attempt_id);
+        ProviderRecoveryOutcome::UnknownOrStale
     }
 }
 
@@ -439,10 +534,16 @@ fn stop_recovery_attempt_discloses_then_clears_the_shared_retry() {
     assert_eq!(affected, vec![id]);
 
     // A stale/unknown id is a no-op — never reaches back to a different attempt.
-    assert!(!provider.stop_recovery_attempt(&vp("/dest"), 41));
+    assert_eq!(
+        provider.stop_recovery_attempt(&vp("/dest"), 41),
+        ProviderRecoveryOutcome::UnknownOrStale
+    );
     assert!(provider.stopped_attempts().is_empty());
 
-    assert!(provider.stop_recovery_attempt(&vp("/dest"), 42));
+    assert_eq!(
+        provider.stop_recovery_attempt(&vp("/dest"), 42),
+        ProviderRecoveryOutcome::Stopped
+    );
     assert_eq!(provider.stopped_attempts(), vec![42]);
     assert!(
         engine.jobs_waiting_on(42).is_empty(),
@@ -451,4 +552,73 @@ fn stop_recovery_attempt_discloses_then_clears_the_shared_retry() {
 
     gate.open();
     let _ = engine.wait(id);
+}
+
+/// Task 3.5 / KF10 (group-4 review, round 2): a job blocked reading its
+/// SOURCE (a download's SFTP side) links `Observation::waiting` to that
+/// retry, exactly like the write-side (upload) case already proven above —
+/// `CurrentItem::path` alone (always the destination) cannot answer this,
+/// since the destination here is a plain local path with no retry at all.
+#[test]
+fn observation_links_waiting_when_blocked_reading_the_source_not_only_the_destination() {
+    let bytes = payload(64);
+    let fake = Arc::new(
+        FakeVfs::builder()
+            .dir("/dest")
+            .file_with_content("/src.bin", bytes)
+            .build(),
+    );
+    let gate = Gate::new();
+    let provider = Arc::new(SourceRecoveringProvider::new(
+        fake,
+        Arc::clone(&gate),
+        vp("/src.bin"),
+    ));
+    let engine = Engine::new(Arc::clone(&provider) as Arc<_>, |_| {});
+
+    let id = engine
+        .submit(JobSpec::new(
+            copy_one("/src.bin", "/dest"),
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+
+    until("job to reach the gated read", || gate.arrivals() >= 1);
+
+    let idle = engine.observation(id).expect("observation");
+    assert_eq!(idle.phase, Phase::Transferring);
+    assert!(
+        idle.waiting.is_none(),
+        "an idle provider must never report waiting"
+    );
+
+    // The provider starts (really) retrying attempt 77 — reported only for
+    // the SOURCE path, never for `/dest`.
+    provider.set_recovery_attempt(Some(sample_attempt(77)));
+
+    let mut samples = Vec::new();
+    for _ in 0..4 {
+        let obs = engine.observation(id).expect("observation");
+        samples.push(obs);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    for obs in &samples {
+        assert_eq!(
+            obs.waiting,
+            Some(sample_attempt(77)),
+            "waiting must link the source-side retry even though \
+             CurrentItem::path names the destination, not the source"
+        );
+    }
+
+    assert_eq!(
+        engine.jobs_waiting_on(77),
+        vec![id],
+        "affected-job disclosure must name this job while it is genuinely \
+         waiting on its source"
+    );
+
+    gate.open();
+    let state = engine.wait(id).expect("terminal");
+    assert_eq!(state, JobState::Completed);
 }

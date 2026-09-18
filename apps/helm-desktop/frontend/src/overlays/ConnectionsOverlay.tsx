@@ -27,6 +27,7 @@ import {
   connectionRowSubtitle,
   createConnectionsController,
   showsCredentialBadge,
+  startupConnectLabel,
   type ConnectionsController,
   type ConnectionsSnapshot,
 } from "./connections";
@@ -511,6 +512,14 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
     const credential = snap().credential;
     return credential != null && !credential.stored ? credential : null;
   };
+
+  /**
+   * This record's startup auto-reconnect reason (task 5.2), or null. A
+   * reconnected record's startup failure is history — the report keeps it,
+   * the row stops showing it the moment the record is connected again.
+   */
+  const startupFailureFor = (entry: ConnectionInfo): string | null =>
+    entry.connected ? null : (snap().startupFailures[entry.nickname] ?? null);
 
   // A dismissed prompt must not carry its consent into the next one.
   createEffect(() => {
@@ -1093,6 +1102,19 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                         >
                           {connectionRowSubtitle(entry)}
                         </span>
+                        {/* The per-record startup reason the dismissed count
+                            summary never erases (task 5.2) — core's sanitized
+                            text, verbatim. */}
+                        <Show when={startupFailureFor(entry)}>
+                          {(reason) => (
+                            <span
+                              class="connections-row__failure"
+                              data-testid={`connections-restore-failure-${entry.nickname}`}
+                            >
+                              {reason()}
+                            </span>
+                          )}
+                        </Show>
                       </span>
                       <span class="connections-badges">
                         <Show when={entry.connected}>
@@ -1159,7 +1181,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                                     onConnect(entry.nickname);
                                   }}
                                 >
-                                  Connect
+                                  {startupConnectLabel(entry, startupFailureFor(entry))}
                                 </button>
                               </Show>
                               <Show when={entry.connected}>

@@ -380,14 +380,16 @@ impl Tab {
         remote: Option<helm_api::RemoteRouteIdentity>,
         cause: helm_api::UnavailableCause,
         mode: HistoryMode,
+        cursor_name: Option<String>,
+        selected_names: Vec<String>,
     ) {
         self.history.record(self.route(), mode);
         self.state = TabState::Unavailable(Box::new(UnavailableTab {
             path,
             remote,
             cause,
-            cursor_name: None,
-            selected_names: Vec::new(),
+            cursor_name,
+            selected_names,
             cached: None,
         }));
         self.route_generation = self.route_generation.wrapping_add(1);

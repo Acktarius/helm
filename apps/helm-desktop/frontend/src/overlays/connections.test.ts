@@ -21,6 +21,8 @@ import {
   isHostKeyMismatch,
   isHostKeyUntrusted,
   sftpLocationId,
+  startupConnectLabel,
+  startupFailureMap,
   type ConnectionsController,
 } from "./connections";
 
@@ -339,7 +341,9 @@ describe("createConnectionsController", () => {
   it("refresh loads Query::Connections into snapshot", async () => {
     await c.refresh();
     const snap = c.snapshot();
-    expect(h.queries).toEqual(["Connections"]);
+    // The restore report rides alongside (task 5.2): per-record startup
+    // reasons refresh whenever the list does.
+    expect(h.queries).toEqual(["Connections", "RestoreSnapshot"]);
     expect(snap.connections.map((e) => e.nickname)).toEqual(["cold", "warm"]);
     expect(snap.connections[0]!.credential_present).toBe(false);
     expect(snap.connections[1]!.credential_present).toBe(true);
@@ -711,5 +715,74 @@ describe("Connect to server one-time authentication", () => {
     expect(dispatch.mock.calls[2]![0].Execute.args).toMatchObject({ pane: "right", password: "one-shot", store_password: false, accept_new_host_key: true });
     expect(controller.snapshot().connectSucceeded).toBe(true);
     expect(controller.snapshot().passwordPrompt).toBeNull();
+  });
+});
+
+describe("startup reconnect failures (task 5.2)", () => {
+  it("maps the restore report's per-record reasons by nickname", () => {
+    const map = startupFailureMap({
+      generation: 2,
+      connected: ["warm"],
+      reconnect_failures: [
+        { nickname: "cold", reason: "no saved credential" },
+        { nickname: "dead", reason: "host unreachable" },
+      ],
+      tab_failures: [],
+      pending: 0,
+    });
+    expect(map).toEqual({ cold: "no saved credential", dead: "host unreachable" });
+    expect(startupFailureMap(null)).toEqual({});
+  });
+
+  it("keeps the report verbatim — no rewriting, no field syntax", () => {
+    const map = startupFailureMap({
+      generation: 2,
+      connected: [],
+      reconnect_failures: [{ nickname: "cold", reason: "no saved credential" }],
+      tab_failures: [],
+      pending: 0,
+    });
+    expect(map.cold).toBe("no saved credential");
+  });
+
+  it("labels the row action Sign in only for a credential-less SFTP failure", () => {
+    const entry = conn({ nickname: "cold", credential_present: false });
+    expect(startupConnectLabel(entry, "no saved credential")).toBe("Sign in");
+    expect(startupConnectLabel(conn({ nickname: "warm", credential_present: true }), "host unreachable")).toBe("Retry");
+    expect(startupConnectLabel(conn({ nickname: "nas", kind: "smb", share: "Team", credential_present: false }), "mount failed")).toBe("Retry");
+    expect(startupConnectLabel(entry, null)).toBe("Connect");
+  });
+
+  it("refresh keeps the list usable when the restore read fails", async () => {
+    const query = vi.fn(async (q: Query): Promise<QueryResult> => {
+      if (q === "Connections") return { Connections: [conn({ nickname: "cold" })] };
+      throw new Error("restore unavailable");
+    });
+    const controller = createConnectionsController({ query, dispatch: async () => null });
+    await controller.refresh();
+    expect(controller.snapshot().connections).toHaveLength(1);
+    expect(controller.snapshot().error).toBeNull();
+    expect(controller.snapshot().startupFailures).toEqual({});
+  });
+
+  it("refresh folds settled startup failures into the snapshot", async () => {
+    const query = vi.fn(async (q: Query): Promise<QueryResult> => {
+      if (q === "Connections") return { Connections: [conn({ nickname: "cold" })] };
+      if (q === "RestoreSnapshot") {
+        return {
+          RestoreSnapshot: {
+            generation: 2,
+            connected: [],
+            reconnect_failures: [{ nickname: "cold", reason: "no saved credential" }],
+            tab_failures: [],
+            pending: 0,
+          },
+        };
+      }
+      throw new Error(`unexpected query ${JSON.stringify(q)}`);
+    });
+    const controller = createConnectionsController({ query, dispatch: async () => null });
+    await controller.refresh();
+    expect(controller.snapshot().startupFailures).toEqual({ cold: "no saved credential" });
   });
 });

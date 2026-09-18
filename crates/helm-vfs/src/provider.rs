@@ -51,6 +51,26 @@ pub struct ProviderRecoveryRef {
     pub next_retry_in: Option<std::time::Duration>,
 }
 
+/// [`VfsProvider::stop_recovery_attempt`]'s real result — provider-agnostic
+/// mirror of `crate::sftp_conn::StopRetryOutcome`, so a caller sees the
+/// attempt's actual settled outcome rather than a bare `bool` (task 4.1,
+/// closes the filed "Stop reports true after success" finding). See that
+/// type's own doc comment for the race this replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderRecoveryOutcome {
+    /// The attempt was genuinely live and is now stopped.
+    Stopped,
+    /// The attempt had already reconnected before this call reached it.
+    AlreadyReconnected,
+    /// The attempt had already exhausted its retry schedule before this
+    /// call reached it.
+    AlreadyExhausted,
+    /// An earlier call already stopped this attempt.
+    AlreadyStopped,
+    /// `attempt_id` names no attempt this provider recognizes right now.
+    UnknownOrStale,
+}
+
 /// What a provider actually supports. Callers branch on this, not on type.
 ///
 /// # A flag is an obligation, not a hint
@@ -1389,13 +1409,15 @@ pub trait VfsProvider {
     /// Stop the retry [`Self::recovery_attempt`] would report for `path`, if
     /// `attempt_id` is still the live one. Every operation waiting on it
     /// (including others sharing the same connection) settles with a typed
-    /// outcome; a stale/unknown attempt id is a no-op returning `false`.
+    /// outcome; a stale/unknown attempt id, or one that had already settled
+    /// before this call reached it, answers with that real
+    /// [`ProviderRecoveryOutcome`] rather than a bare `bool`.
     ///
-    /// The default is a no-op: only a provider that can genuinely be
-    /// retrying overrides this.
-    fn stop_recovery_attempt(&self, path: &VPath, attempt_id: u64) -> bool {
+    /// The default is a no-op answering [`ProviderRecoveryOutcome::UnknownOrStale`]:
+    /// only a provider that can genuinely be retrying overrides this.
+    fn stop_recovery_attempt(&self, path: &VPath, attempt_id: u64) -> ProviderRecoveryOutcome {
         let _ = (path, attempt_id);
-        false
+        ProviderRecoveryOutcome::UnknownOrStale
     }
 
     /// True from the moment the retry attempt backing `path` settles

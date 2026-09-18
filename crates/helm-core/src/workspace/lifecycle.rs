@@ -107,6 +107,7 @@ impl Workspace {
         self.previous_selections.remove(&id);
         self.pending_cursor_continuity.remove(&id);
         self.last_reconciliations.remove(&id);
+        self.live_retry_notice.remove(&id);
     }
 
     /// `tab.close` as the registry handler actually invokes it: the active

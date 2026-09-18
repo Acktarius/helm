@@ -151,8 +151,9 @@ export function CataloguePanel(props: CataloguePanelProps) {
 
   const rows = () => projection()?.rows ?? [];
   // Compile-level only: CataloguePanel is only ever mounted for a
-  // network/server route (see `activeCatalogueRouteKind`); Unavailable has
-  // no catalogue filter and never reaches here in practice.
+  // network/server route — the `main.tsx` dispatch routes Unavailable tabs
+  // to `UnavailablePanel` (workspace-network-recovery task 5.1) before this
+  // fallback, so an Unavailable route never reaches here in practice.
   const routeFilter = () =>
     props.route.kind === "file" || props.route.kind === "unavailable"
       ? ""

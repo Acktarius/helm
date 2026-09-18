@@ -1,5 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic)]
-use helm_api::{Command, Query, QueryResult};
+use helm_api::{Command, PaneRoute, Query, QueryResult, UnavailableCause};
 use helm_core::{PaneSide, Workspace};
 use helm_platform::drives::{
     DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, SmbIdentity, VolumeKind,
@@ -352,14 +352,34 @@ fn share_controls_browse_disconnect_and_keep_sibling_contents() {
 
     assert!(!ws.list_locations(false).iter().any(|l| l.id == storage_id));
     assert!(ws.list_locations(false).iter().any(|l| l.id == public_id));
-    assert!(!ws
-        .column(PaneSide::Left)
-        .active()
-        .file()
-        .expect("file fixture")
-        .path()
-        .display()
-        .contains("Storage"));
+    // Task 2.5 (deliberate disconnect stays Unavailable): the left tab does
+    // NOT navigate away to a safe local location any more — it retains its
+    // destination intent as an Unavailable route, cause DeliberateDisconnect,
+    // and refuses file actions until an explicit reconnect.
+    let PaneRoute::Unavailable { path, cause, .. } = ws.column(PaneSide::Left).active().route()
+    else {
+        panic!(
+            "left pane must be Unavailable after deliberate disconnect, got {:?}",
+            ws.column(PaneSide::Left).active().route()
+        );
+    };
+    assert_eq!(cause, UnavailableCause::DeliberateDisconnect);
+    assert!(
+        path.as_str().contains("Storage"),
+        "retains the Storage destination intent, got {path:?}"
+    );
+    let refused = helm_cli::execute_workspace_command(
+        &mut ws,
+        Command::Execute {
+            id: "file.copy".into(),
+            args: serde_json::Value::Null,
+        },
+    )
+    .expect_err("an Unavailable route must refuse file access");
+    assert!(
+        refused.to_string().contains("DeliberateDisconnect"),
+        "must refuse naming the retained cause, got {refused}"
+    );
     assert_eq!(
         ws.column(PaneSide::Right)
             .active()

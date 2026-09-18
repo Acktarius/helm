@@ -387,6 +387,16 @@ impl App {
                         attempt_notice_changed |= self.refresh_attempt_notice();
                     }
                 }
+                ApiEvent::RecoveryChanged { .. } => {
+                    // Invalidation-only (task 4.1, `workspace-network-recovery`):
+                    // an Unavailable tab appeared/reclassified/reopened, a
+                    // retry was stopped, or the restore report gained an
+                    // entry. The TUI has no dedicated recovery view yet
+                    // (group 5's presentation work); an affected pane's own
+                    // next `Query::ListWindow` poll already re-reads its
+                    // current route, so there is nothing further to
+                    // invalidate here today.
+                }
             }
         }
         jobs.retain(|job, generation| {
@@ -4830,8 +4840,15 @@ fn non_empty(value: &str) -> Option<&str> {
 
 fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
     let Some(window) = &pane.window else {
+        // Task 4.2, closing a filed finding: an Unavailable route is
+        // neither a Network nor a Server catalogue — the path line above
+        // this body already reads `Unavailable: …` (`build_pane`), and the
+        // body must not contradict it. A plain, truthful line is enough
+        // here; group 5 owns the real recovery presentation (cause text,
+        // Sign in / Retry actions).
         let title = match &pane.catalogue {
             Some(helm_api::PaneRoute::Server { .. }) => "Server catalogue",
+            Some(helm_api::PaneRoute::Unavailable { .. }) => "Unavailable",
             _ => "Network catalogue",
         };
         return vec![
@@ -6838,14 +6855,66 @@ id = "c{id:016x}"
         assert!(app.connections.is_none());
         let snapshot = app.workspace_snapshot().expect("workspace after auto-open");
         let pane = pane_snapshot(&snapshot, snapshot.active_side);
-        let window = task_4_4_query_window(&app, pane.active_tab);
-        assert_eq!(window.enumeration_phase, EnumerationPhase::Failed);
-        assert!(window
-            .listing_error
-            .as_ref()
-            .is_some_and(|error| error.reason.contains("path not found")));
+
+        // group 3's own conversion (task 3.1): a live remote listing that
+        // settles Failed on a missing folder becomes a classified Unavailable
+        // route rather than continuing to answer `Query::ListWindow` with a
+        // Failed-phase window forever. The settle runs as a side effect of
+        // `Query::ListWindow` itself, so this polls that query — tolerating
+        // an interim `Ok` window still enumerating or freshly Failed — until
+        // it refuses with the typed `UnavailableRoute` error.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let cause = loop {
+            let result = app.shell.with_workspace(|ws, registry, keymap| {
+                handle_query(
+                    Some(ws),
+                    registry,
+                    keymap,
+                    Query::ListWindow {
+                        tab: pane.active_tab,
+                        offset: 0,
+                        len: 16,
+                    },
+                )
+            });
+            match result {
+                Err(helm_api::ApiError {
+                    kind: helm_api::ApiErrorKind::UnavailableRoute { cause },
+                    ..
+                }) => break cause,
+                Err(other) => panic!("expected UnavailableRoute, got {other:?}"),
+                Ok(QueryResult::Window(_)) => {}
+                Ok(other) => panic!("expected a bounded pane window, got {other:?}"),
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the missing-folder pane never settled Unavailable"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert_eq!(
+            cause,
+            helm_api::UnavailableCause::MissingFolder,
+            "a missing remote folder must classify as MissingFolder, not a bare transport failure"
+        );
+
+        // The pane truthfully shows the failure — now as Unavailable, not a
+        // Failed-phase window — and reaches this change's own fix (task 4.2)
+        // for an Unavailable pane's body: it must not claim to be a network
+        // catalogue.
         let rendered = buffer_text(&render_buffer(&mut app, 100, 16));
-        assert!(rendered.contains("Failed · Vfs: path not found"));
+        assert!(
+            rendered.contains("Unavailable"),
+            "the pane must show the Unavailable route truthfully, got:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("Network catalogue"),
+            "an Unavailable pane must not claim to be a network catalogue, got:\n{rendered}"
+        );
+
+        // "Connected truth": the underlying SFTP session is still connected —
+        // only the retained folder is unavailable, so the connection itself
+        // must not read as dropped.
         assert!(app.query_connections().expect("fresh connected truth")[0].connected);
     }
 
@@ -11996,6 +12065,49 @@ id = "c{id:016x}"
         let text = buffer_text(&buffer);
 
         assert!(text.contains("Failed · Vfs: open denied"), "{text}");
+    }
+
+    /// Task 4.2 (workspace-network-recovery), closing a filed finding: an
+    /// Unavailable pane's body used to fall into `pane_rows`'s fallback arm
+    /// (`_ => "Network catalogue"`), which only ever fit
+    /// `PaneRoute::Network`/`PaneRoute::Server` — an Unavailable route is
+    /// neither. The path line above the body already reads
+    /// `Unavailable: …` correctly (`build_pane`); the body must not
+    /// contradict it by claiming to be a catalogue. A plain, truthful body
+    /// is enough here — group 5 owns the real recovery presentation
+    /// (Sign in / Retry actions, cause text).
+    #[test]
+    fn pane_rows_unavailable_route_does_not_claim_to_be_a_network_catalogue() {
+        let pane = PaneRender {
+            tab: helm_api::TabId::new(1),
+            path: "Unavailable: /remote/sftp/host/22/user/docs".to_string(),
+            filter: None,
+            active: true,
+            request: WindowRequest { offset: 0, len: 10 },
+            scroll_top: 0,
+            body_height: 10,
+            window: None,
+            catalogue: Some(helm_api::PaneRoute::Unavailable {
+                path: "/remote/sftp/host/22/user/docs".into(),
+                remote: None,
+                cause: helm_api::UnavailableCause::UnreachableHost,
+                has_cached_context: false,
+            }),
+        };
+        let theme = TuiTheme::from_choice(ThemeChoice::System);
+
+        let buffer = render_items_buffer(&pane_rows(&pane, &theme));
+        let text = buffer_text(&buffer);
+
+        assert!(
+            !text.contains("Network catalogue"),
+            "an Unavailable pane must not claim to be a network catalogue: {text}"
+        );
+        assert!(
+            !text.contains("Server catalogue"),
+            "an Unavailable pane must not claim to be a server catalogue: {text}"
+        );
+        assert!(text.contains("Unavailable"), "{text}");
     }
 
     /// Render `items` through a TestBackend list and return the buffer.

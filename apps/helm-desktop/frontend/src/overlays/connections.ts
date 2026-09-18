@@ -15,6 +15,7 @@ import type {
   ConnectionInfo,
   Query,
   QueryResult,
+  RestoreSnapshotResult,
 } from "../generated/api";
 import {
   mountDisconnectRefusal,
@@ -140,6 +141,12 @@ export interface ConnectionsSnapshot {
    * queue link instead of a force option.
    */
   disconnectRefusal: MountDisconnectRefusal | null;
+  /**
+   * Startup auto-reconnect failures by nickname, from `Query::RestoreSnapshot`
+   * (workspace-network-recovery task 5.2): the per-record reason the dismissed
+   * count summary never erases. Sanitized core text, never a secret.
+   */
+  startupFailures: Record<string, string>;
 }
 
 export type ConnectionsQueryFn = (q: Query) => Promise<QueryResult>;
@@ -292,6 +299,38 @@ export function showsCredentialBadge(c: ConnectionInfo): boolean {
   return c.kind !== "smb" && c.credential_present;
 }
 
+/**
+ * Startup auto-reconnect failures as a nickname → reason map. The report is
+ * a startup fact: entries stay after a later successful connect, so a row
+ * presentation filters by the record's CURRENT connected state rather than
+ * rewriting the report here.
+ */
+export function startupFailureMap(
+  result: RestoreSnapshotResult | null,
+): Record<string, string> {
+  if (result == null) return {};
+  const map: Record<string, string> = {};
+  for (const failure of result.reconnect_failures) {
+    map[failure.nickname] = failure.reason;
+  }
+  return map;
+}
+
+/**
+ * The row's connect action label. A record whose startup reconnect failed
+ * names the next step honestly: Sign in when no credential is stored (the
+ * connect flow prompts for the password — an invitation, not an error),
+ * Retry for any other failure. No startup failure keeps the plain Connect.
+ */
+export function startupConnectLabel(
+  entry: ConnectionInfo,
+  failureReason: string | null,
+): "Connect" | "Retry" | "Sign in" {
+  if (failureReason == null) return "Connect";
+  if (entry.kind !== "smb" && !entry.credential_present) return "Sign in";
+  return "Retry";
+}
+
 /** First-time SFTP needs a password prompt; SMB Open does not. */
 export function connectNeedsPassword(c: ConnectionInfo): boolean {
   return c.kind !== "smb" && !c.credential_present;
@@ -436,6 +475,7 @@ function emptySnapshot(): ConnectionsSnapshot {
     credential: null,
     credentialRejected: false,
     disconnectRefusal: null,
+    startupFailures: {},
   };
 }
 
@@ -693,6 +733,22 @@ export function createConnectionsController(deps: {
   async function refresh(): Promise<void> {
     set({ ...state, open: true, disconnectRefusal: null });
     await fetchList({ loading: true });
+    await fetchStartupFailures();
+  }
+
+  /**
+   * The per-record startup reasons (task 5.2). Read alongside the list, but
+   * never allowed to break it — a failed restore read leaves the rows fully
+   * usable, just without their startup reason lines.
+   */
+  async function fetchStartupFailures(): Promise<void> {
+    try {
+      const result = await deps.query("RestoreSnapshot");
+      if (!("RestoreSnapshot" in result)) return;
+      set({ ...state, startupFailures: startupFailureMap(result.RestoreSnapshot) });
+    } catch {
+      // See the doc comment: the manager's own list is the primary surface.
+    }
   }
 
   /** Add — a fresh create detail; nothing to discard. */
