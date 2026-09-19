@@ -20,7 +20,7 @@ use helm_api::{Command, PaneRoute, Query, QueryResult, RemoteRouteIdentity, Unav
 use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, AutoReconnectOptions,
     ConnectionKind, ConnectionStore, PaneSession, PaneSide, SavedConnection, Session, SessionStore,
-    TabSession, Workspace, WorkspaceRestoreReport,
+    TabSession, TaggedEvent, Workspace, WorkspaceRestoreReport,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
@@ -481,6 +481,65 @@ fn deliberate_disconnect_retains_destination_intent_without_reconnect() {
             .iter()
             .any(|location| location.id == location_id),
         "deliberate disconnect must stay disconnected until an explicit connect"
+    );
+}
+
+/// Native 6.2: the desktop pane only re-queries Unavailable on
+/// `Event::RecoveryChanged`. Converting a live tab in place without
+/// publishing that event leaves Query::Workspace correct and the DOM
+/// still showing a listing.
+#[test]
+fn deliberate_disconnect_publishes_recovery_changed() {
+    let server = FixtureServer::start(&[(
+        "team",
+        FixtureNode::Dir(&[("marker.txt", FixtureNode::File(b"remote"))]),
+    )]);
+    let local = tempfile::tempdir().expect("local tempdir");
+    let mut workspace = local_workspace(local.path());
+    let nickname = "Evented Vault";
+    let _connections_directory = seed_auto_reconnect_record(
+        &mut workspace,
+        nickname,
+        &server.addr().ip().to_string(),
+        server.addr().port(),
+    );
+    let location_id = workspace
+        .connect_saved(
+            nickname,
+            &AutoReconnectOptions {
+                insecure_accept_any_host_key: true,
+                ..AutoReconnectOptions::default()
+            },
+        )
+        .expect("connect saved record");
+    workspace
+        .open_location(&location_id, PaneSide::Left)
+        .expect("open remote location");
+
+    let events = workspace.subscribe();
+    let _ = events.drain();
+    workspace
+        .disconnect_location(&location_id)
+        .expect("deliberate disconnect");
+
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut seen = Vec::new();
+    loop {
+        seen.extend(
+            events
+                .drain()
+                .into_iter()
+                .filter(|event| matches!(event, TaggedEvent::RecoveryChanged { .. })),
+        );
+        if !seen.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        !seen.is_empty(),
+        "converting a live tab to Unavailable on deliberate disconnect must \
+         publish RecoveryChanged so the desktop pane can re-query; got {seen:?}"
     );
 }
 

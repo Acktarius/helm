@@ -642,6 +642,26 @@ version actually displayed, does not clear failures or history, and does not
 resolve a conflict. Existing `Jobs` / `Job` / `JobErrors` queries and
 pause / resume / cancel / conflict / recovery / Undo commands remain.
 
+Remote recovery uses the same `query-api` / `command` grammar — no new stdin
+verb:
+
+```text
+query-api {"RecoverySnapshot":{"window":{}}}
+query-api {"RestoreSnapshot"}
+command {"StopRecoveryAttempt":{"path":"/remote/sftp/host/22/user/docs","attempt":1,"window":{}}}
+```
+
+`RecoverySnapshot` and `StopRecoveryAttempt` windows default to 64 affected
+references and cap at 128; an oversize window is a typed bounds error.
+`RestoreSnapshot` is an unwindowed secret-free startup report (connected /
+reconnect_failures / tab_failures / pending). **Stop retrying**
+(`StopRecoveryAttempt`) is addressed by attempt ID and discloses affected
+jobs; ordinary job Cancel stays job-scoped. A missing credential is an
+invitation (Sign in), not an error. Native N13 / live Waiting band /
+denied-folder pane are not claimed as Playwright-proven; CLI coverage is
+`apps/helm-cli/tests/workspace_network_recovery.rs` and the evidence README
+[`nativeLimits`](../design/workspace-refresh/evidence/workspace-network-recovery/README.md).
+
 The network catalogue and route-navigation surface uses the same `query <name>` /
 `command <JSON Command>` grammar — no new stdin verb:
 
@@ -692,16 +712,23 @@ credential data.
 
 Optional `--session-store <PATH>` injects the session TOML path (default:
 `data_dir()/session.toml`). On open, a missing file keeps both panes on
-`--root`; an existing file restores panes/tabs/active side/history (unreachable
-tabs fall back to `--root`). Corrupt or unsupported-version files soft-fail to
-defaults and print a reason on stderr — the workspace still boots. Orderly
-end-of-session (and `flush-session`) write the live snapshot; exit is non-zero
-if that flush fails. Slice 7 reconnect-before-restore ships this startup order: attach
-the existing connection and credential stores, reconnect
-enabled saved SFTP entries, then restores the snapshot. A saved path below the
-reserved `/remote/sftp` namespace may resolve only through a covering registered
-remote Location; otherwise it falls back to `--root` with a secret-free stderr
-reason, never through a same-shaped local directory (ADR-0091).
+`--root`; an existing file restores panes/tabs/active side/history. A **local**
+invalid path still falls back to `--root`. A **known remote** tab that cannot
+open stays on that destination as Unavailable — it does not become a local
+folder at the same path, and an empty last-loaded cache is valid (never invent
+rows). Corrupt or unsupported-version files soft-fail to defaults and print a
+reason on stderr — the workspace still boots. Orderly end-of-session (and
+`flush-session`) write the live snapshot; exit is non-zero if that flush fails.
+
+Startup no longer waits for remotes before local work is usable. Local and
+catalogue tabs restore first. Opted-in saved reconnects run through the attempt
+coordinator; a live remote listing is published only after that provider is
+ready. There is no startup credential prompt. Slice 7 originally reconnected
+saved SFTP before applying the snapshot (ADR-0091); `workspace-network-recovery`
+narrows that to reconnect-before-live-remote-listing. The formal ADR-0091
+amendment lands at archive. A saved path below the reserved `/remote/sftp`
+namespace may resolve only through a covering registered remote Location —
+never through a same-shaped local directory.
 
 The session data contract now uses `route` (`file`, `network`, or `server`)
 and typed history in `Query::Session` and `Query::TabHistory`; consumers must
@@ -769,8 +796,9 @@ Workspace connection-manager flags (ADR-0040):
 - `--connections-store <PATH>` — TOML store path (default:
   `data_dir()/connections.toml`)
 - `--no-auto-reconnect` — skip best-effort auto-connect of
-  `auto_reconnect = true` entries on open (Slice 7 places these attempts before
-  session restore)
+  `auto_reconnect = true` entries on open (reconnects otherwise run through the
+  attempt coordinator after local/catalogue tabs are usable; they do not block
+  restore)
 - `--fake-credentials` (or `HELM_FAKE_CREDENTIALS`) — in-memory credential store
   for CI; seed from `--sftp-*` when host/user/port/password are set
 
@@ -963,7 +991,8 @@ flight.
 Status: **shipped** (bounded composite platform probe, scripted `FakeDiscovery`,
 one-shot CLI, workspace-owned desktop lifecycle, extra service types, WS-Discovery,
 and assisted SMB handoff). Slice 7 automatic session reconnect also ships under
-ADR-0091; it remains separate from LAN discovery.
+ADR-0091 (`workspace-network-recovery` later amends restore to local-first /
+Unavailable remotes); it remains separate from LAN discovery.
 
 Deterministic desktop product loop (real binary, no multicast or NAS):
 
@@ -1159,15 +1188,19 @@ this repo added arms for them in the same change (core dispatch, CLI, desktop,
 TUI), so there is no in-tree break and no version narrative is required for
 Helm.
 
-**Workspace open:** attaches the store (flag or default data_dir path). Entries
-with `auto_reconnect = true` connect best-effort; failures print
-`auto-reconnect failed nickname=…` and the session continues. Opt out with
-`--no-auto-reconnect`. SFTP reconnects in-app; flagged SMB rows ask the OS to remount
-via the planner argv (not the URL handler) and never claim Helm mounted the share.
-Slice 7 makes this ordering explicit:
-reconnect first, then restore saved tabs on the same workspace. Successful remote
-tabs therefore open through SFTP; failed reconnects or remote restores use the safe
-root and report the nickname/path without credentials. In-session:
+**Workspace open:** attaches the store (flag or default data_dir path). Local
+and catalogue tabs become usable without waiting for remotes. Entries with
+`auto_reconnect = true` schedule silent reconnects through the attempt
+coordinator; a live remote listing is published only after that provider is
+ready. A missing credential is an invitation to **Sign in** in Saved
+connections / Settings → General, not an `auto-reconnect failed nickname=…`
+log line. Opt out with `--no-auto-reconnect`. SFTP reconnects in-app through
+one provider-owned retry; **Stop retrying** is addressed by that attempt ID
+and discloses affected jobs (ordinary job Cancel stays job-scoped). Flagged
+SMB rows ask the OS to remount via the planner argv (not the URL handler) and
+never claim Helm mounted the share or offset-resumed a copy. A known remote
+that cannot open stays Unavailable on that destination. Deliberate Disconnect
+stays until explicit Connect. In-session:
 
 ```bash
 exec connections.connect {"nickname":"nas-media"}
@@ -1179,12 +1212,17 @@ Product loop:
 (`forge e2e run`).
 
 Status: **shipped** (TOML store + commands + CLI + best-effort auto-connect +
-ADR-0091 reconnect-before-session-restore + fixture e2e). The
-`workspace-network-connections` slice (stable ids, versioned store, shared
-attempts, unified editor, trust/sign-in and saved management) is **implementation
-complete**; its native capture is recorded separately under
-`design/workspace-refresh/evidence/workspace-network-connections/` and is not
-claimed here until that run reports. **Desktop connection manager:** see the
+fixture e2e). Slice 7 shipped reconnect-before-session-restore under ADR-0091;
+`workspace-network-recovery` amends that to local-first restore with Unavailable
+remote tabs (ADR-0091 amendment lands at archive). The
+`workspace-network-connections` slice is **archived 2026-09-14** (ADR-0113,
+ADR-0114); native capture is recorded under
+`design/workspace-refresh/evidence/workspace-network-connections/`.
+`workspace-network-recovery` is **implemented** with native evidence under
+`design/workspace-refresh/evidence/workspace-network-recovery/` (Linux
+WebKitGTK, 4 passed 2026-09-19, 18 captures, no golden accepted; N13/Waiting
+band/denied-folder are `nativeLimits`, covered by CLI/core). Archive and the
+ADR-0091 amendment are still pending (task 6.6). **Desktop connection manager:** see the
 chrome note at the top of this section. **TUI connection manager (V2-c):** shipped
 through the same commands, with its release-binary PTY loop documented in §7.
 
@@ -2050,16 +2088,20 @@ Resume / Resolve in the Queue drawer (or `helm-cli queue recover --resume`).
 **Session restore:** on open the shell attaches `data_dir()/session.toml` (or
 `HELM_SESSION_FILE` for a full path override — same shape as `HELM_SETTINGS_FILE`).
 A missing file opens both panes on the launch root; an existing file restores the
-last panes/tabs. A tab whose saved directory is unreachable opens on the launch root
-instead, and comes up with **no cursor and nothing selected** — the saved cursor and
-selection are names scoped to the directory it could not open, so they are dropped
-rather than matched against whatever shares those names on the launch root (ADR-0054).
-Slice 7 ships this order: desktop attaches connection/credential stores and reconnects
-enabled saved SFTP Locations before applying this snapshot. `/remote/sftp` is reserved
-for registered remote providers during restore, so a missing remote cannot open local
-data at the same path; the shell stays bootable at the launch root and surfaces the
-secret-free reason (ADR-0091). Corrupt/unsupported session files soft-fail to defaults
-and stay bootable. Shutdown flushes the attached store (errors are logged). Headless product
+last panes/tabs. A **local** tab whose saved directory is unreachable opens on the
+launch root instead, and comes up with **no cursor and nothing selected** — the saved
+cursor and selection are names scoped to the directory it could not open, so they are
+dropped rather than matched against whatever shares those names on the launch root
+(ADR-0054). A **known remote** tab that cannot open stays Unavailable on that
+destination; it does not become a local folder at the same path. Local and catalogue
+tabs become usable without waiting for remotes. Opted-in reconnects run through the
+attempt coordinator; a live remote listing is published only after that provider is
+ready. `/remote/sftp` is reserved for registered remote providers during restore, so
+a missing remote cannot open local data at the same path. The shell stays bootable;
+startup issues appear as one dismissible count summary, with per-record reasons in
+Saved connections and Settings → General. ADR-0091's reconnect-before-snapshot
+ordering is amended in product (formal ADR amendment at archive). Corrupt/unsupported
+session files soft-fail to defaults and stay bootable. Shutdown flushes the attached store (errors are logged). Headless product
 loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e2e-session-restore.sh`
 (`SESSION_RESTORE_OK`).
 

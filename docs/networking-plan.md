@@ -15,8 +15,8 @@ network availability, a live desktop discovery cache, broader DNS-SD plus bounde
 WS-Discovery, OS-assisted SMB handoff, reconnect-before-restore under ADR-0091, and one
 typed manual/discovered network-location setup surface. Server/share controls now add
 explicit share browsing, separate per-share connection/disconnection, and opt-in saving.
-Saved SFTP reconnect precedes session restore, and missing remote mounts fail closed
-instead of resolving through a same-shaped local path.
+Slice 7 originally reconnected saved SFTP before session restore, and missing remote
+mounts fail closed instead of resolving through a same-shaped local path.
 
 **September 8 workspace follow-on:** the [network redesign](../design/workspace-refresh/NETWORKING.md)
 is now planned as [workspace-network-browser](../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
@@ -29,11 +29,22 @@ goldens N01, N17, N19, N22; N02–N05 and scoped variants remain diagnostic;
 Windows/macOS runtime not claimed; archived 2026-09-13 as ADR-0112)**;
 **workspace-network-connections is archived 2026-09-14 (ADR-0113, ADR-0114;
 Linux native loop green, 26 captures at both sizes, no golden accepted)**;
-recovery implementation is pending. The [delivery plan](../design/workspace-refresh/PLAN.md)
+**workspace-network-recovery is implemented with native evidence recorded
+2026-09-19** (Linux WebKitGTK, 4 passed, 18 captures, no golden accepted; N13 /
+Waiting band / denied-folder are `nativeLimits`, covered by CLI/core — see
+[evidence README](../design/workspace-refresh/evidence/workspace-network-recovery/README.md)).
+Archive and the ADR-0091 amendment are still pending (task 6.6). The [delivery plan](../design/workspace-refresh/PLAN.md)
 and [22-state walkthrough](../design/workspace-refresh/NETWORK-MOCKUPS.md) track
-the new navigation, setup and recovery experience. The recovery change explicitly
-proposes local readiness before remote completion and unavailable remote tabs;
-the startup/fallback description below remains the current shipped behavior.
+the new navigation, setup and recovery experience.
+
+**2026-09-19 restore amendment:** workspace-refresh recovery amends the
+Slice 7 restore/fallback story recorded below. Local and catalogue tabs become
+usable without waiting for remotes; a known remote that cannot open stays
+Unavailable on that destination rather than falling back to the safe local root;
+opted-in reconnects run through the attempt coordinator and a live remote listing
+is published only after that provider is ready. Slices 1–8 remain shipped
+history — they did reconnect-before-restore; this change amends that contract
+rather than rewriting the slice table as if Slice 7 never shipped.
 
 ---
 
@@ -146,9 +157,15 @@ it does not compose remote identity.
 | G6 | Resolved in slice 5: eight DNS-SD types and bounded Publication Services WS-Discovery share one composite probe. | ADR-0089, `discovery.rs` |
 | G7 | Resolved in Slice 7: reconnect saved SFTP Locations before session restore and refuse local resolution below reserved `/remote/sftp`. | ADR-0091, `openspec/changes/archive/2026-08-31-networking-auto-reconnect/` |
 
-Startup remains best-effort: reconnect and remote-tab failures fall back to the safe
-local root and are visible without exposing credentials. Continuous LAN discovery
-still is not connection status.
+Slice 7 shipped that reconnect-before-restore contract. Startup was
+best-effort: reconnect and remote-tab failures fell back to the safe local
+root and were visible without exposing credentials. **2026-09-19:**
+[workspace-network-recovery](../openspec/changes/workspace-network-recovery/proposal.md)
+amends it: local and catalogue tabs become usable without waiting for remotes;
+a known remote that cannot open stays Unavailable on that destination rather
+than falling back to the safe local root; `/remote/sftp` still never resolves
+through a same-shaped local directory. ADR-0091 will be amended at archive
+(task 6.6). Continuous LAN discovery still is not connection status.
 
 ---
 
@@ -308,6 +325,12 @@ GLib/GIO development libraries even for headless builds; GTK remains desktop-onl
   to that workspace. A saved `/remote/sftp` path may
   open only through a covering registered remote Location; otherwise it falls back
   visibly to the safe root and never to a same-shaped local directory.
+- **2026-09-19 amendment:** `workspace-network-recovery` keeps the fail-closed
+  `/remote/sftp` reservation and amends the restore/fallback story: local and
+  catalogue tabs become usable without waiting for remotes; a known remote that
+  cannot open stays Unavailable on that destination; opted-in reconnects run
+  through the attempt coordinator; a live remote listing is published only after
+  that provider is ready. ADR-0091 will be amended at archive (task 6.6).
 
 ---
 
@@ -347,6 +370,8 @@ ADR-0036; none of it is surfaced today.
 
 Slices 1–8 are shipped; the numbered networking plan is complete. Live
 reconnect/status chrome remains later work and is not part of these slices.
+**2026-09-19:** workspace-refresh recovery amends slice 7's restore/fallback
+story (see §4.5) without reopening these slices.
 
 ---
 

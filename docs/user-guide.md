@@ -576,11 +576,21 @@ connection. Network and SFTP chips use a remote accent. Desktop discovery repeat
 bounded DNS-SD + IPv4 local-link WS-Discovery probe; `helm-cli discover` performs one
 probe and exits. `helm-cli smb-assist HOST SHARE` prints the same validated plan without
 launching anything; `--open` runs the Open sequence and succeeds only when a matching
-network Location is listed (otherwise it exits non-zero with the typed reason). Automatic
-remote-tab restore shipped in Slice 7: enabled saved SFTP connections reconnect before
-tabs restore; flagged SMB rows ask the OS to remount; and a failed remote tab returns
-visibly to the safe local root instead of opening a same-shaped local `/remote/sftp`
-path. Live reconnect/status indicators remain later work.
+network Location is listed (otherwise it exits non-zero with the typed reason). A known
+remote tab that cannot open stays **Unavailable** on that destination. It does not
+become a local folder at the same path, and Helm never invents listing rows — an empty
+last-loaded cache is a valid empty pane. Local invalid paths and a corrupt session file
+still open on the usual safe local root. Local and catalogue tabs become usable without
+waiting for remotes. Opted-in reconnects run in the background through the attempt
+coordinator; a live remote listing appears only after that provider is ready. There is
+no stack of startup login windows: one dismissible count summary, with per-record
+reasons and **Sign in** in Saved connections and Settings → General. A missing
+credential is an invitation, not an error. Deliberate Disconnect stays until you
+Connect again. SFTP can resume a byte-exact copy through its existing provider retry;
+**Stop retrying** is addressed by that attempt and names the affected jobs (ordinary
+job Cancel stays job-scoped). Flagged SMB rows offer an explicit OS remount and show
+the job's actual failed or attention state — they do not promise offset resume. Live
+reconnect/status chrome remains later work.
 
 ## Settings and keymap
 
@@ -633,9 +643,15 @@ same values are scriptable as `viewer.wrap_f3` and
 ## Honest limits (MVP)
 
 - Installers may be **unsigned** until signing secrets are configured ([packaging.md](packaging.md)).
-- Session restore brings back panes, tabs, cursor, and view options. Enabled saved SFTP
-  connections reconnect before remote tabs restore; failed remote tabs fall back to a
-  safe local root and report the reason without credentials.
+- Session restore brings back panes, tabs, cursor, and view options. Local and catalogue
+  tabs become usable without waiting for remotes. A known remote tab that cannot open
+  stays Unavailable on that destination (empty cache is valid; never invented rows).
+  Local invalid paths and a corrupt store still use the safe local root. Missing
+  credentials offer **Sign in**, not a `nickname=` log line. Native N13 retry-banner,
+  live Waiting band, and denied-folder pane are covered by CLI/core tests, not claimed
+  as Playwright-proven — see the evidence README
+  [`nativeLimits`](../design/workspace-refresh/evidence/workspace-network-recovery/README.md).
+  Linux WebKitGTK native proof only; Windows and macOS runtime are not claimed.
 - No internal editor (F4 is external only); no FTP client mode; no directory sync
   tool; cloud object storage is out of scope.
 - Scrolling a 100k listing at a hard 60 fps gate still needs real GPU hardware

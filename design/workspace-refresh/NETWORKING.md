@@ -11,8 +11,8 @@ Implementation artifacts are complete in three sequential OpenSpec changes:
 and [recovery](../../openspec/changes/workspace-network-recovery/proposal.md).
 See [delivery and verification](#delivery-and-verification) for tasks and screen
 ownership; shell and operations are archived and synced. Browser implementation is
-archived 2026-09-13; connections implementation is complete (native capture
-pending); recovery remains pending in delivery order.
+archived 2026-09-13; connections is archived 2026-09-14 (ADR-0113, ADR-0114);
+recovery is implemented with native evidence recorded 2026-09-19 (archive pending 6.6).
 
 ## Recommendation
 
@@ -218,12 +218,12 @@ adapter; discovery must never cause remount. A user's Stop retrying suppresses
 automatic retry for that attempt, and Disconnect suppresses auto-remount until
 an explicit connect or a later opted-in workspace startup.
 
-Restore local tabs immediately. Proposed unavailable remote tabs retain their
+Restore local tabs immediately. Unavailable remote tabs retain their
 typed endpoint/path and a recovery state rather than silently becoming Home;
 Go to Home is explicit. Successful reconnect still precedes restoring a live
-remote listing. This **amends the current safe-local-fallback restore behavior**
-and must be an explicit OpenSpec/ADR decision during implementation. A missing
-remote must never resolve through a same-shaped local path.
+remote listing. This **amends ADR-0091's safe-local-fallback restore
+behavior**; the formal ADR amendment lands when the change is archived
+(task 6.6). A missing remote must never resolve through a same-shaped local path.
 
 Jobs own transfer outcomes. Show Waiting for connection only when the operation
 engine reports it; otherwise preserve the typed failure and Review action.
@@ -384,11 +384,27 @@ subscribers / 128 terminal caps, default-64/max-128 windows, cancel and OS Stop
 waiting, separate connection/open/save/keychain outcomes). CLI coverage is
 `apps/helm-cli/tests/workspace_network_connections.rs`; the desktop native spec is
 `apps/helm-desktop/frontend/e2e/workspace-network-connections.spec.ts`.
-**Implementation is complete; native capture is recorded separately** under
-[evidence/workspace-network-connections](evidence/workspace-network-connections/)
-and is not claimed here until that run reports. Windows/macOS runtime is not
-claimed. No e2e outcome has been recorded during planning; the coordinator fills
-this paragraph and the evidence README with the real result.
+**Implementation is complete and archived 2026-09-14** (ADR-0113, ADR-0114).
+Native capture is recorded under
+[evidence/workspace-network-connections](evidence/workspace-network-connections/).
+Windows/macOS runtime is not claimed. No golden is accepted.
+
+### Implementation status (workspace-network-recovery, 2026-09-19)
+
+N13–N14 plus startup, deliberate-disconnect, denied-folder and job-state
+variants are this slice's mockup ownership (see [PLAN.md](PLAN.md)). Groups 1–5
+implemented the product; 6.1–6.3 ran the product loop. Native Playwright
+**4 passed** on 2026-09-19 (18 captures). **No golden accepted.** Evidence:
+[evidence/workspace-network-recovery](evidence/workspace-network-recovery/README.md)
+and [comparison.md](evidence/workspace-network-recovery/comparison.md).
+
+N14 `unreachable_host`, legacy `unresolved_endpoint`, deliberate SMB disconnect,
+and the startup count summary / per-record Sign in were driven on Linux
+WebKitGTK. N13 live retry banner, the Waiting job band, cached-interruption N14,
+and denied/missing-folder pane were **not** natively captured; they are recorded
+in `captures.json → nativeLimits` with CLI/core coverage. Windows/macOS runtime
+is not claimed. Archive and the ADR-0091 amendment are pending task 6.6 — keep
+links at `openspec/changes/workspace-network-recovery/`.
 
 ### Enumerated concept corrections
 
@@ -445,22 +461,23 @@ captures; the Daylight concepts do not certify their contrast.
 Implementation is tracked by three sequential OpenSpec changes after shell and
 operations, orders 6–8 in [PLAN.md](PLAN.md). Browser (order 6) is archived; connections (order 7) is archived 2026-09-14
 (ADR-0113, ADR-0114; Linux native capture green 2026-09-14, 3 passed / 0 failed,
-26 captures, no golden accepted); recovery (order 8) artifacts are complete and
-implementation is pending.
+26 captures, no golden accepted); recovery (order 8) is **implemented with native
+evidence recorded 2026-09-19** (Linux WebKitGTK, 4 passed, 18 captures, no golden
+accepted; N13 / Waiting band / denied-folder are nativeLimits). Archive pending 6.6.
 
 | Change | Design and implementation tracker | Acceptance |
 | --- | --- | --- |
 | [workspace-network-browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md) | [Design](../../openspec/changes/archive/2026-09-13-workspace-network-browser/design.md) · [tasks](../../openspec/changes/archive/2026-09-13-workspace-network-browser/tasks.md) | N01–N05, N17, N19, N22; typed routes, session migration, exact share markers, bounded catalogue and nonblocking browse |
 | [workspace-network-connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md) | [Design](../../openspec/changes/archive/2026-09-14-workspace-network-connections/design.md) · [tasks](../../openspec/changes/archive/2026-09-14-workspace-network-connections/tasks.md) | N06–N12, N15–N16, N18, N20–N21; N19 integration, stable IDs, one editor, shared attempts, trust, save failure and busy refusal — **archived 2026-09-14 (ADR-0113, ADR-0114); Linux native capture green 2026-09-14; no golden accepted** |
-| [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | [Design](../../openspec/changes/workspace-network-recovery/design.md) · [tasks](../../openspec/changes/workspace-network-recovery/tasks.md) | N13–N14 and recovery variants; retained remote intent, local startup readiness, provider retry and byte-exact transfer outcome |
+| [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | [Design](../../openspec/changes/workspace-network-recovery/design.md) · [tasks](../../openspec/changes/workspace-network-recovery/tasks.md) | N13–N14 and recovery variants; retained remote intent, local startup readiness, provider retry and byte-exact transfer outcome — **implemented 2026-09-19; Linux native 4 passed, 18 captures, no golden; N13 not natively captured; archive pending 6.6** |
 
 Every slice includes shared contracts, CLI domain-effect checks and desktop
 acceptance. Browser deliberately kept the existing setup path until connections
 landed; that path is now the unified editor. Recovery consumes the landed
 attempt/store contracts — stable record IDs, typed stages, separate
 connection/open/save/keychain outcomes, and cancel versus Stop waiting — rather
-than defining its own connection lifecycle, and still changes the previous remote
-fallback and startup ordering only after both predecessors complete and sync. The
+than defining its own connection lifecycle, and has changed the previous remote
+fallback and startup ordering. ADR-0091 will be amended at archive (task 6.6). The
 task lists are the execution authority; the state map above remains the design
 acceptance map.
 

@@ -61,7 +61,7 @@ See the [user guide](user-guide.md) for behavior and limits.
 | Archives | ZIP/TAR/TAR.GZ browsing and writing, 7z reading, optional RAR reading | No 7z/RAR creation; RAR is off by default behind the `unrar` feature |
 | Search and preview | Name/content find, regex name matching, results in a pane, F3/Ctrl+Q text/hex/image previews, basic syntax highlighting, text search, goto, and wrapping | Document cards are not PDF/Office rendering; no full Markdown/CSV presentation; viewer search remains literal and single-line |
 | Batch rename | Live preview, literal replacement, counters, case conversion, and supported global undo | Regex replacement, name/extension templates, reusable presets, and editor-driven bulk rename remain candidates |
-| Networking | Built-in SFTP and credential/host-key handling, saved connections, discovery, reconnect-before-restore, exact SMB identity, persistent server browsing, and per-share controls | SMB credentials/mounts remain OS-owned; discovery cannot guarantee every server is reachable or discoverable |
+| Networking | Built-in SFTP and credential/host-key handling, saved connections, discovery, local-first restore with retained unavailable remotes, exact SMB identity, persistent server browsing, and per-share controls | SMB credentials/mounts remain OS-owned; discovery cannot guarantee every server is reachable or discoverable; SFTP retry vs explicit SMB remount; no SMB offset-resume promise |
 | Network setup | Address-first Connect to server, preserved protocol drafts, explicit saving, invoking-pane continuity, share browsing/manual entry, selected-share disconnect | Linux disconnect covers supported GVfs mounts; Windows disconnect is mapped-drive-only; macOS share enumeration is unsupported |
 | Frontends | Desktop, CLI, and a TUI with browsing, operations, viewer, search, connection manager, and quick filter over shared core capabilities | Shared core does not establish identical presentation or live platform coverage |
 | Distribution | Installer workflow, CLI/native UI harnesses, fault/recovery tests, performance instruments, and static TUI packaging | Signing deployment, clean-machine acceptance, GPU coverage, and fresh release-window soak need separate evidence |
@@ -72,8 +72,9 @@ Corrections to the previous roadmap:
   conditional, not trivial; see [ADR-0084](adr/0084-global-undo-is-one-durable-operation-slot.md).
 - **Basic syntax highlighting and image previews already exist.** R3 now means
   richer document presentation.
-- **LAN discovery, SFTP reconnect-before-restore, and SMB share management have
-  progressed beyond the old blanket deferrals.** See [ADR-0095](adr/0095-os-assisted-smb-lifecycle-uses-exact-share-identity.md)
+- **LAN discovery, SFTP reconnect-before-restore (Slice 7 / ADR-0091), and SMB share management have
+  progressed beyond the old blanket deferrals.** Workspace-refresh recovery (2026-09-19)
+  amends that restore to local-first Unavailable remotes; see [ADR-0095](adr/0095-os-assisted-smb-lifecycle-uses-exact-share-identity.md)
   for exact identity and OS capability limits.
 - **The TUI is no longer just a skeleton.** Desktop release acceptance still needs
   desktop-specific evidence.
@@ -208,8 +209,10 @@ for shared attempts, stable saved records and unified setup, then
 [workspace-network-recovery](../openspec/changes/workspace-network-recovery/proposal.md)
 for retained remote tabs, local startup readiness and provider-aware job recovery.
 Their artifacts are complete: browser is archived (2026-09-13, ADR-0112) and
-connections is archived (2026-09-14, ADR-0113/ADR-0114); recovery implementation
-is pending. Each includes shared
+connections is archived (2026-09-14, ADR-0113/ADR-0114); recovery is
+**implemented with native evidence recorded 2026-09-19** (Linux WebKitGTK, 4
+passed, 18 captures, no golden accepted; N13 not natively captured; archive
+pending 6.6). Find (8a) still depends on 8 completing. Each includes shared
 core/API/CLI work and desktop acceptance; SFTP and OS-assisted SMB remain the
 provider split. This follows the shipped networking baseline without reopening it
 or assigning a release number.

@@ -1,10 +1,10 @@
 # 0091. Reconnect saved SFTP locations before remote session restore
 
-- **Status**: Accepted
+- **Status**: Superseded by ADR-0115 (reconnect before live remote listing)
 - **Date**: 2026-08-31
 - **Area**: helm-core / session restore / saved SFTP connections
 - **Related**: openspec/changes/archive/2026-08-31-networking-auto-reconnect/,
-  ADR-0040, ADR-0053, ADR-0054
+  ADR-0040, ADR-0053, ADR-0054, ADR-0115
 
 ## Context
 

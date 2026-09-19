@@ -678,6 +678,16 @@ coordinator rather than a second lifecycle. Regression coverage lives in
 product loop in `apps/helm-cli/tests/workspace_network_connections.rs`
 (`--opener` / `--credential` fixtures).
 
+Startup restore uses that same coordinator: local and catalogue tabs become
+usable without waiting for remotes, and a known remote that cannot open stays
+`PaneRoute::Unavailable` rather than a same-path local folder. Empty cache is
+valid; never invent rows. `StopRecoveryAttempt` is addressed by attempt ID (not
+a second UI timer) and discloses affected jobs; ordinary job Cancel stays
+job-scoped. SFTP may resume a byte-exact copy through the existing retry; SMB
+remount is explicit and never claims offset resume. Native N13 / Waiting-band /
+denied-folder states are CLI/core-proven, not Playwright-proven — see
+[recovery evidence](../design/workspace-refresh/evidence/workspace-network-recovery/README.md).
+
 ### Writing regression guards that don't flake
 
 The hard-won lesson of Phase 1: **count work, don't time it.**

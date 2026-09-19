@@ -16,14 +16,15 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 5 | [workspace-operations-redesign](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md) | Individual operation bands, active-first queue/history, core-backed transfer details and four-view acceptance — **archived 2026-09-09** | 4 completed and synced |
 | 6 | [workspace-network-browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **archived 2026-09-13** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **archived 2026-09-14 (ADR-0113, ADR-0114); Linux native capture green 2026-09-14** | 6 completed and synced |
-| 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **planned; artifacts complete** | 7 completed and synced |
+| 8 | [workspace-network-recovery](../../openspec/changes/workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **implemented; native evidence recorded 2026-09-19; archive pending 6.6** | 7 completed and synced |
 | 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **planned; artifacts complete** | 8 completed and synced |
 | 8b | [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md) | Searchable Favorites & folders, visible GUI access, durable saved targets and explicit pane/tab navigation — **planned; artifacts complete** | 8a completed and synced (including network recovery) |
 | 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, favorites picker, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8b completed and synced |
 
-Changes 0–6 are archived. Change 6 finished on September 13, 2026 (ADR-0112).
-Change 7 is implementation complete (core/API/CLI/desktop/TUI) and awaits its
-native capture and archive; change 8 is next in order.
+Changes 0–7 are archived. Change 6 finished on September 13, 2026 (ADR-0112).
+Change 7 archived 2026-09-14 (ADR-0113, ADR-0114). Change 8 is implemented with
+native evidence recorded 2026-09-19; archive and the ADR-0091 amendment are
+pending task 6.6. Find (8a) still depends on 8 completing and syncing.
 Predecessor contracts are synced. Route-safety regressions are in the archived
 change.
 Changes 6–9 (including 8a and 8b) have complete proposals, designs,
@@ -178,7 +179,11 @@ capture ran green on 2026-09-14 (3 passed, 0 failed; 26 captures at 1280×800 an
 [evidence/workspace-network-connections](evidence/workspace-network-connections/README.md).
 No golden is accepted: the mockups remain proposed references, and the eight
 states the native bridge cannot drive are recorded with their headless coverage.
-Recovery (order 8) remains pending. The 22 images remain
+Recovery (order 8) is implemented with native evidence recorded 2026-09-19 under
+[evidence/workspace-network-recovery](evidence/workspace-network-recovery/README.md)
+(Linux WebKitGTK, 4 passed, 18 captures, **no golden accepted**; N13 / Waiting
+band / denied-folder are native limits covered by CLI/core). Archive pending 6.6.
+The 22 images remain
 proposed references awaiting visual review and do not replace the original
 approved shell/settings targets. No existing task is reopened or marked complete.
 

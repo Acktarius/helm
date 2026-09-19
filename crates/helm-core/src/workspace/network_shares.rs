@@ -503,6 +503,7 @@ impl Workspace {
                     .map(move |(i, _)| (side, i))
             })
             .collect();
+        let mut converted = false;
         for (side, index) in affected {
             // remote-recovery spec, "Deliberate disconnect": the tab
             // retains destination intent with Connect and does not
@@ -521,6 +522,7 @@ impl Workspace {
                 // dirty) can persist the cause this just replaced — see
                 // `Tab::reclassify_unavailable`'s doc comment.
                 self.mark_session_dirty();
+                converted = true;
                 continue;
             }
             let Some(path) = self
@@ -543,6 +545,15 @@ impl Workspace {
                 },
                 HistoryMode::Push,
             )?;
+            converted = true;
+        }
+        if converted {
+            // The desktop pane only re-queries Unavailable on RecoveryChanged
+            // (`main.tsx` `onRecoveryChanged` → workspace refetch). Query is
+            // already Unavailable here; without this event the listing stays
+            // on screen.
+            self.bump_recovery_generation();
+            self.publish_recovery_changed();
         }
         self.mounts.unmount_archives_under(&root);
         if let Some(target) = target {

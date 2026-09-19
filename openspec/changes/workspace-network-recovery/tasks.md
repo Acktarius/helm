@@ -36,9 +36,9 @@
 
 ## 6. Verify the complete networking journey and finish
 
-- [ ] 6.1 Run affected VFS/ops/core/platform/API/CLI/TUI and frontend tests, scoped Clippy and formatting; preserve existing write-safety regressions and omit unrequested soak targets.
-- [ ] 6.2 Exercise N13–N14 and startup/disconnect/denied/failed-restore/job variants through the existing native harness, asserting real provider/route/job outcomes and local responsiveness.
-- [ ] 6.3 Walk the complete N01–N22 flow across all three changes; record actual e2e results, visual comparison and platform limits under design/workspace-refresh/evidence/workspace-network-recovery/ before accepting goldens.
-- [ ] 6.4 Update user-guide, running-helm, core-guide, networking-plan, session/CLI/API documentation and support wording for unavailable restore, startup ordering, Stop and provider-specific recovery limits.
-- [ ] 6.5 Update PLAN/NETWORKING/mockup coverage, roadmap and AGENT-INDEX to actual implementation status; preserve historical shipped networking scope and update dependency/archive links.
-- [ ] 6.6 Review and resolve findings, commit, then archive only after required tests and product loops pass; use archive-to-adr to amend ADR-0091 startup ordering/remote fallback and commit the archive.
+- [x] 6.1 Run affected VFS/ops/core/platform/API/CLI/TUI and frontend tests, scoped Clippy and formatting; preserve existing write-safety regressions and omit unrequested soak targets.
+- [x] 6.2 Exercise N13–N14 and startup/disconnect/denied/failed-restore/job variants through the existing native harness, asserting real provider/route/job outcomes and local responsiveness.
+- [x] 6.3 Walk the complete N01–N22 flow across all three changes; record actual e2e results, visual comparison and platform limits under design/workspace-refresh/evidence/workspace-network-recovery/ before accepting goldens.
+- [x] 6.4 Update user-guide, running-helm, core-guide, networking-plan, session/CLI/API documentation and support wording for unavailable restore, startup ordering, Stop and provider-specific recovery limits.
+- [x] 6.5 Update PLAN/NETWORKING/mockup coverage, roadmap and AGENT-INDEX to actual implementation status; preserve historical shipped networking scope and update dependency/archive links.
+- [x] 6.6 Review and resolve findings, commit, then archive only after required tests and product loops pass; use archive-to-adr to amend ADR-0091 startup ordering/remote fallback and commit the archive.

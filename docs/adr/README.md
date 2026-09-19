@@ -94,7 +94,7 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0088 | Bounded list-window query reconciles enumeration epoch | Accepted | 2026-08-31 |
 | 0089 | Composite LAN discovery bounds Publication Services probes | Accepted | 2026-08-31 |
 | 0090 | SMB assistance hands validated URLs to the OS opener | Accepted | 2026-08-31 |
-| 0091 | Reconnect saved SFTP locations before remote session restore | Accepted | 2026-08-31 |
+| 0091 | Reconnect saved SFTP locations before remote session restore | Superseded by ADR-0115 | 2026-08-31 |
 | 0092 | SMB Open waits for a Location; Linux desktop GTK, CLI inherits mount argv | Accepted | 2026-09-01 |
 | 0093 | Listing slowness is state, not failure | Accepted | 2026-09-04 |
 | 0094 | Network opens skip synchronous metadata preflight | Accepted | 2026-09-04 |
@@ -118,3 +118,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0112 | Pane identity is a typed route; session.toml version 2 persists it | Accepted | 2026-09-13 |
 | 0113 | Saved connection identity is a stable record ID, not its nickname or endpoint | Accepted | 2026-09-14 |
 | 0114 | Core owns a bounded, cancellable connection-attempt lifecycle | Accepted | 2026-09-14 |
+| 0115 | Reconnect before live remote listing, not before tab restore | Accepted | 2026-09-19 |
