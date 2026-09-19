@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change phase-2a-core-ui-state. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Workspace holds two pane columns with independent tab strips
 `helm-core` SHALL provide a `Workspace` owning exactly two pane columns (left and right), each owning its own ordered tab strip and an active tab index, plus a workspace-level active side. Each tab SHALL own a typed route and bounded route history. A live File route SHALL own a `ListingSession`, cursor and selection; Network catalogue and Server routes SHALL own their catalogue cursor and query state without a fake file listing. Switching tabs SHALL restore the route's full state.
 
@@ -329,9 +331,7 @@ target the overlay).
 
 When a session store is provided at workspace open, the workspace SHALL
 rebuild pane columns, tab strips, active tab indices, and active side from
-the loaded snapshot (or defaults when the store is missing). For each tab
-path that cannot be opened, that tab SHALL use the caller-provided safe
-local root instead of failing the whole open. History stacks SHALL be
+the loaded snapshot (or defaults when the store is missing). For an invalid or unreachable local File route, that tab SHALL use the caller-provided safe local root instead of failing the whole open. A trustworthy remote File route that cannot be opened SHALL become Unavailable with its endpoint and relative-path intent retained. Local and catalogue tabs SHALL become usable without waiting for remote connection attempts. History stacks SHALL be
 seeded from the snapshot. After each tab's listing is available, the
 workspace SHALL rebind cursor and selection by basename; names absent from
 the listing SHALL yield an absent cursor and shall drop those selection
@@ -346,10 +346,7 @@ happens to share a name, which a destructive command dispatched at launch would 
 
 A saved path below the core-owned `/remote/sftp` namespace SHALL be treated as a
 remote-provider path. Restore MUST open it only when a currently registered remote
-Location covers that path by whole segments. If no matching remote is registered or
-the remote open fails, the tab SHALL fall back to the safe root, MUST NOT open a local
-directory at the same VPath, and SHALL add a bounded, secret-free issue to the restore
-report.
+Location covers that path by whole segments. If no matching remote is registered or the remote open fails, the tab SHALL become Unavailable, MUST NOT open a local directory at the same VPath, and SHALL add a bounded, secret-free issue to the restore report. The same rule SHALL apply to trustworthy SMB remote descriptors even if their old mount paths now resolve locally. A legacy SFTP path whose endpoint cannot be recovered SHALL retain unresolved remote intent and require explicit location choice; it MUST NOT guess credentials or a server.
 
 #### Scenario: Restored tabs and active side
 
@@ -359,7 +356,7 @@ report.
 
 #### Scenario: Unreachable path falls back per tab
 
-- **WHEN** a snapshot tab path cannot be opened and a sibling tab path can
+- **WHEN** a snapshot local tab path cannot be opened and a sibling tab path can
 - **THEN** the bad tab opens at the safe local root and the good tab keeps
   its path
 
@@ -371,7 +368,7 @@ report.
 
 #### Scenario: A tab that fell back adopts no cursor from the directory it did not open
 
-- **WHEN** a snapshot tab's path cannot be opened, the tab falls back to the safe local root, and
+- **WHEN** a snapshot local tab's path cannot be opened, the tab falls back to the safe local root, and
   that root contains an entry whose name matches the saved cursor name
 - **THEN** the restored tab has no cursor and an empty selection, rather than a cursor on the
   same-named entry there
@@ -386,7 +383,7 @@ report.
 #### Scenario: Missing SFTP mount cannot collide with local data
 
 - **WHEN** a saved tab path is below `/remote/sftp`, no registered remote Location covers it, and the local provider contains the same path and basename
-- **THEN** restore uses the safe root, applies no saved cursor or selection, and reports the remote fallback instead of opening the local collision
+- **THEN** restore retains an Unavailable remote route with no active file cursor or selection and reports the missing provider instead of opening the local collision; basename intent is retained only for a future matching remote listing
 
 #### Scenario: Registered SFTP mount restores the saved tab
 
@@ -396,6 +393,10 @@ report.
 Note that an *absent* path does not reach the unparseable case: the store substitutes its default tab path while
 loading, so the tab opens that instead and never falls back. The parse guard is what that scenario
 exercises.
+
+#### Scenario: A slow remote does not hold local restore
+- **WHEN** a stepped fixture holds a saved remote connect pending while a local tab is restored
+- **THEN** the local listing and commands are usable before the fixture releases the connection and the remote tab remains pending or unavailable
 
 ### Requirement: Workspace captures, debounces, and flushes session state
 
@@ -511,4 +512,3 @@ Versioned Network and Server routes SHALL restore their catalogue/query intent a
 #### Scenario: Network restart
 - **WHEN** a session is saved with Network on the right and a local File tab on the left
 - **THEN** restart restores both route types without a fake network directory or OS sign-in
-

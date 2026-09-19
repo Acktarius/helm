@@ -2,7 +2,9 @@
 
 ## Purpose
 Saved remote connections (nickname + non-secret connect params) persisted as TOML under the platform data dir; CLI/core list/save/delete/connect-by-nickname and optional auto-reconnect on workspace open; secrets stay in the OS keychain.
+
 ## Requirements
+
 ### Requirement: Saved connections persist non-secret fields
 Helm SHALL persist saved remote connections as structured TOML containing
 stable opaque id, nickname, kind, host, optional port, optional username, optional remote_root,
@@ -76,8 +78,7 @@ from the connections store. SMB connect MUST NOT send a password argument.
 ### Requirement: Auto-reconnect on workspace open
 The workspace SHALL attempt to connect each saved entry with
 `auto_reconnect = true` when a connections store is configured and
-auto-reconnect is not disabled. SFTP attempts SHALL run before a configured
-session snapshot restores its tabs. SMB attempts SHALL use the short wait bound
+auto-reconnect is not disabled. Silent SFTP attempts SHALL run before publishing live listings for their matching remote session tabs, while local and catalogue tabs restore without waiting. Attempts requiring human credentials or trust SHALL stop in an actionable state without a startup modal. SMB attempts SHALL use the short wait bound
 without a credential dialog and without navigating a pane, including
 skip-if-listed and Location-wins after a failed child. Failures
 MUST NOT prevent the workspace from opening; successes MUST register
@@ -110,7 +111,7 @@ the caller as a bounded, secret-free report.
 
 #### Scenario: Reconnect precedes session tab restore
 - **WHEN** a session contains a tab below the mount root of a reachable flagged SFTP connection
-- **THEN** workspace open reconnects that connection first and the tab opens its saved remote path through the SFTP provider
+- **THEN** local tabs become usable independently, the connection reconnects before its live remote listing is published, and that tab opens its saved remote path through the SFTP provider
 
 #### Scenario: Opt-out skips auto-reconnect
 - **WHEN** workspace opens with auto-reconnect disabled
@@ -118,7 +119,7 @@ the caller as a bounded, secret-free report.
 
 #### Scenario: Failed reconnect stays visible and non-fatal
 - **WHEN** a flagged saved connection cannot authenticate or connect during workspace open
-- **THEN** the workspace opens at its safe local root and the caller receives a failure naming the saved nickname and reason without any credential value
+- **THEN** local tabs remain usable, affected known remote tabs retain Unavailable routes, and the caller receives a bounded report naming the saved nickname and reason without any credential value
 
 ### Requirement: Headless CLI manages saved connections
 `helm-cli` SHALL expose list, save, delete, and connect-by-nickname for the

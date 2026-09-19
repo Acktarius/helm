@@ -21,7 +21,7 @@ mounts fail closed instead of resolving through a same-shaped local path.
 **September 8 workspace follow-on:** the [network redesign](../design/workspace-refresh/NETWORKING.md)
 is now planned as [workspace-network-browser](../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
 [workspace-network-connections](../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md)
-and [workspace-network-recovery](../openspec/changes/workspace-network-recovery/proposal.md),
+and [workspace-network-recovery](../openspec/changes/archive/2026-09-19-workspace-network-recovery/proposal.md),
 in that order after shell and operations. All three have proposal/design/specs/tasks;
 **workspace-network-browser's implementation is complete as of 2026-09-13 (Linux
 native loop green 11 passed / 0 failed, captured 2026-09-13T14:15:52.425Z;
@@ -33,7 +33,7 @@ Linux native loop green, 26 captures at both sizes, no golden accepted)**;
 2026-09-19** (Linux WebKitGTK, 4 passed, 18 captures, no golden accepted; N13 /
 Waiting band / denied-folder are `nativeLimits`, covered by CLI/core — see
 [evidence README](../design/workspace-refresh/evidence/workspace-network-recovery/README.md)).
-Archive and the ADR-0091 amendment are still pending (task 6.6). The [delivery plan](../design/workspace-refresh/PLAN.md)
+ADR-0115 (2026-09-19) supersedes ADR-0091; archived 2026-09-19. The [delivery plan](../design/workspace-refresh/PLAN.md)
 and [22-state walkthrough](../design/workspace-refresh/NETWORK-MOCKUPS.md) track
 the new navigation, setup and recovery experience.
 
@@ -160,12 +160,12 @@ it does not compose remote identity.
 Slice 7 shipped that reconnect-before-restore contract. Startup was
 best-effort: reconnect and remote-tab failures fell back to the safe local
 root and were visible without exposing credentials. **2026-09-19:**
-[workspace-network-recovery](../openspec/changes/workspace-network-recovery/proposal.md)
+[workspace-network-recovery](../openspec/changes/archive/2026-09-19-workspace-network-recovery/proposal.md)
 amends it: local and catalogue tabs become usable without waiting for remotes;
 a known remote that cannot open stays Unavailable on that destination rather
 than falling back to the safe local root; `/remote/sftp` still never resolves
-through a same-shaped local directory. ADR-0091 will be amended at archive
-(task 6.6). Continuous LAN discovery still is not connection status.
+through a same-shaped local directory. ADR-0115 supersedes ADR-0091; this
+change is archived 2026-09-19. Continuous LAN discovery still is not connection status.
 
 ---
 
@@ -330,7 +330,7 @@ GLib/GIO development libraries even for headless builds; GTK remains desktop-onl
   catalogue tabs become usable without waiting for remotes; a known remote that
   cannot open stays Unavailable on that destination; opted-in reconnects run
   through the attempt coordinator; a live remote listing is published only after
-  that provider is ready. ADR-0091 will be amended at archive (task 6.6).
+  that provider is ready. ADR-0115 supersedes ADR-0091; archived 2026-09-19.
 
 ---
 

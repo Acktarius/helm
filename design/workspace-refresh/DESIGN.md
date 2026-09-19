@@ -68,7 +68,7 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
   evidence or approval to replace the existing provider split. Implementation
   follows operations in three changes: [browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
   [connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md)
-  and [recovery](../../openspec/changes/workspace-network-recovery/proposal.md).
+  and [recovery](../../openspec/changes/archive/2026-09-19-workspace-network-recovery/proposal.md).
   Their artifacts are complete; browser and connections are archived, recovery is
 pending, and [PLAN.md](PLAN.md) owns sequencing and status.
 - **Toolbar:** group navigation and common file tools; commands target the focused pane. Preserve the menu, command palette, and familiar shortcuts.

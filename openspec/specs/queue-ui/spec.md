@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by syncing change phase-3b-queue-ui. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: The job panel keeps every job controllable and inspectable
 Activating Queue SHALL open an expandable, resizable non-modal drawer at the top of Active, separate from newest-finished-first History. Active SHALL include all unfinished states independently of retained history pages. Rows SHALL expose operation, state, truthful destination summary, progress and Details, with the opaque ID available for inspection. Only state-valid controls SHALL appear: pause, ordinary resume, recovered resume, conflict review and cancel. Controls SHALL occupy fixed Details / Pause-Resume-Review / Cancel slots.
 
@@ -231,3 +233,17 @@ Queue SHALL expose expanded state and keyboard access without stealing focus on 
 - **WHEN** Review is activated from the drawer or Details
 - **THEN** the existing addressed conflict flow opens without competing focus traps and dismissing it does not resolve the conflict
 
+### Requirement: Operation recovery uses the shared queue and real job state
+Operation bands, Active/History and details SHALL consume the core recovery observation. Waiting SHALL be shown only for live suspended execution; failed or attention states SHALL remain truthful. Details SHALL link to the affected location and provider attempt with the action appropriate to that provider. Stop retrying SHALL disclose its shared-job scope; ordinary Cancel SHALL remain job-scoped. No network-specific queue or frontend retry timer SHALL be introduced.
+
+#### Scenario: Inspect an interrupted SFTP copy
+- **WHEN** the user opens details for a job waiting on a provider retry
+- **THEN** the existing details view shows retained progress, the actual retry stage and a location link consistent with N13
+
+#### Scenario: Inspect an unavailable SMB location
+- **WHEN** a job failed after its mount disappeared
+- **THEN** the queue shows its actual outcome and location/remount action consistent with N14 semantics without a resume guarantee
+
+#### Scenario: Stop differs from cancel
+- **WHEN** a shared retry affects several jobs
+- **THEN** the UI names that scope before Stop retrying while Cancel continues to target the selected job

@@ -1214,15 +1214,14 @@ Product loop:
 Status: **shipped** (TOML store + commands + CLI + best-effort auto-connect +
 fixture e2e). Slice 7 shipped reconnect-before-session-restore under ADR-0091;
 `workspace-network-recovery` amends that to local-first restore with Unavailable
-remote tabs (ADR-0091 amendment lands at archive). The
+remote tabs ([ADR-0115](adr/0115-reconnect-before-live-remote-listing.md)). The
 `workspace-network-connections` slice is **archived 2026-09-14** (ADR-0113,
 ADR-0114); native capture is recorded under
 `design/workspace-refresh/evidence/workspace-network-connections/`.
-`workspace-network-recovery` is **implemented** with native evidence under
+`workspace-network-recovery` is **archived 2026-09-19** (ADR-0115) with native evidence under
 `design/workspace-refresh/evidence/workspace-network-recovery/` (Linux
 WebKitGTK, 4 passed 2026-09-19, 18 captures, no golden accepted; N13/Waiting
-band/denied-folder are `nativeLimits`, covered by CLI/core). Archive and the
-ADR-0091 amendment are still pending (task 6.6). **Desktop connection manager:** see the
+band/denied-folder are `nativeLimits`, covered by CLI/core). **Desktop connection manager:** see the
 chrome note at the top of this section. **TUI connection manager (V2-c):** shipped
 through the same commands, with its release-binary PTY loop documented in §7.
 
@@ -2100,7 +2099,7 @@ ready. `/remote/sftp` is reserved for registered remote providers during restore
 a missing remote cannot open local data at the same path. The shell stays bootable;
 startup issues appear as one dismissible count summary, with per-record reasons in
 Saved connections and Settings → General. ADR-0091's reconnect-before-snapshot
-ordering is amended in product (formal ADR amendment at archive). Corrupt/unsupported
+ordering is amended in product by [ADR-0115](adr/0115-reconnect-before-live-remote-listing.md). Corrupt/unsupported
 session files soft-fail to defaults and stay bootable. Shutdown flushes the attached store (errors are logged). Headless product
 loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e2e-session-restore.sh`
 (`SESSION_RESTORE_OK`).

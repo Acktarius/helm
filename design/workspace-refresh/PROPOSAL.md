@@ -26,10 +26,9 @@ unifies setup/editing, and defines explicit connection, trust and recovery state
 It retains SFTP and OS-assisted SMB. Implementation is tracked by
 [browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
 [connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md),
-then [recovery](../../openspec/changes/workspace-network-recovery/proposal.md)
+then [recovery](../../openspec/changes/archive/2026-09-19-workspace-network-recovery/proposal.md)
 after operations. Artifacts are complete: browser and connections are archived
-(2026-09-13 and 2026-09-14), recovery implementation has shipped
-(workspace-network-recovery, not yet archived), and these new
+(2026-09-13 and 2026-09-14), recovery is archived 2026-09-19 (ADR-0115), and these new
 images retain their proposed status awaiting visual review.
 
 September 8 extension: [Operations redesign](OPERATIONS.md), with mockups for

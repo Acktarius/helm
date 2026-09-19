@@ -37,6 +37,10 @@ Touches core restore/locations, SFTP connection handle, operation observation, d
 
 Depends on [workspace-network-connections](../workspace-network-connections/proposal.md) completing and syncing, transitively browser, shell and operations. Order 8 in the [plan](../../../design/workspace-refresh/PLAN.md). Read [network design](../../../design/workspace-refresh/NETWORKING.md), [N13–N14](../../../design/workspace-refresh/NETWORK-MOCKUPS.md) and [operations design](../../../design/workspace-refresh/OPERATIONS.md). This is planned implementation, not evidence that recovery has shipped.
 
+## Decision record
+
+This change is recorded as ADR-0115 (docs/adr/0115-reconnect-before-live-remote-listing.md).
+
 ## Non-goals
 
 Unproven SMB offset resume, automatic restart of writes, new retry schedules, a network-specific job queue, cloud/offline file synchronization and new test infrastructure. Existing SFTP byte-exact reconnect guarantees and global Undo safety remain mandatory.

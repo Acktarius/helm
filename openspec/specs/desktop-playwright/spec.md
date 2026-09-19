@@ -3,7 +3,9 @@
 ## Purpose
 Linux Playwright smoke against the real `helm-desktop` webview via a
 feature-gated bridge — complementary to `HELM_UI_AUTORUN`, presentation-only.
+
 ## Requirements
+
 ### Requirement: Playwright drives the real desktop webview on Linux
 
 The desktop Playwright harness SHALL attach to a real `helm-desktop` process
@@ -252,3 +254,18 @@ The existing native harness SHALL exercise N06–N12, N15–N16, N18, N20–N21 
 #### Scenario: Connection then save error
 - **WHEN** record storage is denied after fixture connection succeeds
 - **THEN** Retry save leaves the same mount usable and does not invoke another authentication
+
+### Requirement: Native desktop proves remote recovery and complete networking flow
+The existing native desktop harness SHALL exercise N13–N14 plus startup summary, deliberate disconnect, failed restore, folder denied/missing and operation-state variants using real bridge/core commands and controlled fixtures. Final acceptance SHALL walk N01–N22 across the three networking changes, check keyboard/focus, resize, themes and operation links, and record native evidence separately from static mockups. Unavailable OS runtime coverage SHALL be reported explicitly rather than counted as passed.
+
+#### Scenario: Recover the right pane
+- **WHEN** a real SFTP fixture interrupts a tab while the sibling pane remains local
+- **THEN** the native app presents N13 then the actual terminal or restored state, keeps the sibling usable and preserves the remote breadcrumb without late navigation theft
+
+#### Scenario: Startup avoids a modal storm
+- **WHEN** several saved locations require user action at launch
+- **THEN** local panes become usable, no credential modal opens automatically, and one dismissible summary opens the per-record reasons
+
+#### Scenario: Final network walkthrough
+- **WHEN** all three networking changes are implemented
+- **THEN** the evidence maps N01–N22 to command-backed screens and checks narrow windows, keyboard access and truthful queue outcomes

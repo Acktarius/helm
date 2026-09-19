@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-09-19
 - **Area**: helm-core / session restore / connection attempts / remote recovery
-- **Related**: openspec/changes/workspace-network-recovery/,
+- **Related**: openspec/changes/archive/2026-09-19-workspace-network-recovery/,
   ADR-0091, ADR-0112, ADR-0114, ADR-0040, ADR-0053
 
 ## Context
@@ -76,10 +76,10 @@ or keychain values.
 
 ## References
 
-- Change (not yet archived): `openspec/changes/workspace-network-recovery/`
-- Design: `openspec/changes/workspace-network-recovery/design.md` (decision 2)
+- Change: `openspec/changes/archive/2026-09-19-workspace-network-recovery/`
+- Design: `openspec/changes/archive/2026-09-19-workspace-network-recovery/design.md` (decision 2)
 - Supersedes: ADR-0091 (`docs/adr/0091-reconnect-before-remote-session-restore.md`)
 - Typed routes: ADR-0112; attempt coordinator: ADR-0114
-- Specs: `openspec/changes/workspace-network-recovery/specs/workspace-session/spec.md`,
-  `openspec/changes/workspace-network-recovery/specs/connection-manager/spec.md`,
-  `openspec/changes/workspace-network-recovery/specs/remote-recovery/spec.md`
+- Promoted specs: `openspec/specs/workspace-session/spec.md`,
+  `openspec/specs/connection-manager/spec.md`,
+  `openspec/specs/remote-recovery/spec.md`
