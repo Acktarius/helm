@@ -1,4 +1,6 @@
 #![allow(clippy::expect_used, clippy::panic)]
+// Linux-only tests use some imports; they idle elsewhere.
+#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 
 use helm_api::JobId;
 use helm_ops::{

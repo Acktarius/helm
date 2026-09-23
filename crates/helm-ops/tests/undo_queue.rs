@@ -1,6 +1,8 @@
 //! Queue-level execution of one durable global undo receipt.
 
 #![allow(clippy::expect_used, clippy::panic)]
+// Linux-only tests use some imports; they idle elsewhere.
+#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;

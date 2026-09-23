@@ -120,6 +120,7 @@ impl InteractiveWorkspace {
         }
     }
 
+    #[cfg(unix)]
     fn assert_no_stdout(&mut self, context: &str) {
         match self.stdout_lines.recv_timeout(Duration::from_secs(1)) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}

@@ -149,7 +149,7 @@ fn read_files(data: &IDataObject) -> std::result::Result<Vec<String>, String> {
             }
             let memory = medium.u.hGlobal;
             let size = GlobalSize(memory);
-            if size > helm_platform::clipboard::MAX_BYTES || size < 24 {
+            if !(24..=helm_platform::clipboard::MAX_BYTES).contains(&size) {
                 return Err("The dropped file list is oversized or invalid".into());
             }
             let pointer = GlobalLock(memory);

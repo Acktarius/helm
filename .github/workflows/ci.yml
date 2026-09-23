@@ -134,6 +134,8 @@ jobs:
 
       - name: Frontend checks gate
         if: always()
+        # POSIX script; Windows runners default to pwsh.
+        shell: bash
         run: |
           status=0
           if [ "${{ steps.vitest.outcome }}" != "success" ]; then

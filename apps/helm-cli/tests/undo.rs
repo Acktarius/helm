@@ -4,6 +4,8 @@
 //! is checked only where it is part of the command's useful status report.
 
 #![allow(clippy::expect_used, clippy::panic)]
+// Most tests here are Linux-only; their helpers and imports idle elsewhere.
+#![cfg_attr(not(target_os = "linux"), allow(unused_imports, dead_code))]
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -102,7 +102,7 @@ pub(crate) fn recovery_directory_visits() -> usize {
     RECOVERY_DIRECTORY_VISITS.with(std::cell::Cell::get)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, target_os = "linux"))]
 pub(crate) fn record_recovery_directory_visit() {
     RECOVERY_DIRECTORY_VISITS.with(|count| count.set(count.get() + 1));
 }
@@ -112,7 +112,7 @@ pub(crate) fn set_recovery_budget_override(value: Option<usize>) {
     RECOVERY_BUDGET_OVERRIDE.with(|budget| budget.set(value));
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, target_os = "linux"))]
 pub(crate) fn recovery_budget_override() -> Option<usize> {
     RECOVERY_BUDGET_OVERRIDE.with(std::cell::Cell::get)
 }
@@ -1172,10 +1172,8 @@ fn parse_internal_name(name: &OsStr) -> Option<(InternalKind, &str)> {
     }
     let (kind, suffix) = if let Some(suffix) = name.strip_prefix(BACKUP_PREFIX) {
         (InternalKind::Backup, suffix)
-    } else if let Some(suffix) = name.strip_prefix(MARKER_PREFIX) {
-        (InternalKind::Marker, suffix)
     } else {
-        return None;
+        (InternalKind::Marker, name.strip_prefix(MARKER_PREFIX)?)
     };
     let (tag, digest) = suffix.split_once('.')?;
     let valid = !tag.is_empty()

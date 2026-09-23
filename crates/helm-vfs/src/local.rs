@@ -129,6 +129,7 @@ fn discard_quarantine_paths(paths: &BackupPaths) -> Result<DiscardQuarantine> {
 }
 
 /// Recovery is exceptional, but remains bounded even on hostile directory trees.
+#[cfg(target_os = "linux")]
 const RECOVERY_SCAN_BUDGET: usize = 100_000;
 #[cfg(target_os = "linux")]
 type PhysicalEntryIdentity = (u64, u64);
@@ -151,6 +152,7 @@ fn path_exists(path: &Path, dest: &VPath) -> Result<bool> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn consume_recovery_budget(budget: &mut usize, dest: &VPath) -> Result<()> {
     if *budget == 0 {
         return Err(VfsError::InvalidInput {
@@ -255,6 +257,7 @@ struct RootIdentity {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StrongPathGeometry {
     Stable,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Missing,
     Unsupported,
 }
@@ -578,7 +581,7 @@ impl RootMutationLock {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]
     fn report_contention(&self) {
         if let Some(hook) = self
             .contention_hook

@@ -1,6 +1,8 @@
 //! Public fast-copy validation and atomic-publication failures.
 
 #![allow(clippy::expect_used)]
+// Linux-only tests use some imports; they idle elsewhere.
+#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 
 use std::fs;
 use std::sync::{mpsc, Arc};

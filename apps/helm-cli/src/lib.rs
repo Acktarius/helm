@@ -680,6 +680,8 @@ pub struct QueueLocation {
 }
 
 /// Top-level subcommands.
+// Parsed once per process; boxing `Workspace` (larger on Windows) buys nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Copy paths into a destination directory, as a queued job.

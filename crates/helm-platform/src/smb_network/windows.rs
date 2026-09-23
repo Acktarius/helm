@@ -128,7 +128,10 @@ mod native {
                         }
                         let address = row.name as usize;
                         let base = buffer.0 as usize;
-                        if address < base || address >= base + size as usize || address % 2 != 0 {
+                        if address < base
+                            || address >= base + size as usize
+                            || !address.is_multiple_of(2)
+                        {
                             return Err(SmbNetworkError::InvalidData);
                         }
                         let available = ((base + size as usize - address) / 2).min(256);

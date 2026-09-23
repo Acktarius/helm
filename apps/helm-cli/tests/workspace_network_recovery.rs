@@ -41,6 +41,7 @@
 
 use std::io::{BufRead, BufReader, Write as _};
 use std::net::{Ipv4Addr, TcpListener};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -1331,8 +1332,10 @@ fn stop_recovery_attempt_replay_and_bogus_ids_are_always_stale_never_success() {
 /// A guard that restores a directory's permissions to `0o755` on every exit
 /// path, including a panic — so a failing assertion below can never leave
 /// an undeletable `chmod 000` tempdir behind.
+#[cfg(unix)]
 struct RestorePermissions(PathBuf);
 
+#[cfg(unix)]
 impl Drop for RestorePermissions {
     fn drop(&mut self) {
         let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
@@ -1369,6 +1372,7 @@ impl Drop for RestorePermissions {
 /// exactly as before. This test proved the break (session died on
 /// `navigate`) before the fix and proves the session survives and the full
 /// contract is observable after it.
+#[cfg(unix)]
 #[test]
 fn denied_folder_settles_failed_and_reclassifies_to_access_denied() {
     let fixture = start_sftp_fixture();

@@ -3,6 +3,7 @@
 //! Asserts association argv, executable marker/cwd, and typed refusals —
 //! not printed success. PATH-hijacks the platform opener; does not inject
 //! FakeLauncher.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeSet;

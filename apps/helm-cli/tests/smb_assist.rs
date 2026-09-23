@@ -1,4 +1,9 @@
 #![allow(clippy::expect_used, clippy::panic)]
+// The argv-capture tests are Linux/macOS-only; their imports idle elsewhere.
+#![cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    allow(unused_imports)
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

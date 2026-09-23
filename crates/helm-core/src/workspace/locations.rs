@@ -261,7 +261,7 @@ impl DiscoveryState {
             state
                 .observations
                 .retained
-                .sort_by(|left, right| right.last_seen_round.cmp(&left.last_seen_round));
+                .sort_by_key(|entry| std::cmp::Reverse(entry.last_seen_round));
             state
                 .observations
                 .retained

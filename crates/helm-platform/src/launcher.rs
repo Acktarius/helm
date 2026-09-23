@@ -12,7 +12,9 @@
 //! | [`FakeLauncher`] | Tests — records or refuses launch plans without spawning |
 
 use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;

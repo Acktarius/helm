@@ -63,6 +63,7 @@ fn fake_workspace(vfs: FakeVfs, left: &str, right: &str) -> Workspace {
 }
 
 struct LocalPane {
+    #[cfg_attr(not(unix), allow(dead_code))]
     dir: tempfile::TempDir,
     provider: Arc<LocalProvider>,
     ws: Workspace,
