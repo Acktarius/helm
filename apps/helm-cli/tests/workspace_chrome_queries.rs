@@ -21,14 +21,29 @@ fn isolated_command(program: impl AsRef<std::ffi::OsStr>, environment: &Path) ->
     let mut command = Command::new(program);
     command
         .env_clear()
+        // Windows needs these to find a temp dir and load system DLLs.
+        .envs(
+            ["SystemRoot", "TEMP", "TMP"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+        )
         .env(
             "PATH",
             std::env::var_os("PATH").unwrap_or_else(|| OsString::from("")),
         )
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", config)
-        .env("XDG_DATA_HOME", data);
+        .env("XDG_DATA_HOME", &data)
+        .env("LOCALAPPDATA", data);
     command
+}
+
+/// The workspace API reports VFS paths (`/C/...` on Windows), not OS paths.
+fn vfs(path: &Path) -> String {
+    helm_vfs::VPath::from_os_path(path)
+        .expect("fixture path must map to a VFS path")
+        .display()
+        .to_string()
 }
 
 fn run_workspace(
@@ -220,7 +235,7 @@ fn structured_records_escape_free_form_text_and_parse_as_json() {
         "{out}"
     );
     let chrome = &json_records(&out, "pane-chrome: ")[0];
-    assert_eq!(chrome["path"], root.to_string_lossy().as_ref());
+    assert_eq!(chrome["path"], vfs(&root));
     assert_eq!(chrome["filter"], "line\tfilter");
     assert!(chrome["breadcrumbs"].is_array());
     assert_eq!(json_records(&out, "window: ")[0]["total"], 0);
@@ -229,7 +244,7 @@ fn structured_records_escape_free_form_text_and_parse_as_json() {
             .iter()
             .find(|location| location["label"] == "label with spaces\tand control")
             .expect("control-character label")["root"],
-        root.to_string_lossy().as_ref()
+        vfs(&root)
     );
     assert!(json_records(&out, "connection: ").is_empty());
     assert!(
@@ -278,7 +293,7 @@ fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
             ],
         );
         assert_eq!(record["pane"], "left");
-        assert_eq!(record["path"], root.path().to_string_lossy().as_ref());
+        assert_eq!(record["path"], vfs(root.path()));
         assert_eq!(record["provider_kind"], "Local");
         assert_eq!(record["provider_label"], "Local");
         assert!(record["breadcrumbs"]
@@ -377,11 +392,11 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
     let expected_rooted_breadcrumbs = serde_json::json!([
         {
             "label": fixture[1]["label"],
-            "target": fixture[1]["root"]
+            "target": vfs(&nested)
         },
         {
             "label": pane_path.file_name().expect("pane directory name").to_string_lossy(),
-            "target": pane_path
+            "target": vfs(&pane_path)
         }
     ]);
 
@@ -436,7 +451,7 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
         ],
     );
     for record in &chrome {
-        assert_eq!(record["path"], pane_path.to_string_lossy().as_ref());
+        assert_eq!(record["path"], vfs(&pane_path));
     }
     assert_eq!(chrome[1]["provider_kind"], "Network");
     assert_eq!(chrome[1]["provider_label"], fixture[1]["label"]);
@@ -469,12 +484,12 @@ fn persistent_binary_session_navigates_with_exact_typed_breadcrumb_target() {
     );
     let first_out = String::from_utf8(first.stdout).expect("UTF-8 output");
     let chrome = &json_records(&first_out, "pane-chrome: ")[0];
-    assert_eq!(chrome["path"], nested.to_string_lossy().as_ref());
+    assert_eq!(chrome["path"], vfs(&nested));
     let target = chrome["breadcrumbs"]
         .as_array()
         .expect("breadcrumb array")
         .iter()
-        .find(|crumb| crumb["target"] == root.to_string_lossy().as_ref())
+        .find(|crumb| crumb["target"] == vfs(&root))
         .expect("typed root breadcrumb")["target"]
         .as_str()
         .expect("VPathRepr string")
@@ -554,10 +569,10 @@ fn locations_and_disconnected_connections_report_exact_safe_dtos() {
             .find(|value| value["label"] == label)
             .unwrap_or_else(|| panic!("missing {label:?}: {out}"));
         assert_exact_keys(location, &["id", "label", "kind", "root", "availability"]);
-        assert_eq!(location["id"], format!("loc:{}", path.display()));
+        assert_eq!(location["id"], format!("loc:{}", vfs(path)));
         assert_eq!(location["label"], label);
         assert_eq!(location["kind"], kind);
-        assert_eq!(location["root"], path.to_string_lossy().as_ref());
+        assert_eq!(location["root"], vfs(path));
         assert_eq!(location["availability"], availability);
     }
 
@@ -565,6 +580,7 @@ fn locations_and_disconnected_connections_report_exact_safe_dtos() {
     assert_exact_keys(
         connection,
         &[
+            "id",
             "nickname",
             "kind",
             "host",
@@ -578,6 +594,8 @@ fn locations_and_disconnected_connections_report_exact_safe_dtos() {
             "credential_present",
         ],
     );
+    // Opaque saved-record id (distinct from the endpoint-derived location_id).
+    assert!(connection["id"].as_str().is_some_and(|id| !id.is_empty()));
     assert_eq!(connection["nickname"], "lab connection");
     assert_eq!(connection["kind"], "sftp");
     assert_eq!(connection["host"], "127.0.0.1");
@@ -628,6 +646,7 @@ fn connected_connection_and_mounted_location_share_identity_without_secret() {
     assert_exact_keys(
         connection,
         &[
+            "id",
             "nickname",
             "kind",
             "host",
@@ -642,6 +661,7 @@ fn connected_connection_and_mounted_location_share_identity_without_secret() {
         ],
     );
     let expected_id = format!("loc:sftp:{user}@{host}:{port}/");
+    assert!(connection["id"].as_str().is_some_and(|id| !id.is_empty()));
     assert_eq!(connection["nickname"], "lab");
     assert_eq!(connection["kind"], "sftp");
     assert_eq!(connection["host"], host);

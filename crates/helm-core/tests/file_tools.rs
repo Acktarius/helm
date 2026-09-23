@@ -222,7 +222,8 @@ fn desktop_file_tools_open_with_launches_capture_after_navigation_and_only_once(
         *apps.calls.lock().unwrap(),
         vec![(
             Application::Executable("editor.exe".into()),
-            vec![root.path().join(name)]
+            // Canonical: `LocalProvider` hands out `\\?\` paths on Windows.
+            vec![root.path().join(name).canonicalize().unwrap()]
         )]
     );
     assert!(handle_command(

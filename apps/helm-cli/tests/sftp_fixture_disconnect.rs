@@ -5,6 +5,8 @@
 //! connect to the same host/port still succeeds. A stub that only prints would
 //! leave the first socket open.
 
+// Drives the fixture with `kill -USR1`: Unix signals only.
+#![cfg(unix)]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::io::Read as _;

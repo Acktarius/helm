@@ -480,6 +480,9 @@ fn concurrent_undo_callers_submit_the_ready_receipt_once() {
     assert!(vfs.metadata(&path("/once.txt")).is_err());
 }
 
+// Strong local undo (stash / mutation proofs) is Linux-only; see
+// `LocalProvider::strong_path_geometry`.
+#[cfg(target_os = "linux")]
 #[test]
 fn one_mixed_receipt_runs_every_guarded_inverse_in_reverse_order() {
     let root = tempfile::tempdir().expect("provider root");

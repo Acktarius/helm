@@ -186,6 +186,14 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
+/// The workspace API speaks VFS paths (`/C/...` on Windows), not OS paths.
+fn vfs_path(path: &std::path::Path) -> String {
+    helm_vfs::VPath::from_os_path(&fs::canonicalize(path).expect("canonicalize"))
+        .expect("fixture path must map to a VFS path")
+        .display()
+        .to_string()
+}
+
 fn fixture_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::write(dir.path().join("notes.txt"), b"alpha\nbeta\ngamma\n").expect("notes");
@@ -302,8 +310,7 @@ fn view_image_prints_format_and_dimensions() {
 #[test]
 fn workspace_view_open_and_query_view_surfaces_text() {
     let dir = fixture_dir();
-    let file = fs::canonicalize(dir.path().join("notes.txt")).expect("canonicalize");
-    let path_json = file.display().to_string().replace('\\', "/");
+    let path_json = vfs_path(&dir.path().join("notes.txt"));
     let script =
         format!("exec view.open {{\"path\":\"{path_json}\",\"mode\":\"text\"}}\nquery view\n");
     let output = run_workspace(dir.path(), &script);
@@ -322,8 +329,7 @@ fn workspace_view_open_and_query_view_surfaces_text() {
 #[test]
 fn workspace_view_set_mode_hex_then_query() {
     let dir = fixture_dir();
-    let file = fs::canonicalize(dir.path().join("bin.dat")).expect("canonicalize");
-    let path_json = file.display().to_string().replace('\\', "/");
+    let path_json = vfs_path(&dir.path().join("bin.dat"));
     let script = format!(
         "exec view.open {{\"path\":\"{path_json}\"}}\n\
          exec view.set_mode {{\"mode\":\"hex\"}}\n\
@@ -432,13 +438,7 @@ fn viewer_search_cli_default_target_reports_matches_navigation_and_spans() {
     let needle = "needle";
     let path = dir.path().join("search.txt");
     fs::write(&path, content.as_bytes()).expect("search fixture");
-    let path_json = serde_json::to_string(
-        &fs::canonicalize(&path)
-            .expect("canonical search path")
-            .display()
-            .to_string(),
-    )
-    .expect("path JSON");
+    let path_json = serde_json::to_string(&vfs_path(&path)).expect("path JSON");
 
     let first_byte = content
         .to_ascii_lowercase()
@@ -588,10 +588,10 @@ fn viewer_search_cli_quick_view_reports_no_match_and_targeted_goto() {
 #[test]
 fn viewer_search_cli_immediate_failures_are_typed_and_nonzero() {
     let dir = fixture_dir();
-    let text = fs::canonicalize(dir.path().join("notes.txt")).expect("text path");
-    let text_json = serde_json::to_string(&text.display().to_string()).expect("text JSON");
-    let binary = fs::canonicalize(dir.path().join("bin.dat")).expect("binary path");
-    let binary_json = serde_json::to_string(&binary.display().to_string()).expect("binary JSON");
+    let text_json =
+        serde_json::to_string(&vfs_path(&dir.path().join("notes.txt"))).expect("text JSON");
+    let binary_json =
+        serde_json::to_string(&vfs_path(&dir.path().join("bin.dat"))).expect("binary JSON");
     let cases = [
         (
             format!(
@@ -652,13 +652,7 @@ fn viewer_search_review_cli_requests_and_reports_real_wrap() {
     let content = "first hit\nmiddle\nlast hit\n";
     let path = dir.path().join("wrap.txt");
     fs::write(&path, content.as_bytes()).expect("wrap fixture");
-    let path_json = serde_json::to_string(
-        &fs::canonicalize(&path)
-            .expect("canonical wrap path")
-            .display()
-            .to_string(),
-    )
-    .expect("path JSON");
+    let path_json = serde_json::to_string(&vfs_path(&path)).expect("path JSON");
     let first_match = content.find("hit").expect("first fixture match");
     let last_match = content.rfind("hit").expect("last fixture match");
     assert_ne!(first_match, last_match, "fixture needs a boundary to cross");
@@ -794,8 +788,7 @@ fn viewer_search_review_cli_surfaces_async_read_failure_after_state_wait() {
     let path = dir.path().join("failure.txt");
     let content = b"failure-ready-marker\nsecond line\n";
     fs::write(&path, content).expect("failure fixture");
-    let canonical = fs::canonicalize(&path).expect("canonical failure path");
-    let path_json = serde_json::to_string(&canonical.display().to_string()).expect("path JSON");
+    let path_json = serde_json::to_string(&vfs_path(&path)).expect("path JSON");
     let mut workspace = InteractiveWorkspace::spawn(dir.path());
     workspace.send(&format!(
         "exec view.open {{\"path\":{path_json},\"mode\":\"text\"}}"

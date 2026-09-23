@@ -16,6 +16,7 @@ use helm_testkit::conformance::{
     self, CaseSensitivity, Expectations, ProviderInstance, ProviderUnderTest, RenameOverExisting,
 };
 use helm_vfs::sftp_fixture::FixtureServer;
+use helm_vfs::VfsName;
 
 fn sftp_expectations() -> Expectations {
     Expectations {
@@ -26,7 +27,13 @@ fn sftp_expectations() -> Expectations {
             CaseSensitivity::Sensitive
         },
         rename_over_existing: RenameOverExisting::Refuse,
-        reserved_names: Vec::new(),
+        // The fixture writes through plain Win32 paths on Windows, where DOS
+        // device names cannot be created as files.
+        reserved_names: if cfg!(windows) {
+            ["con", "prn", "nul", "aux"].map(VfsName::from).to_vec()
+        } else {
+            Vec::new()
+        },
         max_path_len: None,
     }
 }

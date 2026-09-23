@@ -494,6 +494,17 @@ impl Journal {
         let path = path.as_ref().to_path_buf();
         let replayed = replay_with_format(&path)?;
         let existed = path.exists();
+        // Replay discards a torn tail; remove those same bytes before writing
+        // anything new, or the tail would swallow the next version/job record.
+        // Done through a plain write handle: Windows refuses `set_len` on an
+        // append-only one.
+        if replayed.discarded_tail {
+            OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_len(replayed.valid_bytes))
+                .map_err(|err| Self::io(&path, "truncate", &err))?;
+        }
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -505,14 +516,6 @@ impl Journal {
             path,
             recovered: Some(replayed.recovered),
         };
-        // Replay discards a torn tail; remove those same bytes before writing
-        // anything new, or the tail would swallow the next version/job record.
-        if replayed.discarded_tail {
-            journal
-                .file
-                .set_len(replayed.valid_bytes)
-                .map_err(|err| Self::io(&journal.path, "truncate", &err))?;
-        }
         if replayed.needs_separator {
             journal
                 .file

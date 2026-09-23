@@ -91,7 +91,10 @@ fn local_provider_rejects_root_and_directory_copy_sources_before_staging() {
     ));
     assert_eq!(
         provider.to_os_path(&vp("/source-dir")).expect("os path"),
-        dir.path().join("source-dir")
+        dir.path()
+            .canonicalize()
+            .expect("canonical root")
+            .join("source-dir")
     );
 }
 
@@ -160,7 +163,11 @@ fn mounted_provider_routes_native_copy_and_refuses_cross_mount_copy() {
         as_provider
             .to_os_path(&vp("/first/destination"))
             .expect("os path"),
-        first.path().join("destination")
+        first
+            .path()
+            .canonicalize()
+            .expect("canonical root")
+            .join("destination")
     );
 
     assert!(matches!(

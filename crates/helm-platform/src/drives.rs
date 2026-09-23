@@ -510,7 +510,7 @@ fn is_linux_gvfs_fuse(fs_type: &str) -> bool {
 ///
 /// Cinnamon mounts `smb://host/share` here as `smb-share:server=…,share=…`.
 /// Those must be Network Locations so Open can skip a remount.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn gvfs_smb_share_label(name: &str) -> Option<String> {
     let fields = name.strip_prefix("smb-share:")?;
     let mut server = None;
@@ -531,7 +531,7 @@ fn gvfs_smb_share_label(name: &str) -> Option<String> {
     Some(format!("{share} on {server}"))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn gvfs_smb_share_entries(gvfs_root: &Path) -> Vec<DriveEntry> {
     let Ok(read) = std::fs::read_dir(gvfs_root) else {
         return Vec::new();
@@ -1984,6 +1984,8 @@ gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw,nosuid,nodev,relatime 0 0
     }
 
     /// Already-mounted `gio mount` shares live as `smb-share:` children.
+    // Windows cannot create file names containing `:`.
+    #[cfg(unix)]
     #[test]
     fn gvfs_smb_share_children_are_network_locations() {
         let dir = tempfile::tempdir().expect("gvfs root");

@@ -56,6 +56,20 @@ fn local_expectations() -> Expectations {
     }
 }
 
+/// Strong mutation proofs and undo backups need `LocalProvider`'s Linux-only
+/// strong path geometry; elsewhere both capability flags are false.
+const NON_LINUX_UNDO_SKIPS: &[&str] = &[
+    "same_size_file_edit_invalidates_a_mutation_proof",
+    "directory_child_set_mutation_invalidates_a_mutation_proof",
+    "guarded_delete_refuses_stale_state_and_preserves_changed_bytes",
+    "guarded_delete_with_a_matching_proof_removes_the_entry",
+    "guarded_recursive_directory_delete_is_refused",
+    "stashing_and_restoring_a_destination_is_private_and_byte_exact",
+    "occupied_restore_refuses_without_losing_either_entry",
+    "exact_tag_cleanup_preserves_another_backup_and_a_user_lookalike",
+    "ancestor_rename_carries_exact_backup_ownership",
+];
+
 #[test]
 fn local_provider_passes_the_write_side_conformance_suite() {
     // Each case's temporary directory, recorded as the factory hands it out,
@@ -75,14 +89,20 @@ fn local_provider_passes_the_write_side_conformance_suite() {
 
     let report = conformance::run(&under_test);
 
-    // No skip list: every capability is implemented, so every case must
-    // actually run. `assert_conformant` refuses a skip as well as a failure,
-    // which is what stops this from passing by quietly covering less than
-    // `FakeVfs` does.
-    report.assert_conformant();
+    // Every capability is implemented, so every case must actually run —
+    // except strong undo, which `LocalProvider` only offers on Linux.
+    // `assert_conformant_with_skips` refuses any other skip as well as a
+    // failure, which is what stops this from passing by quietly covering less
+    // than `FakeVfs` does.
+    let expected_skips: &[&str] = if cfg!(target_os = "linux") {
+        &[]
+    } else {
+        NON_LINUX_UNDO_SKIPS
+    };
+    report.assert_conformant_with_skips(expected_skips);
     assert_eq!(
         report.passed_case_names().len(),
-        conformance::cases().len(),
+        conformance::cases().len() - expected_skips.len(),
         "every case must run against a provider that implements everything\n{}",
         report.render()
     );

@@ -329,13 +329,17 @@ impl Workspace {
             // `active_tab_mut` first for its `select.toggle_size`
             // cancellation, which only it can reach.
             let tab = self.active_tab_mut();
+            // Sampled BEFORE the attempt: a listing that completes between a
+            // failed attempt and this check would otherwise end the wait
+            // without the cursor ever seeing the finished rows.
+            let complete = tab.file()?.session().is_complete();
             if tab.file_mut()?.set_cursor_to_basename(&leaf) {
                 // Direct tab set_cursor bypasses land_cursor_at; sync QV here
                 // so a jump lands on a preview when quick-view is enabled.
                 self.sync_quick_view();
                 break;
             }
-            if tab.file()?.session().is_complete() || std::time::Instant::now() >= deadline {
+            if complete || std::time::Instant::now() >= deadline {
                 break;
             }
             std::thread::yield_now();

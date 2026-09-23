@@ -60,7 +60,27 @@ fn main() {
     println!("cargo:rerun-if-changed=capabilities");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_E2E_TESTING");
 
-    tauri_build::build();
+    // Tauri's default Windows manifest (a Common-Controls v6 dependency) is
+    // embedded into the app binary only, so the lib's unit-test binary fails
+    // to load (STATUS_ENTRYPOINT_NOT_FOUND). Embed the same dependency via
+    // the linker for every target instead.
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let mut windows = tauri_build::WindowsAttributes::new();
+    if target_env == "msvc" {
+        windows = tauri_build::WindowsAttributes::new_without_app_manifest();
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' \
+             name='Microsoft.Windows.Common-Controls' version='6.0.0.0' \
+             processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+        );
+    }
+    if let Err(err) =
+        tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+    {
+        eprintln!("tauri-build failed: {err:#}");
+        std::process::exit(1);
+    }
 }
 
 fn sync_playwright_capability() {

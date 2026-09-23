@@ -489,7 +489,14 @@ fn folder_properties_target_the_captured_folder_while_marks_remain() {
 
     let scope = prepare_folder(&mut ws, &registry);
     let folder = scope["folder"].clone();
-    let expected_os_path = root.path().to_str().unwrap().to_owned();
+    // Canonical: `LocalProvider` hands out `\\?\` paths on Windows.
+    let expected_os_path = root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
 
     let route = query_json(
         &mut ws,

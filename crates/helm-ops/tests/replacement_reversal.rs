@@ -1,4 +1,6 @@
 #![allow(clippy::expect_used)]
+// Linux-only tests use some imports; they idle elsewhere.
+#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 
 use helm_api::JobId;
 use helm_ops::{
@@ -289,6 +291,9 @@ fn move_overwrite_directory_carries_later_nested_edits_back_before_restore() {
     );
 }
 
+// Strong local undo (stash / mutation proofs) is Linux-only; see
+// `LocalProvider::strong_path_geometry`.
+#[cfg(target_os = "linux")]
 #[test]
 fn local_guarded_replacement_restore_returns_exact_prior_bytes() {
     let root = tempfile::tempdir().expect("local root");

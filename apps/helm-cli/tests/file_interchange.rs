@@ -77,6 +77,11 @@ fn desktop_file_tools_cli_exports_imports_and_undoes_real_files() {
             .unwrap(),
             helm_vfs::VPath::from_os_path(&root.path().join("dst/exact name.txt")).unwrap()
         );
+        // Local undo (stash / mutation proofs) is Linux-only; see
+        // `LocalProvider::strong_path_geometry`.
+        if !cfg!(target_os = "linux") {
+            continue;
+        }
         let undo = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
             .arg("undo")
             .arg("--queue")

@@ -9103,6 +9103,22 @@ id = "c{id:016x}"
             let mut app =
                 crate::test_support::open_isolated_app_with_settings(fixture.path(), &settings);
             app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+            // The fixture listing streams in; snapshot it only once settled, or
+            // its `total` moves under the comparison below.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !app.shell.with_workspace(|ws, _, _| {
+                [helm_api::PaneSide::Left, helm_api::PaneSide::Right]
+                    .into_iter()
+                    .all(|side| {
+                        ws.column(side)
+                            .active()
+                            .file()
+                            .is_ok_and(|tab| tab.session().is_complete())
+                    })
+            }) && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
             let panes_before = app
                 .workspace_snapshot()
                 .expect("panes before render matrix");
@@ -9317,7 +9333,10 @@ id = "c{id:016x}"
         );
         let rendered = render_buffer(&mut app, 60, 14);
         assert_eq!(rendered.area.width, 60);
-        let screen = buffer_text(&rendered);
+        // Rows show the whole path clipped at the end, so whether the name
+        // survives 60 columns depends on the temp root (`/C/Users/…` on
+        // Windows); check it is rendered at a width any temp root fits.
+        let screen = buffer_text(&render_buffer(&mut app, 240, 14));
         assert!(screen.contains("very-long-name"));
         let result = app
             .search
@@ -10931,12 +10950,10 @@ id = "c{id:016x}"
         let fixture = tempfile::tempdir().expect("fixture");
         std::fs::write(fixture.path().join("alpha.txt"), b"a").expect("file");
         std::fs::create_dir(fixture.path().join("docs")).expect("directory");
-        let path = fixture
-            .path()
-            .canonicalize()
-            .expect("path")
-            .display()
-            .to_string();
+        // Pane headers show the VFS path (`/C/Users/…` on Windows).
+        let path = helm_vfs::VPath::from_os_path(&fixture.path().canonicalize().expect("path"))
+            .expect("fixture path maps into VFS space")
+            .display();
 
         for (name, choice) in [
             ("system", ThemeChoice::System),
@@ -10961,7 +10978,13 @@ id = "c{id:016x}"
                 theme.directory,
                 &format!("{name} must style directories through the directory role"),
             );
-            assert_eq!(buffer_text(&buffer).matches(&path).count(), 2);
+            // Two 40-column panes cannot show a long temp root (`/C/Users/…`);
+            // count the headers in a frame wide enough for both.
+            let header_width = u16::try_from((path.chars().count() + 4) * 2)
+                .expect("test path fits a terminal width")
+                .max(80);
+            let headers = render_buffer(&mut app, header_width, 24);
+            assert_eq!(buffer_text(&headers).matches(&path).count(), 2);
         }
 
         let mut narrow = crate::test_support::open_isolated_app_with_settings(
@@ -11197,6 +11220,9 @@ id = "c{id:016x}"
         assert!(!text.contains("[IDLE]"));
     }
 
+    // Local undo (stash / mutation proofs) is Linux-only; see
+    // `LocalProvider::strong_path_geometry`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn ctrl_z_key_event_submits_one_visible_reverse_job_and_updates_live_undo_status() {
         let workspace = tempfile::tempdir().expect("workspace");
@@ -11361,6 +11387,9 @@ id = "c{id:016x}"
         assert!(!victim.exists());
     }
 
+    // Local undo (stash / mutation proofs) is Linux-only; see
+    // `LocalProvider::strong_path_geometry`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn ctrl_z_stale_refusal_names_and_preserves_the_changed_output() {
         let workspace = tempfile::tempdir().expect("workspace");
@@ -12401,11 +12430,10 @@ id = "c{id:016x}"
             "a-deliberately-long-workspace-path-that-exceeds-one-half-of-the-test-terminal-width",
         );
         std::fs::create_dir(&long_root).expect("create long workspace path");
-        let path = long_root
-            .canonicalize()
-            .expect("canonicalize")
-            .display()
-            .to_string();
+        // Pane headers show the VFS path (`/C/Users/…` on Windows).
+        let path = helm_vfs::VPath::from_os_path(&long_root.canonicalize().expect("canonicalize"))
+            .expect("workspace path maps into VFS space")
+            .display();
         let terminal_width = u16::try_from((path.chars().count() + 4) * 2)
             .expect("test workspace path should fit a terminal width");
         let mut app = open_app(&long_root);

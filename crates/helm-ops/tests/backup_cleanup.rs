@@ -1,6 +1,8 @@
 //! Exact, crash-safe cleanup of obsolete overwrite backups.
 
 #![allow(clippy::expect_used)]
+// Linux-only tests use some imports; they idle elsewhere.
+#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 
 use std::sync::Arc;
 
@@ -531,6 +533,9 @@ fn crash_after_discard_before_completion_retries_idempotently() {
     assert!(recovered.pending_backups.is_empty());
 }
 
+// Strong local undo (stash / mutation proofs) is Linux-only; see
+// `LocalProvider::strong_path_geometry`.
+#[cfg(target_os = "linux")]
 #[test]
 fn local_cleanup_removes_the_exact_hidden_backup_and_preserves_a_public_lookalike() {
     let queue_directory = tempfile::tempdir().expect("queue tempdir");

@@ -89,6 +89,13 @@ fn run(root: &Path, script: &str) -> Output {
         .expect("helm-cli workspace must run to completion")
 }
 
+/// The VPath the engine takes for a local OS path (`/C/…` on Windows).
+fn vfs(path: &Path) -> String {
+    helm_vfs::VPath::from_os_path(path)
+        .expect("fixture path maps into VFS space")
+        .display()
+}
+
 fn stdout_of(output: &Output) -> String {
     assert!(
         output.status.success(),
@@ -160,20 +167,9 @@ fn a_completed_copy_reports_its_outcome_and_offers_a_restore() {
     let dir = fixture(&names);
     let sources: Vec<String> = names
         .iter()
-        .map(|name| {
-            dir.path()
-                .join(name)
-                .to_str()
-                .expect("fixture paths are UTF-8")
-                .to_owned()
-        })
+        .map(|name| vfs(&dir.path().join(name)))
         .collect();
-    let destination = dir
-        .path()
-        .join("dst")
-        .to_str()
-        .expect("fixture paths are UTF-8")
-        .to_owned();
+    let destination = vfs(&dir.path().join("dst"));
     let submit = serde_json::json!({
         "SubmitJob": {
             "submission": { "Copy": { "sources": sources, "destination": destination } },
@@ -907,13 +903,13 @@ fn a_partial_copy_clears_only_the_proven_sources_and_leaves_the_rest_retryable()
 
     let sources: Vec<String> = names
         .iter()
-        .map(|name| dir.path().join(name).to_string_lossy().into_owned())
+        .map(|name| vfs(&dir.path().join(name)))
         .collect();
     let submit = serde_json::json!({
         "SubmitJob": {
             "submission": { "Copy": {
                 "sources": sources,
-                "destination": dir.path().join("dst").to_string_lossy(),
+                "destination": vfs(&dir.path().join("dst")),
             }},
             "conflict": "Skip",
             "error": "Continue",
@@ -1037,9 +1033,9 @@ fn a_partial_move_of_a_cut_offer_leaves_the_outstanding_row_pending() {
             "submission": { "Move": {
                 "sources": names
                     .iter()
-                    .map(|name| dir.path().join(name).to_string_lossy().into_owned())
+                    .map(|name| vfs(&dir.path().join(name)))
                     .collect::<Vec<String>>(),
-                "destination": dir.path().join("dst").to_string_lossy(),
+                "destination": vfs(&dir.path().join("dst")),
             }},
             "conflict": "Skip",
             "error": "Continue",

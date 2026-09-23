@@ -193,23 +193,31 @@ pub async fn drag_finish(window: WebviewWindow, id: u64, accepted: bool) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// An absolute OS path on this platform (`/x` is not one on Windows).
+    fn os(path: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{path}")
+        } else {
+            path.to_owned()
+        }
+    }
     #[test]
     fn captured_drag_is_exact_and_stale_cancel_cannot_remove_next_source() {
         let mut state = DragStore::default();
-        let paths = vec!["/a &雪#%\n.txt".to_owned()];
+        let paths = vec![os("/a &雪#%\n.txt")];
         let first = state
             .prepare(paths.clone(), helm_api::PaneSide::Left)
             .unwrap();
         assert!(state
-            .prepare(vec!["/other".into()], helm_api::PaneSide::Right)
+            .prepare(vec![os("/other")], helm_api::PaneSide::Right)
             .is_err());
         let captured = state.take(first).unwrap();
         assert_eq!(captured.paths, paths);
         let second = state
-            .prepare(vec!["/second".into()], helm_api::PaneSide::Right)
+            .prepare(vec![os("/second")], helm_api::PaneSide::Right)
             .unwrap();
         state.cancel(first);
-        assert_eq!(state.take(second).unwrap().paths, ["/second"]);
+        assert_eq!(state.take(second).unwrap().paths, [os("/second")]);
         assert_eq!(captured.paths, paths);
     }
     #[test]

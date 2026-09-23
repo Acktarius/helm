@@ -1425,7 +1425,8 @@ mod tests {
             DriveCache::new(Box::new(probe)),
         );
         let fake = Arc::new(FakeOpener::new());
-        fake.fail_url_with(&plan.url, reason);
+        // The plan's mount target: the smb:// URL, or the UNC path on Windows.
+        fake.fail_url_with(plan.invoke.last().expect("mount target"), reason);
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
         let registry = build_registry().expect("registry");
 
@@ -1606,7 +1607,8 @@ mod tests {
             DriveCache::new(Box::new(probe)),
         );
         let fake = Arc::new(FakeOpener::new());
-        fake.fail_url_with(&plan.url, reason);
+        // The plan's mount target: the smb:// URL, or the UNC path on Windows.
+        fake.fail_url_with(plan.invoke.last().expect("mount target"), reason);
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
         let registry = build_registry().expect("registry");
 

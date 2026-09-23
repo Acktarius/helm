@@ -140,7 +140,9 @@ fn command_rejects_invalid_or_arbitrary_url_input_before_the_opener() {
 fn url_opener_refusal_maps_to_typed_api_error_without_a_false_open() {
     let mut ws = workspace();
     let fake = Arc::new(FakeOpener::new());
-    fake.refuse_url("smb://nas.local/Public");
+    let plan = plan_smb_mount("nas.local", "Public").expect("plan");
+    // The plan's mount target: the smb:// URL, or the UNC path on Windows.
+    fake.refuse_url(plan.invoke.last().expect("mount target"));
     ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
     let registry = build_registry().expect("registry");
 

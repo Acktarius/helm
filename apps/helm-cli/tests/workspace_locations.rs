@@ -40,10 +40,17 @@ fn run_workspace_script(root: &Path, drives_fixture: &Path, script: &str) -> Out
     let mut command = Command::new(env!("CARGO_BIN_EXE_helm-cli"));
     command
         .env_clear()
+        // Windows needs these to find a temp dir and load system DLLs.
+        .envs(
+            ["SystemRoot", "TEMP", "TMP"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+        )
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", config)
-        .env("XDG_DATA_HOME", data);
+        .env("XDG_DATA_HOME", &data)
+        .env("LOCALAPPDATA", data);
     let mut child = command
         .arg("workspace")
         .arg("--root")
@@ -71,6 +78,14 @@ fn run_workspace_script(root: &Path, drives_fixture: &Path, script: &str) -> Out
     child
         .wait_with_output()
         .expect("helm-cli workspace must run to completion")
+}
+
+/// The workspace API reports VFS paths (`/C/...` on Windows), not OS paths.
+fn vfs(path: &Path) -> String {
+    helm_vfs::VPath::from_os_path(path)
+        .expect("fixture path must map to a VFS path")
+        .display()
+        .to_string()
 }
 
 fn location_records(stdout: &str) -> Vec<serde_json::Value> {
@@ -123,7 +138,7 @@ fn query_locations_lists_injected_fixture_ids_and_labels() {
         locations.iter().any(|location| {
             location["kind"] == "Network"
                 && location["label"] == "nas"
-                && location["root"] == nas.to_string_lossy().as_ref()
+                && location["root"] == vfs(&nas)
         }),
         "expected network nas location in:\n{stdout}"
     );
@@ -140,7 +155,7 @@ fn query_locations_lists_injected_fixture_ids_and_labels() {
 #[test]
 fn locations_open_moves_pane_path_to_injected_network_root() {
     let (_dir, home, nas, fixture) = fixture_tree();
-    let nas_disp = nas.to_string_lossy().into_owned();
+    let nas_disp = vfs(&nas);
 
     let list = run_workspace_script(
         &home,

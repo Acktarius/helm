@@ -202,8 +202,13 @@ fn smb_workspace(
     // the attempt's own refresh must then observe.
     let _ = ws.list_locations(true);
     let fake = Arc::new(FakeOpener::new());
+    // The plan's mount target: the smb:// URL, or the UNC path on Windows.
     fake.fail_url_with(
-        plan_smb_mount(host, share).expect("fixture plan").url,
+        plan_smb_mount(host, share)
+            .expect("fixture plan")
+            .invoke
+            .last()
+            .expect("mount target"),
         "system sign-in is still open",
     );
     ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);

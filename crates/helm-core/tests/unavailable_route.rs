@@ -252,6 +252,16 @@ fn an_unavailable_other_pane_refuses_destination_resolution() {
         },
     )
     .expect("navigate right to unavailable");
+    let listing = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("left file tab")
+        .session();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !listing.is_complete() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
     // Put a real cursor on the local file so the refusal can only come from
     // the destination side — a `NothingChosen` here would mean the fixture
     // stopped discriminating.

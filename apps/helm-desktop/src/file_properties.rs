@@ -104,12 +104,21 @@ mod tests {
     use super::*;
     use helm_platform::file_properties::{ActivationToken, FakeSystemProperties, MAX_ITEMS};
 
+    /// An absolute OS path on this platform (`/tmp/x` is not one on Windows).
+    fn os(path: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{path}")
+        } else {
+            path.to_owned()
+        }
+    }
+
     #[test]
     fn the_exact_chosen_paths_are_what_reaches_the_platform() {
         let platform = FakeSystemProperties::available();
         let paths = vec![
-            "/tmp/exact ü & name.txt".to_owned(),
-            "/tmp/second 'quoted'.txt".to_owned(),
+            os("/tmp/exact ü & name.txt"),
+            os("/tmp/second 'quoted'.txt"),
         ];
 
         hand_off(&platform, paths.clone(), None).expect("an available route accepts the request");
@@ -128,13 +137,9 @@ mod tests {
         let platform = FakeSystemProperties::available();
         let token = ActivationToken::new("helm/host/99-1-0_TIME700100").expect("a token");
 
-        hand_off(
-            &platform,
-            vec!["/tmp/one.txt".to_owned()],
-            Some(token.clone()),
-        )
-        .expect("an available route accepts the request");
-        hand_off(&platform, vec!["/tmp/two.txt".to_owned()], None)
+        hand_off(&platform, vec![os("/tmp/one.txt")], Some(token.clone()))
+            .expect("an available route accepts the request");
+        hand_off(&platform, vec![os("/tmp/two.txt")], None)
             .expect("a caller with no token still hands off");
 
         assert_eq!(
@@ -148,7 +153,7 @@ mod tests {
     fn an_absent_route_reports_unavailable_and_asks_the_platform_nothing() {
         let platform = FakeSystemProperties::unavailable("no file manager on this seat");
 
-        let error = hand_off(&platform, vec!["/tmp/one.txt".to_owned()], None)
+        let error = hand_off(&platform, vec![os("/tmp/one.txt")], None)
             .expect_err("an absent route cannot accept");
 
         assert_eq!(error.kind, PropertiesHandoffKind::Unavailable);
@@ -160,7 +165,7 @@ mod tests {
     fn an_oversized_set_is_refused_before_the_platform_is_asked() {
         let platform = FakeSystemProperties::available();
         let paths: Vec<String> = (0..=MAX_ITEMS)
-            .map(|i| format!("/tmp/file{i}.txt"))
+            .map(|i| os(&format!("/tmp/file{i}.txt")))
             .collect();
 
         let error = hand_off(&platform, paths, None).expect_err("Helm's own bound refuses");

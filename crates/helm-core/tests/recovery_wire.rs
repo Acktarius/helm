@@ -1834,13 +1834,18 @@ fn deliberate_disconnect_from_a_local_tab_captures_no_names() {
             errors: Vec::new(),
         }))))),
     );
+    let session = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .session();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.is_complete() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
     assert!(
-        ws.column(PaneSide::Left)
-            .active()
-            .file()
-            .expect("file fixture")
-            .session()
-            .is_complete(),
+        session.is_complete(),
         "fixture: the local listing must settle before a cursor or selection is placed"
     );
     let registry = build_registry().expect("registry");

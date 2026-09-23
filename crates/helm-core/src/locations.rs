@@ -141,20 +141,17 @@ pub fn sftp_location_id(username: &str, host: &str, port: u16, remote_root: &str
 }
 
 /// Opaque MountTable root for an SFTP Location (`/remote/sftp/...`).
+///
+/// Always `/`-separated: it is a logical path, and `PathBuf::push` would
+/// splice in `\` on Windows.
 pub fn sftp_mount_root(username: &str, host: &str, port: u16, remote_root: &str) -> PathBuf {
     let remote_root = normalize_remote_root(remote_root);
-    let mut path = PathBuf::from("/remote/sftp");
-    path.push(host);
-    path.push(port.to_string());
-    path.push(username);
-    if remote_root != "/" {
-        for seg in remote_root.trim_start_matches('/').split('/') {
-            if !seg.is_empty() {
-                path.push(seg);
-            }
-        }
+    let mut path = format!("/remote/sftp/{host}/{port}/{username}");
+    for seg in remote_root.split('/').filter(|seg| !seg.is_empty()) {
+        path.push('/');
+        path.push_str(seg);
     }
-    path
+    PathBuf::from(path)
 }
 
 fn normalize_remote_root(root: &str) -> String {

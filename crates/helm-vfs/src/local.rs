@@ -2528,7 +2528,7 @@ impl VfsProvider for LocalProvider {
 /// sending each via `sender`.
 ///
 /// - `Create(_)` -> `Created`, `Remove(_)` -> `Deleted`, `Modify(Data(_) |
-///   Metadata(_))` -> `Modified`: forwarded per affected path.
+///   Metadata(_) | Any)` -> `Modified`: forwarded per affected path.
 /// - `Modify(Name(From))` -> `Deleted` (old name), `Modify(Name(To))` ->
 ///   `Created` (new name): the two halves of a rename notify reports
 ///   unambiguously.
@@ -2572,7 +2572,12 @@ fn handle_notify_event(
             &event.paths,
             WatchEventKind::Deleted,
         ),
-        EventKind::Modify(ModifyKind::Data(_)) | EventKind::Modify(ModifyKind::Metadata(_)) => {
+        // `Modify(Any)` names its path as surely as `Data`/`Metadata` do; it is
+        // all Windows' backend ever reports for `FILE_ACTION_MODIFIED`
+        // (including a directory's own timestamp bump when a child moves in).
+        // A re-stat of that path is no guess, whereas a `Rescan` would move the
+        // enumeration epoch and drop every owed cursor landing with it.
+        EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_) | ModifyKind::Any) => {
             emit_for_paths(
                 sender,
                 base,
@@ -2622,7 +2627,6 @@ fn handle_notify_event(
         // itself can't (or didn't) disambiguate old-vs-new, so guessing which
         // path is which would be wrong more often than not.
         EventKind::Modify(ModifyKind::Name(_))
-        | EventKind::Modify(ModifyKind::Any)
         | EventKind::Modify(ModifyKind::Other)
         | EventKind::Any
         | EventKind::Other => sender.send(Ok(rescan_event(base))),
@@ -3400,7 +3404,8 @@ mod tests {
         std::fs::create_dir(dir.path().join("target_dir")).expect("mkdir");
 
         if let Err(err) = symlink_file(dir.path().join("target.txt"), dir.path().join("filelink")) {
-            if err.kind() == io::ErrorKind::PermissionDenied {
+            // ERROR_PRIVILEGE_NOT_HELD (1314) does not map to PermissionDenied.
+            if err.kind() == io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(1314) {
                 skip_unless_ci(
                     "windows_symlink_matrix_via_list_and_metadata",
                     &format!(
@@ -4208,7 +4213,7 @@ mod notify_mapping_tests {
         let base = vp("/base");
         let child = watched_dir().join("child.txt");
 
-        let cases: [(&str, EventKind, WatchEventKind); 6] = [
+        let cases: [(&str, EventKind, WatchEventKind); 7] = [
             (
                 "create",
                 EventKind::Create(CreateKind::File),
@@ -4227,6 +4232,11 @@ mod notify_mapping_tests {
             (
                 "modify-metadata",
                 EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime)),
+                WatchEventKind::Modified,
+            ),
+            (
+                "modify-any",
+                EventKind::Modify(ModifyKind::Any),
                 WatchEventKind::Modified,
             ),
             (
@@ -4289,7 +4299,6 @@ mod notify_mapping_tests {
         let ambiguous = [
             EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
             EventKind::Modify(ModifyKind::Name(RenameMode::Other)),
-            EventKind::Modify(ModifyKind::Any),
             EventKind::Modify(ModifyKind::Other),
             EventKind::Any,
             EventKind::Other,

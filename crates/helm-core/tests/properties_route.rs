@@ -205,9 +205,18 @@ fn properties_takes_the_system_route_when_every_entry_has_an_os_path() {
 
     assert_eq!(route.route, PropertiesRouteKind::System);
     assert_eq!(route.reason, None);
+    // Canonical: `LocalProvider` hands out `\\?\` paths on Windows.
     let mut expected: Vec<String> = names
         .iter()
-        .map(|name| root.path().join(name).to_str().unwrap().to_owned())
+        .map(|name| {
+            root.path()
+                .join(name)
+                .canonicalize()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
         .collect();
     expected.sort();
     let mut got = route.paths.clone();
@@ -238,7 +247,15 @@ fn a_mixed_set_falls_back_whole_and_hands_over_nothing() {
         vec![
             (
                 LOCAL_FILE.to_owned(),
-                Some(root.path().join(LOCAL_FILE).to_str().unwrap().to_owned())
+                Some(
+                    root.path()
+                        .join(LOCAL_FILE)
+                        .canonicalize()
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .to_owned()
+                )
             ),
             (VIRTUAL_DIR.to_owned(), None),
         ]
@@ -280,7 +297,14 @@ fn the_desktop_decision_path_makes_no_native_availability_call() {
     assert_eq!(route.route, PropertiesRouteKind::System);
     assert_eq!(
         route.paths,
-        vec![root.path().join("local.txt").to_str().unwrap().to_owned()]
+        vec![root
+            .path()
+            .join("local.txt")
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()]
     );
 }
 
@@ -351,7 +375,14 @@ fn the_cursor_alone_still_routes_when_nothing_is_selected() {
     assert_eq!(route.route, PropertiesRouteKind::System);
     assert_eq!(
         route.paths,
-        vec![root.path().join("only.txt").to_str().unwrap().to_owned()]
+        vec![root
+            .path()
+            .join("only.txt")
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()]
     );
     assert!(h.platform.requested().is_empty());
 }

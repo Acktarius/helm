@@ -46,10 +46,12 @@ fn receipt_with_effect(
 
 #[test]
 fn exact_trash_receipt_plans_and_restores_through_the_trash_port() {
-    let root = tempfile::tempdir().expect("root");
-    let os_path = root.path().join("item.txt");
+    let dir = tempfile::tempdir().expect("root");
+    // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).
+    let root = dir.path().canonicalize().expect("canonical root");
+    let os_path = root.join("item.txt");
     std::fs::write(&os_path, b"trashed bytes").expect("seed item");
-    let provider = LocalProvider::new(root.path().to_path_buf());
+    let provider = LocalProvider::new(root.clone());
     let trash = FakeTrash::new();
     let receipt = receipt_with_effect("/item.txt", exact_receipt(&trash, &os_path));
 
@@ -79,10 +81,12 @@ fn exact_trash_receipt_plans_and_restores_through_the_trash_port() {
 
 #[test]
 fn occupied_original_passes_preflight_then_is_still_refused_at_restore_boundary() {
-    let root = tempfile::tempdir().expect("root");
-    let os_path = root.path().join("race.txt");
+    let dir = tempfile::tempdir().expect("root");
+    // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).
+    let root = dir.path().canonicalize().expect("canonical root");
+    let os_path = root.join("race.txt");
     std::fs::write(&os_path, b"trashed bytes").expect("seed item");
-    let provider = LocalProvider::new(root.path().to_path_buf());
+    let provider = LocalProvider::new(root.clone());
     let trash = FakeTrash::new();
     let receipt = receipt_with_effect("/race.txt", exact_receipt(&trash, &os_path));
     let plan = plan_reversal(&receipt).expect("plan trash reversal");
@@ -108,9 +112,11 @@ fn occupied_original_passes_preflight_then_is_still_refused_at_restore_boundary(
 
 #[test]
 fn exact_twin_receipt_restores_only_its_item_and_fresh_spent_receipt_is_stale() {
-    let root = tempfile::tempdir().expect("root");
-    let os_path = root.path().join("twin.txt");
-    let provider = LocalProvider::new(root.path().to_path_buf());
+    let dir = tempfile::tempdir().expect("root");
+    // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).
+    let root = dir.path().canonicalize().expect("canonical root");
+    let os_path = root.join("twin.txt");
+    let provider = LocalProvider::new(root.clone());
     let trash = FakeTrash::new();
     std::fs::write(&os_path, b"first twin").expect("seed first");
     let first = exact_receipt(&trash, &os_path);
@@ -165,10 +171,12 @@ fn exact_twin_receipt_restores_only_its_item_and_fresh_spent_receipt_is_stale() 
 
 #[test]
 fn recovered_checkpoint_does_not_call_restore_again() {
-    let root = tempfile::tempdir().expect("root");
-    let os_path = root.path().join("checkpoint.txt");
+    let dir = tempfile::tempdir().expect("root");
+    // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).
+    let root = dir.path().canonicalize().expect("canonical root");
+    let os_path = root.join("checkpoint.txt");
     std::fs::write(&os_path, b"checkpoint bytes").expect("seed item");
-    let provider = LocalProvider::new(root.path().to_path_buf());
+    let provider = LocalProvider::new(root.clone());
     let trash = FakeTrash::new();
     let plan = plan_reversal(&receipt_with_effect(
         "/checkpoint.txt",
@@ -204,10 +212,12 @@ fn recovered_checkpoint_does_not_call_restore_again() {
 
 #[test]
 fn mismatched_original_provider_or_receipt_path_refuses_before_restore() {
-    let root = tempfile::tempdir().expect("root");
-    let os_path = root.path().join("actual.txt");
+    let dir = tempfile::tempdir().expect("root");
+    // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).
+    let root = dir.path().canonicalize().expect("canonical root");
+    let os_path = root.join("actual.txt");
     std::fs::write(&os_path, b"actual bytes").expect("seed item");
-    let provider = LocalProvider::new(root.path().to_path_buf());
+    let provider = LocalProvider::new(root.clone());
     let trash = FakeTrash::new();
     let plan = plan_reversal(&receipt_with_effect(
         "/different.txt",
@@ -239,12 +249,14 @@ fn mismatched_original_provider_or_receipt_path_refuses_before_restore() {
 
 #[test]
 fn trash_effects_plan_in_receipt_reverse_order_and_foreign_backend_refuses_preflight() {
-    let root = tempfile::tempdir().expect("root");
-    let first_path = root.path().join("first.txt");
-    let second_path = root.path().join("second.txt");
+    let dir = tempfile::tempdir().expect("root");
+    // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).
+    let root = dir.path().canonicalize().expect("canonical root");
+    let first_path = root.join("first.txt");
+    let second_path = root.join("second.txt");
     std::fs::write(&first_path, b"first").expect("seed first");
     std::fs::write(&second_path, b"second").expect("seed second");
-    let provider = LocalProvider::new(root.path().to_path_buf());
+    let provider = LocalProvider::new(root.clone());
     let owning_trash = FakeTrash::new();
     let receipt = UndoReceipt::new(
         JobId::new(112),

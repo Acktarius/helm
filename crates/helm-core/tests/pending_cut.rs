@@ -764,11 +764,9 @@ fn find_results_rows_never_carry_pending_cut() {
         "the directory branch must decorate every staged row first"
     );
 
-    let root = fixture
-        .src()
-        .to_str()
-        .expect("fixture paths are UTF-8")
-        .to_owned();
+    let root = VPath::from_os_path(&fixture.src())
+        .expect("fixture root maps into VFS space")
+        .display();
     fixture.execute(
         "find.start",
         serde_json::json!({ "name": "*.txt", "root": root }),

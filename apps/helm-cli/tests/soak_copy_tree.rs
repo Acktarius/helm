@@ -393,7 +393,12 @@ fn counterbalanced_product_gate_reports_all_metrics_order_and_validated_work() {
         "pair 2 Q=",
         "pair 3 Q=",
         "pair 4 Q=",
-        "sync_before_each_row;page_cache_not_dropped",
+        // Only Unix has a `sync` to run before each row.
+        if cfg!(unix) {
+            "sync_before_each_row;page_cache_not_dropped"
+        } else {
+            "platform_sync_unavailable;page_cache_not_dropped"
+        },
         "8/8 rows validated exact membership, per-file sizes, file/byte totals, and deterministic content-hash sample",
         "local fast-copy mechanism:",
     ] {
