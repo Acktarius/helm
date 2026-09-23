@@ -25,7 +25,8 @@ known_hosts without a learn path; unknown and changed keys both collapsed to
 - Keep OpenSSH `known_hosts` as the trust store. `accept_new_host_key` learns
   **unknown** keys via russh `learn_known_hosts(_path)`; **changed** keys
   surface distinct `HostKeyMismatch` (with fingerprint) and are not overwritten
-  by accept-new. `insecure_accept_any_host_key` remains fixture-only.
+  by accept-new. `insecure_accept_any_host_key` remains fixture-only:
+  production/release `connections.attempt.begin` and SFTP connect reject it.
 
 ## Alternatives considered
 

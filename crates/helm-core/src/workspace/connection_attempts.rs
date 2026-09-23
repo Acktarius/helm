@@ -46,6 +46,8 @@
 //! ceiling: a slow-but-successful sign-in must not be reported as "no
 //! outcome" while the OS dialog is still open.
 
+#[cfg(any(test, debug_assertions))]
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -1595,6 +1597,57 @@ fn begin_argument_error(command: &str, message: impl Into<String>) -> CoreError 
     }
 }
 
+#[cfg(any(test, debug_assertions))]
+thread_local! {
+    static FORCE_PRODUCTION_HOST_KEY_POLICY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// ADR-0037: the insecure host-key bypass is fixture-only. Release builds
+/// never honor it; debug/`cfg(test)` builds may (SFTP fixture + product loop).
+fn host_key_mode_allows_insecure() -> bool {
+    #[cfg(any(test, debug_assertions))]
+    {
+        if FORCE_PRODUCTION_HOST_KEY_POLICY.with(Cell::get) {
+            return false;
+        }
+    }
+    helm_vfs::insecure_accept_any_host_key_permitted()
+}
+
+/// Reject `insecure_accept_any_host_key` on a production begin. Fixture
+/// builds return the requested value unchanged.
+fn apply_insecure_accept_any_host_key(requested: bool, command_id: &str) -> Result<bool> {
+    if !requested {
+        return Ok(false);
+    }
+    if host_key_mode_allows_insecure() {
+        return Ok(true);
+    }
+    Err(begin_argument_error(
+        command_id,
+        "insecure_accept_any_host_key is fixture-only and is rejected in production",
+    ))
+}
+
+/// Arm the production host-key policy for the current thread. Drop to restore.
+#[cfg(test)]
+struct ForceProductionHostKeyPolicy;
+
+#[cfg(test)]
+impl ForceProductionHostKeyPolicy {
+    fn arm() -> Self {
+        FORCE_PRODUCTION_HOST_KEY_POLICY.with(|cell| cell.set(true));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for ForceProductionHostKeyPolicy {
+    fn drop(&mut self) {
+        FORCE_PRODUCTION_HOST_KEY_POLICY.with(|cell| cell.set(false));
+    }
+}
+
 /// The wire-local argument for `connections.attempt.begin`.
 ///
 /// `attempt` is caller-named (the `locations.browse_shares request_id` idiom).
@@ -1638,7 +1691,7 @@ pub struct ConnectionAttemptBeginArgs {
     /// Learn an unknown host key (OpenSSH accept-new).
     #[serde(default)]
     pub accept_new_host_key: bool,
-    /// Accept any server host key (fixture / e2e only).
+    /// Accept any server host key (fixture / e2e only; rejected in production).
     #[serde(default)]
     pub insecure_accept_any_host_key: bool,
     /// Shortcut to persist once the endpoint connected.
@@ -2277,6 +2330,12 @@ impl Workspace {
         handoff_budget: Option<Duration>,
     ) -> Result<u64> {
         args.reuse_listed |= reuse_listed;
+        let command_id = args
+            .command_id
+            .as_deref()
+            .unwrap_or("connections.attempt.begin");
+        args.insecure_accept_any_host_key =
+            apply_insecure_accept_any_host_key(args.insecure_accept_any_host_key, command_id)?;
         if wire_id && args.attempt >= ROUTED_ATTEMPT_BASE {
             return Err(begin_argument_error(
                 "connections.attempt.begin",
@@ -3420,6 +3479,27 @@ mod tests {
 
     fn failed(name: &str, err: &CoreError) -> String {
         format!("{name} failed: {err}")
+    }
+
+    /// ADR-0037: production `connections.attempt.begin` must refuse the
+    /// fixture-only host-key bypass rather than forwarding it to SFTP.
+    #[test]
+    fn production_begin_rejects_insecure_accept_any_host_key() {
+        let _guard = ForceProductionHostKeyPolicy::arm();
+        let mut ws = workspace();
+        let err = ws
+            .begin_connection_attempt(sftp_args(1, "127.0.0.1", 22, "helm", "x"))
+            .expect_err("production begin must reject insecure_accept_any_host_key");
+        match err {
+            CoreError::InvalidArguments { id, message } => {
+                assert_eq!(id, "connections.attempt.begin");
+                assert!(
+                    message.contains("fixture-only"),
+                    "refusal must name the fixture-only contract, got {message}"
+                );
+            }
+            other => panic!("expected InvalidArguments, got {other:?}"),
+        }
     }
 
     // --- 3.1: bounded, observable attempt lifecycle -------------------------

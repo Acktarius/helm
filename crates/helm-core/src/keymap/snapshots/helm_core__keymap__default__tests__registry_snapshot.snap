@@ -120,7 +120,7 @@ expression: rendered
         },
         "insecure_accept_any_host_key": {
           "default": false,
-          "description": "Accept any server host key (fixture / e2e only).",
+          "description": "Accept any server host key (fixture / e2e only; rejected in production).",
           "type": "boolean"
         },
         "kind": {
@@ -374,7 +374,7 @@ expression: rendered
         },
         "insecure_accept_any_host_key": {
           "default": false,
-          "description": "Accept any server host key (fixture / e2e only; default false).",
+          "description": "Accept any server host key (fixture / e2e only; rejected in production).",
           "type": "boolean"
         },
         "known_hosts_path": {
@@ -2015,7 +2015,7 @@ expression: rendered
         },
         "insecure_accept_any_host_key": {
           "default": false,
-          "description": "Accept any server host key (fixture / e2e only; default false).",
+          "description": "Accept any server host key (fixture / e2e only; rejected in production).",
           "type": "boolean"
         },
         "known_hosts_path": {

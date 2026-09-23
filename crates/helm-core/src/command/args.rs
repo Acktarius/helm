@@ -955,7 +955,7 @@ pub struct LocationsConnectArgs {
     /// Absolute remote start path (defaults to `/`).
     #[serde(default = "default_remote_root")]
     pub remote_root: String,
-    /// Accept any server host key (fixture / e2e only; default false).
+    /// Accept any server host key (fixture / e2e only; rejected in production).
     #[serde(default)]
     pub insecure_accept_any_host_key: bool,
     /// Learn an unknown host key into known_hosts (OpenSSH accept-new).
@@ -1075,7 +1075,7 @@ pub struct ConnectionsDeleteArgs {
 pub struct ConnectionsConnectArgs {
     /// Saved connection nickname.
     pub nickname: String,
-    /// Accept any server host key (fixture / e2e only; default false).
+    /// Accept any server host key (fixture / e2e only; rejected in production).
     #[serde(default)]
     pub insecure_accept_any_host_key: bool,
     /// Learn an unknown host key into known_hosts (OpenSSH accept-new).

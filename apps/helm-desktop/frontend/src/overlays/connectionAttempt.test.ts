@@ -382,6 +382,25 @@ describe("Save only", () => {
     expect(JSON.stringify(test.commands)).not.toMatch(/password/i);
   });
 
+  it("never forwards insecure_accept_any_host_key on a production begin", async () => {
+    const test = harness();
+    await test.controller.begin({
+      accept_new_host_key: true,
+      host: "files.example",
+      kind: "sftp",
+      username: "alice",
+    });
+
+    const args = executed(test.commands[0]!).args;
+    expect(args).not.toHaveProperty("insecure_accept_any_host_key");
+    expect(JSON.stringify(test.commands)).not.toMatch(/insecure_accept_any_host_key/);
+    expect(args).toMatchObject({
+      accept_new_host_key: true,
+      host: "files.example",
+      kind: "sftp",
+    });
+  });
+
   it("confirms Saved. Not connected. and never claims a connection", async () => {
     const test = harness();
     await test.controller.saveOnly(SFTP_SAVE_ONLY);

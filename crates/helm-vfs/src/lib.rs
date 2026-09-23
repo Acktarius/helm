@@ -42,7 +42,10 @@ pub use provider::{
     WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
-pub use sftp_conn::{SftpConnectOptions, SftpConnection, SftpReconnectPolicy};
+pub use sftp_conn::{
+    insecure_accept_any_host_key_permitted, reject_insecure_accept_any_host_key_in_production,
+    resolve_insecure_accept_any_host_key, SftpConnectOptions, SftpConnection, SftpReconnectPolicy,
+};
 pub use vpath::{VPath, VPathError};
 
 #[cfg(test)]

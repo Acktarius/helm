@@ -29,6 +29,10 @@ tarpaulin-report.html
 !.forge/config.json
 !.forge/README.md
 
+# Accidental shell-redirect / stray files at repo root
+/-
+/Executed
+
 # Editor / OS junk
 .idea/
 .vscode/

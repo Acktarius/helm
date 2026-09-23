@@ -111,7 +111,8 @@ CLI/env). When set, an **unknown** server host key MUST be recorded into the
 configured OpenSSH-format known_hosts file and the connection MAY proceed. A
 **changed** host key MUST still be refused with a typed mismatch error.
 `insecure_accept_any_host_key` remains fixture/e2e-only and MUST NOT be the
-production default.
+production default. Production and release builds MUST reject the flag on
+`connections.attempt.begin` and on SFTP connect rather than honoring it.
 
 #### Scenario: Accept-new records unknown key
 - **WHEN** connect runs with `accept_new_host_key` against a server whose key is

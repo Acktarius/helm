@@ -217,7 +217,6 @@ export interface AttemptBeginRequest {
   pane?: PaneSide;
   store_secret?: boolean;
   accept_new_host_key?: boolean;
-  insecure_accept_any_host_key?: boolean;
   save?: AttemptSaveIntent;
 }
 
@@ -292,9 +291,6 @@ function beginArgs(
   if (request.store_secret !== undefined) args.store_secret = request.store_secret;
   if (request.accept_new_host_key !== undefined) {
     args.accept_new_host_key = request.accept_new_host_key;
-  }
-  if (request.insecure_accept_any_host_key !== undefined) {
-    args.insecure_accept_any_host_key = request.insecure_accept_any_host_key;
   }
   if (request.save !== undefined) args.save = request.save;
   // Save only never touches a pane; that is the whole difference between

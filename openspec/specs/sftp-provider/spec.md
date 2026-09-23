@@ -89,7 +89,8 @@ user known_hosts when unset). An unknown key MUST surface a typed untrusted
 error that includes a fingerprint suitable for display. A changed key (same
 host/port, different key material) MUST surface a distinct typed mismatch error
 that includes a fingerprint. When `insecure_accept_any_host_key` is true
-(fixture only), verification MAY be skipped.
+(fixture only), verification MAY be skipped. Production and release builds
+MUST reject the flag rather than skipping verification.
 
 #### Scenario: Unknown key is untrusted with fingerprint
 - **WHEN** connect verifies against an empty or non-matching known_hosts file

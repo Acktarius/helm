@@ -31,12 +31,51 @@ pub struct SftpConnectOptions {
     /// When true, accept any server host key (fixture / e2e only).
     ///
     /// Default is false: verify against OpenSSH-format `known_hosts`.
+    /// Production/release builds reject a set flag ([`resolve_insecure_accept_any_host_key`]).
     pub insecure_accept_any_host_key: bool,
     /// When true, learn an **unknown** host key into `known_hosts` (OpenSSH
     /// accept-new). A **changed** key is still refused as [`VfsError::HostKeyMismatch`].
     pub accept_new_host_key: bool,
     /// OpenSSH-format known_hosts file. `None` → `~/.ssh/known_hosts`.
     pub known_hosts_path: Option<PathBuf>,
+}
+
+/// ADR-0037: `insecure_accept_any_host_key` is fixture/e2e-only.
+///
+/// Release/production builds never honor the bypass. Debug and `cfg(test)`
+/// builds may, so the embedded SFTP fixture and existing product-loop tests
+/// keep working without a feature flag on every test crate.
+#[must_use]
+pub fn insecure_accept_any_host_key_permitted() -> bool {
+    cfg!(any(test, debug_assertions))
+}
+
+/// Production policy for the fixture-only host-key bypass.
+///
+/// Tests call this to lock the release path without compiling `--release`.
+pub fn reject_insecure_accept_any_host_key_in_production(requested: bool) -> Result<bool> {
+    if requested {
+        Err(VfsError::InvalidInput {
+            message:
+                "insecure_accept_any_host_key is fixture-only and is not allowed in production"
+                    .to_owned(),
+        })
+    } else {
+        Ok(false)
+    }
+}
+
+/// Resolve the fixture-only host-key bypass.
+///
+/// Returns `Ok(false)` when the flag was not requested. Returns `Ok(true)`
+/// only when requested **and** this build may honor it. Returns
+/// [`VfsError::InvalidInput`] when requested in production.
+pub fn resolve_insecure_accept_any_host_key(requested: bool) -> Result<bool> {
+    if insecure_accept_any_host_key_permitted() {
+        Ok(requested)
+    } else {
+        reject_insecure_accept_any_host_key_in_production(requested)
+    }
 }
 
 impl std::fmt::Debug for SftpConnectOptions {
@@ -1089,13 +1128,15 @@ impl russh::client::Handler for HostKeyHandler {
 }
 
 async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
+    let insecure_accept_any =
+        resolve_insecure_accept_any_host_key(opts.insecure_accept_any_host_key)?;
     let host = opts.host.clone();
     let port = opts.port;
     let refusal = Arc::new(StdMutex::new(None));
     let handler = HostKeyHandler {
         host: host.clone(),
         port,
-        insecure_accept_any: opts.insecure_accept_any_host_key,
+        insecure_accept_any,
         accept_new: opts.accept_new_host_key,
         known_hosts_path: opts.known_hosts_path.clone(),
         refusal: Arc::clone(&refusal),
@@ -1268,6 +1309,28 @@ mod tests {
             accept_new_host_key: false,
             known_hosts_path: None,
         }
+    }
+
+    #[test]
+    fn production_rejects_insecure_accept_any_host_key() {
+        let err = super::reject_insecure_accept_any_host_key_in_production(true)
+            .expect_err("production must reject the fixture-only flag");
+        assert!(
+            matches!(
+                err,
+                VfsError::InvalidInput { ref message } if message.contains("fixture-only")
+            ),
+            "{err:?}"
+        );
+        assert!(
+            !super::reject_insecure_accept_any_host_key_in_production(false)
+                .expect("unset flag is fine in production")
+        );
+        // This crate's tests compile with the fixture allowance, so resolve
+        // still honors the flag here — the production function above is the
+        // release-path lock.
+        assert!(super::insecure_accept_any_host_key_permitted());
+        assert!(super::resolve_insecure_accept_any_host_key(true).expect("fixture build"));
     }
 
     #[test]
