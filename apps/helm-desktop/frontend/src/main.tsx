@@ -167,7 +167,7 @@ import {
 } from "./networking-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
-import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel";
+import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel.tsx";
 import { UnavailablePanel } from "./panel/UnavailablePanel";
 import { RecoveryBanner } from "./panel/RecoveryBanner";
 import {
@@ -234,8 +234,8 @@ import {
 import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { ConflictCard } from "./queue/ConflictCard";
 import { JobPanel } from "./queue/JobPanel";
-import { ActivityRow } from "./queue/ActivityRow";
-import { TransferDetails } from "./queue/TransferDetails";
+import { ActivityRow } from "./queue/ActivityRow.tsx";
+import { TransferDetails } from "./queue/TransferDetails.tsx";
 import { createQueueStore } from "./queue/store";
 import { applyDensity, applyIconSize, applyTheme } from "./theme";
 import {

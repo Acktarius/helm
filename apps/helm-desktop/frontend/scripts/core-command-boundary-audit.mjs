@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 function walk(dir) {
@@ -151,7 +152,7 @@ function main() {
   const mode = args.includes("--write") ? "write" : "check";
   const rootArg = args.indexOf("--root");
   const expectedArg = args.indexOf("--expected");
-  const frontend = resolve(dirname(new URL(import.meta.url).pathname), "..");
+  const frontend = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const root = resolve(rootArg >= 0 ? args[rootArg + 1] : join(frontend, "src"));
   const expected = resolve(expectedArg >= 0 ? args[expectedArg + 1] : join(frontend, "src/core-command-boundary.inventory.json"));
   const result = audit(root);
@@ -170,4 +171,4 @@ function main() {
     process.exitCode = 1;
   }
 }
-if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)) main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

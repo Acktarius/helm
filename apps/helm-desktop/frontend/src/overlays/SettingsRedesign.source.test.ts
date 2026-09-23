@@ -82,7 +82,7 @@ describe("AppearanceSection.tsx redesign hooks", () => {
       /data-testid="appearance-more-themes"[\s\S]{0,200}aria-expanded/,
     );
     expect(appearance).toContain("SampleListing");
-    expect(appearance).toMatch(/from ["']\.\/SampleListing["']/);
+    expect(appearance).toMatch(/from ["']\.\/SampleListing\.tsx["']/);
     expect(appearance).toContain('<p class="appearance-choice__label">Density</p>');
     expect(appearance).not.toContain("Row density");
   });

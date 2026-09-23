@@ -3,7 +3,9 @@ import { defineConfig } from "vite";
 import solid from "vite-plugin-solid";
 
 export default defineConfig({
-  plugins: [solid()],
+  // No HMR runtime under vitest: its virtual `@solid-refresh` id fails to
+  // resolve as a file URL on Windows and fails whole .dom test files.
+  plugins: [solid({ hot: !process.env.VITEST })],
   // Tauri serves the built assets from disk via `frontendDist`; relative
   // paths are required or the webview resolves them against the wrong root.
   base: "./",

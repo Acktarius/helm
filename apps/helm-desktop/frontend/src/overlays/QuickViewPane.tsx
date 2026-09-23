@@ -14,7 +14,7 @@ import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-
 
 import { query } from "../api";
 import { dispatch, execute } from "../coreCommandGateway";
-import { FilePreview, previewMetaLabel } from "./FilePreview";
+import { FilePreview, previewMetaLabel } from "./FilePreview.tsx";
 import {
   createFilePreviewController,
   type FilePreviewController,

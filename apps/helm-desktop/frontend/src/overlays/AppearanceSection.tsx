@@ -37,7 +37,7 @@ import {
   principalThemeOptions,
   visibleTileIds,
 } from "./themeTiles";
-import { SampleListing } from "./SampleListing";
+import { SampleListing } from "./SampleListing.tsx";
 
 /** Pictured segment order — not DENSITY_OPTIONS insertion order. */
 const DENSITY_SEGMENT_IDS = ["compact", "default", "comfortable"] as const;

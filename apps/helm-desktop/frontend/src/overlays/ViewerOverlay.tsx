@@ -24,7 +24,7 @@ import { query } from "../api";
 import { dispatch, execute } from "../coreCommandGateway";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { closeShellDialog } from "./dialog";
-import { FilePreview, previewMetaLabel } from "./FilePreview";
+import { FilePreview, previewMetaLabel } from "./FilePreview.tsx";
 import {
   createFilePreviewController,
   type FilePreviewController,

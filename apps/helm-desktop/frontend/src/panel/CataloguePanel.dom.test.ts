@@ -26,7 +26,7 @@ import type {
   Query,
   QueryResult,
 } from "../generated/api";
-import { CataloguePanel } from "./CataloguePanel";
+import { CataloguePanel } from "./CataloguePanel.tsx";
 
 let dispose: (() => void) | undefined;
 afterEach(() => {

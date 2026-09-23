@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import type { FileSource, Query, QueryResult } from "../generated/api";
@@ -187,7 +187,7 @@ describe("Properties route", () => {
 });
 
 describe("shell wiring", () => {
-  const main = readFileSync(join(new URL(".", import.meta.url).pathname, "../main.tsx"), "utf8");
+  const main = readFileSync(fileURLToPath(new URL("../main.tsx", import.meta.url)), "utf8");
 
   it("routes the Properties entry command through the decision, not straight to the dialog", () => {
     const branch = main.slice(main.indexOf('target === "file-properties"'));

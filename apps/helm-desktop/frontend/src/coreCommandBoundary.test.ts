@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
-const frontend = join(new URL("..", import.meta.url).pathname);
+const frontend = fileURLToPath(new URL("..", import.meta.url));
 const sourceRoot = join(frontend, "src");
 const audit = join(frontend, "scripts/core-command-boundary-audit.mjs");
 const expected = join(sourceRoot, "core-command-boundary.inventory.json");

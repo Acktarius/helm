@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "solid-js/web";
 import type { JobInfo, QueueSummary, UndoInfo } from "../generated/api";
-import { ActivityRow } from "./ActivityRow";
+import { ActivityRow } from "./ActivityRow.tsx";
 import { JobPanel } from "./JobPanel";
 
 const summary: QueueSummary = {

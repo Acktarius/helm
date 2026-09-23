@@ -17,7 +17,7 @@ const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf
 
 describe("catalogue pane mounting", () => {
   it("replaces the placeholder body with the real catalogue pane for both typed routes", () => {
-    expect(main).toContain('import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel"');
+    expect(main).toContain('import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel.tsx"');
     expect(main).toContain("<CataloguePanel");
     expect(main).toContain("route={tab().route}");
     expect(main).not.toContain('<p class="empty-state__hint">Network catalogue</p>');

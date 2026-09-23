@@ -339,8 +339,8 @@ pub fn decode_dropfiles(data: &[u8]) -> Result<Vec<String>> {
     let mut paths = Vec::new();
     let mut name = Vec::new();
     let mut ended = false;
-    for bytes in data[offset..].chunks_exact(2) {
-        let word = u16::from_le_bytes([bytes[0], bytes[1]]);
+    for bytes in data[offset..].as_chunks::<2>().0 {
+        let word = u16::from_le_bytes(*bytes);
 
         if word == 0 {
             if name.is_empty() {

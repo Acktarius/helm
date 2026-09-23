@@ -1,13 +1,14 @@
 /** Real native icon delivery, decode fallback, and live independent icon size. */
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
 import { createSmokeFixture } from "./helpers/fixture.ts";
 import { clampedIconPx, rowHeightPx } from "./helpers/rowGeometry.ts";
 import { expect, test } from "./fixtures.ts";
 
 let desktop: RunningDesktop | undefined;
-const evidence = new URL("../test-results/themed-file-icons/", import.meta.url).pathname;
+const evidence = fileURLToPath(new URL("../test-results/themed-file-icons/", import.meta.url));
 
 test.beforeAll(async () => {
   const fixture = await createSmokeFixture();

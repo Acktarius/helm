@@ -2,3 +2,8 @@
 # desktop frontend's generate-api-types.mjs). Keep them LF on every checkout
 # so Windows autocrlf cannot turn a valid snapshot into a build failure.
 *.snap text eol=lf
+
+# Frontend source-text tests read .ts/.css/.md (and docs/) and match on "\n".
+# CRLF checkouts under Windows autocrlf break them.
+apps/helm-desktop/frontend/** text=auto eol=lf
+docs/** text=auto eol=lf
