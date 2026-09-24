@@ -180,8 +180,17 @@ impl LanDiscoveryProbe {
     }
 }
 
+/// Set to `off` to make [`LanDiscoveryProbe`] report nothing without touching
+/// the network. For test harnesses: a real browse listens on every interface,
+/// which multicasts on the developer's LAN and, on Windows, raises a firewall
+/// prompt per freshly built test binary.
+pub const LAN_DISCOVERY_ENV: &str = "HELM_LAN_DISCOVERY";
+
 impl DiscoveryProbe for LanDiscoveryProbe {
     fn browse(&self, timeout: Duration) -> DiscoverySnapshot {
+        if std::env::var_os(LAN_DISCOVERY_ENV).is_some_and(|value| value == "off") {
+            return DiscoverySnapshot::default();
+        }
         self.composite.browse(timeout)
     }
 }
@@ -1052,6 +1061,14 @@ mod tests {
     fn instance_name_strips_service_type_suffix() {
         let name = instance_name_from_fullname("office-nas._smb._tcp.local.", SERVICE_TYPE_SMB);
         assert_eq!(name, "office-nas");
+    }
+
+    /// `HELM_LAN_DISCOVERY=off` reports an empty snapshot without browsing.
+    #[test]
+    fn lan_probe_switched_off_reports_nothing() {
+        std::env::set_var(LAN_DISCOVERY_ENV, "off");
+        let snapshot = LanDiscoveryProbe::new().browse(Duration::from_secs(5));
+        assert_eq!(snapshot, DiscoverySnapshot::default());
     }
 
     /// Spec: short timeout + silent LAN returns without panic (empty or partial).

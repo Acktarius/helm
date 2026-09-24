@@ -151,6 +151,10 @@ fn open_isolated_inner(root: &Path, queue: QueueChoice<'_>) -> IsolatedShell {
         QueueChoice::Exactly(None) => std::env::remove_var(QUEUE_DIR_ENV),
     }
 
+    // Never browse the real LAN from tests (multicast on the developer's
+    // network, and a Windows firewall prompt per rebuilt test binary). Left
+    // set: the continuous-discovery worker outlives `open`.
+    std::env::set_var(helm_platform::discovery::LAN_DISCOVERY_ENV, "off");
     let opened = ShellState::open(root);
 
     for (key, value) in previous {
