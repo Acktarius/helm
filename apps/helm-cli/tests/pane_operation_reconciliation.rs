@@ -89,9 +89,10 @@ fn run(root: &Path, script: &str) -> Output {
         .expect("helm-cli workspace must run to completion")
 }
 
-/// The VPath the engine takes for a local OS path (`/C/…` on Windows).
+/// The VPath the engine takes for a local OS path (`/C/…` on Windows),
+/// canonical like the workspace root (`/private/var/…` on macOS).
 fn vfs(path: &Path) -> String {
-    helm_vfs::VPath::from_os_path(path)
+    helm_vfs::VPath::from_os_path(&fs::canonicalize(path).expect("fixture path canonicalizes"))
         .expect("fixture path maps into VFS space")
         .display()
 }
