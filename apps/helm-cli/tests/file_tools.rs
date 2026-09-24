@@ -118,8 +118,11 @@ fn desktop_file_tools_cli_launch_uses_exact_argv_and_releases_protocol_stdio() {
         );
         std::thread::yield_now();
     }
+    // Canonical: the launched path is the provider's (`/private/var/…` on macOS).
     let mut expected = root
         .path()
+        .canonicalize()
+        .unwrap()
         .join(name)
         .as_os_str()
         .as_encoded_bytes()

@@ -7,6 +7,6 @@ Quick orientation:
 
 - **Running the product:** [`docs/running-helm.md`](docs/running-helm.md) — build and drive
   Helm today via `helm-cli` (no GUI yet; that is Phase 2B)
-- Architecture map: [`docs/architecture.md`](docs/architecture.md)
+- Architecture map: [`docs/architecture-map.md`](docs/architecture-map.md)
 - Doc index: [`docs/AGENT-INDEX.md`](docs/AGENT-INDEX.md)
 - Founding principles / budgets / keymap: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)

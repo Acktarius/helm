@@ -13,7 +13,7 @@ Paths are relative to the repo root unless noted.
 | **User guide** | [user-guide.md](user-guide.md) | End-user daily driver — install/open, panes, file ops, archives, find/view, connections, settings |
 | **TC migration** | [tc-migration.md](tc-migration.md) | “Your hands already know Helm” — TC→Helm chord cheat sheet + §7.2 deviations |
 | **Running Helm** | [running-helm.md](running-helm.md) | How to build and drive the product today — **Quick start** (desktop + CLI + TUI), every `helm-cli` command, queue semantics, workspace session grammar, and what the desktop and TUI shells do and do not do (agent/developer surface; end users prefer the user guide) |
-| Conceptual architecture | [architecture.md](architecture.md) | High-level structure, layering, how pieces fit |
+| Conceptual architecture | [architecture-map.md](architecture-map.md) | High-level structure, layering, how pieces fit |
 | Founding architecture | [ARCHITECTURE.md](ARCHITECTURE.md) | Principles P1–P4, budgets, keymap, reliability, roadmap skeleton |
 | Repository layout | [monorepo.md](monorepo.md) | Workspace layout, cargo commands, what not to do |
 | Tech stack baseline | [tech-stack.md](tech-stack.md) | Locked technology choices; before adding a dependency |
@@ -46,7 +46,7 @@ Paths are relative to the repo root unless noted.
 | VFS trait & providers | [ARCHITECTURE.md](ARCHITECTURE.md) §5.2 · [openspec/specs/vfs-provider](../openspec/specs/vfs-provider) | Changing or implementing `VfsProvider` |
 | Listing engine | [ARCHITECTURE.md](ARCHITECTURE.md) §5.3 · [openspec/specs/listing-engine](../openspec/specs/listing-engine) | Sort, filter, windowed queries |
 | Frontend API | [ARCHITECTURE.md](ARCHITECTURE.md) §6 · [openspec/specs/frontend-api](../openspec/specs/frontend-api) | Commands, queries, events, snapshots |
-| Operation engine | [architecture.md](architecture.md) §5 · [ARCHITECTURE.md](ARCHITECTURE.md) §5.4 · `crates/helm-ops` | The job queue: conflict policies, the journal, why there is no daemon, and how a frontend reaches it |
+| Operation engine | [architecture-map.md](architecture-map.md) §5 · [ARCHITECTURE.md](ARCHITECTURE.md) §5.4 · `crates/helm-ops` | The job queue: conflict policies, the journal, why there is no daemon, and how a frontend reaches it |
 | Saved connections & attempts | [running-helm.md](running-helm.md) § Saved connections · [core-guide.md](core-guide.md) § Saved connection records and the attempt coordinator · [openspec/specs/connection-manager](../openspec/specs/connection-manager) · [workspace-network-connections change](../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md) | Stable opaque record ids, versioned/id-addressed store with atomic migration, one bounded attempt coordinator (typed stages, 32/32/128 caps, cancel vs OS Stop waiting, separate connect/open/save/keychain outcomes), credential consent and host-key evidence |
 | Keybindings / TC map | [ARCHITECTURE.md](ARCHITECTURE.md) §7 | Adding commands or changing bindings |
 | Performance budgets | [ARCHITECTURE.md](ARCHITECTURE.md) §3 · [benchmarks.md](benchmarks.md) | Before claiming perf work done; adding benches |
