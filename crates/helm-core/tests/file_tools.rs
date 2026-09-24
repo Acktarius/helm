@@ -17,6 +17,18 @@ use std::{
     },
 };
 
+/// The OS path `LocalProvider` hands out for `path`: the same path, `\\?\`-prefixed
+/// on Windows (not canonicalized, so an 8.3 short name survives).
+fn provider_os_path(path: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(windows) {
+        let mut verbatim = std::ffi::OsString::from(r"\\?\");
+        verbatim.push(path);
+        verbatim.into()
+    } else {
+        path.to_path_buf()
+    }
+}
+
 #[derive(Default)]
 struct RecordingApps {
     calls: Mutex<Vec<(Application, Vec<PathBuf>)>>,
@@ -222,8 +234,7 @@ fn desktop_file_tools_open_with_launches_capture_after_navigation_and_only_once(
         *apps.calls.lock().unwrap(),
         vec![(
             Application::Executable("editor.exe".into()),
-            // Canonical: `LocalProvider` hands out `\\?\` paths on Windows.
-            vec![root.path().join(name).canonicalize().unwrap()]
+            vec![provider_os_path(&root.path().join(name))]
         )]
     );
     assert!(handle_command(

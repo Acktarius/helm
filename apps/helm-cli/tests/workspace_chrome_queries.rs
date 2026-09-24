@@ -39,6 +39,18 @@ fn isolated_command(program: impl AsRef<std::ffi::OsStr>, environment: &Path) ->
 }
 
 /// The workspace API reports VFS paths (`/C/...` on Windows), not OS paths.
+/// A temp dir under the long-form temp root. The workspace canonicalizes its
+/// root while fixture drive roots are reported as given, so an 8.3 short
+/// `TEMP` (`RUNNER~1` on CI) would make the two disagree.
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    let temp = std::fs::canonicalize(std::env::temp_dir())?;
+    let long = temp
+        .to_str()
+        .and_then(|path| path.strip_prefix(r"\\?\"))
+        .map_or_else(|| temp.clone(), std::path::PathBuf::from);
+    tempfile::tempdir_in(long)
+}
+
 fn vfs(path: &Path) -> String {
     helm_vfs::VPath::from_os_path(path)
         .expect("fixture path must map to a VFS path")
@@ -85,8 +97,8 @@ fn fresh_workspace(
     script: &str,
     configure: impl FnOnce(&mut Command, &Path),
 ) -> Output {
-    let stores = tempfile::tempdir().expect("stores");
-    let environment = tempfile::tempdir().expect("environment");
+    let stores = tempdir().expect("stores");
+    let environment = tempdir().expect("environment");
     run_workspace(root, stores.path(), environment.path(), script, configure)
 }
 
@@ -147,7 +159,7 @@ impl Drop for FixtureChild {
 fn start_sftp_fixture() -> (FixtureChild, String, u16, String, String) {
     let log = tempfile::NamedTempFile::new().expect("fixture log");
     let log_writer = log.reopen().expect("log writer");
-    let environment = tempfile::tempdir().expect("fixture environment");
+    let environment = tempdir().expect("fixture environment");
     let mut command = isolated_command(env!("CARGO_BIN_EXE_helm-cli"), environment.path());
     let child = command
         .arg("sftp-fixture")
@@ -181,7 +193,7 @@ fn start_sftp_fixture() -> (FixtureChild, String, u16, String, String) {
 
 #[test]
 fn workspace_long_help_documents_the_usable_stdin_grammar() {
-    let environment = tempfile::tempdir().expect("environment");
+    let environment = tempdir().expect("environment");
     let output = isolated_command(env!("CARGO_BIN_EXE_helm-cli"), environment.path())
         .args(["workspace", "--help"])
         .output()
@@ -202,7 +214,7 @@ fn workspace_long_help_documents_the_usable_stdin_grammar() {
 
 #[test]
 fn structured_records_escape_free_form_text_and_parse_as_json() {
-    let parent = tempfile::tempdir().expect("parent");
+    let parent = tempdir().expect("parent");
     let root = parent.path().join("root with spaces");
     fs::create_dir(&root).expect("root");
     fs::write(root.join("ordinary row.txt"), b"x").expect("row");
@@ -255,7 +267,7 @@ fn structured_records_escape_free_form_text_and_parse_as_json() {
 
 #[test]
 fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
-    let root = tempfile::tempdir().expect("root");
+    let root = tempdir().expect("root");
     fs::write(root.path().join("small.txt"), b"x").expect("small fixture");
     fs::write(root.path().join("large.bin"), b"123456789").expect("large fixture");
     fs::write(root.path().join("middle.log"), b"1234").expect("middle fixture");
@@ -341,7 +353,7 @@ fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
 
 #[test]
 fn fake_workspace_reports_fixture_provider_and_logical_path() {
-    let ignored_root = tempfile::tempdir().expect("root");
+    let ignored_root = tempdir().expect("root");
     let output = fresh_workspace(
         ignored_root.path(),
         "query pane-chrome right\n",
@@ -365,7 +377,7 @@ fn fake_workspace_reports_fixture_provider_and_logical_path() {
 
 #[test]
 fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
-    let root = tempfile::tempdir().expect("root");
+    let root = tempdir().expect("root");
     let nested = root.path().join("nested mount");
     let pane_path = nested.join("pane directory");
     fs::create_dir_all(&pane_path).expect("pane path");
@@ -461,14 +473,14 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
 
 #[test]
 fn persistent_binary_session_navigates_with_exact_typed_breadcrumb_target() {
-    let parent = tempfile::tempdir().expect("parent");
+    let parent = tempdir().expect("parent");
     let root = parent.path().join("root with spaces");
     let nested = root.join("nested folder");
     fs::create_dir_all(&nested).expect("nested");
     fs::write(root.join("domain row.txt"), b"domain").expect("root row");
     fs::write(nested.join("nested.txt"), b"nested").expect("nested row");
-    let stores = tempfile::tempdir().expect("persistent stores");
-    let environment = tempfile::tempdir().expect("persistent environment");
+    let stores = tempdir().expect("persistent stores");
+    let environment = tempdir().expect("persistent environment");
 
     let first = run_workspace(
         &root,
@@ -521,7 +533,7 @@ fn persistent_binary_session_navigates_with_exact_typed_breadcrumb_target() {
 
 #[test]
 fn locations_and_disconnected_connections_report_exact_safe_dtos() {
-    let root = tempfile::tempdir().expect("root");
+    let root = tempdir().expect("root");
     let local = root.path().join("local");
     let network = root.path().join("network");
     fs::create_dir(&local).expect("local fixture root");
@@ -617,7 +629,7 @@ fn locations_and_disconnected_connections_report_exact_safe_dtos() {
 #[test]
 fn connected_connection_and_mounted_location_share_identity_without_secret() {
     let (_fixture, host, port, user, password) = start_sftp_fixture();
-    let root = tempfile::tempdir().expect("root");
+    let root = tempdir().expect("root");
     let output = fresh_workspace(
         root.path(),
         "exec connections.connect {\"nickname\":\"lab\"}\nquery connections\nquery locations\n",

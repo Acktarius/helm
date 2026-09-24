@@ -23,6 +23,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The OS path `LocalProvider` hands out for `path`: the same path, `\\?\`-prefixed
+/// on Windows (not canonicalized, so an 8.3 short name survives).
+fn provider_os_path(path: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(windows) {
+        let mut verbatim = std::ffi::OsString::from(r"\\?\");
+        verbatim.push(path);
+        verbatim.into()
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// A route whose availability answer is a blocking native call in production.
 ///
 /// Panicking is the point: the decision path the desktop takes must never
@@ -205,14 +217,10 @@ fn properties_takes_the_system_route_when_every_entry_has_an_os_path() {
 
     assert_eq!(route.route, PropertiesRouteKind::System);
     assert_eq!(route.reason, None);
-    // Canonical: `LocalProvider` hands out `\\?\` paths on Windows.
     let mut expected: Vec<String> = names
         .iter()
         .map(|name| {
-            root.path()
-                .join(name)
-                .canonicalize()
-                .unwrap()
+            provider_os_path(&root.path().join(name))
                 .to_str()
                 .unwrap()
                 .to_owned()
@@ -248,10 +256,7 @@ fn a_mixed_set_falls_back_whole_and_hands_over_nothing() {
             (
                 LOCAL_FILE.to_owned(),
                 Some(
-                    root.path()
-                        .join(LOCAL_FILE)
-                        .canonicalize()
-                        .unwrap()
+                    provider_os_path(&root.path().join(LOCAL_FILE))
                         .to_str()
                         .unwrap()
                         .to_owned()
@@ -297,11 +302,7 @@ fn the_desktop_decision_path_makes_no_native_availability_call() {
     assert_eq!(route.route, PropertiesRouteKind::System);
     assert_eq!(
         route.paths,
-        vec![root
-            .path()
-            .join("local.txt")
-            .canonicalize()
-            .unwrap()
+        vec![provider_os_path(&root.path().join("local.txt"))
             .to_str()
             .unwrap()
             .to_owned()]
@@ -375,11 +376,7 @@ fn the_cursor_alone_still_routes_when_nothing_is_selected() {
     assert_eq!(route.route, PropertiesRouteKind::System);
     assert_eq!(
         route.paths,
-        vec![root
-            .path()
-            .join("only.txt")
-            .canonicalize()
-            .unwrap()
+        vec![provider_os_path(&root.path().join("only.txt"))
             .to_str()
             .unwrap()
             .to_owned()]

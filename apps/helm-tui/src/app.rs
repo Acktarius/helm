@@ -10992,13 +10992,16 @@ id = "c{id:016x}"
             "version = 1\n[ui]\ntheme = \"dark\"\n",
         );
         move_active_cursor_to_name(&mut narrow, "alpha.txt");
+        // One pane at 60 columns; a long temp root is clipped from the end, so
+        // count a prefix every pane title still shows.
+        let path_head: String = path.chars().take(20).collect();
         let narrow_left = buffer_text(&render_buffer(&mut narrow, 60, 20));
         assert!(narrow_left.contains("[L active]"));
-        assert_eq!(narrow_left.matches(&path).count(), 1);
+        assert_eq!(narrow_left.matches(&path_head).count(), 1);
         narrow.handle_chord(Chord::from_str("Tab").expect("Tab"));
         let narrow_right = buffer_text(&render_buffer(&mut narrow, 60, 20));
         assert!(narrow_right.contains("[R active]"));
-        assert_eq!(narrow_right.matches(&path).count(), 1);
+        assert_eq!(narrow_right.matches(&path_head).count(), 1);
 
         let minimum = buffer_text(&render_buffer(&mut narrow, 20, 5));
         assert!(minimum.contains("Terminal too small"));

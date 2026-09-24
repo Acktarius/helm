@@ -214,7 +214,10 @@ fn sftp_root_vpath(host: &str, port: u16, user: &str) -> String {
 
 /// The VPath a local OS path routes to (`/C/…` on Windows).
 fn vfs_path(path: &Path) -> String {
-    helm_vfs::VPath::from_os_path(path)
+    // Canonical like the workspace root: the runner's TEMP is an 8.3
+    // short name (`RUNNER~1`) that the workspace expands.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    helm_vfs::VPath::from_os_path(&path)
         .expect("local path maps into VFS space")
         .display()
 }

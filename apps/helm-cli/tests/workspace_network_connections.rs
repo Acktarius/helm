@@ -37,7 +37,10 @@ const RENAMED_NICKNAME: &str = "renamed-nas";
 /// The VFS spelling of a local path — what the CLI speaks and prints
 /// (`/C/Users/...` on Windows; the path itself on Unix).
 fn vfs(path: &Path) -> String {
-    helm_vfs::VPath::from_os_path(path)
+    // Canonical like the workspace root: the runner's TEMP is an 8.3
+    // short name (`RUNNER~1`) that the workspace expands.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    helm_vfs::VPath::from_os_path(&path)
         .expect("absolute fixture path")
         .display()
         .to_string()
