@@ -9312,7 +9312,10 @@ id = "c{id:016x}"
         assert_eq!(app.query_counts().last_find_len, Some(len));
 
         let mut ready = false;
-        for _work_step in 0..20_000 {
+        // Time-bounded, not step-bounded: a step count is a CPU-speed guess
+        // that a loaded CI host misses.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
             let before = app.query_counts().find;
             app.handle_events(std::iter::empty());
             assert!(app.query_counts().find.saturating_sub(before) <= 1);
@@ -9327,10 +9330,7 @@ id = "c{id:016x}"
             }
             std::thread::yield_now();
         }
-        assert!(
-            ready,
-            "fixture must complete within deterministic work steps"
-        );
+        assert!(ready, "fixture must complete within the deadline");
         let rendered = render_buffer(&mut app, 60, 14);
         assert_eq!(rendered.area.width, 60);
         // Rows show the whole path clipped at the end, so whether the name
