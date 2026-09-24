@@ -3469,13 +3469,16 @@ mod tests {
             thread::sleep(Duration::from_millis(500));
         });
 
-        let deadline = MAX_BATCH_AGE * 3;
+        // 20 x MAX_BATCH_AGE: generous for a loaded CI host (a 96 ms bound
+        // flaked on a 2-core Windows runner) yet still a third of the ~2 s a
+        // batch without an age bound would stay invisible.
+        let deadline = MAX_BATCH_AGE * 20;
         let landed = wait_for(|| !session.is_empty(), deadline);
         assert!(
             landed,
             "a provider trickling one entry every {TRICKLE:?} — never idle for \
              {BATCH_IDLE_FLUSH:?} — must still surface partial results within \
-             {deadline:?} (3 x MAX_BATCH_AGE = {MAX_BATCH_AGE:?}); nothing landed, so \
+             {deadline:?} (20 x MAX_BATCH_AGE = {MAX_BATCH_AGE:?}); nothing landed, so \
              the open batch has no age bound and would stay invisible until it \
              reached BATCH_SIZE ({BATCH_SIZE} entries ≈ {:?})",
             TRICKLE * BATCH_SIZE as u32
