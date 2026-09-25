@@ -22,6 +22,7 @@
 //! wakes only when there is something to forward. The 16 ms interval it used
 //! to wake on is gone, along with the drain-and-sleep loop it existed for.
 
+use helm_api::Event;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::state::ShellState;
@@ -56,15 +57,59 @@ fn pump(app: &AppHandle) {
     // difference: everything after it happens with no lock held at all, so a
     // command or query can run while the pump is waiting.
     let events = app.state::<ShellState>().subscribe();
-    while let Some(tagged) = events.recv() {
-        let Some(event) = helm_core::to_api_event(tagged) else {
-            continue;
-        };
-        if app.emit(EVENT_CHANNEL, &event).is_err() {
-            // The webview is gone; so is the reason to keep pumping.
-            return;
+    while let Some(first) = events.recv() {
+        // Whatever piled up behind the first event goes out with it, one
+        // `JobUpdated` per job: a copy of 100k small files publishes two job
+        // events per file, and forwarding each one had the webview re-query
+        // the queue thousands of times a second — long enough to bury a click
+        // on Pause behind the backlog.
+        let batch = coalesce_job_updates(
+            std::iter::once(first)
+                .chain(events.drain())
+                .filter_map(helm_core::to_api_event)
+                .collect(),
+        );
+        let had_job = batch
+            .iter()
+            .any(|event| matches!(event, Event::JobUpdated { .. }));
+        for event in &batch {
+            if app.emit(EVENT_CHANNEL, event).is_err() {
+                // The webview is gone; so is the reason to keep pumping.
+                return;
+            }
+        }
+        if had_job {
+            // Burst-only: an idle pump is back in `recv` above. While a job
+            // is publishing, one frame's worth of its events collapses into
+            // the next batch instead of one emit each.
+            std::thread::sleep(JOB_BATCH_WINDOW);
         }
     }
+}
+
+/// How long job events accumulate before the next batch goes out — one frame.
+const JOB_BATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// Keep only the newest `JobUpdated` per job, at the position of that newest
+/// one; every other event passes through in order. Safe because a job event is
+/// an invalidation (ADR-0010): the frontend re-queries the job, so the latest
+/// generation says everything the earlier ones did.
+fn coalesce_job_updates(batch: Vec<Event>) -> Vec<Event> {
+    let mut newest = std::collections::HashMap::new();
+    for (index, event) in batch.iter().enumerate() {
+        if let Event::JobUpdated { job, .. } = event {
+            newest.insert(*job, index);
+        }
+    }
+    batch
+        .into_iter()
+        .enumerate()
+        .filter(|(index, event)| match event {
+            Event::JobUpdated { job, .. } => newest.get(job) == Some(index),
+            _ => true,
+        })
+        .map(|(_, event)| event)
+        .collect()
 }
 
 #[cfg(test)]
@@ -126,9 +171,9 @@ mod tests {
     /// does not quietly come back.
     ///
     /// The pump used to wake every 16 ms and drain, because the event
-    /// receiver could not be moved to a thread (FINDING-2). It now blocks.
-    /// A `sleep` reappearing here would mean the workaround had been
-    /// reintroduced without the finding coming back with it.
+    /// receiver could not be moved to a thread (FINDING-2). It now blocks on
+    /// `recv` while idle; the only wait left is the burst window after it has
+    /// just forwarded job events, which an idle pump never reaches.
     #[test]
     fn the_pump_waits_rather_than_polling() {
         const SOURCE: &str = include_str!("events.rs");
@@ -136,20 +181,63 @@ mod tests {
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
-            .join("\n");
+            .join(
+                "
+",
+            );
         // Everything after the test module is this assertion talking about
         // itself, so only the production half is examined.
         let production = code.split("mod tests").next().unwrap_or_default();
-        for forbidden in ["sleep", "POLL_INTERVAL", "try_recv", "drain_events"] {
+        for forbidden in ["POLL_INTERVAL", "drain_events", "recv_timeout"] {
             assert!(
                 !production.contains(forbidden),
-                "the pump must wait on its subscription, not poll: found \
-                 `{forbidden}`"
+                "the pump must wait on its subscription, not poll: found                  `{forbidden}`"
             );
         }
         assert!(
-            production.contains("events.recv()"),
+            production.contains("while let Some(first) = events.recv()"),
             "and it must be blocking on the subscription it took"
         );
+        assert_eq!(
+            production.matches("sleep(").count(),
+            1,
+            "the only wait is the job burst window"
+        );
+        assert!(
+            production.contains("if had_job {"),
+            "and it is reached only after forwarding a job event"
+        );
+    }
+
+    fn job(id: u64, generation: u64) -> Event {
+        Event::JobUpdated {
+            job: helm_api::JobId::new(id),
+            generation,
+        }
+    }
+
+    /// Regression: a 135k-file copy published two `JobUpdated` per file and
+    /// the pump forwarded each one, so the webview re-queried the queue
+    /// thousands of times a second and Pause/Cancel clicks queued behind it.
+    #[test]
+    fn a_burst_keeps_only_the_newest_update_per_job() {
+        let locations = Event::LocationsChanged { generation: 1 };
+        let out = coalesce_job_updates(vec![
+            job(1, 1),
+            job(2, 1),
+            job(1, 2),
+            locations.clone(),
+            job(1, 3),
+        ]);
+        assert_eq!(out, vec![job(2, 1), locations, job(1, 3)]);
+    }
+
+    #[test]
+    fn events_without_job_updates_pass_through_unchanged() {
+        let batch = vec![
+            Event::LocationsChanged { generation: 1 },
+            Event::LocationsChanged { generation: 2 },
+        ];
+        assert_eq!(coalesce_job_updates(batch.clone()), batch);
     }
 }

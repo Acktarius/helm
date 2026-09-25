@@ -56,6 +56,7 @@ import {
 } from "./context-menu/contextMenuAutorun";
 import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated, onLocationsChanged, onRecoveryChanged } from "./events";
+import { createJobRefreshCoalescer } from "./queue/refreshCoalescer";
 import {
   eventCount,
   panelUnderTest,
@@ -4979,15 +4980,22 @@ function App(props: AppProps) {
 
     // JobUpdated re-queries queue state; only an authoritative terminal result
     // asks for reconciled pane state (Copy need not emit a source listing event).
+    // Coalesced: a many-small-files copy publishes events far faster than
+    // the queue can be re-queried, and a refresh per event starved Pause.
+    const invalidateJob = createJobRefreshCoalescer((jobs) =>
+      Promise.all([
+        ...jobs.map((job) => queue.onJobUpdated(job)),
+        // The band's own authority (`QueueSummary.active_total`/`featured`) is
+        // a separate query from Jobs/Job/Undo — re-query it on the same
+        // address rather than re-deriving it from `queue.jobs()`.
+        queue.refreshQueueSummary().catch(() => {
+          // Engine may be absent in some test fixtures; band stays idle.
+        }),
+      ]),
+    );
     void onJobUpdated((job) => {
       recordEvent();
-      void queue.onJobUpdated(job);
-      // The band's own authority (`QueueSummary.active_total`/`featured`) is
-      // a separate query from Jobs/Job/Undo — re-query it on the same
-      // address rather than re-deriving it from `queue.jobs()`.
-      void queue.refreshQueueSummary().catch(() => {
-        // Engine may be absent in some test fixtures; band stays idle.
-      });
+      invalidateJob(job);
     });
 
     let disposedLocationsListener = false;
