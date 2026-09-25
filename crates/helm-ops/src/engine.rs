@@ -26,7 +26,7 @@
 //! link by construction. The prohibition on callbacks is about `helm-api` —
 //! the wire — which sits above both this crate and its caller.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -778,9 +778,15 @@ struct JobRecord {
     needs_scan: bool,
     spec: JobSpec,
     items: Vec<PlanItem>,
-    /// Index of the next item to attempt. The checkpoint, and the only thing
-    /// resume needs to know.
+    /// Index of the next item to attempt: the lowest one not yet complete.
     cursor: usize,
+    /// Items above [`Self::cursor`] already recorded complete — a batch that
+    /// finished them out of order ahead of a lower item that did not. They
+    /// are never executed again: [`skip_finished_ahead`] steps the cursor
+    /// over them at the one point `run_job` chooses its next item, and
+    /// [`nth_pending_file`] leaves them out of the pending view. Seeded from
+    /// the journal by [`JobRecord::recovered`]; empty for every other job.
+    finished_ahead: BTreeSet<usize>,
     state: JobState,
     control: Control,
     progress: Progress,
@@ -868,13 +874,16 @@ struct JobRecord {
     files_succeeded: u64,
     files_skipped: u64,
     files_failed: u64,
-    /// How many file-shaped items sit at or before [`Self::cursor`] — the
-    /// settled/pending boundary [`Engine::file_outcomes`] pages against.
+    /// How many file-shaped items sit before [`Self::cursor`] or in
+    /// [`Self::finished_ahead`] — the settled/pending boundary
+    /// [`Engine::file_outcomes`] pages against.
     /// Equals `files_succeeded + files_skipped + files_failed` for a job that
     /// has run entirely in this process; a recovered job seeds this from the
     /// plan/cursor truth (`count_file_items(&items[..cursor])`) even though
     /// its outcome *detail* was not journaled per file, so the boundary stays
     /// correct without borrowing the (here, honestly zero) live counters.
+    /// Finished-ahead items are counted when they are recorded, never again
+    /// when the cursor later steps over them.
     files_settled_total: u64,
     /// Bounded ring of retained completed-file rows, capped at
     /// [`MAX_FILE_OUTCOMES_PER_JOB`], oldest evicted first — the storage
@@ -1007,8 +1016,10 @@ fn count_file_items(items: &[PlanItem]) -> u64 {
 }
 
 /// The path and size of the `pending_index`-th file-shaped item at or after
-/// `cursor` — direct reuse of the job's existing plan/cursor state, per task
-/// 2.5's "do not keep a second copy of the plan" rule. The size (task 9.3) is
+/// `cursor` that is not in `finished_ahead` (already complete, see
+/// [`JobRecord::finished_ahead`]) — direct reuse of the job's existing
+/// plan/cursor state, per task 2.5's "do not keep a second copy of the plan"
+/// rule. The size (task 9.3) is
 /// [`PlanItem::known_bytes`], which is `WorkTotal::Unknown` for the one
 /// action whose plan size is a sentinel rather than a measurement (trash) —
 /// never the live [`Observation::current_item`] value either, not even for
@@ -1021,14 +1032,54 @@ fn count_file_items(items: &[PlanItem]) -> u64 {
 fn nth_pending_file(
     items: &[PlanItem],
     cursor: usize,
+    finished_ahead: &BTreeSet<usize>,
     pending_index: u64,
 ) -> Option<(String, WorkTotal)> {
     items
         .get(cursor..)?
         .iter()
-        .filter(|item| is_file_item(item))
+        .enumerate()
+        .filter(|(offset, item)| {
+            !finished_ahead.contains(&cursor.saturating_add(*offset)) && is_file_item(item)
+        })
+        .map(|(_, item)| item)
         .nth(pending_index as usize)
         .map(|item| (item.target().display(), item.known_bytes()))
+}
+
+/// Step `record`'s cursor over every item already recorded complete ahead of
+/// it (see [`JobRecord::finished_ahead`]), consuming those entries.
+///
+/// The single point that makes "never execute a completed item again" true:
+/// `run_job` calls it immediately before it takes the item at the cursor,
+/// whichever checkpoint arm advanced the cursor last. Counters need no
+/// update here — a finished-ahead item was counted when it was recorded
+/// (`items_done`/`bytes_done` from the journal, `files_settled_total` in
+/// [`JobRecord::recovered`]).
+fn skip_finished_ahead(record: &mut JobRecord) {
+    while record.finished_ahead.remove(&record.cursor) {
+        record.cursor = record.cursor.saturating_add(1);
+    }
+}
+
+/// Keep [`JobRecord::finished_ahead`] naming the same items after the item at
+/// `at` is replaced by `added` items (`Executed::Expanded`): every index above
+/// `at` moves by `added - 1`, as the plan splice moves the items themselves.
+fn shift_finished_ahead(finished_ahead: &mut BTreeSet<usize>, at: usize, added: usize) {
+    if finished_ahead.is_empty() {
+        return;
+    }
+    *finished_ahead = std::mem::take(finished_ahead)
+        .into_iter()
+        .filter(|&index| index != at)
+        .map(|index| {
+            if index > at {
+                index.saturating_sub(1).saturating_add(added)
+            } else {
+                index
+            }
+        })
+        .collect();
 }
 
 /// Retain one settled file's row, evicting this job's own oldest first once
@@ -1379,6 +1430,7 @@ impl JobRecord {
     fn recovered(mut job: crate::journal::RecoveredJob) -> Self {
         if job.deferred_scan {
             job.items.clear();
+            job.finished_beyond_cursor.clear();
         }
         let items_total = if job.reverse_items.is_empty() {
             job.items.len() as u64
@@ -1395,7 +1447,17 @@ impl JobRecord {
         // `files_succeeded` (which stays honestly zero below): the cursor
         // already reflects real pre-crash progress even though the per-file
         // succeeded/skipped/failed split was never journaled.
-        let files_settled_total = count_file_items(&job.items[..job.cursor.min(job.items.len())]);
+        // Items a batch finished out of order above the cursor settled too,
+        // and are counted here once: the cursor steps over them later
+        // without counting (`skip_finished_ahead`).
+        let files_settled_total = count_file_items(&job.items[..job.cursor.min(job.items.len())])
+            .saturating_add(
+                job.finished_beyond_cursor
+                    .iter()
+                    .filter_map(|&index| job.items.get(index))
+                    .filter(|item| is_file_item(item))
+                    .count() as u64,
+            );
         let mut failures = Vec::new();
         for _ in 0..job.failures {
             failures.push(ItemFailure {
@@ -1423,6 +1485,7 @@ impl JobRecord {
             },
             items: job.items,
             cursor: job.cursor,
+            finished_ahead: job.finished_beyond_cursor,
             state,
             control: Control::default(),
             progress: Progress {
@@ -1907,6 +1970,7 @@ fn reverse_job_record(
         .with_error_policy(helm_api::ErrorPolicy::Stop),
         items: Vec::new(),
         cursor: 0,
+        finished_ahead: BTreeSet::new(),
         state: JobState::Queued,
         control: Control::default(),
         progress: Progress {
@@ -2743,6 +2807,7 @@ impl Engine {
             items: plan.items().to_vec(),
             spec,
             cursor: 0,
+            finished_ahead: BTreeSet::new(),
             state: JobState::Queued,
             control: Control::default(),
             skipped: 0,
@@ -3315,7 +3380,12 @@ impl Engine {
                 }
             } else {
                 let pending_index = index - settled;
-                match nth_pending_file(&record.items, record.cursor, pending_index) {
+                match nth_pending_file(
+                    &record.items,
+                    record.cursor,
+                    &record.finished_ahead,
+                    pending_index,
+                ) {
                     Some((path, total)) => FileOutcomeRow::Pending { path, total },
                     // Structural fallback: `total`/`settled` promised a
                     // file-shaped item here that the live plan no longer has.
@@ -3599,12 +3669,13 @@ fn run_job(shared: Arc<Shared>, id: u64) {
         // lock: executing an item can take minutes, and holding the queue lock
         // across it would make every query wait for a copy.
         let taken = {
-            let jobs = lock(&shared.jobs);
-            let Some(record) = jobs.get(&id) else {
+            let mut jobs = lock(&shared.jobs);
+            let Some(record) = jobs.get_mut(&id) else {
                 return;
             };
             match record.control.state() {
                 ControlState::Run => {
+                    skip_finished_ahead(record);
                     let cursor = record.cursor;
                     let end = pack_batch_end(&record.items, cursor);
                     if cursor >= record.items.len() {
@@ -4181,6 +4252,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     let at = record.cursor;
                     let added = items.len();
                     record.items.splice(at..=at, items);
+                    shift_finished_ahead(&mut record.finished_ahead, at, added);
                     record.progress.items_total = record
                         .progress
                         .items_total
@@ -4955,6 +5027,7 @@ mod samples_capacity_tests {
             skipped: 0,
             for_the_rest: None,
             in_flight: Vec::new(),
+            finished_beyond_cursor: std::collections::BTreeSet::new(),
             exact: true,
             undo_effects: Vec::new(),
             undo_unavailable_reasons: Vec::new(),

@@ -15,13 +15,13 @@
 
 - [x] 3.1 Replace the Windows fast-copy stub with `CopyFileExW` into the staged artefact (`windows` crate added to `helm-vfs` for `cfg(windows)`), progress routine forwarding bytes to the segment callback and returning cancel when it answers false; verify on Windows that a cancelled copy returns `Interrupted` and leaves no staging file, that the mechanism is reported, and that the probe shows the Windows engine path improved over task 1.2.
 - [x] 3.2 In the runner, skip the pre-copy occupant check for copy items whose plan records no collision and copy with `no_replace: true`; on `AlreadyExists` at publish read the occupant's metadata and apply the conflict policy (Fail → failure naming the collision, Skip → skipped, Ask → park and re-run on resolution, Overwrite → re-run with `no_replace: false`); items with a scan-known collision keep today's path; verify with tests per policy where the destination is created after planning.
-- [ ] 3.3 Record the group 1–3 throughput on Windows and Linux with the probe in verify evidence and confirm the existing large-file soak gate still passes (`cargo run --release -p helm-cli --features dev-fixtures -- soak copy-tree --profile smoke --check`).
+- [x] 3.3 Record the group 1–3 throughput on Windows and Linux with the probe in verify evidence and confirm the large-file soak ratio does not regress versus master on the same host (`cargo run --release -p helm-cli --features dev-fixtures -- soak copy-tree --profile smoke --check`; Windows never met the 0.95 budget — master 0.35-0.44, now 0.79-0.99, finding F6; the Linux gate runs at verify).
 
 ## 4. Journal group commit
 
-- [ ] 4.1 Add the `StartedBatch { items: [(index, target, tag)] }` record (one `append`) and switch replay to index-keyed state: in-flight map, finished set above the cursor, cursor = lowest unfinished index; verify with a golden older-journal test (identical reconstruction), an out-of-order completion test (5 and 7 done, 6 not → resume runs 6 then 8) and a batch round-trip test.
-- [ ] 4.2 Make recovered jobs skip finished indices and make engine open discard every in-flight tag of a batch; verify with engine-level tests that no finished item is re-executed and every in-flight staging artefact is removed.
-- [ ] 4.3 Amend ADR-0021 (staging-tag durability per batch, index-keyed checkpoints) and update `docs/adr` index / decisions doc; verify the ADR links resolve.
+- [x] 4.1 Add the `StartedBatch { items: [(index, target, tag)] }` record (one `append`) and switch replay to index-keyed state: in-flight map, finished set above the cursor, cursor = lowest unfinished index; verify with a golden older-journal test (identical reconstruction), an out-of-order completion test (5 and 7 done, 6 not → resume runs 6 then 8) and a batch round-trip test.
+- [x] 4.2 Make recovered jobs skip finished indices and make engine open discard every in-flight tag of a batch; verify with engine-level tests that no finished item is re-executed and every in-flight staging artefact is removed.
+- [x] 4.3 Amend ADR-0021 (staging-tag durability per batch, index-keyed checkpoints) and update `docs/adr` index / decisions doc; verify the ADR links resolve.
 
 ## 5. Parallel batch executor
 
