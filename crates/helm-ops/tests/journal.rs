@@ -779,6 +779,7 @@ fn reopening_discards_the_staging_artefact_an_interrupted_item_left() {
             &vp("/dst/big.bin"),
             helm_vfs::WriteOptions {
                 staging_tag: Some(StagingTag::new("j1-i0").expect("tag")),
+                ..Default::default()
             },
         )
         .expect("write");
@@ -890,6 +891,7 @@ fn recovery_leaves_an_artefact_it_was_not_told_about() {
                 &vp("/dst/a.bin"),
                 helm_vfs::WriteOptions {
                     staging_tag: Some(StagingTag::new(tag).expect("tag")),
+                    ..Default::default()
                 },
             )
             .expect("write");

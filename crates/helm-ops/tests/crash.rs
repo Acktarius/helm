@@ -370,6 +370,7 @@ fn hold_and_wait(root: &Path) {
         &vp("/dst/held.bin"),
         helm_vfs::WriteOptions {
             staging_tag: Some(helm_vfs::StagingTag::new(HELD_TAG).expect("tag")),
+            ..Default::default()
         },
     )
     .expect("stage");
@@ -888,6 +889,7 @@ fn recovery_after_a_kill_leaves_another_writers_artefact_alone() {
         &vp("/dst/theirs.bin"),
         helm_vfs::WriteOptions {
             staging_tag: Some(helm_vfs::StagingTag::new("another-process").expect("tag")),
+            ..Default::default()
         },
     )
     .expect("write");

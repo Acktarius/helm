@@ -718,6 +718,7 @@ fn a_tagged_write_publishes_exactly_what_an_untagged_one_would(
             &tagged,
             WriteOptions {
                 staging_tag: Some(tag("case-tagged-write")?),
+                ..WriteOptions::default()
             },
         ),
     )?;
@@ -784,6 +785,7 @@ fn discarding_never_touches_a_published_destination(
             &dest,
             WriteOptions {
                 staging_tag: Some(tag("case-published")?),
+                ..WriteOptions::default()
             },
         ),
     )?;
@@ -824,6 +826,7 @@ fn discarding_one_tag_leaves_another_tags_write_publishable(
             &doomed,
             WriteOptions {
                 staging_tag: Some(tag("case-doomed")?),
+                ..WriteOptions::default()
             },
         ),
     )?;
@@ -833,6 +836,7 @@ fn discarding_one_tag_leaves_another_tags_write_publishable(
             &survivor,
             WriteOptions {
                 staging_tag: Some(tag("case-survivor")?),
+                ..WriteOptions::default()
             },
         ),
     )?;

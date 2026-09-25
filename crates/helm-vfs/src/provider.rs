@@ -382,6 +382,16 @@ pub struct WriteOptions {
     /// durably *before* the write begins — is what makes that case
     /// recoverable.
     pub staging_tag: Option<StagingTag>,
+    /// The caller will consume [`WritePublication::proof`] from
+    /// [`WriteHandle::finish_with_proof`].
+    ///
+    /// `false` — the default — lets a provider skip deriving a proof while
+    /// bytes flow (for [`LocalProvider`](crate::LocalProvider), hashing every
+    /// accepted byte), in which case the publication carries `proof: None`.
+    /// A provider may still return one. `true` asks for exactly today's
+    /// proof-producing publication; it never makes a provider claim a proof it
+    /// cannot derive. Mirrors [`FastCopyOptions::require_proof`].
+    pub require_proof: bool,
 }
 
 /// Options for [`VfsProvider::fast_copy`].

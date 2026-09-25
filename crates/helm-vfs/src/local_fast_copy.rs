@@ -140,7 +140,10 @@ fn publish_staged(
         VfsError::Io {
             message: format!("publishing {}: {err}", dest_vpath.display()),
         }
-    })
+    })?;
+    #[cfg(test)]
+    crate::local_write::record_publish_event(crate::local_write::PublishTestEvent::Rename);
+    Ok(())
 }
 
 fn fast_copy_into_staging(
@@ -246,7 +249,8 @@ fn linux_fast_copy(
 
     // Deliberately no fsync/fdatasync: atomic rename still gives process-crash
     // never-observable-incomplete; power-loss durability matches native `cp`
-    // (the §3 baseline), which does not fsync. Streaming writes keep sync_all.
+    // (the §3 baseline), which does not fsync. The streaming publish and the
+    // segmented std copy behave alike (vfs-write delta, design D1).
     Ok(FastCopyReport {
         bytes_copied: offset_dst,
         mechanism: FastCopyMechanism::CopyFileRange,
@@ -554,8 +558,11 @@ fn segmented_std_copy(
     {
         return Err(interrupted());
     }
-    dst.sync_all()
-        .map_err(|err| map_io(err, staging, "fsync staged copy"))?;
+    // `write_all` on an unbuffered `File` leaves nothing in this writer's own
+    // buffers, so the staged copy is complete once the loop ends. Deliberately
+    // no fsync: the atomic staged rename is the guarantee, and power-loss
+    // durability matches native copy tools — same as the streaming publish
+    // and the Linux/macOS fast paths.
     Ok(copied)
 }
 

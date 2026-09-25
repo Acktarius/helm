@@ -480,6 +480,8 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
         ctx.progress,
         WriteOptions {
             staging_tag: ctx.staging_tag.clone(),
+            // The archive's proof becomes its undo fact (`published_mutation`).
+            require_proof: true,
         },
     ) {
         Ok(publication) => {
@@ -590,6 +592,8 @@ fn publish_empty_file(
         target,
         WriteOptions {
             staging_tag: ctx.staging_tag.clone(),
+            // The empty file's proof becomes its undo fact.
+            require_proof: true,
         },
     )?;
     writer
@@ -1116,6 +1120,14 @@ fn copy_bytes_generic(
         target,
         WriteOptions {
             staging_tag: ctx.staging_tag.clone(),
+            // Always requested, unlike `FastCopyOptions::require_proof`:
+            // `ctx.require_copy_proof` decides whether a proof is worth giving
+            // up the native fast path for, not whether one is consumed. Every
+            // streamed proof becomes the item's undo fact via
+            // `published_mutation` — including large files and cross-mount
+            // copies that stream because no fast path exists — so skipping it
+            // here would turn undoable copies into undo barriers.
+            require_proof: true,
         },
     )?;
 

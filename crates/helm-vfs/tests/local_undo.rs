@@ -2976,7 +2976,13 @@ fn streamed_and_fast_copy_publish_through_descendant_alias_without_strong_proof(
     fs::create_dir(dir.path().join("real")).expect("real directory");
     std::os::unix::fs::symlink("real", dir.path().join("alias")).expect("directory alias");
     let mut streamed = provider
-        .write(&vp("/alias/streamed"), WriteOptions::default())
+        .write(
+            &vp("/alias/streamed"),
+            WriteOptions {
+                require_proof: true,
+                ..WriteOptions::default()
+            },
+        )
         .expect("ordinary streamed write through alias");
     streamed.write_all(b"streamed bytes").expect("stream bytes");
     let publication = streamed

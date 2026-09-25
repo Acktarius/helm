@@ -1,0 +1,33 @@
+{
+  "change": "copy-engine-throughput",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "operation-engine: parallel small items + publish-time collisions + event throttle; queue-persistence: StartedBatch / index-keyed replay",
+      "library": "crates/helm-ops/src/engine.rs (run_job batch step, emit throttle), crates/helm-ops/src/runner.rs (Occupied policy), crates/helm-ops/src/journal.rs (StartedBatch, replay)",
+      "runtimeOwner": "helm-core Workspace file.copy / file.delete / Command::SubmitJob / ImportFiles -> helm_ops::Engine (built in apps/helm-desktop/src/state.rs, apps/helm-cli queue commands, apps/helm-tui)",
+      "writes": "destination files and directories; queue journal (queue.jsonl) StartedBatch/Finished records",
+      "reads": "source tree via VFS; queue journal on reopen",
+      "uiConsumer": "desktop operations band / TransferDetails via Query::Jobs, Job, TransferDetail; helm-cli queue status",
+      "evidence": "openspec/changes/copy-engine-throughput/e2e.json (helm-cli 20k-file copy+delete loop) + crates/helm-ops/tests/crash.rs mid-batch kill points"
+    },
+    {
+      "capability": "vfs-write / local-provider: no per-file fsync, no-replace publish (Occupied), parallel_items, Windows CopyFileExW",
+      "library": "crates/helm-vfs/src/local_write.rs, crates/helm-vfs/src/local_fast_copy.rs, crates/helm-vfs/src/local.rs, crates/helm-vfs/src/mount.rs, crates/helm-vfs/src/provider.rs",
+      "runtimeOwner": "helm-ops runner execute_copy -> VfsProvider::fast_copy / write through MountedProvider in every app",
+      "writes": "published destination files (no-replace unless requested)",
+      "reads": "source files",
+      "uiConsumer": "N/A (engine-internal; surfaced via job outcomes)",
+      "evidence": "vfs-write conformance suite (crates/helm-testkit conformance) + e2e.json copy step"
+    },
+    {
+      "capability": "soak-scenarios / soak-release-gate: whole-forest ratio gated >= 0.8 on Linux and Windows",
+      "library": "apps/helm-cli/src/soak/copy_tree.rs",
+      "runtimeOwner": "helm-cli soak copy-tree (nightly .github/workflows/soak.yml ubuntu-latest + windows-latest)",
+      "writes": "soak JSONL report with copy-tree-whole-forest-throughput-ratio",
+      "reads": "generated forest",
+      "uiConsumer": "N/A (CI artifact)",
+      "evidence": "e2e.json soak smoke step + docs/soak.md calibration"
+    }
+  ]
+}

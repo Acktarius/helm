@@ -71,6 +71,73 @@ fn run_post_publish_test_hook() {
     });
 }
 
+/// A durability-relevant step a local publish path took (test observation).
+///
+/// Recorded by the streaming publish and the fast-copy publish alike, so a
+/// test can assert the exact sequence of steps between "content staged" and
+/// "destination visible" on both paths. Neither path forces file data to
+/// stable storage; a data sync reintroduced on either must be recorded here
+/// (as a new variant) so the publish-durability tests catch it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublishTestEvent {
+    /// The staged artefact was renamed onto its final name.
+    Rename,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PUBLISH_TEST_EVENTS: std::cell::RefCell<Option<Vec<PublishTestEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Start recording [`PublishTestEvent`]s on this thread.
+#[cfg(test)]
+pub(crate) fn observe_publish_events() {
+    PUBLISH_TEST_EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
+}
+
+/// Stop recording and return what was recorded since [`observe_publish_events`].
+#[cfg(test)]
+pub(crate) fn take_publish_events() -> Vec<PublishTestEvent> {
+    PUBLISH_TEST_EVENTS.with(|events| events.borrow_mut().take().unwrap_or_default())
+}
+
+#[cfg(test)]
+pub(crate) fn record_publish_event(event: PublishTestEvent) {
+    PUBLISH_TEST_EVENTS.with(|events| {
+        if let Some(events) = events.borrow_mut().as_mut() {
+            events.push(event);
+        }
+    });
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROOF_HASHED_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Start counting the bytes this thread's streaming writes feed a proof hasher.
+#[cfg(test)]
+pub(crate) fn observe_proof_hashing() {
+    PROOF_HASHED_BYTES.with(|count| count.set(Some(0)));
+}
+
+/// Stop counting and return the bytes hashed since [`observe_proof_hashing`].
+#[cfg(test)]
+pub(crate) fn take_proof_hashed_bytes() -> u64 {
+    PROOF_HASHED_BYTES.with(|count| count.take().unwrap_or(0))
+}
+
+#[cfg(test)]
+fn record_proof_hashed(bytes: usize) {
+    PROOF_HASHED_BYTES.with(|count| {
+        if let Some(total) = count.get() {
+            count.set(Some(total + bytes as u64));
+        }
+    });
+}
+
 /// Prefix marking a file as this provider's staging area.
 ///
 /// Leading dot so it is hidden by the usual conventions too, and distinctive
@@ -277,8 +344,11 @@ pub(crate) struct StagedFile {
     /// Keeps the accepted Linux provider directory alive through staging,
     /// publication, and cleanup. Paths above are derived from this descriptor.
     bound_root: BoundRoot,
-    /// Updated only with bytes the staging handle actually accepted.
-    proof_hasher: blake3::Hasher,
+    /// Updated only with bytes the staging handle actually accepted. `None`
+    /// when the caller did not request a proof
+    /// ([`WriteOptions::require_proof`](crate::WriteOptions::require_proof)):
+    /// nothing is hashed and publication reports no proof.
+    proof_hasher: Option<blake3::Hasher>,
 }
 
 impl StagedFile {
@@ -290,6 +360,7 @@ impl StagedFile {
         dest: PathBuf,
         dest_vpath: VPath,
         tag: Option<&StagingTag>,
+        require_proof: bool,
         mutation_lock: MutationLock,
         bound_root: BoundRoot,
     ) -> Result<Self> {
@@ -313,7 +384,7 @@ impl StagedFile {
             dest_vpath,
             mutation_lock,
             bound_root,
-            proof_hasher: crate::local_undo::file_proof_hasher(),
+            proof_hasher: require_proof.then(crate::local_undo::file_proof_hasher),
         })
     }
 
@@ -353,7 +424,11 @@ impl WriteSink for StagedFile {
         let accepted = file.write(buf).map_err(|err| VfsError::Io {
             message: format!("write {}: {err}", self.dest_vpath.display()),
         })?;
-        self.proof_hasher.update(&buf[..accepted]);
+        if let Some(hasher) = self.proof_hasher.as_mut() {
+            hasher.update(&buf[..accepted]);
+            #[cfg(test)]
+            record_proof_hashed(accepted);
+        }
         Ok(accepted)
     }
 
@@ -380,17 +455,19 @@ impl StagedFile {
                 self.dest_vpath.display()
             ),
         })?;
-        // Flush and fsync *before* the rename, in that order: the rename is
-        // what makes the content visible, so publishing content that is still
-        // only in the page cache would make the atomicity a lie after a power
-        // loss rather than after a process death.
-        let durable = file
-            .flush()
-            .and_then(|()| file.sync_all())
-            .map_err(|err| VfsError::Io {
-                message: format!("flushing {}: {err}", self.dest_vpath.display()),
-            });
-        if let Err(err) = durable {
+        // Flush *before* the rename: the rename is what makes the content
+        // visible, so every accepted byte must have left this writer's own
+        // buffers first. The guarantee is the atomic staged rename — a process
+        // that dies at any point never exposes a partial file at the final
+        // name. File data is deliberately not forced to stable storage: power-
+        // loss durability of a just-published file matches the platform's
+        // native copy tools, which do not fsync either (vfs-write "A
+        // destination is never observable before it is complete"). The
+        // fast-copy publish in `local_fast_copy` behaves the same.
+        let flushed = file.flush().map_err(|err| VfsError::Io {
+            message: format!("flushing {}: {err}", self.dest_vpath.display()),
+        });
+        if let Err(err) = flushed {
             drop(file);
             let _ = fs::remove_file(&self.staging);
             return Err(err);
@@ -441,17 +518,184 @@ impl StagedFile {
                 message: format!("publishing {}: {err}", self.dest_vpath.display()),
             });
         }
+        #[cfg(test)]
+        record_publish_event(PublishTestEvent::Rename);
 
         #[cfg(debug_assertions)]
         run_post_publish_test_hook();
+        let Some(hasher) = self.proof_hasher.take() else {
+            return Ok(None);
+        };
         if !with_proof
             || !strong_proof_before_publish
             || !self.bound_root.strong_path_supported(&self.dest_vpath)
         {
             return Ok(None);
         }
-        Ok(file.metadata().ok().and_then(|metadata| {
-            crate::local_undo::streamed_file_proof(self.proof_hasher.clone(), &metadata)
-        }))
+        Ok(file
+            .metadata()
+            .ok()
+            .and_then(|metadata| crate::local_undo::streamed_file_proof(hasher, &metadata)))
+    }
+}
+
+#[cfg(test)]
+mod publish_durability_tests {
+    use super::*;
+    use crate::provider::{FastCopyOptions, VfsProvider, WriteOptions};
+    use crate::LocalProvider;
+
+    fn payload() -> Vec<u8> {
+        // Longer than one streaming chunk, and not a repeated byte, so a
+        // truncated or reordered publish cannot compare equal.
+        (0..(150 * 1024 + 11))
+            .map(|index| ((index * 31 + 7) % 251) as u8)
+            .collect()
+    }
+
+    fn staging_leftovers(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .expect("read fixture directory")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| is_staging_name(&entry.file_name()))
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    #[test]
+    fn a_completed_streaming_write_publishes_without_a_data_sync() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let dest = VPath::parse("/streamed.bin").expect("vpath");
+        let payload = payload();
+
+        observe_publish_events();
+        let mut handle = provider
+            .write(&dest, WriteOptions::default())
+            .expect("open write");
+        handle.write_all(&payload).expect("stream payload");
+        handle.finish().expect("publish");
+        let events = take_publish_events();
+
+        assert_eq!(
+            events,
+            vec![PublishTestEvent::Rename],
+            "the streaming publish must rename exactly once and force no data to disk"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("streamed.bin")).expect("read destination"),
+            payload
+        );
+        let leftovers = staging_leftovers(dir.path());
+        assert!(leftovers.is_empty(), "staging left behind: {leftovers:?}");
+    }
+
+    #[test]
+    fn a_completed_fast_copy_publishes_without_a_data_sync() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let payload = payload();
+        fs::write(dir.path().join("source.bin"), &payload).expect("write source");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let source = VPath::parse("/source.bin").expect("vpath");
+        let dest = VPath::parse("/copied.bin").expect("vpath");
+
+        observe_publish_events();
+        let report = provider
+            .fast_copy(&source, &dest, FastCopyOptions::default(), &mut |_| true)
+            .expect("fast copy");
+        let events = take_publish_events();
+
+        assert_eq!(
+            events,
+            vec![PublishTestEvent::Rename],
+            "the fast-copy publish must rename exactly once and force no data to disk"
+        );
+        assert_eq!(report.bytes_copied, payload.len() as u64);
+        assert_eq!(
+            fs::read(dir.path().join("copied.bin")).expect("read destination"),
+            payload
+        );
+        let leftovers = staging_leftovers(dir.path());
+        assert!(leftovers.is_empty(), "staging left behind: {leftovers:?}");
+    }
+}
+
+#[cfg(test)]
+mod proof_request_tests {
+    use super::*;
+    use crate::provider::{VfsProvider, WriteOptions};
+    use crate::LocalProvider;
+
+    fn payload() -> Vec<u8> {
+        (0..(96 * 1024 + 5))
+            .map(|index| ((index * 17 + 3) % 253) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn an_unrequested_proof_is_never_hashed_or_returned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let dest = VPath::parse("/unproved.bin").expect("vpath");
+        let payload = payload();
+
+        observe_proof_hashing();
+        let mut handle = provider
+            .write(&dest, WriteOptions::default())
+            .expect("open write");
+        handle.write_all(&payload).expect("stream payload");
+        let publication = handle.finish_with_proof().expect("publish");
+        let hashed = take_proof_hashed_bytes();
+
+        assert_eq!(
+            hashed, 0,
+            "no proof was requested, so nothing may be hashed"
+        );
+        assert_eq!(publication.proof, None);
+        assert_eq!(
+            fs::read(dir.path().join("unproved.bin")).expect("read destination"),
+            payload
+        );
+    }
+
+    #[test]
+    fn a_requested_proof_hashes_every_accepted_byte() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let dest = VPath::parse("/proved.bin").expect("vpath");
+        let payload = payload();
+
+        observe_proof_hashing();
+        let mut handle = provider
+            .write(
+                &dest,
+                WriteOptions {
+                    require_proof: true,
+                    ..WriteOptions::default()
+                },
+            )
+            .expect("open write");
+        handle.write_all(&payload).expect("stream payload");
+        let publication = handle.finish_with_proof().expect("publish");
+        let hashed = take_proof_hashed_bytes();
+
+        assert_eq!(hashed, payload.len() as u64);
+        assert_eq!(
+            fs::read(dir.path().join("proved.bin")).expect("read destination"),
+            payload
+        );
+        if provider.capabilities().strong_mutation_proof {
+            let proof = publication
+                .proof
+                .expect("a requested proof on a strong-proof host");
+            assert_eq!(
+                proof,
+                provider
+                    .capture_mutation_proof(&dest)
+                    .expect("capture current proof")
+            );
+        } else {
+            assert_eq!(publication.proof, None, "no strong proofs on this host");
+        }
     }
 }
