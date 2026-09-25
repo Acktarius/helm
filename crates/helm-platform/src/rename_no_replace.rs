@@ -11,10 +11,23 @@ pub const fn supported() -> bool {
 /// Atomically move `source` to a vacant `destination` without replacement.
 ///
 /// An occupied destination returns [`io::ErrorKind::AlreadyExists`] and both
-/// entries stay unchanged. The operation is limited to one filesystem, like
-/// an ordinary rename.
+/// entries stay unchanged. A filesystem that offers no way to refuse
+/// replacement atomically — a macOS volume that rejects `RENAME_EXCL`, a
+/// Linux filesystem with neither `RENAME_NOREPLACE` nor hard links — returns
+/// [`io::ErrorKind::Unsupported`], again with both entries unchanged, so a
+/// caller can tell "cannot be done here" from a failure. The operation is
+/// limited to one filesystem, like an ordinary rename.
 pub fn rename(source: &Path, destination: &Path) -> io::Result<()> {
     platform_rename(source, destination)
+}
+
+/// The filesystem has no primitive that refuses replacement atomically.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn no_primitive(error: io::Error) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("this filesystem cannot rename without replacement atomically: {error}"),
+    )
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -87,7 +100,14 @@ fn link_then_unlink(source: &std::ffi::CStr, destination: &std::ffi::CStr) -> io
     // SAFETY: both pointers come from live NUL-terminated strings that
     // outlive each call.
     if unsafe { libc::link(source.as_ptr(), destination.as_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        return Err(match error.raw_os_error() {
+            // No hard links here either (FAT and similar answer `EPERM` for a
+            // regular file; some FUSE and network mounts `EOPNOTSUPP`/
+            // `ENOSYS`): no primitive is left that refuses replacement.
+            Some(libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS) => no_primitive(error),
+            _ => error,
+        });
     }
     // SAFETY: as above.
     if unsafe { libc::unlink(source.as_ptr()) } != 0 {
@@ -108,9 +128,14 @@ fn platform_rename(source: &Path, destination: &Path) -> io::Result<()> {
     let result =
         unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
     if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        // The volume does not implement `RENAME_EXCL` (some network
+        // filesystems).
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP) => Err(no_primitive(error)),
+        _ => Err(error),
     }
 }
 

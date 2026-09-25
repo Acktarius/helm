@@ -495,17 +495,26 @@ pub(crate) fn publish_rename(
     } else {
         fs::rename(staging, dest)
     };
-    renamed.map_err(|err| {
-        if no_replace && err.kind() == io::ErrorKind::AlreadyExists {
-            VfsError::AlreadyExists {
-                path: dest_vpath.display(),
-            }
-        } else {
-            VfsError::Io {
-                message: format!("publishing {}: {err}", dest_vpath.display()),
-            }
-        }
-    })
+    renamed.map_err(|err| publish_error(&err, no_replace, dest_vpath))
+}
+
+/// Type a failed publishing rename.
+///
+/// Under no-replace, an occupied destination is [`VfsError::AlreadyExists`],
+/// and a filesystem with no primitive that refuses replacement (the platform
+/// layer reports [`io::ErrorKind::Unsupported`]) is
+/// [`VfsError::no_replace_unsupported`] — a signal the caller answers by
+/// checking the destination itself, never by matching message text.
+fn publish_error(err: &io::Error, no_replace: bool, dest_vpath: &VPath) -> VfsError {
+    match err.kind() {
+        io::ErrorKind::AlreadyExists if no_replace => VfsError::AlreadyExists {
+            path: dest_vpath.display(),
+        },
+        io::ErrorKind::Unsupported if no_replace => VfsError::no_replace_unsupported(),
+        _ => VfsError::Io {
+            message: format!("publishing {}: {err}", dest_vpath.display()),
+        },
+    }
 }
 
 impl StagedFile {
@@ -756,5 +765,39 @@ mod proof_request_tests {
         } else {
             assert_eq!(publication.proof, None, "no strong proofs on this host");
         }
+    }
+}
+
+#[cfg(test)]
+mod no_replace_mapping_tests {
+    use super::*;
+
+    fn dest() -> VPath {
+        VPath::parse("/claimed.bin").expect("vpath")
+    }
+
+    #[test]
+    fn a_platform_without_a_no_replace_primitive_maps_to_the_typed_signal() {
+        let unsupported = io::Error::new(io::ErrorKind::Unsupported, "RENAME_EXCL rejected");
+        let err = publish_error(&unsupported, true, &dest());
+        assert!(err.is_no_replace_unsupported(), "got {err:?}");
+    }
+
+    #[test]
+    fn only_a_no_replace_publish_reports_the_typed_signal() {
+        let unsupported = io::Error::new(io::ErrorKind::Unsupported, "rename unsupported");
+        let err = publish_error(&unsupported, false, &dest());
+        assert!(matches!(err, VfsError::Io { .. }), "got {err:?}");
+
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let err = publish_error(&denied, true, &dest());
+        assert!(matches!(err, VfsError::Io { .. }), "got {err:?}");
+
+        let occupied = io::Error::from(io::ErrorKind::AlreadyExists);
+        let err = publish_error(&occupied, true, &dest());
+        assert!(
+            matches!(&err, VfsError::AlreadyExists { path } if path == "/claimed.bin"),
+            "got {err:?}"
+        );
     }
 }

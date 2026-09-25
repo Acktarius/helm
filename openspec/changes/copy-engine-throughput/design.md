@@ -50,8 +50,9 @@ ADR: new "no per-file data fsync; atomic publish is the guarantee".
 Replace the stub with `CopyFileExW(source, staging, progress_cb, cancel_flag,
 COPY_FILE_FAIL_IF_EXISTS)`; the progress routine forwards bytes to the existing segment
 callback and returns `PROGRESS_CANCEL` when it answers false (→ `Interrupted`, staging
-removed). Adds the `windows` crate (already in the workspace) to `helm-vfs` under
-`cfg(windows)` with `Win32_Storage_FileSystem`. `CopyFileExW` preserves mtime/attributes;
+removed). The Win32 call lives in `helm-platform` (`native_copy.rs`), which already
+depends on `windows` 0.61 with `Win32_Storage_FileSystem`; `helm-vfs` gains no new
+dependency. `CopyFileExW` preserves mtime/attributes;
 accepted platform difference, filed as a finding.
 
 ### D3 — No-replace publish reporting AlreadyExists

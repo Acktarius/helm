@@ -854,31 +854,122 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     }
 }
 
+/// Copy one file.
+///
+/// Two paths, chosen by what planning saw:
+///
+/// - **Planned collision** (`item.collision()` is `Some`): check first, as
+///   always — read the occupant, resolve the policy, then copy (replacing
+///   only when the policy said so).
+/// - **Planned free** (the common case): copy straight away with a
+///   no-replace publish, without stat-ing the destination first. Only if the
+///   publication is refused because something now sits there does the runner
+///   read the occupant and resolve the policy — the same resolution a planned
+///   collision gets — so an entry created after planning is never silently
+///   replaced (operation-engine "A destination occupied at publication follows
+///   the conflict policy"). Overwrite then copies again with the replacing
+///   publish: the refused staged copy is gone, and collisions are rare enough
+///   that a second copy is cheaper than keeping staged work alive across a
+///   decision.
+///
+/// Every `CopyFile` item reaches this through [`execute`] — planned copies
+/// and the copy half of a cross-device move's expansion alike.
 fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     let Some(source) = item.source() else {
         return Executed::Failed(VfsError::InvalidInput {
             message: format!("a copy of {} has no source", item.target().display()),
         });
     };
-    let mut target = item.target().clone();
-    let mut overwrite = false;
-
-    if let Some(found) = occupant(ctx.provider, &target) {
-        match resolve(ctx, &target, found) {
-            Resolution::Proceed => overwrite = true,
-            Resolution::Skip => return Executed::Skipped,
-            Resolution::Park(found) => return Executed::Parked(found),
-            Resolution::Refuse => {
-                return Executed::Failed(VfsError::AlreadyExists {
-                    path: target.display(),
-                })
-            }
-            Resolution::Beside(alternative) => target = alternative,
-        }
+    let target = item.target();
+    if item.collision().is_some() {
+        return copy_checking_first(ctx, source, target);
     }
 
+    let mut retried = false;
+    loop {
+        let refusal = match copy_bytes(ctx, source, target, true) {
+            Ok((bytes, proof)) => {
+                return Executed::Done {
+                    bytes,
+                    mutations: published_mutation(ctx, target, false, proof),
+                }
+            }
+            Err(err) if is_interrupt(&err) => return Executed::Interrupted,
+            // The medium cannot refuse replacement: fall back to looking
+            // first, for this item, rather than failing it.
+            Err(err) if err.is_no_replace_unsupported() => {
+                return copy_checking_first(ctx, source, target)
+            }
+            Err(err) => err,
+        };
+        // "Occupied" arrives as `AlreadyExists` from the publish — or, for a
+        // directory, as `IsADirectory` from a streaming write that refuses it
+        // at open. Either way the occupant's metadata decides, exactly as a
+        // planned collision's would.
+        let refused_as_occupied = matches!(refusal, VfsError::AlreadyExists { .. });
+        if !refused_as_occupied && !matches!(refusal, VfsError::IsADirectory { .. }) {
+            return Executed::Failed(refusal);
+        }
+        match occupant(ctx.provider, target) {
+            Some(found) if refused_as_occupied || matches!(found.existing, FileType::Dir) => {
+                return settle_collision(ctx, source, target, found, true)
+            }
+            // Refused, but nothing is there any more: whatever was in the way
+            // left between the refusal and the look. Try again, once.
+            None if refused_as_occupied && !retried => retried = true,
+            _ => return Executed::Failed(refusal),
+        }
+    }
+}
+
+/// The check-first copy: read the occupant, resolve, then copy.
+fn copy_checking_first(ctx: &ItemContext<'_>, source: &VPath, target: &VPath) -> Executed {
+    match occupant(ctx.provider, target) {
+        Some(found) => settle_collision(ctx, source, target, found, false),
+        None => publish_copy(ctx, source, target, false, false),
+    }
+}
+
+/// Apply the policy to an occupied `target`, then copy as it decided.
+///
+/// `beside_no_replace`: publish a Rename policy's alternative name with
+/// no-replace, as the publish-time path does for every free destination —
+/// the alternative was free when [`free_name_beside`] looked, which is no
+/// more than a planning-time answer.
+fn settle_collision(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+    found: Collision,
+    beside_no_replace: bool,
+) -> Executed {
+    match resolve(ctx, target, found) {
+        Resolution::Proceed => publish_copy(ctx, source, target, true, false),
+        Resolution::Skip => Executed::Skipped,
+        Resolution::Park(found) => Executed::Parked(found),
+        Resolution::Refuse => Executed::Failed(VfsError::AlreadyExists {
+            path: target.display(),
+        }),
+        Resolution::Beside(alternative) => {
+            publish_copy(ctx, source, &alternative, false, beside_no_replace)
+        }
+    }
+}
+
+/// Copy `source` to `target`, stashing the occupant first when `overwrite`.
+///
+/// A `no_replace` publish the medium cannot perform is repeated with the
+/// replacing publish: a caller passing `no_replace` has just seen `target`
+/// free, which is all the check-first path would have established.
+fn publish_copy(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+    overwrite: bool,
+    no_replace: bool,
+) -> Executed {
     let stashed = if overwrite {
-        match stash_overwrite_backup(ctx, &target) {
+        match stash_overwrite_backup(ctx, target) {
             Ok(stashed) => stashed,
             Err(err) => return Executed::Failed(err),
         }
@@ -886,16 +977,22 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         false
     };
 
-    match copy_bytes(ctx, source, &target) {
+    let copied = match copy_bytes(ctx, source, target, no_replace) {
+        Err(err) if no_replace && err.is_no_replace_unsupported() => {
+            copy_bytes(ctx, source, target, false)
+        }
+        copied => copied,
+    };
+    match copied {
         Ok((bytes, proof)) => {
             if let Err(err) = record_backup_published(ctx, stashed) {
-                return rollback_published_overwrite(ctx, &target, stashed, proof.as_ref(), err);
+                return rollback_published_overwrite(ctx, target, stashed, proof.as_ref(), err);
             }
-            let mutations = published_mutation(ctx, &target, overwrite, proof);
+            let mutations = published_mutation(ctx, target, overwrite, proof);
             Executed::Done { bytes, mutations }
         }
-        Err(err) if is_interrupt(&err) => restore_after_failed_publish(ctx, &target, stashed, None),
-        Err(err) => restore_after_failed_publish(ctx, &target, stashed, Some(err)),
+        Err(err) if is_interrupt(&err) => restore_after_failed_publish(ctx, target, stashed, None),
+        Err(err) => restore_after_failed_publish(ctx, target, stashed, Some(err)),
     }
 }
 
@@ -1045,6 +1142,7 @@ fn copy_bytes(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: &VPath,
+    no_replace: bool,
 ) -> Result<(u64, Option<MutationProof>), VfsError> {
     let force_generic =
         ctx.force_generic_copy || std::env::var_os("HELM_COPY_FORCE_FALLBACK").is_some();
@@ -1080,9 +1178,9 @@ fn copy_bytes(
             FastCopyOptions {
                 staging_tag: ctx.staging_tag.clone(),
                 require_proof: ctx.require_copy_proof,
-                // Today's check-first path: the occupant was resolved before
-                // the copy started. Opting in is task 3.2.
-                no_replace: false,
+                // `execute_copy` decides: no-replace for a destination planned
+                // free, replacing once the policy has been applied.
+                no_replace,
             },
             &mut on_segment,
         ) {
@@ -1110,7 +1208,7 @@ fn copy_bytes(
         observe_path(ctx, CopyPathKind::Generic);
     }
 
-    copy_bytes_generic(ctx, source, target)
+    copy_bytes_generic(ctx, source, target, no_replace)
 }
 
 fn observe_path(ctx: &ItemContext<'_>, kind: CopyPathKind) {
@@ -1123,6 +1221,7 @@ fn copy_bytes_generic(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: &VPath,
+    no_replace: bool,
 ) -> Result<(u64, Option<MutationProof>), VfsError> {
     let mut reader = ctx.provider.read(source)?;
     let mut writer = ctx.provider.write(
@@ -1137,9 +1236,8 @@ fn copy_bytes_generic(
             // copies that stream because no fast path exists — so skipping it
             // here would turn undoable copies into undo barriers.
             require_proof: true,
-            // Today's check-first path: the occupant was resolved before the
-            // copy started. Opting in is task 3.2.
-            no_replace: false,
+            // As for the fast copy above: chosen by `execute_copy`.
+            no_replace,
         },
     )?;
 

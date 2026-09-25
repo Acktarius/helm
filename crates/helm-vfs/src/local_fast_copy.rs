@@ -5,7 +5,9 @@
 //! cancel latency; calibrated on the host that runs soak (see module constant
 //! docs). Mechanism is reported for soak notes (reflink vs range-copy).
 
-use std::fs::{self, File, OpenOptions};
+use std::fs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
 
@@ -75,9 +77,13 @@ pub(crate) fn fast_copy_local(
         }
     }
 
-    // Refused before copying a byte, as the streaming `write` does at open.
-    // Only a directory: a file occupant under no-replace is found by the
-    // publishing rename itself, which is the one check that cannot race.
+    // A directory is refused before copying a byte. Under no-replace it is
+    // reported as `AlreadyExists`, like any occupant; the streaming `write`
+    // instead refuses it at open as `IsADirectory` whatever the options — the
+    // runner treats both as "occupied" and reads the occupant's kind from
+    // metadata. Only a directory: a file occupant under no-replace is found
+    // by the publishing rename itself, which is the one check that cannot
+    // race.
     refuse_directory_destination(dest_os, dest_vpath, opts.no_replace)?;
 
     let staging = parent.join(staging_basename(opts.staging_tag.as_ref()));
@@ -501,18 +507,87 @@ fn windows_fast_copy(
     dest_vpath: &VPath,
     on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
 ) -> Result<FastCopyReport> {
-    // Compile-checked stub path: use segmented std copy so the staged/atomic
-    // contract holds; CopyFileExW with progress callback can replace this when
-    // conformance runs on Windows CI.
-    let len = segmented_std_copy(source_os, staging, dest_vpath, on_segment)?;
+    use helm_platform::native_copy::{copy_file, NativeCopyOutcome};
+
+    // `CopyFileExW` creates the staging file itself (fail-if-exists, so a
+    // name collision is reported, never overwritten; nothing has created the
+    // staging file before this point). Its progress routine reports every
+    // chunk; the engine hears about one per segment — the same cadence
+    // contract as every other mechanism — and a `false` answer cancels the
+    // copy, whereupon the platform deletes the partial staging file.
+    let mut forwarded = 0u64;
+    let mut transferred = 0u64;
+    let outcome = copy_file(source_os, staging, &mut |total| {
+        transferred = total;
+        if total.saturating_sub(forwarded) < FAST_COPY_SEGMENT_BYTES {
+            return true;
+        }
+        forwarded = total;
+        on_segment(FastCopyProgress {
+            bytes_copied: total,
+        })
+    })
+    .map_err(|err| map_copy_file_ex_err(err, source_os, dest_vpath))?;
+
+    let bytes = match outcome {
+        NativeCopyOutcome::Cancelled => return Err(interrupted()),
+        NativeCopyOutcome::Completed { bytes } => bytes,
+    };
+    // The cadence ends on the whole file (and an empty or sub-segment file
+    // still gets its one tick, so the engine's Control check always runs).
+    if (forwarded < transferred || transferred == 0)
+        && !on_segment(FastCopyProgress {
+            bytes_copied: transferred,
+        })
+    {
+        return Err(interrupted());
+    }
+    // `CopyFileExW` also carries the source's attributes and last-write time
+    // onto the copy — a read-only source makes a read-only staging file,
+    // which publishing renames like any other and every cleanup path removes
+    // through `remove_staged_file`. No fsync, as on every other path (D1).
     Ok(FastCopyReport {
-        bytes_copied: len,
+        bytes_copied: bytes,
         mechanism: FastCopyMechanism::CopyFileEx,
         proof: None,
     })
 }
 
-#[cfg(any(target_os = "macos", windows))]
+/// `CopyFileExW` failures, typed the way the Linux range copy types its own:
+/// a mechanism the volume refuses is a fallback to the streaming path, not an
+/// item failure; everything else is the I/O error it always was.
+#[cfg(windows)]
+fn map_copy_file_ex_err(err: io::Error, source_os: &Path, dest_vpath: &VPath) -> VfsError {
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    // An EFS-encrypted source whose destination volume cannot hold it
+    // encrypted: `CopyFileExW` refuses, a plain byte stream does not.
+    const ERROR_ENCRYPTION_FAILED: i32 = 6000;
+    match err.raw_os_error() {
+        Some(
+            ERROR_INVALID_FUNCTION
+            | ERROR_NOT_SUPPORTED
+            | ERROR_INVALID_PARAMETER
+            | ERROR_ENCRYPTION_FAILED,
+        ) => VfsError::FastCopyFallback {
+            message: format!(
+                "CopyFileExW unsupported for {} → {}: {err}",
+                source_os.display(),
+                dest_vpath.display()
+            ),
+        },
+        _ => VfsError::Io {
+            message: format!(
+                "CopyFileExW {} → {}: {err}",
+                source_os.display(),
+                dest_vpath.display()
+            ),
+        },
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn segmented_std_copy(
     source_os: &Path,
     staging: &Path,
@@ -577,6 +652,7 @@ fn interrupted() -> VfsError {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn map_io(err: io::Error, path: &Path, what: &str) -> VfsError {
     VfsError::Io {
         message: format!("{what} {}: {err}", path.display()),

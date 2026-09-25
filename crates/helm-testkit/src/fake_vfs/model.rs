@@ -682,6 +682,35 @@ impl Tree {
         self.staged.remove(&id);
     }
 
+    /// Whether the slot was opened with no-replace. `false` for a slot that
+    /// is already gone.
+    pub(crate) fn stage_is_no_replace(&self, id: StageId) -> bool {
+        self.staged.get(&id).is_some_and(|staged| staged.no_replace)
+    }
+
+    /// Another writer puts a file at `path` (a scheduled
+    /// [`FaultRule::occupy`](super::FaultRule::occupy)), replacing a file
+    /// already there. Refused like a publish would be when the parent is not
+    /// a directory or a directory sits at `path`.
+    pub(crate) fn occupy(&mut self, path: &VPath, content: Vec<u8>) -> VfsResult<()> {
+        let key = path.segments().to_vec();
+        if self.nodes.get(&key).is_some_and(Node::is_dir) {
+            return Err(VfsError::IsADirectory {
+                path: path.display(),
+            });
+        }
+        self.require_parent_dir(&key)?;
+        let existed = self.nodes.contains_key(&key);
+        let mut node = Node::file(FileBody::Bytes(content), default_hidden(&key));
+        node.revision = self.fresh_revision();
+        node.identity = node.revision;
+        self.nodes.insert(key.clone(), node);
+        if !existed {
+            self.bump_parent_revision(&key);
+        }
+        Ok(())
+    }
+
     fn require(&self, key: &[VfsName], path: &VPath) -> VfsResult<&Node> {
         self.nodes.get(key).ok_or_else(|| VfsError::NotFound {
             path: path.display(),

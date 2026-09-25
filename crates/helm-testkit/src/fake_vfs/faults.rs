@@ -96,6 +96,13 @@ pub enum OpKind {
     RestoreBackupAfterPublish,
     /// Keyed on the *source* path, which is the one that must exist.
     Rename,
+    /// Publishing a write handle that asked for
+    /// [`no_replace`](helm_vfs::WriteOptions::no_replace) — the moment
+    /// `finish` would make the destination observable. Consulted only for
+    /// such handles, so a rule here never disturbs a replacing publish. A
+    /// failing rule discards the staged bytes, as a refused no-replace publish
+    /// does.
+    NoReplacePublish,
 }
 
 impl fmt::Display for OpKind {
@@ -113,6 +120,7 @@ impl fmt::Display for OpKind {
             Self::RestoreBackupAfterStash => "restore_backup_after_stash",
             Self::RestoreBackupAfterPublish => "restore_backup_after_publish",
             Self::Rename => "rename",
+            Self::NoReplacePublish => "no_replace_publish",
         };
         f.write_str(name)
     }
@@ -183,6 +191,17 @@ enum Effect {
     /// outstanding. The gate is the only sleep in the harness; simulated time
     /// still never moves unless something steps the clock.
     Hang(HangGate),
+    /// Before the matching call runs, another writer creates a file at
+    /// `path` holding `content` — **once**, on the first call that triggers.
+    ///
+    /// Not a failure of the call itself: the call then proceeds against the
+    /// changed medium. This is how a test puts an entry where a job planned
+    /// against a free destination, at a chosen point in the job's execution,
+    /// without a second thread racing it. One-shot, unlike every failing
+    /// effect: a second writer arriving at every retry would be a different
+    /// scenario, and a job that resolves the collision and copies again must
+    /// be able to finish.
+    Occupy { path: VPath, content: Vec<u8> },
     /// Kill the write handle where it stands: discard everything staged and
     /// refuse every later call on it, including `finish`.
     ///
@@ -331,6 +350,22 @@ impl FaultRule {
         Self::new(op, Effect::Delay(delay))
     }
 
+    /// Before the first triggering `op` call, create a file at `occupant`
+    /// holding `content`, then let the call proceed. See [`Effect::Occupy`].
+    ///
+    /// Only whole-call operations consult it; aimed at
+    /// [`OpKind::WriteChunk`] it never fires and shows up in
+    /// [`FakeVfs::unfired_faults`](super::FakeVfs::unfired_faults).
+    pub fn occupy(op: OpKind, occupant: &VPath, content: impl Into<Vec<u8>>) -> Self {
+        Self::new(
+            op,
+            Effect::Occupy {
+                path: occupant.clone(),
+                content: content.into(),
+            },
+        )
+    }
+
     /// Block matching calls until the returned [`HangGate`] is released.
     ///
     /// For listing-deadline tests: hang `list`, share [`FakeVfs::clock`](super::FakeVfs::clock)
@@ -431,6 +466,7 @@ impl FaultRule {
             Effect::Delay(d) => format!("charge {d:?} to the clock on"),
             Effect::Hang(_) => "hang".to_owned(),
             Effect::Abandon => "abandon the handle during".to_owned(),
+            Effect::Occupy { path, .. } => format!("create {} before", path.display()),
         };
         let scope = match &self.scope {
             Scope::Path(path) => path.display(),
@@ -497,6 +533,9 @@ pub(crate) struct FaultSchedule {
     rules: Vec<FaultRule>,
     /// The one clock this harness has. Injected delays are charged to it.
     clock: TestClock,
+    /// Files [`Effect::Occupy`] rules asked for, not yet created. The
+    /// provider drains them right after consulting the schedule.
+    occupants: Vec<(VPath, Vec<u8>)>,
 }
 
 impl FaultSchedule {
@@ -504,7 +543,14 @@ impl FaultSchedule {
         Self {
             rules: Vec::new(),
             clock,
+            occupants: Vec::new(),
         }
+    }
+
+    /// Entries that triggered [`Effect::Occupy`] rules want created, in rule
+    /// order. Emptied by the call.
+    pub(crate) fn take_occupants(&mut self) -> Vec<(VPath, Vec<u8>)> {
+        std::mem::take(&mut self.occupants)
     }
 
     pub(crate) fn push(&mut self, rule: FaultRule) {
@@ -565,6 +611,12 @@ impl FaultSchedule {
                 // here with either effect never matched what it was aimed at
                 // and shows up unfired.
                 Effect::ShortWrite(_) | Effect::Abandon => {}
+                Effect::Occupy { path, content } => {
+                    if rule.fired == 0 {
+                        self.occupants.push((path.clone(), content.clone()));
+                        rule.fired += 1;
+                    }
+                }
             }
         }
 
@@ -642,6 +694,8 @@ impl FaultSchedule {
                     hang = hang.or_else(|| Some(gate.clone()));
                     rule.fired += 1;
                 }
+                // A chunk is not a whole call; the rule stays unfired.
+                Effect::Occupy { .. } => {}
             }
         }
 

@@ -199,10 +199,7 @@ impl FakeVfs {
 
     /// Consult the schedule before performing a whole-call operation.
     fn check(&self, op: OpKind, path: &VPath) -> VfsResult<()> {
-        match lock_or_recover(&self.faults).before_call(op, path) {
-            CallOutcome::Proceed => Ok(()),
-            CallOutcome::Fail(err) => Err(err),
-        }
+        consult(&self.faults, &self.tree, op, path)
     }
 
     /// How many writes have been accepted but neither published nor
@@ -266,6 +263,38 @@ impl FakeVfs {
             .entry(path.segments().to_vec())
             .or_insert_with(WatchScript::new)
             .clone()
+    }
+}
+
+/// Consult the schedule before a whole-call operation on `path`, then create
+/// whatever [`FaultRule::occupy`] rules asked for before the call proceeds.
+///
+/// Shared by the provider and its write handles (which consult
+/// [`OpKind::NoReplacePublish`]). The schedule lock is released before the
+/// tree lock is taken, so a handle holding neither can call it.
+pub(crate) fn consult(
+    faults: &Mutex<FaultSchedule>,
+    tree: &Mutex<Tree>,
+    op: OpKind,
+    path: &VPath,
+) -> VfsResult<()> {
+    let (outcome, occupants) = {
+        let mut schedule = lock_or_recover(faults);
+        let outcome = schedule.before_call(op, path);
+        (outcome, schedule.take_occupants())
+    };
+    if !occupants.is_empty() {
+        let mut tree = lock_or_recover(tree);
+        for (occupant, content) in occupants {
+            // A refused occupant (no parent, a directory in the way) is a
+            // fixture mistake the test's own assertions on the occupant
+            // surface; the call under test still proceeds.
+            let _ = tree.occupy(&occupant, content);
+        }
+    }
+    match outcome {
+        CallOutcome::Proceed => Ok(()),
+        CallOutcome::Fail(err) => Err(err),
     }
 }
 
