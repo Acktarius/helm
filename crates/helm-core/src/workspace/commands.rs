@@ -1201,9 +1201,22 @@ impl Workspace {
         // the view the user acted on — see `workspace::reconcile`.
         let capture = self.plan_operation_capture(&request);
         let engine = self.engine().ok_or(CoreError::NoEngine)?.clone();
-        let id = engine
-            .submit(helm_ops::JobSpec::new(request, conflict))
-            .map_err(crate::dispatch::from_ops)?;
+        // Copy/move walk the whole source tree to plan; doing that here holds
+        // the workspace lock for as long as the walk takes (minutes on a large
+        // tree) and freezes the shell. Defer the scan to the worker, as
+        // `Command::ImportFiles` does — scan failures become job state.
+        let deferred = matches!(
+            &request,
+            helm_ops::JobRequest::Copy { sources, .. } | helm_ops::JobRequest::Move { sources, .. }
+                if !sources.is_empty()
+        );
+        let spec = helm_ops::JobSpec::new(request, conflict);
+        let id = if deferred {
+            engine.submit_deferred(spec)
+        } else {
+            engine.submit(spec)
+        }
+        .map_err(crate::dispatch::from_ops)?;
         self.record_operation_capture(id, capture);
         Ok(id)
     }

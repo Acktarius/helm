@@ -3510,16 +3510,20 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
             return true;
         }
         if record.control.state() == ControlState::Run {
-            Some(record.spec.clone())
+            Some((record.spec.clone(), record.control.clone()))
         } else {
             None
         }
     };
-    let Some(spec) = pending else {
+    let Some((spec, control)) = pending else {
         finish(shared, id);
         return false;
     };
-    let scanned = crate::plan::scan(&*shared.provider, &spec);
+    // Pause/cancel land mid-walk: scanning a large tree takes minutes, and the
+    // partial plan a stopped scan returns is discarded below.
+    let scanned = crate::plan::scan_until(&*shared.provider, &spec, &|| {
+        control.state() != ControlState::Run
+    });
     // Cancellation wins over a scan error and cannot be lost while storage
     // was blocked. Paused/abandoned jobs retain pending intent for resumption.
     let running = lock(&shared.jobs)

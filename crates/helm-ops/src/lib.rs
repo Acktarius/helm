@@ -58,7 +58,7 @@ pub use job::{
 pub use journal::{
     replay, BackupState, Journal, Recovered, RecoveredBackup, RecoveredJob, RecoveredUndo,
 };
-pub use plan::scan;
+pub use plan::{scan, scan_until};
 pub use reverse::{
     execute_reverse_item, execute_reverse_item_with_trash, plan_created_reversal, plan_reversal,
     preflight_reverse_plan, preflight_reverse_plan_with_trash, ReverseExecutionMode,
