@@ -65,6 +65,9 @@ pub(crate) struct Staged {
     /// modelled here and the engine's recovery path would be testable only
     /// against a real disk. `helm-testkit` exists so that core logic is not.
     pub(crate) tag: Option<StagingTag>,
+    /// [`WriteOptions::no_replace`](helm_vfs::WriteOptions::no_replace):
+    /// publication refuses an occupied destination instead of replacing it.
+    pub(crate) no_replace: bool,
 }
 
 /// The bytes of a file node.
@@ -382,6 +385,7 @@ impl Tree {
         &mut self,
         path: &VPath,
         tag: Option<StagingTag>,
+        no_replace: bool,
     ) -> VfsResult<StageId> {
         let key = path.segments().to_vec();
         if let Some(existing) = self.nodes.get(&key) {
@@ -401,6 +405,7 @@ impl Tree {
                 dest: key,
                 bytes: Vec::new(),
                 tag,
+                no_replace,
             },
         );
         Ok(id)
@@ -439,6 +444,13 @@ impl Tree {
 
         let key = path.segments().to_vec();
         // Re-validate: the medium may have changed while bytes were flowing.
+        // Under no-replace any occupant — file or directory — is reported as
+        // occupied; the slot is already gone, so nothing staged survives.
+        if staged.no_replace && self.nodes.contains_key(&key) {
+            return Err(VfsError::AlreadyExists {
+                path: path.display(),
+            });
+        }
         if let Some(existing) = self.nodes.get(&key) {
             if existing.is_dir() {
                 return Err(VfsError::IsADirectory {
@@ -837,7 +849,7 @@ mod tests {
     fn a_file_written_with_a_leading_dot_is_hidden_like_a_fixture_one() {
         let mut tree = tree();
         let dest = vp("/.config");
-        let stage = tree.begin_write(&dest, None).expect("begin");
+        let stage = tree.begin_write(&dest, None, false).expect("begin");
         tree.stage_bytes(stage, b"x").expect("stage");
         tree.publish(stage, &dest).expect("publish");
 
@@ -856,7 +868,7 @@ mod tests {
         let mut tree = Tree::new(nodes);
 
         let dest = vp("/plain.txt");
-        let stage = tree.begin_write(&dest, None).expect("begin");
+        let stage = tree.begin_write(&dest, None, false).expect("begin");
         tree.publish(stage, &dest).expect("publish");
 
         assert!(

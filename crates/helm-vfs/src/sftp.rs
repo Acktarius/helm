@@ -400,6 +400,7 @@ impl VfsProvider for SftpProvider {
             dest_remote: remote,
             path_display: display,
             offset: 0,
+            no_replace: opts.no_replace,
         })))
     }
 
@@ -628,6 +629,69 @@ impl VfsProvider for SftpProvider {
     }
 }
 
+/// Publish `staging` at `dest` only if nothing is there.
+///
+/// SFTP v3 `SSH_FXP_RENAME` is specified to fail when the target exists
+/// (OpenSSH implements it with `link` + `unlink`; only the `posix-rename`
+/// extension replaces), so a plain rename is the server's own no-replace
+/// publish and this never uses the rename-aside replacing path.
+///
+/// The destination is still probed first, and a failed rename is confirmed
+/// with a second probe: the protocol reports an occupied target only as a
+/// generic `SSH_FX_FAILURE`, and some servers implement plain rename with
+/// replacing semantics anyway. **Documented window:** on such a server an
+/// entry created between the probe and the rename is replaced; on a
+/// conforming server the rename itself refuses it. Either way the staged file
+/// is removed when the destination is found occupied.
+async fn publish_no_replace(
+    sftp: &SftpSession,
+    path_display: &str,
+    staging: &str,
+    dest: &str,
+) -> Result<()> {
+    let occupied = || VfsError::AlreadyExists {
+        path: path_display.to_owned(),
+    };
+    match sftp.symlink_metadata(dest).await {
+        Ok(_) => {
+            let _ = sftp.remove_file(staging).await;
+            return Err(occupied());
+        }
+        Err(russh_sftp::client::error::Error::Status(status))
+            if status.status_code == StatusCode::NoSuchFile => {}
+        Err(err) => {
+            // Keep staging on a transport failure so a reconnect can publish.
+            let vfs_err = VfsError::Io {
+                message: format!("publishing {path_display}: {err}"),
+            };
+            if !is_reconnectable(&vfs_err) {
+                let _ = sftp.remove_file(staging).await;
+            }
+            return Err(vfs_err);
+        }
+    }
+
+    match timeout(SFTP_CHUNK_IO_TIMEOUT, sftp.rename(staging, dest)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => {
+            if sftp.symlink_metadata(dest).await.is_ok() {
+                let _ = sftp.remove_file(staging).await;
+                return Err(occupied());
+            }
+            let vfs_err = VfsError::Io {
+                message: format!("publishing {path_display}: {err}"),
+            };
+            if !is_reconnectable(&vfs_err) {
+                let _ = sftp.remove_file(staging).await;
+            }
+            Err(vfs_err)
+        }
+        Err(_) => Err(VfsError::Io {
+            message: format!("publishing {path_display}: Timeout"),
+        }),
+    }
+}
+
 /// Replace an existing file destination without `remove_file` first.
 ///
 /// Moves `remote_to` aside, renames `remote_from` into place, then deletes the
@@ -844,6 +908,9 @@ struct SftpWriteSink {
     dest_remote: String,
     path_display: String,
     offset: u64,
+    /// [`WriteOptions::no_replace`]: publish with a plain (non-replacing)
+    /// rename and report an occupant as [`VfsError::AlreadyExists`].
+    no_replace: bool,
 }
 
 impl SftpWriteSink {
@@ -975,6 +1042,10 @@ impl SftpWriteSink {
             let state = SftpConnection::session_ref(&guard)?;
             Arc::clone(&state.sftp)
         };
+
+        if self.no_replace {
+            return publish_no_replace(&sftp, path_display, staging, dest).await;
+        }
 
         if let Ok(attrs) = sftp.symlink_metadata(dest).await {
             if attrs.is_dir() {

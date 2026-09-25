@@ -253,7 +253,7 @@ impl VfsProvider for TarArchiveProvider {
         })))
     }
 
-    fn write(&self, path: &VPath, _opts: WriteOptions) -> Result<WriteHandle> {
+    fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {
         if path.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot write over the archive root".to_owned(),
@@ -290,6 +290,7 @@ impl VfsProvider for TarArchiveProvider {
             member_key: key,
             buffer: Vec::new(),
             done: false,
+            no_replace: opts.no_replace,
         })))
     }
 
@@ -459,6 +460,9 @@ struct TarWriteSink {
     member_key: String,
     buffer: Vec<u8>,
     done: bool,
+    /// [`WriteOptions::no_replace`]: an entry at `member_key` when the
+    /// archive is rewritten refuses the publish.
+    no_replace: bool,
 }
 
 impl TarWriteSink {
@@ -484,24 +488,33 @@ impl WriteSink for TarWriteSink {
         self.ensure_open()?;
         self.done = true;
         let bytes = std::mem::take(&mut self.buffer);
-        // Re-check at publish: the name was free when write opened, but a
-        // concurrent mkdir may have claimed it. Replacing a directory with a
-        // file would violate the atomic-publish contract.
-        {
-            let members = TarArchiveProvider::load_members(&self.inner)?;
-            if dir_exists(&members, &self.member_key) && !file_exists(&members, &self.member_key) {
-                return Err(VfsError::IsADirectory {
-                    path: format!("/{}", self.member_key),
-                });
-            }
+        // Re-check at publish against the same members the rewrite starts
+        // from, so the check and the publication see one archive state: the
+        // name was free when write opened, but a concurrent mkdir or write may
+        // have claimed it. Replacing a directory with a file would violate
+        // the atomic-publish contract; replacing anything violates no-replace.
+        // The buffered bytes are the whole staged artefact, already dropped.
+        let mut members = TarArchiveProvider::load_members(&self.inner)?;
+        let is_dir = dir_exists(&members, &self.member_key);
+        let is_file = file_exists(&members, &self.member_key);
+        if self.no_replace && (is_dir || is_file) {
+            return Err(VfsError::AlreadyExists {
+                path: format!("/{}", self.member_key),
+            });
         }
-        TarArchiveProvider::rewrite(
-            &self.inner,
+        if is_dir && !is_file {
+            return Err(VfsError::IsADirectory {
+                path: format!("/{}", self.member_key),
+            });
+        }
+        apply_edit(
+            &mut members,
             TarEdit::UpsertFile {
                 key: &self.member_key,
                 bytes: &bytes,
             },
-        )
+        )?;
+        TarArchiveProvider::publish_members(&self.inner, &members)
     }
 
     fn abandon(&mut self) {

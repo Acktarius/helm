@@ -315,7 +315,8 @@ impl VfsProvider for FakeVfs {
 
     fn write(&self, path: &VPath, opts: WriteOptions) -> VfsResult<WriteHandle> {
         self.check(OpKind::Write, path)?;
-        let stage = lock_or_recover(&self.tree).begin_write(path, opts.staging_tag)?;
+        let stage =
+            lock_or_recover(&self.tree).begin_write(path, opts.staging_tag, opts.no_replace)?;
         Ok(WriteHandle::new(Box::new(StagedWriteSink::new(
             Arc::clone(&self.tree),
             Arc::clone(&self.faults),

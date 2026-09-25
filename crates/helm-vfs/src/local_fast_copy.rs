@@ -12,7 +12,9 @@ use std::path::Path;
 use crate::error::{Result, VfsError};
 use crate::local::{acquire_mutation_lock, BoundRoot, RootMutationLock};
 use crate::local_undo::is_owned_internal_path;
-use crate::local_write::{staging_basename, STAGING_PREFIX};
+use crate::local_write::{
+    publish_rename, refuse_directory_destination, staging_basename, STAGING_PREFIX,
+};
 use crate::provider::{FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport};
 use crate::vpath::VPath;
 
@@ -73,11 +75,10 @@ pub(crate) fn fast_copy_local(
         }
     }
 
-    if fs::symlink_metadata(dest_os).is_ok_and(|meta| meta.is_dir()) {
-        return Err(VfsError::IsADirectory {
-            path: dest_vpath.display(),
-        });
-    }
+    // Refused before copying a byte, as the streaming `write` does at open.
+    // Only a directory: a file occupant under no-replace is found by the
+    // publishing rename itself, which is the one check that cannot race.
+    refuse_directory_destination(dest_os, dest_vpath, opts.no_replace)?;
 
     let staging = parent.join(staging_basename(opts.staging_tag.as_ref()));
     debug_assert!(
@@ -90,7 +91,14 @@ pub(crate) fn fast_copy_local(
     let result = fast_copy_into_staging(source_os, &staging, dest_vpath, on_segment);
     match result {
         Ok(report) => {
-            publish_staged(&staging, dest_os, dest_vpath, mutation_lock, bound_root)?;
+            publish_staged(
+                &staging,
+                dest_os,
+                dest_vpath,
+                opts.no_replace,
+                mutation_lock,
+                bound_root,
+            )?;
             Ok(report)
         }
         Err(err) => {
@@ -104,6 +112,7 @@ fn publish_staged(
     staging: &Path,
     dest: &Path,
     dest_vpath: &VPath,
+    no_replace: bool,
     mutation_lock: &RootMutationLock,
     bound_root: &BoundRoot,
 ) -> Result<()> {
@@ -127,20 +136,14 @@ fn publish_staged(
             ),
         });
     }
-    if let Ok(meta) = fs::symlink_metadata(dest) {
-        if meta.is_dir() {
-            let _ = fs::remove_file(staging);
-            return Err(VfsError::IsADirectory {
-                path: dest_vpath.display(),
-            });
-        }
-    }
-    fs::rename(staging, dest).map_err(|err| {
+    if let Err(err) = refuse_directory_destination(dest, dest_vpath, no_replace) {
         let _ = fs::remove_file(staging);
-        VfsError::Io {
-            message: format!("publishing {}: {err}", dest_vpath.display()),
-        }
-    })?;
+        return Err(err);
+    }
+    if let Err(err) = publish_rename(staging, dest, dest_vpath, no_replace) {
+        let _ = fs::remove_file(staging);
+        return Err(err);
+    }
     #[cfg(test)]
     crate::local_write::record_publish_event(crate::local_write::PublishTestEvent::Rename);
     Ok(())
@@ -798,6 +801,7 @@ mod tests {
             &FastCopyOptions {
                 staging_tag: Some(tag.clone()),
                 require_proof: false,
+                no_replace: false,
             },
             &RootMutationLock::new(dir.path().to_path_buf()),
             &BoundRoot::open(dir.path()).expect("bound root"),
@@ -842,6 +846,7 @@ mod tests {
             &FastCopyOptions {
                 staging_tag: Some(tag),
                 require_proof: false,
+                no_replace: false,
             },
             &RootMutationLock::new(dir.path().to_path_buf()),
             &BoundRoot::open(dir.path()).expect("bound root"),

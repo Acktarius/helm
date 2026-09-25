@@ -392,6 +392,22 @@ pub struct WriteOptions {
     /// proof-producing publication; it never makes a provider claim a proof it
     /// cannot derive. Mirrors [`FastCopyOptions::require_proof`].
     pub require_proof: bool,
+    /// Publication must not replace an entry already at the destination.
+    ///
+    /// `false` — the default — publishes exactly as before: an existing file
+    /// at the destination is replaced atomically. `true` makes the provider
+    /// check for an occupant *at the moment of publication*, in the same step
+    /// as publishing wherever the platform allows it (a no-replace rename),
+    /// so an entry created while the bytes were flowing is never silently
+    /// replaced. When the destination is occupied the provider does not
+    /// publish, leaves the occupant untouched, removes its staged artefact
+    /// and returns [`VfsError::AlreadyExists`](crate::VfsError::AlreadyExists);
+    /// a caller that needs the occupant's kind or size reads its metadata.
+    ///
+    /// The check is deliberately **not** made when the handle is opened: the
+    /// point of the option is to replace a pre-copy existence probe, not to
+    /// add one. Mirrors [`FastCopyOptions::no_replace`].
+    pub no_replace: bool,
 }
 
 /// Options for [`VfsProvider::fast_copy`].
@@ -408,6 +424,12 @@ pub struct FastCopyOptions {
     /// Providers that cannot produce one must request generic fallback before
     /// changing `dest`.
     pub require_proof: bool,
+    /// Publication must not replace an entry already at `dest`; an occupied
+    /// destination at publish time yields
+    /// [`VfsError::AlreadyExists`](crate::VfsError::AlreadyExists) with the
+    /// occupant untouched and the staged copy removed. See
+    /// [`WriteOptions::no_replace`].
+    pub no_replace: bool,
 }
 
 /// Cumulative progress after one bounded segment of a [`VfsProvider::fast_copy`].

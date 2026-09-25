@@ -40,7 +40,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -349,6 +349,10 @@ pub(crate) struct StagedFile {
     /// ([`WriteOptions::require_proof`](crate::WriteOptions::require_proof)):
     /// nothing is hashed and publication reports no proof.
     proof_hasher: Option<blake3::Hasher>,
+    /// [`WriteOptions::no_replace`](crate::WriteOptions::no_replace): publish
+    /// with the platform's no-replace rename and report an occupant as
+    /// [`VfsError::AlreadyExists`].
+    no_replace: bool,
 }
 
 impl StagedFile {
@@ -361,6 +365,7 @@ impl StagedFile {
         dest_vpath: VPath,
         tag: Option<&StagingTag>,
         require_proof: bool,
+        no_replace: bool,
         mutation_lock: MutationLock,
         bound_root: BoundRoot,
     ) -> Result<Self> {
@@ -385,6 +390,7 @@ impl StagedFile {
             mutation_lock,
             bound_root,
             proof_hasher: require_proof.then(crate::local_undo::file_proof_hasher),
+            no_replace,
         })
     }
 
@@ -447,6 +453,61 @@ impl WriteSink for StagedFile {
     }
 }
 
+/// Refuse to publish over a directory.
+///
+/// Under no-replace the directory is an occupant like any other and is
+/// reported as [`VfsError::AlreadyExists`]; otherwise it keeps its historic
+/// [`VfsError::IsADirectory`]. Either way it is never replaced. Shared by the
+/// streaming and fast-copy publish paths.
+pub(crate) fn refuse_directory_destination(
+    dest: &Path,
+    dest_vpath: &VPath,
+    no_replace: bool,
+) -> Result<()> {
+    match fs::symlink_metadata(dest) {
+        Ok(meta) if meta.is_dir() && no_replace => Err(VfsError::AlreadyExists {
+            path: dest_vpath.display(),
+        }),
+        Ok(meta) if meta.is_dir() => Err(VfsError::IsADirectory {
+            path: dest_vpath.display(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Move a complete staged file onto its final name.
+///
+/// Default: `fs::rename`, which atomically replaces an existing file. Under
+/// no-replace: the platform's no-replace rename (`MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`, `renameat2(RENAME_NOREPLACE)`,
+/// `renamex_np(RENAME_EXCL)`), so the vacancy check and the publication are a
+/// single step and an entry created while the bytes were flowing is reported
+/// as [`VfsError::AlreadyExists`] rather than replaced. The caller removes the
+/// staged file on error.
+pub(crate) fn publish_rename(
+    staging: &Path,
+    dest: &Path,
+    dest_vpath: &VPath,
+    no_replace: bool,
+) -> Result<()> {
+    let renamed = if no_replace {
+        helm_platform::rename_no_replace(staging, dest)
+    } else {
+        fs::rename(staging, dest)
+    };
+    renamed.map_err(|err| {
+        if no_replace && err.kind() == io::ErrorKind::AlreadyExists {
+            VfsError::AlreadyExists {
+                path: dest_vpath.display(),
+            }
+        } else {
+            VfsError::Io {
+                message: format!("publishing {}: {err}", dest_vpath.display()),
+            }
+        }
+    })
+}
+
 impl StagedFile {
     fn publish(&mut self, with_proof: bool) -> Result<Option<crate::MutationProof>> {
         let mut file = self.file.take().ok_or_else(|| VfsError::Other {
@@ -501,22 +562,20 @@ impl StagedFile {
         // A directory at the destination is not something a file write may
         // replace: `fs::rename` would either fail obscurely or, on some
         // platforms with an empty directory, succeed and discard it.
-        if let Ok(meta) = fs::symlink_metadata(&self.dest) {
-            if meta.is_dir() {
-                drop(file);
-                let _ = fs::remove_file(&self.staging);
-                return Err(VfsError::IsADirectory {
-                    path: self.dest_vpath.display(),
-                });
-            }
-        }
-
-        if let Err(err) = fs::rename(&self.staging, &self.dest) {
+        if let Err(err) =
+            refuse_directory_destination(&self.dest, &self.dest_vpath, self.no_replace)
+        {
             drop(file);
             let _ = fs::remove_file(&self.staging);
-            return Err(VfsError::Io {
-                message: format!("publishing {}: {err}", self.dest_vpath.display()),
-            });
+            return Err(err);
+        }
+
+        if let Err(err) =
+            publish_rename(&self.staging, &self.dest, &self.dest_vpath, self.no_replace)
+        {
+            drop(file);
+            let _ = fs::remove_file(&self.staging);
+            return Err(err);
         }
         #[cfg(test)]
         record_publish_event(PublishTestEvent::Rename);

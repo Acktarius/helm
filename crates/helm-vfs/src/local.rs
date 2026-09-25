@@ -2047,6 +2047,7 @@ impl VfsProvider for LocalProvider {
             path.clone(),
             opts.staging_tag.as_ref(),
             opts.require_proof,
+            opts.no_replace,
             Arc::clone(&self.mutation_lock),
             bound_root,
         )?)))

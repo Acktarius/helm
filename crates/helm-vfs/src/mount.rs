@@ -1410,4 +1410,156 @@ mod tests {
             "pathless intersection must clear fast_copy when any mount lacks it"
         );
     }
+
+    /// Records the `no_replace` each forwarded write / fast copy arrived with,
+    /// and answers the way an occupied destination would under no-replace, so
+    /// the test sees both the option going in and the typed outcome coming
+    /// back out through the mount.
+    #[derive(Default)]
+    struct NoReplaceRecorder {
+        seen: std::sync::Mutex<Vec<(&'static str, String, bool)>>,
+    }
+
+    impl NoReplaceRecorder {
+        fn answer(&self, op: &'static str, path: &VPath, no_replace: bool) -> VfsError {
+            self.seen
+                .lock()
+                .expect("recorder lock")
+                .push((op, path.display(), no_replace));
+            if no_replace {
+                VfsError::AlreadyExists {
+                    path: path.display(),
+                }
+            } else {
+                VfsError::Unsupported { op }
+            }
+        }
+    }
+
+    impl VfsProvider for NoReplaceRecorder {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                fast_copy: true,
+                ..local_like_caps()
+            }
+        }
+
+        fn write(
+            &self,
+            path: &VPath,
+            opts: crate::provider::WriteOptions,
+        ) -> Result<crate::provider::WriteHandle> {
+            Err(self.answer("write", path, opts.no_replace))
+        }
+
+        fn fast_copy(
+            &self,
+            _source: &VPath,
+            dest: &VPath,
+            opts: crate::provider::FastCopyOptions,
+            _on_segment: &mut dyn FnMut(crate::provider::FastCopyProgress) -> bool,
+        ) -> Result<crate::provider::FastCopyReport> {
+            Err(self.answer("fast_copy", dest, opts.no_replace))
+        }
+    }
+
+    /// The mount layer forwards the caller's `no_replace` unchanged — in both
+    /// directions, for both publish paths — and hands the provider's
+    /// `AlreadyExists` back untouched. A mount that dropped or forced the flag
+    /// would turn the runner's no-replace copy into a silent overwrite (or
+    /// every overwrite into a refusal) for every mounted path.
+    #[test]
+    fn mounted_provider_forwards_no_replace_unchanged_for_write_and_fast_copy() {
+        let recorder = Arc::new(NoReplaceRecorder::default());
+        let mut table = MountTable::new();
+        table.mount(
+            vp("/M"),
+            Arc::clone(&recorder) as Arc<dyn VfsProvider + Send + Sync>,
+        );
+        let mounted = MountedProvider::new(table);
+
+        for no_replace in [true, false] {
+            let write = mounted.write(
+                &vp("/M/dest.bin"),
+                crate::provider::WriteOptions {
+                    no_replace,
+                    ..crate::provider::WriteOptions::default()
+                },
+            );
+            let copy = mounted.fast_copy(
+                &vp("/M/src.bin"),
+                &vp("/M/copy.bin"),
+                crate::provider::FastCopyOptions {
+                    no_replace,
+                    ..crate::provider::FastCopyOptions::default()
+                },
+                &mut |_| true,
+            );
+            for (what, outcome) in [("write", write.err()), ("fast_copy", copy.err())] {
+                assert_eq!(
+                    outcome.as_ref().map(|err| matches!(err, VfsError::AlreadyExists { .. })),
+                    Some(no_replace),
+                    "{what} with no_replace={no_replace} must come back as the provider answered, got {outcome:?}"
+                );
+            }
+        }
+
+        assert_eq!(
+            *recorder.seen.lock().expect("recorder lock"),
+            vec![
+                ("write", "/dest.bin".to_owned(), true),
+                ("fast_copy", "/copy.bin".to_owned(), true),
+                ("write", "/dest.bin".to_owned(), false),
+                ("fast_copy", "/copy.bin".to_owned(), false),
+            ],
+            "each call must reach the mounted provider, prefix stripped, with the caller's flag"
+        );
+    }
+
+    /// The same through a real `LocalProvider` mount: an occupied destination
+    /// is refused and the occupant survives.
+    #[test]
+    fn a_no_replace_publish_through_a_local_mount_refuses_an_occupant() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("taken.txt"), b"occupant").expect("occupant");
+        std::fs::write(dir.path().join("src.txt"), b"source").expect("source");
+        let mut table = MountTable::new();
+        table.mount(
+            vp("/X"),
+            Arc::new(LocalProvider::new(dir.path().to_path_buf())),
+        );
+        let mounted = MountedProvider::new(table);
+
+        let mut writer = mounted
+            .write(
+                &vp("/X/taken.txt"),
+                crate::provider::WriteOptions {
+                    no_replace: true,
+                    ..crate::provider::WriteOptions::default()
+                },
+            )
+            .expect("open");
+        writer.write_all(b"mine").expect("stage");
+        let err = writer.finish().expect_err("occupied");
+        assert!(matches!(err, VfsError::AlreadyExists { .. }), "got {err:?}");
+
+        if mounted.capabilities().fast_copy {
+            let err = mounted
+                .fast_copy(
+                    &vp("/X/src.txt"),
+                    &vp("/X/taken.txt"),
+                    crate::provider::FastCopyOptions {
+                        no_replace: true,
+                        ..crate::provider::FastCopyOptions::default()
+                    },
+                    &mut |_| true,
+                )
+                .expect_err("occupied");
+            assert!(matches!(err, VfsError::AlreadyExists { .. }), "got {err:?}");
+        }
+        assert_eq!(
+            std::fs::read(dir.path().join("taken.txt")).expect("read"),
+            b"occupant"
+        );
+    }
 }

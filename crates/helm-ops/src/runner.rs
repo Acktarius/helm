@@ -482,6 +482,9 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
             staging_tag: ctx.staging_tag.clone(),
             // The archive's proof becomes its undo fact (`published_mutation`).
             require_proof: true,
+            // Replacing publish on purpose: an occupied target was already
+            // resolved by the conflict policy before this item ran.
+            no_replace: false,
         },
     ) {
         Ok(publication) => {
@@ -594,6 +597,9 @@ fn publish_empty_file(
             staging_tag: ctx.staging_tag.clone(),
             // The empty file's proof becomes its undo fact.
             require_proof: true,
+            // Replacing publish on purpose: the caller's occupant check has
+            // already applied the conflict policy (Overwrite stashes first).
+            no_replace: false,
         },
     )?;
     writer
@@ -1074,6 +1080,9 @@ fn copy_bytes(
             FastCopyOptions {
                 staging_tag: ctx.staging_tag.clone(),
                 require_proof: ctx.require_copy_proof,
+                // Today's check-first path: the occupant was resolved before
+                // the copy started. Opting in is task 3.2.
+                no_replace: false,
             },
             &mut on_segment,
         ) {
@@ -1128,6 +1137,9 @@ fn copy_bytes_generic(
             // copies that stream because no fast path exists — so skipping it
             // here would turn undoable copies into undo barriers.
             require_proof: true,
+            // Today's check-first path: the occupant was resolved before the
+            // copy started. Opting in is task 3.2.
+            no_replace: false,
         },
     )?;
 
