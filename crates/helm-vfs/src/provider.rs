@@ -458,6 +458,13 @@ pub enum FastCopyMechanism {
     CloneFile,
     /// Windows `CopyFileExW`.
     CopyFileEx,
+    /// A plain read of the source and write of the staged artefact, with no
+    /// platform copy call: Windows local-drive files small enough that
+    /// `CopyFileExW`'s per-call cost outweighs moving the bytes (see
+    /// `SMALL_FILE_READ_WRITE_MAX_BYTES` in the local provider). Carries
+    /// neither the source's attributes nor its last-write time, like any
+    /// streamed copy.
+    ReadWrite,
 }
 
 /// Outcome of a successful [`VfsProvider::fast_copy`].

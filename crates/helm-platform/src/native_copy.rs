@@ -41,6 +41,70 @@ pub fn copy_file(
     windows_impl::copy_file(source, destination, on_progress)
 }
 
+/// Is `path` on a local fixed drive named by a drive letter (`C:\…`,
+/// `\\?\C:\…`) — the only drive kind the small-file read + write cut-over was
+/// measured on? Removable and RAM drives answer `false` and keep `CopyFileExW`.
+///
+/// `false` for a UNC path (`\\server\share\…`, `\\?\UNC\server\share\…`), a
+/// drive letter mapped to a share (`DRIVE_REMOTE`), and anything whose volume
+/// is not named by a letter (volume-GUID and device paths, relative paths).
+/// On a network volume `CopyFileExW` can hand the copy to the server (SMB
+/// copy offload) instead of pulling the bytes through this machine, so a
+/// caller choosing between it and its own read + write must keep it there;
+/// answering `false` whenever the volume is not known to be local keeps the
+/// platform mechanism by default. The drive type is asked once per letter per
+/// process.
+pub fn is_local_drive_path(path: &Path) -> bool {
+    drive_letter(path).is_some_and(drive_is_local)
+}
+
+/// The drive letter a path names, upper-cased, if it names one.
+fn drive_letter(path: &Path) -> Option<u8> {
+    use std::path::{Component, Prefix};
+
+    match path.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                Some(letter.to_ascii_uppercase())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Per drive letter: 0 not asked yet, 1 local, 2 not local.
+static DRIVE_LOCALITY: [std::sync::atomic::AtomicU8; 26] =
+    [const { std::sync::atomic::AtomicU8::new(0) }; 26];
+
+fn drive_is_local(letter: u8) -> bool {
+    use std::sync::atomic::Ordering;
+
+    // `GetDriveTypeW` answers (stable Win32 ABI values).
+    const DRIVE_FIXED: u32 = 3;
+
+    let Some(slot) = letter
+        .checked_sub(b'A')
+        .and_then(|index| DRIVE_LOCALITY.get(usize::from(index)))
+    else {
+        return false;
+    };
+    match slot.load(Ordering::Relaxed) {
+        1 => return true,
+        2 => return false,
+        _ => {}
+    }
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` is a live NUL-terminated UTF-16 root path; the call
+    // only reads it.
+    let kind = unsafe {
+        windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(root.as_ptr()))
+    };
+    let local = kind == DRIVE_FIXED;
+    slot.store(if local { 1 } else { 2 }, Ordering::Relaxed);
+    local
+}
+
 mod windows_impl {
     use std::any::Any;
     use std::ffi::c_void;
@@ -160,5 +224,39 @@ mod windows_impl {
         } else {
             io::Error::other(error.message())
         }
+    }
+}
+
+#[cfg(test)]
+mod locality_tests {
+    use super::*;
+
+    #[test]
+    fn unc_and_letterless_paths_are_not_local_drives() {
+        for path in [
+            r"\\server\share\file.bin",
+            r"\\?\UNC\server\share\file.bin",
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\file.bin",
+            r"\\.\PhysicalDrive0",
+            r"relative\file.bin",
+        ] {
+            assert!(!is_local_drive_path(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn drive_letters_are_read_from_plain_and_verbatim_paths() {
+        assert_eq!(drive_letter(Path::new(r"c:\dir\file.bin")), Some(b'C'));
+        assert_eq!(drive_letter(Path::new(r"\\?\D:\dir\file.bin")), Some(b'D'));
+        assert_eq!(drive_letter(Path::new(r"\\?\UNC\server\share")), None);
+    }
+
+    #[test]
+    fn the_system_drive_is_a_local_drive_in_both_spellings() {
+        let system = std::env::var("SystemDrive").expect("SystemDrive is set on Windows");
+        let plain = format!(r"{system}\Windows");
+        let verbatim = format!(r"\\?\{plain}");
+        assert!(is_local_drive_path(Path::new(&plain)), "{plain}");
+        assert!(is_local_drive_path(Path::new(&verbatim)), "{verbatim}");
     }
 }

@@ -15,7 +15,8 @@ use crate::error::{Result, VfsError};
 use crate::local::{acquire_mutation_lock, BoundRoot, RootMutationLock};
 use crate::local_undo::is_owned_internal_path;
 use crate::local_write::{
-    publish_rename, refuse_directory_destination, staging_basename, STAGING_PREFIX,
+    prechecks_before_acting, publish_unless_refused, refuse_directory_destination,
+    staging_basename, STAGING_PREFIX,
 };
 use crate::provider::{FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport};
 use crate::vpath::VPath;
@@ -32,6 +33,29 @@ use crate::vpath::VPath;
 /// the gated mix (≤128 MiB files). Mechanism on this host: `CopyFileRange`
 /// (FICLONE/`Reflink` fails on stock ext4 without reflink).
 pub(crate) const FAST_COPY_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Largest Windows local-drive file copied with a plain read + write into
+/// the staged artefact instead of `CopyFileExW` (reported as
+/// [`FastCopyMechanism::ReadWrite`]).
+///
+/// **Measured basis** (task 6b.2 of `copy-engine-throughput`; probe
+/// `engine_overhead_probe::copy_size_cutover`, NTFS on the F9 host, warm
+/// cache, staging + no-replace rename included, medians of 3): read + write
+/// beats `CopyFileExW` by 49 % at 4 KiB, 41 % at 16 KiB, 34 % at 64 KiB,
+/// 37 % at 128 KiB and 29 % at 256 KiB from one thread (4–14 % from eight),
+/// and loses from 1 MiB (−11 % ×1, −12 % ×8; −44 % at 4 MiB). The crossover
+/// lies between 256 KiB and 1 MiB. The cut-over sits at 64 KiB, inside the
+/// measured win and well clear of the crossover, because a file taking this
+/// path gives up what `CopyFileExW` carries onto the copy — the source's
+/// attributes (read-only) and last-write time (finding F3) — and the gain
+/// that matters is on the small files that dominate a tree copy (the soak
+/// small-file mix is ≤ 4 KiB). Raising it to 256 KiB is measured-safe and
+/// would widen that behaviour change to more files.
+///
+/// Network volumes keep `CopyFileExW` at every size: there it can offload
+/// the copy to the server (`helm_platform::native_copy::is_local_drive_path`).
+#[cfg(windows)]
+pub(crate) const SMALL_FILE_READ_WRITE_MAX_BYTES: u64 = 64 * 1024;
 
 /// Copy `source_os` into a new staging file beside `dest_os`, then publish.
 ///
@@ -55,36 +79,43 @@ pub(crate) fn fast_copy_local(
         ),
     })?;
 
-    match fs::metadata(parent) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            return Err(VfsError::NotADirectory {
-                path: parent.display().to_string(),
-            })
+    // Where the copy and the no-replace rename refuse these cases themselves
+    // (`prechecks_before_acting`), nothing is stat-ed here: the caller types
+    // a failure afterwards.
+    if prechecks_before_acting(opts.no_replace) {
+        #[cfg(test)]
+        crate::local_write::record_precheck(crate::local_write::PrecheckTestEvent::Parent);
+        match fs::metadata(parent) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(VfsError::NotADirectory {
+                    path: parent.display().to_string(),
+                })
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Err(VfsError::NotFound {
+                    path: parent.display().to_string(),
+                })
+            }
+            Err(err) => {
+                return Err(VfsError::Io {
+                    message: format!(
+                        "cannot prepare fast-copy parent for {}: {err}",
+                        dest_vpath.display()
+                    ),
+                })
+            }
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Err(VfsError::NotFound {
-                path: parent.display().to_string(),
-            })
-        }
-        Err(err) => {
-            return Err(VfsError::Io {
-                message: format!(
-                    "cannot prepare fast-copy parent for {}: {err}",
-                    dest_vpath.display()
-                ),
-            })
-        }
-    }
 
-    // A directory is refused before copying a byte. Under no-replace it is
-    // reported as `AlreadyExists`, like any occupant; the streaming `write`
-    // instead refuses it at open as `IsADirectory` whatever the options — the
-    // runner treats both as "occupied" and reads the occupant's kind from
-    // metadata. Only a directory: a file occupant under no-replace is found
-    // by the publishing rename itself, which is the one check that cannot
-    // race.
-    refuse_directory_destination(dest_os, dest_vpath, opts.no_replace)?;
+        // A directory is refused before copying a byte. Under no-replace it
+        // is reported as `AlreadyExists`, like any occupant; the streaming
+        // `write` instead refuses it at open as `IsADirectory` — the runner
+        // treats both as "occupied" and reads the occupant's kind from
+        // metadata. Only a directory: a file occupant under no-replace is
+        // found by the publishing rename itself, which is the one check that
+        // cannot race.
+        refuse_directory_destination(dest_os, dest_vpath, opts.no_replace)?;
+    }
 
     let staging = parent.join(staging_basename(opts.staging_tag.as_ref()));
     debug_assert!(
@@ -142,11 +173,7 @@ fn publish_staged(
             ),
         });
     }
-    if let Err(err) = refuse_directory_destination(dest, dest_vpath, no_replace) {
-        let _ = fs::remove_file(staging);
-        return Err(err);
-    }
-    if let Err(err) = publish_rename(staging, dest, dest_vpath, no_replace) {
+    if let Err(err) = publish_unless_refused(staging, dest, dest_vpath, no_replace) {
         let _ = fs::remove_file(staging);
         return Err(err);
     }
@@ -507,7 +534,26 @@ fn windows_fast_copy(
     dest_vpath: &VPath,
     on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
 ) -> Result<FastCopyReport> {
-    use helm_platform::native_copy::{copy_file, NativeCopyOutcome};
+    use helm_platform::native_copy::{copy_file, is_local_drive_path, NativeCopyOutcome};
+
+    // Small local files: the bytes cost less than `CopyFileExW`'s setup (see
+    // `SMALL_FILE_READ_WRITE_MAX_BYTES`). The source is opened once and sized
+    // from its handle; a larger one is closed again and handed to the
+    // platform call, which costs a large copy one extra open.
+    if is_local_drive_path(source_os) && is_local_drive_path(staging) {
+        let source = fs::File::open(source_os).map_err(|err| VfsError::Io {
+            message: format!("open source {}: {err}", source_os.display()),
+        })?;
+        let len = source
+            .metadata()
+            .map_err(|err| VfsError::Io {
+                message: format!("stat source {}: {err}", source_os.display()),
+            })?
+            .len();
+        if len <= SMALL_FILE_READ_WRITE_MAX_BYTES {
+            return windows_read_write(source, len, source_os, staging, dest_vpath, on_segment);
+        }
+    }
 
     // `CopyFileExW` creates the staging file itself (fail-if-exists, so a
     // name collision is reported, never overwritten; nothing has created the
@@ -549,6 +595,57 @@ fn windows_fast_copy(
     Ok(FastCopyReport {
         bytes_copied: bytes,
         mechanism: FastCopyMechanism::CopyFileEx,
+        proof: None,
+    })
+}
+
+/// Copy a small, already opened source into a new staging file with one read
+/// and one write ([`FastCopyMechanism::ReadWrite`]).
+///
+/// `create_new`, like `CopyFileExW`'s fail-if-exists: a staging-name
+/// collision is an error, never an overwrite. The file is closed before the
+/// one progress tick, so a cancel there leaves the caller a closed staging
+/// file to remove. Neither attributes nor the last-write time are carried
+/// (a streamed copy carries neither either; F3), and there is no fsync (D1).
+#[cfg(windows)]
+fn windows_read_write(
+    mut source: fs::File,
+    len: u64,
+    source_os: &Path,
+    staging: &Path,
+    dest_vpath: &VPath,
+    on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
+) -> Result<FastCopyReport> {
+    use std::io::{Read, Write};
+
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    source.read_to_end(&mut bytes).map_err(|err| VfsError::Io {
+        message: format!("read source {}: {err}", source_os.display()),
+    })?;
+    drop(source);
+    let mut staged = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(staging)
+        .map_err(|err| VfsError::Io {
+            message: format!(
+                "cannot stage a fast-copy for {}: {err}",
+                dest_vpath.display()
+            ),
+        })?;
+    staged.write_all(&bytes).map_err(|err| VfsError::Io {
+        message: format!("write staged copy of {}: {err}", dest_vpath.display()),
+    })?;
+    drop(staged);
+    let copied = bytes.len() as u64;
+    if !on_segment(FastCopyProgress {
+        bytes_copied: copied,
+    }) {
+        return Err(interrupted());
+    }
+    Ok(FastCopyReport {
+        bytes_copied: copied,
+        mechanism: FastCopyMechanism::ReadWrite,
         proof: None,
     })
 }
@@ -950,5 +1047,128 @@ mod tests {
         assert!(cross.is_fast_copy_fallback());
         assert!(fallback.is_fast_copy_fallback());
         assert!(!io.is_fast_copy_fallback());
+    }
+}
+
+/// Which mechanism a Windows local fast copy picks by size (task 6b.2). The
+/// fixtures sit exactly on either side of the cut-over constant, so a
+/// boundary off by one either way fails one of them.
+#[cfg(test)]
+#[cfg(windows)]
+mod small_file_tests {
+    use super::*;
+    use crate::provider::VfsProvider;
+    use crate::LocalProvider;
+    use tempfile::tempdir;
+
+    fn payload(len: u64) -> Vec<u8> {
+        (0..len)
+            .map(|index| ((index * 31 + 7) % 251) as u8)
+            .collect()
+    }
+
+    fn staging_leftovers(dir: &Path) -> Vec<std::path::PathBuf> {
+        fs::read_dir(dir)
+            .expect("read fixture directory")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGING_PREFIX)
+            })
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    /// Copy a `len`-byte source through `LocalProvider::fast_copy` with the
+    /// runner's no-replace options; returns the report and every progress
+    /// tick.
+    fn copy_of_len(len: u64) -> (FastCopyReport, Vec<u64>) {
+        let dir = tempdir().expect("tempdir");
+        let bytes = payload(len);
+        fs::write(dir.path().join("source.bin"), &bytes).expect("write source");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let mut ticks = Vec::new();
+        let report = provider
+            .fast_copy(
+                &VPath::parse("/source.bin").expect("vpath"),
+                &VPath::parse("/copy.bin").expect("vpath"),
+                FastCopyOptions {
+                    no_replace: true,
+                    ..FastCopyOptions::default()
+                },
+                &mut |progress| {
+                    ticks.push(progress.bytes_copied);
+                    true
+                },
+            )
+            .expect("fast copy");
+        assert_eq!(
+            fs::read(dir.path().join("copy.bin")).expect("read copy"),
+            bytes
+        );
+        assert_eq!(
+            staging_leftovers(dir.path()),
+            Vec::<std::path::PathBuf>::new()
+        );
+        (report, ticks)
+    }
+
+    #[test]
+    fn a_file_at_the_cut_over_is_copied_by_read_write() {
+        let (report, ticks) = copy_of_len(SMALL_FILE_READ_WRITE_MAX_BYTES);
+        assert_eq!(report.mechanism, FastCopyMechanism::ReadWrite);
+        assert_eq!(report.bytes_copied, SMALL_FILE_READ_WRITE_MAX_BYTES);
+        assert_eq!(report.proof, None, "fast copy still produces no proof");
+        assert_eq!(
+            ticks,
+            vec![SMALL_FILE_READ_WRITE_MAX_BYTES],
+            "one tick, the whole file"
+        );
+    }
+
+    #[test]
+    fn a_file_one_byte_past_the_cut_over_is_copied_by_copyfileex() {
+        let (report, _) = copy_of_len(SMALL_FILE_READ_WRITE_MAX_BYTES + 1);
+        assert_eq!(report.mechanism, FastCopyMechanism::CopyFileEx);
+        assert_eq!(report.bytes_copied, SMALL_FILE_READ_WRITE_MAX_BYTES + 1);
+    }
+
+    #[test]
+    fn an_empty_file_is_copied_by_read_write_with_its_one_tick() {
+        let (report, ticks) = copy_of_len(0);
+        assert_eq!(report.mechanism, FastCopyMechanism::ReadWrite);
+        assert_eq!(report.bytes_copied, 0);
+        assert_eq!(ticks, vec![0], "the engine's control check still runs once");
+    }
+
+    /// A cancel answered on the read + write path's only tick publishes
+    /// nothing and leaves no staging file, like a cancelled `CopyFileExW`.
+    #[test]
+    fn a_cancel_on_the_read_write_tick_publishes_nothing() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("source.bin"), payload(4096)).expect("write source");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let err = provider
+            .fast_copy(
+                &VPath::parse("/source.bin").expect("vpath"),
+                &VPath::parse("/copy.bin").expect("vpath"),
+                FastCopyOptions {
+                    no_replace: true,
+                    ..FastCopyOptions::default()
+                },
+                &mut |_| false,
+            )
+            .expect_err("a callback answering false stops the copy");
+        assert!(
+            matches!(&err, VfsError::Other { message } if message == "operation interrupted"),
+            "got {err:?}"
+        );
+        assert!(!dir.path().join("copy.bin").exists());
+        assert_eq!(
+            staging_leftovers(dir.path()),
+            Vec::<std::path::PathBuf>::new()
+        );
     }
 }

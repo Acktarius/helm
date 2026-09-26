@@ -129,6 +129,15 @@ fn discard_quarantine_paths(paths: &BackupPaths) -> Result<DiscardQuarantine> {
 }
 
 /// Parallel item width: ×8 `std::fs::copy` measured ≈2.4–3.3k files/s vs ≈1.1–1.3k ×1 on NTFS (2026-09-25/26); tune freely, the spec only requires > 1.
+///
+/// Re-measured on Windows after the stat-free no-replace publish and the
+/// small-file read + write path (task 6b.3 of `copy-engine-throughput`;
+/// `engine_overhead_probe::local_engine_matrix` with `PROBE_PRODUCTION`:
+/// journal on, `MountedProvider` + identity; files/s, medians): 5000 × 5 KB
+/// width 2/4/8 = 1358/1370/1342, 2000 × 64 KiB = 1322/1361/1321, 256 × 1 MiB
+/// = 914/1065/1219. Small files are flat from 2 to 8 (the serialising
+/// same-directory rename caps them); larger files keep gaining up to 8, so 8
+/// stays, on every platform (Linux and macOS were not re-measured).
 const LOCAL_PARALLEL_ITEMS: usize = 8;
 
 /// Recovery is exceptional, but remains bounded even on hostile directory trees.
@@ -2029,31 +2038,44 @@ impl VfsProvider for LocalProvider {
         let parent = real.parent().ok_or_else(|| VfsError::InvalidInput {
             message: format!("{} has no parent directory", path.display()),
         })?;
-        match fs::metadata(parent) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => {
-                return Err(VfsError::NotADirectory {
-                    path: parent_display(path),
-                })
-            }
-            Err(err) => {
-                return Err(match err.kind() {
-                    io::ErrorKind::NotFound => VfsError::NotFound {
+        let prechecks = crate::local_write::prechecks_before_acting(opts.no_replace);
+        // Without pre-checks the staging open below answers the same
+        // question — it fails on a missing or non-directory parent — and a
+        // stat after that failure names it; this is the parent it looks at.
+        let unchecked_parent = (!prechecks).then(|| parent.to_path_buf());
+        if prechecks {
+            #[cfg(test)]
+            crate::local_write::record_precheck(crate::local_write::PrecheckTestEvent::Parent);
+            match fs::metadata(parent) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {
+                    return Err(VfsError::NotADirectory {
                         path: parent_display(path),
-                    },
-                    _ => map_io_error(&err, path),
-                })
+                    })
+                }
+                Err(err) => {
+                    return Err(match err.kind() {
+                        io::ErrorKind::NotFound => VfsError::NotFound {
+                            path: parent_display(path),
+                        },
+                        _ => map_io_error(&err, path),
+                    })
+                }
+            }
+            // Refused here as well as in `finish`: a caller that streams a
+            // gigabyte before being told the destination was a directory all
+            // along has been let down. Unchecked (Windows no-replace), the
+            // publishing rename refuses it instead — see
+            // `prechecks_before_acting` for why that trade is made.
+            #[cfg(test)]
+            crate::local_write::record_precheck(crate::local_write::PrecheckTestEvent::Destination);
+            if fs::symlink_metadata(&real).is_ok_and(|meta| meta.is_dir()) {
+                return Err(VfsError::IsADirectory {
+                    path: path.display(),
+                });
             }
         }
-        // Refused here as well as in `finish`: a caller that streams a
-        // gigabyte before being told the destination was a directory all
-        // along has been let down.
-        if fs::symlink_metadata(&real).is_ok_and(|meta| meta.is_dir()) {
-            return Err(VfsError::IsADirectory {
-                path: path.display(),
-            });
-        }
-        Ok(WriteHandle::new(Box::new(StagedFile::create(
+        let staged = StagedFile::create(
             real,
             path.clone(),
             opts.staging_tag.as_ref(),
@@ -2061,7 +2083,14 @@ impl VfsProvider for LocalProvider {
             opts.no_replace,
             Arc::clone(&self.mutation_lock),
             bound_root,
-        )?)))
+        )
+        .map_err(|err| match unchecked_parent {
+            Some(parent) => {
+                crate::local_write::parent_refusal(&parent, || parent_display(path)).unwrap_or(err)
+            }
+            None => err,
+        })?;
+        Ok(WriteHandle::new(Box::new(staged)))
     }
 
     fn fast_copy(
@@ -2088,15 +2117,20 @@ impl VfsProvider for LocalProvider {
                 message: "cannot fast-copy over the provider root".to_owned(),
             });
         }
-        // Source must be a readable file (not a directory).
-        let src_meta =
-            fs::symlink_metadata(&source_os).map_err(|err| map_io_error(&err, source))?;
-        if src_meta.is_dir() {
-            return Err(VfsError::IsADirectory {
-                path: source.display(),
-            });
+        let prechecks = crate::local_write::prechecks_before_acting(opts.no_replace);
+        if prechecks {
+            // Source must be a readable file (not a directory).
+            #[cfg(test)]
+            crate::local_write::record_precheck(crate::local_write::PrecheckTestEvent::Source);
+            let src_meta =
+                fs::symlink_metadata(&source_os).map_err(|err| map_io_error(&err, source))?;
+            if src_meta.is_dir() {
+                return Err(VfsError::IsADirectory {
+                    path: source.display(),
+                });
+            }
         }
-        crate::local_fast_copy::fast_copy_local(
+        let copied = crate::local_fast_copy::fast_copy_local(
             &source_os,
             &dest_os,
             dest,
@@ -2104,7 +2138,11 @@ impl VfsProvider for LocalProvider {
             &self.mutation_lock,
             &bound_root,
             on_segment,
-        )
+        );
+        if prechecks {
+            return copied;
+        }
+        copied.map_err(|err| type_unchecked_copy_failure(err, source, &source_os, &dest_os))
     }
 
     /// Removes any staging artefact left beside `dest` under `tag`.
@@ -2696,6 +2734,39 @@ fn child_vpath(resolved_dir: &Path, base: &VPath, event_path: &Path) -> Option<V
     let mut child = base.clone();
     child.push(VfsName::from(file_name));
     Some(child)
+}
+
+/// Type a no-replace fast copy that ran without its pre-checks and failed
+/// with a plain I/O error, the way those pre-checks would have refused it —
+/// in their order: a missing or directory source, then a missing or
+/// non-directory destination parent (named by its OS path, as the parent
+/// pre-check in `local_fast_copy` names it). A directory at the destination
+/// is typed by the publish itself. Interrupts, fallback signals and already
+/// typed outcomes pass through untouched.
+fn type_unchecked_copy_failure(
+    err: VfsError,
+    source: &VPath,
+    source_os: &Path,
+    dest_os: &Path,
+) -> VfsError {
+    if !matches!(err, VfsError::Io { .. }) {
+        return err;
+    }
+    match fs::symlink_metadata(source_os) {
+        Err(source_err) => return map_io_error(&source_err, source),
+        Ok(meta) if meta.is_dir() => {
+            return VfsError::IsADirectory {
+                path: source.display(),
+            }
+        }
+        Ok(_) => {}
+    }
+    dest_os
+        .parent()
+        .and_then(|parent| {
+            crate::local_write::parent_refusal(parent, || parent.display().to_string())
+        })
+        .unwrap_or(err)
 }
 
 /// How a path's *parent* should be spelled in an error about it.

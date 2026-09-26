@@ -112,6 +112,51 @@ pub(crate) fn record_publish_event(event: PublishTestEvent) {
     });
 }
 
+/// A stat a local write or fast copy made *before* acting, to refuse a bad
+/// source or destination early (test observation).
+///
+/// Recorded where the pre-checks run, never by the stat that types an error
+/// after the real operation failed, so a test can assert which paths still
+/// look before they act.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrecheckTestEvent {
+    /// The copy source was stat-ed to refuse a directory.
+    Source,
+    /// The destination's parent was stat-ed to refuse a missing or
+    /// non-directory parent.
+    Parent,
+    /// The destination was stat-ed to refuse a directory.
+    Destination,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PRECHECK_TEST_EVENTS: std::cell::RefCell<Option<Vec<PrecheckTestEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Start recording [`PrecheckTestEvent`]s on this thread.
+#[cfg(test)]
+pub(crate) fn observe_prechecks() {
+    PRECHECK_TEST_EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
+}
+
+/// Stop recording and return what was recorded since [`observe_prechecks`].
+#[cfg(test)]
+pub(crate) fn take_prechecks() -> Vec<PrecheckTestEvent> {
+    PRECHECK_TEST_EVENTS.with(|events| events.borrow_mut().take().unwrap_or_default())
+}
+
+#[cfg(test)]
+pub(crate) fn record_precheck(event: PrecheckTestEvent) {
+    PRECHECK_TEST_EVENTS.with(|events| {
+        if let Some(events) = events.borrow_mut().as_mut() {
+            events.push(event);
+        }
+    });
+}
+
 #[cfg(test)]
 thread_local! {
     static PROOF_HASHED_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
@@ -464,6 +509,8 @@ pub(crate) fn refuse_directory_destination(
     dest_vpath: &VPath,
     no_replace: bool,
 ) -> Result<()> {
+    #[cfg(test)]
+    record_precheck(PrecheckTestEvent::Destination);
     match fs::symlink_metadata(dest) {
         Ok(meta) if meta.is_dir() && no_replace => Err(VfsError::AlreadyExists {
             path: dest_vpath.display(),
@@ -473,6 +520,78 @@ pub(crate) fn refuse_directory_destination(
         }),
         _ => Ok(()),
     }
+}
+
+/// Does a local write or fast copy stat before it acts?
+///
+/// Not on Windows under no-replace, which is how the runner copies every
+/// destination its plan found free. There the operation itself refuses every
+/// case the pre-checks exist for: `CopyFileExW` and the staging open fail on
+/// a missing or non-directory parent and on a directory source, and the
+/// no-replace `MoveFileExW` refuses any occupant — file or directory — in the
+/// same step that publishes. Each pre-check is a full path walk (the F9
+/// profile of `copy-engine-throughput` measured four per fast copy at
+/// ≈ 246 µs per file from one thread, ≈ 701 µs from eight), so they are
+/// skipped there, and a failure is typed afterwards by a stat on the error
+/// path ([`parent_refusal`], [`directory_occupant`]) into the same variants
+/// the pre-checks produce. Two differences remain, both between "refused"
+/// and "refused": a directory at a streaming write's destination is found at
+/// publish (as `AlreadyExists`, the variant a directory arriving mid-write
+/// already gets) rather than at open (as `IsADirectory`) — the runner treats
+/// both as occupied — and a stream into it is staged before the refusal.
+///
+/// A replacing publish keeps every pre-check: a replacing rename onto a
+/// directory behaves differently per platform. Linux and macOS keep them as
+/// well — their no-replace renames would refuse a directory too, but that
+/// path was neither measured nor exercised where this was decided.
+pub(crate) const fn prechecks_before_acting(no_replace: bool) -> bool {
+    !(cfg!(windows) && no_replace)
+}
+
+/// After an unchecked operation failed: is `parent` missing or not a
+/// directory? Answers the variant the parent pre-check would have returned,
+/// naming it `display()`, or `None` when the parent is fine (or cannot be
+/// inspected, which leaves the operation's own error to speak).
+pub(crate) fn parent_refusal(parent: &Path, display: impl FnOnce() -> String) -> Option<VfsError> {
+    match fs::metadata(parent) {
+        Ok(meta) if meta.is_dir() => None,
+        Ok(_) => Some(VfsError::NotADirectory { path: display() }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            Some(VfsError::NotFound { path: display() })
+        }
+        Err(_) => None,
+    }
+}
+
+/// After an unchecked no-replace publish failed: is a directory in the way?
+/// Answers the occupant outcome [`refuse_directory_destination`] gives it
+/// under no-replace.
+fn directory_occupant(dest: &Path, dest_vpath: &VPath) -> Option<VfsError> {
+    fs::symlink_metadata(dest)
+        .is_ok_and(|meta| meta.is_dir())
+        .then(|| VfsError::AlreadyExists {
+            path: dest_vpath.display(),
+        })
+}
+
+/// Refuse a directory destination, then publish — or, where
+/// [`prechecks_before_acting`] says not to look first, publish and let the
+/// no-replace rename's refusal be typed afterwards. Shared by the streaming
+/// and fast-copy publish paths; the caller removes the staged file on error.
+pub(crate) fn publish_unless_refused(
+    staging: &Path,
+    dest: &Path,
+    dest_vpath: &VPath,
+    no_replace: bool,
+) -> Result<()> {
+    if prechecks_before_acting(no_replace) {
+        refuse_directory_destination(dest, dest_vpath, no_replace)?;
+        return publish_rename(staging, dest, dest_vpath, no_replace);
+    }
+    publish_rename(staging, dest, dest_vpath, no_replace).map_err(|err| match err {
+        VfsError::Io { .. } => directory_occupant(dest, dest_vpath).unwrap_or(err),
+        other => other,
+    })
 }
 
 /// Move a complete staged file onto its final name.
@@ -572,15 +691,7 @@ impl StagedFile {
         // replace: `fs::rename` would either fail obscurely or, on some
         // platforms with an empty directory, succeed and discard it.
         if let Err(err) =
-            refuse_directory_destination(&self.dest, &self.dest_vpath, self.no_replace)
-        {
-            drop(file);
-            let _ = fs::remove_file(&self.staging);
-            return Err(err);
-        }
-
-        if let Err(err) =
-            publish_rename(&self.staging, &self.dest, &self.dest_vpath, self.no_replace)
+            publish_unless_refused(&self.staging, &self.dest, &self.dest_vpath, self.no_replace)
         {
             drop(file);
             let _ = fs::remove_file(&self.staging);
@@ -798,6 +909,131 @@ mod no_replace_mapping_tests {
         assert!(
             matches!(&err, VfsError::AlreadyExists { path } if path == "/claimed.bin"),
             "got {err:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod precheck_tests {
+    use super::*;
+    use crate::provider::{FastCopyOptions, VfsProvider, WriteOptions};
+    use crate::LocalProvider;
+
+    fn staging_leftovers(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .expect("read fixture directory")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| is_staging_name(&entry.file_name()))
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    fn copy(provider: &LocalProvider, dest: &str, no_replace: bool) -> u64 {
+        provider
+            .fast_copy(
+                &VPath::parse("/source.bin").expect("vpath"),
+                &VPath::parse(dest).expect("vpath"),
+                FastCopyOptions {
+                    no_replace,
+                    ..FastCopyOptions::default()
+                },
+                &mut |_| true,
+            )
+            .expect("fast copy")
+            .bytes_copied
+    }
+
+    fn write(provider: &LocalProvider, dest: &str, no_replace: bool, bytes: &[u8]) {
+        let mut handle = provider
+            .write(
+                &VPath::parse(dest).expect("vpath"),
+                WriteOptions {
+                    no_replace,
+                    ..WriteOptions::default()
+                },
+            )
+            .expect("open write");
+        handle.write_all(bytes).expect("stream");
+        handle.finish().expect("publish");
+    }
+
+    /// Under no-replace on Windows, `CopyFileExW` (or the staging open) and
+    /// the no-replace rename refuse every bad case themselves, so the
+    /// engine's copy looks at nothing before acting.
+    #[test]
+    #[cfg(windows)]
+    fn a_no_replace_fast_copy_on_windows_makes_no_precheck_stat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("source.bin"), b"precheck source").expect("source");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+
+        observe_prechecks();
+        let copied = copy(&provider, "/copied.bin", true);
+        let prechecks = take_prechecks();
+
+        assert_eq!(prechecks, Vec::new(), "no stat may precede the copy");
+        assert_eq!(copied, b"precheck source".len() as u64);
+        assert_eq!(
+            fs::read(dir.path().join("copied.bin")).expect("read copy"),
+            b"precheck source"
+        );
+        assert_eq!(staging_leftovers(dir.path()), Vec::<PathBuf>::new());
+    }
+
+    /// The streaming counterpart: a no-replace write on Windows opens its
+    /// staging file and publishes without a stat before either.
+    #[test]
+    #[cfg(windows)]
+    fn a_no_replace_streaming_write_on_windows_makes_no_precheck_stat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+
+        observe_prechecks();
+        write(&provider, "/written.bin", true, b"precheck write");
+        let prechecks = take_prechecks();
+
+        assert_eq!(prechecks, Vec::new(), "no stat may precede the write");
+        assert_eq!(
+            fs::read(dir.path().join("written.bin")).expect("read write"),
+            b"precheck write"
+        );
+        assert_eq!(staging_leftovers(dir.path()), Vec::<PathBuf>::new());
+    }
+
+    /// A replacing publish keeps every pre-check on every platform: a
+    /// replacing rename would otherwise meet a directory at the destination
+    /// with platform-specific results.
+    #[test]
+    fn a_replacing_fast_copy_and_write_keep_their_precheck_stats() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("source.bin"), b"precheck source").expect("source");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+
+        if provider.capabilities().fast_copy {
+            observe_prechecks();
+            copy(&provider, "/copied.bin", false);
+            assert_eq!(
+                take_prechecks(),
+                vec![
+                    PrecheckTestEvent::Source,
+                    PrecheckTestEvent::Parent,
+                    PrecheckTestEvent::Destination,
+                    PrecheckTestEvent::Destination,
+                ],
+                "a replacing fast copy checks source, parent, and destination at start and publish"
+            );
+        }
+
+        observe_prechecks();
+        write(&provider, "/written.bin", false, b"precheck write");
+        assert_eq!(
+            take_prechecks(),
+            vec![
+                PrecheckTestEvent::Parent,
+                PrecheckTestEvent::Destination,
+                PrecheckTestEvent::Destination,
+            ],
+            "a replacing write checks parent and destination at open and publish"
         );
     }
 }

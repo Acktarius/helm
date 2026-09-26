@@ -34,6 +34,12 @@
 
 - [x] 6.1 Throttle job events per job to at most one per 50 ms of the engine clock, coalescing dirty state, emitting state changes and terminal outcomes immediately and flushing a dirty job at its next checkpoint or settle; verify with the stepped test clock that emission is reproducible at width 1, that hundreds of completions in one interval yield one notification, and that the last emitted progress equals the final counts.
 
+## 6b. Windows publish path (F9 profile)
+
+- [x] 6b.1 Windows local publish stats only on the error path (R1): no pre-copy `metadata`/directory checks in `fast_copy_local` / `publish_staged` / `StagedFile::publish` / `write` when the no-replace rename and `CopyFileExW`/open already refuse those cases — stat afterwards only to type the error; keep the replacing-publish (overwrite) checks; verify the vfs-write conformance and local no-replace/fault tests still pass and the F9 provider probe (`local_publish_steps`) shows the stat cost gone.
+- [x] 6b.2 Small local files use the streaming read+write path instead of `CopyFileExW` on Windows (R2), size cut-over chosen by measurement with the F9 probe and recorded in a named constant; `CopyFileExW` stays for large files and network paths; verify with a test that a small file takes the streaming path and a large one the native path, and record the engine throughput (throughput probe) before/after.
+- [x] 6b.3 Re-measure `LOCAL_PARALLEL_ITEMS` on Windows after 6b.1–6b.2 with the F9 probe (widths 2/4/8) and set the best value (per-platform constant if Linux differs; R4); verify the local-provider width test still asserts > 1 and record the numbers.
+
 ## 7. Crash safety, gates and records
 
 - [ ] 7.1 Extend `crates/helm-ops/tests/crash.rs` with kill points inside a parallel batch (after `StartedBatch`; after k of n completions) asserting no orphan, no completed item redone, none skipped, and the uninterrupted final state; verify the crash suite passes.

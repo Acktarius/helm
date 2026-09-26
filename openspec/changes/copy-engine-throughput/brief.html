@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:c155b797f284c5e2 -->
+<!-- forge-brief-specs-hash:c1b3b1bd88a71f7d -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -83,6 +83,7 @@ flowchart LR
   <tr><td>4</td><td>Journal batching and recovery by item number; ADR update</td><td>3</td></tr>
   <tr><td>5</td><td>Parallel small-file executor with pause/cancel/conflict rules and correct undo</td><td>4</td></tr>
   <tr><td>6</td><td>Rate-limited progress updates</td><td>1</td></tr>
+  <tr><td>6b</td><td>Windows publish-path fixes found by profiling: skip redundant checks, plain read-and-write for small files, re-tune worker count</td><td>3</td></tr>
   <tr><td>7</td><td>Crash tests, nightly speed gate on Linux + Windows, records</td><td>4</td></tr>
   <tr><td>8</td><td>Wiring check and a real end-to-end copy/pause/crash/delete run</td><td>2</td></tr>
 </table>
