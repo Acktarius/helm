@@ -32,7 +32,7 @@
 
 ## 6. Source-side event throttle
 
-- [ ] 6.1 Throttle job events per job to at most one per 50 ms of the engine clock, coalescing dirty state, emitting state changes and terminal outcomes immediately and flushing a dirty job at its next checkpoint or settle; verify with the stepped test clock that emission is reproducible at width 1, that hundreds of completions in one interval yield one notification, and that the last emitted progress equals the final counts.
+- [x] 6.1 Throttle job events per job to at most one per 50 ms of the engine clock, coalescing dirty state, emitting state changes and terminal outcomes immediately and flushing a dirty job at its next checkpoint or settle; verify with the stepped test clock that emission is reproducible at width 1, that hundreds of completions in one interval yield one notification, and that the last emitted progress equals the final counts.
 
 ## 7. Crash safety, gates and records
 

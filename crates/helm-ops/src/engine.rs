@@ -832,6 +832,13 @@ struct JobRecord {
     /// reach back to items already resolved.
     for_the_rest: Option<ConflictDecision>,
     generation: u64,
+    /// When, and in what [`NotifyMark`], [`Shared::touch`] last let a
+    /// notification through for this job — the per-job event throttle's only
+    /// memory (design D7). `None` until the first touch. Session-scoped and
+    /// never journaled. The job is *dirty* whenever `generation` has moved
+    /// past the last notified generation; that needs no field of its own,
+    /// because the next notification carries the current generation anyway.
+    last_notified: Option<(Instant, NotifyMark)>,
     /// True while a worker thread is executing this job, so a resume does not
     /// start a second one.
     running: bool,
@@ -1673,6 +1680,7 @@ impl JobRecord {
             once: None,
             for_the_rest: job.for_the_rest,
             generation: 1,
+            last_notified: None,
             running: false,
             // Non-terminal recoveries wait for an explicit resume command.
             awaiting_resume: !state.is_terminal(),
@@ -2164,6 +2172,7 @@ fn reverse_job_record(
         once: None,
         for_the_rest: None,
         generation: 1,
+        last_notified: None,
         running: false,
         awaiting_resume,
         undo_facts: JobUndoFacts::default(),
@@ -2245,13 +2254,109 @@ fn unavailable_status(receipt: &UndoReceipt, reason: impl Into<String>) -> Engin
     ))
 }
 
+/// The per-job notification interval (design D7; `operation-engine` spec,
+/// "Progress is reported per job and in aggregate"): a job notifies its sink
+/// at most once per this much of [`Shared::clock`] unless its state changed.
+const JOB_EVENT_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The part of a job's condition whose every change is notified at once,
+/// never coalesced: its [`JobState`] (Queued→Running, Running→Paused,
+/// AwaitingDecision or a terminal outcome, and back), which item it is parked
+/// on, whether it is a recovered job still waiting to be armed, and whether
+/// its plan is still being scanned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NotifyMark {
+    state: JobState,
+    parked_index: Option<usize>,
+    awaiting_resume: bool,
+    needs_scan: bool,
+}
+
+impl NotifyMark {
+    fn of(record: &JobRecord) -> Self {
+        Self {
+            state: record.state,
+            parked_index: record.parked_index,
+            awaiting_resume: record.awaiting_resume,
+            needs_scan: record.needs_scan,
+        }
+    }
+}
+
 impl Shared {
-    /// Bump a job's generation and tell the caller. Must be called with the
-    /// jobs lock held; the sink runs after it is released.
+    /// Bump a job's generation and decide whether to tell the caller. Must be
+    /// called with the jobs lock held; the sink runs after it is released.
+    /// `None` means the job vanished *or* the notification was coalesced.
+    ///
+    /// The generation bumps on **every** call — a query always reports the
+    /// true generation, which is how a consumer tells a stale view from a
+    /// fresh one. Only the notification is throttled (design D7), and only
+    /// while the job is [`JobState::Running`]. A touch notifies when
+    ///
+    /// - the job has never notified through here, or
+    /// - the job is in any state other than `Running` (queued with its plan
+    ///   just scanned, paused, parked, or terminal — every such touch is a
+    ///   transition, and there are a handful per job), or
+    /// - its [`NotifyMark`] differs from the one last notified (the first
+    ///   touch after Queued→Running, a resume or an answered park), or
+    /// - at least [`JOB_EVENT_INTERVAL`] of [`Self::clock`] has passed since
+    ///   its last notification.
+    ///
+    /// So only a `Running` touch inside the interval, with nothing in its mark
+    /// changed, is coalesced: the job is left dirty — its generation ahead of
+    /// what the sink was last told — and the next notification, which carries
+    /// the then-current generation, covers every change in between. What
+    /// holds as a result:
+    ///
+    /// - every touch that leaves a job in a non-`Running` state is notified
+    ///   with the generation it produced, so a job that has stopped (settled,
+    ///   paused, parked, abandoned, failed) has its latest generation
+    ///   notified — including a stop that touches twice (a failing checkpoint,
+    ///   then its settle) and a state repeated across a transition that never
+    ///   touched (Paused → resume → Paused before any checkpoint);
+    /// - a terminal touch on a job that exists always returns `Some` —
+    ///   `Engine::cancel` relies on that;
+    /// - a caller that drops the event it was handed (a journal refusal right
+    ///   after a checkpoint, then `fail_job`) loses nothing final, because the
+    ///   touch that settles the job notifies on its own.
+    ///
+    /// There is no timer. A dirty running job that stays quiet mid-item is
+    /// flushed by its next touch after the interval, and a running job is
+    /// touched at least at every item checkpoint and after every
+    /// [`crate::PROGRESS_STEP`] (1 MiB) of a streaming copy. So a coalesced
+    /// change reaches the sink at the first touch landing at least
+    /// [`JOB_EVENT_INTERVAL`] after the previous notification — at worst one
+    /// progress chunk or one item checkpoint after that interval ends — or
+    /// when the job stops, whichever comes first. A consumer that must see
+    /// progress on a transfer stalled between chunks queries; the generation
+    /// it reads is always current.
+    ///
+    /// The Finalizing display phase ([`Phase::Finalizing`], set when a pack
+    /// batch's last member has been read) is *not* a state change: the touch
+    /// that raises it is an ordinary running touch and may be coalesced, so a
+    /// frontend may first learn of it at the item's checkpoint. Marking it
+    /// would notify twice per small item and defeat the throttle.
+    ///
+    /// Measured on [`Self::clock`], so a stepped test clock makes the
+    /// notification sequence of a width-one job reproducible.
     fn touch(self: &Arc<Self>, jobs: &mut BTreeMap<u64, JobRecord>, id: u64) -> Option<JobEvent> {
         let record = jobs.get_mut(&id)?;
         record.generation += 1;
         self.note_order(record);
+        let now = self.clock.now();
+        let mark = NotifyMark::of(record);
+        let due = match record.last_notified {
+            None => true,
+            Some((at, last)) => {
+                mark.state != JobState::Running
+                    || last != mark
+                    || now.saturating_duration_since(at) >= JOB_EVENT_INTERVAL
+            }
+        };
+        if !due {
+            return None;
+        }
+        record.last_notified = Some((now, mark));
         Some(JobEvent {
             job: JobId::new(id),
             generation: record.generation,
@@ -2999,6 +3104,7 @@ impl Engine {
             once: None,
             for_the_rest: None,
             generation: 1,
+            last_notified: None,
             running: false,
             awaiting_resume: false,
             undo_facts: JobUndoFacts::default(),
@@ -4772,10 +4878,9 @@ fn serial_step(
         return false;
     }
     let stop = settled.stops();
-    if stop {
-        mark_stopped(shared, id);
-    }
-    if let Some(event) = event {
+    // A terminal stop notifies its own, newer generation (see `mark_stopped`).
+    let superseded = stop && mark_stopped(shared, id);
+    if let (false, Some(event)) = (superseded, event) {
         (shared.sink)(event);
     }
     shared.changed.notify_all();
@@ -4937,8 +5042,9 @@ fn batch_step(
         apply_stop(record, parked, failed_stop);
         shared.touch(&mut jobs, id)
     };
-    mark_stopped(shared, id);
-    if let Some(event) = event {
+    // A terminal stop notifies its own, newer generation (see `mark_stopped`).
+    let superseded = mark_stopped(shared, id);
+    if let (false, Some(event)) = (superseded, event) {
         (shared.sink)(event);
     }
     shared.changed.notify_all();
@@ -5056,10 +5162,9 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         if let Some(ownership) = restored_backup {
             retire_replacement_backup(&shared, ownership);
         }
-        if stop {
-            mark_stopped(&shared, id);
-        }
-        if let Some(event) = event {
+        // A terminal stop notifies its own, newer generation (see `mark_stopped`).
+        let superseded = stop && mark_stopped(&shared, id);
+        if let (false, Some(event)) = (superseded, event) {
             (shared.sink)(event);
         }
         shared.changed.notify_all();
@@ -5169,7 +5274,13 @@ fn finish(shared: &Arc<Shared>, id: u64) {
 
 /// The job stopped in a state the worker already set (parked, or failed under
 /// a stop-on-error policy).
-fn mark_stopped(shared: &Arc<Shared>, id: u64) {
+///
+/// Returns whether it notified the sink — a terminal stop settles the job
+/// with one more generation and always does. The caller then drops the event
+/// its own checkpoint produced: that one carries an older generation, and
+/// handing it to the sink afterwards would make the stale generation the last
+/// one a consumer heard.
+fn mark_stopped(shared: &Arc<Shared>, id: u64) -> bool {
     let terminal = {
         let jobs = lock(&shared.jobs);
         jobs.get(&id)
@@ -5184,7 +5295,7 @@ fn mark_stopped(shared: &Arc<Shared>, id: u64) {
     let event = {
         let mut jobs = lock(&shared.jobs);
         let Some(record) = jobs.get_mut(&id) else {
-            return;
+            return false;
         };
         record.running = false;
         if terminal {
@@ -5192,11 +5303,13 @@ fn mark_stopped(shared: &Arc<Shared>, id: u64) {
         }
         terminal.then(|| shared.touch(&mut jobs, id)).flatten()
     };
+    let notified = event.is_some();
     if let Some(event) = event {
         (shared.sink)(event);
     }
     shared.changed.notify_all();
     start_next(shared);
+    notified
 }
 
 /// Whether this record is one a worker may be started for.
