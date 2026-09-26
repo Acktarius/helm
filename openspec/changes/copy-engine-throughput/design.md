@@ -115,7 +115,9 @@ checkpoint stays the item boundary; staging-tag durability is per batch.
 Eligibility: `CopyFile` with known size ≤ 16 MiB, no scan-known collision, and whose parent
 directory is not created by an item inside this batch (a parent `EnsureDir` earlier in the
 plan is necessarily a barrier that already completed); file `Delete` (its directory's
-remove item is a barrier later in the post-order plan). Everything else is a barrier.
+remove item is a barrier later in the post-order plan). Everything else is a barrier. A plan-free copy that meets an occupant only at publication under
+Overwrite stays in its batch: its backup is tag-scoped to its item (`j{id}-i{index}`) and
+committed under the provider's mutation lock, so it cannot interfere with siblings.
 
 Stop rules: workers check `Control` before taking the next index; a park, a Stop-policy
 failure, pause or cancel sets a `halt` flag so no further index is dispatched; in-flight

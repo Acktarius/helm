@@ -1468,6 +1468,34 @@ pub trait VfsProvider {
         false
     }
 
+    /// How many independent item operations a caller may run against this
+    /// provider concurrently (`vfs-write` spec, "Providers advertise how many
+    /// items may run in parallel").
+    ///
+    /// The default is one: a provider that says nothing stays serial. A
+    /// provider reporting more than one promises that every write-side
+    /// obligation — atomic publish, no-replace, no surviving staging artefact
+    /// — holds for concurrent writes to distinct destinations, including
+    /// destinations in the same directory.
+    ///
+    /// A routing provider answers this pathless form conservatively; callers
+    /// deciding how wide to run one source/destination pair use
+    /// [`Self::parallel_items_between`].
+    fn parallel_items(&self) -> usize {
+        1
+    }
+
+    /// [`Self::parallel_items`] for work that reads under `source` and writes
+    /// under `dest`.
+    ///
+    /// Single-backend providers inherit the default, which ignores the paths.
+    /// A composite provider overrides it and reports no more than the smaller
+    /// of what the constituents serving `source` and `dest` report.
+    fn parallel_items_between(&self, source: &VPath, dest: &VPath) -> usize {
+        let _ = (source, dest);
+        self.parallel_items()
+    }
+
     /// List directory entries at `path` as a stream.
     ///
     /// # Errors

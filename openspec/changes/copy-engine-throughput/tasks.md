@@ -25,10 +25,10 @@
 
 ## 5. Parallel batch executor
 
-- [ ] 5.1 Add `VfsProvider::parallel_items` (default 1), `LocalProvider` 8, `MountedProvider` minimum of the mounts involved, FakeVfs configurable (default 1); add the concurrent-writes-to-one-directory conformance case; verify it passes for providers reporting width > 1.
-- [ ] 5.2 Add the batch step to `run_job`: maximal run of eligible items (copy ≤ 16 MiB with no scan-known collision and parent not created inside the batch; file delete), capped at 64 and the provider width, one `StartedBatch`, scoped workers, per-completion checkpoint (counters, index-addressed file-outcome rows, undo facts tagged with index, `Finished`); verify a parallel copy of a tree equals the width-1 result (tree, totals, outcomes, receipt) and directory-create / directory-remove barriers hold.
-- [ ] 5.3 Implement the stop rules mid-batch — pause, cancel, park on conflict, Stop-policy failure halt dispatch and let running items settle; a parked item re-runs serially after resolution; verify with one test per rule.
-- [ ] 5.4 Sort undo effects by item index when the receipt is armed and keep observation truthful (`current_item` = most recently started; timing samples bounded); verify undo of a parallel tree copy reverses leaf-first and all existing observation tests pass with width 1.
+- [x] 5.1 Add `VfsProvider::parallel_items` (default 1), `LocalProvider` 8, `MountedProvider` minimum of the mounts involved, FakeVfs configurable (default 1); add the concurrent-writes-to-one-directory conformance case; verify it passes for providers reporting width > 1.
+- [x] 5.2 Add the batch step to `run_job`: maximal run of eligible items (copy ≤ 16 MiB with no scan-known collision and parent not created inside the batch; file delete), capped at 64 and the provider width, one `StartedBatch`, scoped workers, per-completion checkpoint (counters, index-addressed file-outcome rows, undo facts tagged with index, `Finished`); verify a parallel copy of a tree equals the width-1 result (tree, totals, outcomes, receipt) and directory-create / directory-remove barriers hold.
+- [x] 5.3 Implement the stop rules mid-batch — pause, cancel, park on conflict, Stop-policy failure halt dispatch and let running items settle; a parked item re-runs serially after resolution; verify with one test per rule.
+- [x] 5.4 Sort undo effects by item index when the receipt is armed and keep observation truthful (`current_item` = most recently started; timing samples bounded); verify undo of a parallel tree copy reverses leaf-first and all existing observation tests pass with width 1.
 
 ## 6. Source-side event throttle
 

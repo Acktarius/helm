@@ -124,6 +124,9 @@ pub struct FakeVfs {
     clock: TestClock,
     /// Scripted watch feeds, keyed by watched path segments.
     scripts: Mutex<HashMap<Key, WatchScript>>,
+    /// What [`VfsProvider::parallel_items`] reports. One unless a test opts
+    /// in, so every deterministic test keeps its serial schedule.
+    parallel_items: usize,
 }
 
 impl Default for FakeVfs {
@@ -148,7 +151,16 @@ impl FakeVfs {
             faults: Arc::new(Mutex::new(FaultSchedule::new(clock.clone()))),
             clock,
             scripts: Mutex::new(HashMap::new()),
+            parallel_items: 1,
         }
+    }
+
+    /// Report `width` from [`VfsProvider::parallel_items`] — for tests that
+    /// opt into parallel item execution. Every write-side obligation already
+    /// holds under concurrent writes (the medium is behind one lock).
+    pub fn with_parallel_items(mut self, width: usize) -> Self {
+        self.parallel_items = width;
+        self
     }
 
     /// Load a tree from the TOML fixture schema documented in
@@ -278,11 +290,15 @@ pub(crate) fn consult(
     op: OpKind,
     path: &VPath,
 ) -> VfsResult<()> {
-    let (outcome, occupants) = {
+    let (outcome, hang, occupants) = {
         let mut schedule = lock_or_recover(faults);
-        let outcome = schedule.before_call(op, path);
-        (outcome, schedule.take_occupants())
+        let (outcome, hang) = schedule.before_call(op, path);
+        (outcome, hang, schedule.take_occupants())
     };
+    // Outside the schedule lock, so a hung call blocks only itself.
+    if let Some(gate) = hang {
+        gate.await_release();
+    }
     if !occupants.is_empty() {
         let mut tree = lock_or_recover(tree);
         for (occupant, content) in occupants {
@@ -301,6 +317,10 @@ pub(crate) fn consult(
 impl VfsProvider for FakeVfs {
     fn kind(&self) -> helm_vfs::ProviderKind {
         helm_vfs::ProviderKind::Virtual
+    }
+
+    fn parallel_items(&self) -> usize {
+        self.parallel_items
     }
 
     /// Every flag is `true`, and each one is an obligation the tests in this

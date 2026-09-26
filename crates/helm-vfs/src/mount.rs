@@ -467,6 +467,41 @@ impl VfsProvider for MountedProvider {
         provider.lost_provider_signal(&relative)
     }
 
+    /// Conservative pathless width: the minimum over every mounted provider,
+    /// one when nothing is mounted. Path-addressed callers (the operation
+    /// engine) use [`VfsProvider::parallel_items_between`].
+    fn parallel_items(&self) -> usize {
+        let providers: Vec<_> = self.with_table(|table| {
+            table
+                .mounts
+                .iter()
+                .map(|mount| Arc::clone(&mount.provider))
+                .collect()
+        });
+        providers
+            .iter()
+            .map(|provider| provider.parallel_items())
+            .min()
+            .unwrap_or(1)
+    }
+
+    /// Never wider than the smaller of the mounts serving `source` and
+    /// `dest`; one when either end does not resolve.
+    fn parallel_items_between(&self, source: &VPath, dest: &VPath) -> usize {
+        let (Ok((from_provider, from_relative)), Ok((to_provider, to_relative))) =
+            (self.route(source), self.route(dest))
+        else {
+            return 1;
+        };
+        if Arc::ptr_eq(&from_provider, &to_provider) {
+            from_provider.parallel_items_between(&from_relative, &to_relative)
+        } else {
+            from_provider
+                .parallel_items()
+                .min(to_provider.parallel_items())
+        }
+    }
+
     fn capabilities(&self) -> crate::provider::Capabilities {
         // Conservative aggregate: never claim a flag any registered mount lacks.
         // Clone provider Arcs under a short read lock, then query flags after

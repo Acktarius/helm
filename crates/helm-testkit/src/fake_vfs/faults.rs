@@ -56,7 +56,7 @@
 //! *abandonment* kills it, so nothing can publish afterwards.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -230,6 +230,8 @@ struct HangInner {
     released: Mutex<bool>,
     changed: Condvar,
     entered: AtomicBool,
+    /// Calls blocked on the gate right now.
+    waiting: AtomicUsize,
 }
 
 impl HangGate {
@@ -240,6 +242,7 @@ impl HangGate {
                 released: Mutex::new(false),
                 changed: Condvar::new(),
                 entered: AtomicBool::new(false),
+                waiting: AtomicUsize::new(0),
             }),
         }
     }
@@ -257,21 +260,48 @@ impl HangGate {
         true
     }
 
+    /// Poll until at least `count` calls are blocked on this gate *at the
+    /// same time*, or `timeout` elapses.
+    ///
+    /// The concurrency probe: a caller that runs its calls one after another
+    /// never has more than one blocked here, so this returns `false` for it
+    /// rather than passing on a count that accumulated over time.
+    pub fn wait_until_waiting(&self, count: usize, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while self.inner.waiting.load(Ordering::SeqCst) < count {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    /// How many calls are blocked on this gate right now.
+    pub fn waiting(&self) -> usize {
+        self.inner.waiting.load(Ordering::SeqCst)
+    }
+
     /// Unblock every waiter. Idempotent.
     pub fn release(&self) {
         *lock_or_recover(&self.inner.released) = true;
         self.inner.changed.notify_all();
     }
 
-    fn await_release(&self) {
+    pub(crate) fn await_release(&self) {
         self.inner.entered.store(true, Ordering::SeqCst);
         let mut released = lock_or_recover(&self.inner.released);
-        while !*released {
-            released = self
-                .inner
-                .changed
-                .wait(released)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !*released {
+            self.inner.waiting.fetch_add(1, Ordering::SeqCst);
+            while !*released {
+                released = self
+                    .inner
+                    .changed
+                    .wait(released)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            self.inner.waiting.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -574,10 +604,18 @@ impl FaultSchedule {
     /// Every rule watching this event advances its own counter; the first
     /// triggered failure (in insertion order) decides the outcome, and
     /// delays accumulate regardless — a slow operation that then fails is one
-    /// scenario, not two. Hang gates block after counters/delays are applied
-    /// and before the outcome returns, so the call stays outstanding while
-    /// the test advances a shared clock.
-    pub(crate) fn before_call(&mut self, op: OpKind, path: &VPath) -> CallOutcome {
+    /// scenario, not two. A triggered hang is *returned*, not waited on: the
+    /// caller ([`super::consult`]) releases the schedule lock and then blocks
+    /// on the gate after counters/delays are applied and before the outcome
+    /// returns, so the call stays outstanding while the test advances a
+    /// shared clock — and every other call on the instance stays free to run,
+    /// which is what lets a test hold several concurrent calls inside the
+    /// provider at once ([`HangGate::wait_until_waiting`]).
+    pub(crate) fn before_call(
+        &mut self,
+        op: OpKind,
+        path: &VPath,
+    ) -> (CallOutcome, Option<HangGate>) {
         // The error travels with the index rather than being looked up again
         // afterwards: a second lookup needs a catch-all arm for variants that
         // cannot reach it, and that arm would silently *proceed* the day a new
@@ -621,17 +659,15 @@ impl FaultSchedule {
         }
 
         self.charge(delay);
-        if let Some(gate) = hang {
-            gate.await_release();
-        }
 
-        match failure {
+        let outcome = match failure {
             Some((index, err)) => {
                 self.rules[index].fired += 1;
                 CallOutcome::Fail(err)
             }
             None => CallOutcome::Proceed,
-        }
+        };
+        (outcome, hang)
     }
 
     /// Consult the schedule before accepting `offered` bytes for `dest`.

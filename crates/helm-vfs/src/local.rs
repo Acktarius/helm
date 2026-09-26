@@ -128,6 +128,9 @@ fn discard_quarantine_paths(paths: &BackupPaths) -> Result<DiscardQuarantine> {
     })
 }
 
+/// Parallel item width: ×8 `std::fs::copy` measured ≈2.4–3.3k files/s vs ≈1.1–1.3k ×1 on NTFS (2026-09-25/26); tune freely, the spec only requires > 1.
+const LOCAL_PARALLEL_ITEMS: usize = 8;
+
 /// Recovery is exceptional, but remains bounded even on hostile directory trees.
 #[cfg(target_os = "linux")]
 const RECOVERY_SCAN_BUDGET: usize = 100_000;
@@ -1906,6 +1909,14 @@ impl VfsProvider for LocalProvider {
 
     fn kind(&self) -> crate::ProviderKind {
         crate::ProviderKind::Local
+    }
+
+    /// Staging names are unique per write and publication is a per-file
+    /// rename, so concurrent writes into one directory keep every publish
+    /// obligation (`local-provider` spec, "Local provider runs independent
+    /// items in parallel").
+    fn parallel_items(&self) -> usize {
+        LOCAL_PARALLEL_ITEMS
     }
 
     fn capabilities(&self) -> Capabilities {

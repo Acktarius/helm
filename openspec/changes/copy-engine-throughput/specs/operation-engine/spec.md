@@ -22,7 +22,7 @@ A job SHALL NOT emit more than one progress notification per 50 ms of the engine
 ## ADDED Requirements
 
 ### Requirement: Small independent items run in parallel within a job
-A job SHALL execute consecutive independent small items concurrently, up to the parallel width its provider reports for the item's source and destination. Independent small items are file copies of known size no larger than 16 MiB whose destination directory already exists or was created by an earlier completed item, and file deletes. Every other item — directory creation or removal, rename or move, pack, a copy whose destination was known to be occupied when the job was planned, and any item needing an overwrite backup — SHALL run alone, after every earlier item has completed and before any later item starts. With a width of one, execution SHALL be exactly sequential.
+A job SHALL execute consecutive independent small items concurrently, up to the parallel width its provider reports for the item's source and destination. Independent small items are file copies of known size no larger than 16 MiB whose destination directory already exists or was created by an earlier completed item, and file deletes. Every other item — directory creation or removal, rename or move, pack, and a copy whose destination was known to be occupied when the job was planned (and so may need an overwrite backup) — SHALL run alone, after every earlier item has completed and before any later item starts. With a width of one, execution SHALL be exactly sequential.
 
 When an item parks for a conflict decision, fails under a stop-on-error policy, or the job is paused or cancelled, the job SHALL start no further item; items already running complete or observe the interruption within the bounded delay the pause requirement sets. Undo receipt effects SHALL be ordered by item index regardless of completion order.
 
@@ -49,6 +49,10 @@ When an item parks for a conflict decision, fails under a stop-on-error policy, 
 #### Scenario: Undo of a parallel copy reverses leaf-first
 - **WHEN** a parallel copy that created a tree is undone
 - **THEN** the reversal removes every file before the directory that contains it
+
+#### Scenario: A publish-time overwrite inside a batch replaces only its own item
+- **WHEN** a parallel copy under the Overwrite policy reaches an item whose destination became occupied after planning while other items of its batch are running
+- **THEN** that item's backup is taken and its new content published, every other item completes normally, and the undo receipt restores the occupant for that item only
 
 ### Requirement: A destination occupied at publication follows the conflict policy
 When an item's destination was free when the job was planned but is occupied when the item publishes, the engine SHALL apply the job's conflict policy at that moment — failing, skipping, parking for a decision, or replacing — exactly as it would have for a collision found at planning time, and SHALL NOT replace the occupant unless the policy says so.

@@ -1018,8 +1018,13 @@ pub struct RecoveredJob {
     /// False when any path in this job could not be recorded faithfully. Such
     /// a job is not resumed; see [`PathRecord`].
     pub exact: bool,
-    /// Successful semantic effects recovered from durable item checkpoints.
+    /// Successful semantic effects recovered from durable item checkpoints,
+    /// in item-index order.
     pub undo_effects: Vec<crate::UndoEffect>,
+    /// The item index each of [`Self::undo_effects`] came from, entry for
+    /// entry — so effects of items run after recovery merge into item order
+    /// rather than after every recovered one.
+    pub undo_effect_items: Vec<usize>,
     /// Successful mutations that lacked a complete safe inverse.
     pub undo_unavailable_reasons: Vec<String>,
     /// Versioned inverse items for an engine-created undo job.
@@ -1311,6 +1316,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         finished_beyond_cursor: BTreeSet::new(),
                         exact,
                         undo_effects: Vec::new(),
+                        undo_effect_items: Vec::new(),
                         undo_unavailable_reasons: Vec::new(),
                         reverse_items: Vec::new(),
                     },
@@ -1576,7 +1582,12 @@ fn fold(records: Vec<Record>) -> Recovered {
             .into_iter()
             .map(|(_, target, tag)| (target, tag))
             .collect();
-        entry.undo_effects = state.effects.into_values().flatten().collect();
+        for (index, effects) in state.effects {
+            entry
+                .undo_effect_items
+                .extend(std::iter::repeat_n(index, effects.len()));
+            entry.undo_effects.extend(effects);
+        }
         entry.finished_beyond_cursor = state.finished;
     }
 
