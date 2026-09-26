@@ -152,21 +152,25 @@ fn micro_copy_tree_passes_and_report_names_the_native_baseline_tool() {
             "copy-tree-large-file-throughput-ratio",
             "copy-tree-large-file-queue-first-throughput-ratio",
             "copy-tree-large-file-native-first-throughput-ratio",
+            "copy-tree-whole-forest-throughput-ratio",
         ],
-        "the aggregate and both order groups must be gated metrics, got: {metric_names:?}"
+        "the aggregate, both order groups and the whole-forest ratio must be gated metrics, \
+         got: {metric_names:?}"
     );
 }
 
-// -- whole-forest (aggregate) ratio is recorded but never gates the outcome --
+// -- whole-forest (aggregate) ratio is a gated metric, loosened by the multiplier --
 
-/// Spec scenario "Whole-forest ratio recorded but not gated": the aggregate
-/// engine/native ratio must appear in the report even when it falls below
-/// the strict 0.95 budget, and its being below budget must not fail the
-/// run — only the (separately loosened) large-file metric decides PASS/FAIL.
-/// A discriminating assertion: this test parses the actual aggregate ratio
-/// out of the note and asserts it is genuinely below the strict budget (not
-/// merely present), so a bug that silently dropped or fudged the aggregate
-/// number would be caught, not just a missing-substring check.
+/// Spec scenario "Whole-forest ratio is gated" (task 7.2 of
+/// `copy-engine-throughput`): the whole-forest engine/native ratio is the
+/// fourth gated metric, `AtLeast 0.8`, and the report note records it as
+/// gated. At micro scale the per-invocation queue overhead drives the ratio
+/// genuinely below the strict 0.8 budget, so this run PASSes only because
+/// the explicit loosened multiplier divides that floor — proving the
+/// multiplier applies to the whole-forest metric like every other `AtLeast`
+/// budget. The ratio is parsed out of the note and matched against the
+/// metric, so a dropped or fudged number is caught, not just a missing
+/// substring.
 #[test]
 fn aggregate_ratio_is_recorded_below_budget_but_never_fails_the_run() {
     let dir = tempfile::tempdir().expect("tempdir must succeed");
@@ -200,21 +204,39 @@ fn aggregate_ratio_is_recorded_below_budget_but_never_fails_the_run() {
     assert_eq!(parsed["outcome"], "pass");
     let note = parsed["note"].as_str().expect("note must be a string");
     assert!(
-        note.contains("whole-forest") && note.contains("informational"),
-        "note must record the whole-forest ratio as informational, got: {note}"
+        note.contains("whole-forest") && note.contains("gated"),
+        "note must record the whole-forest ratio as gated, got: {note}"
     );
 
     let aggregate: f64 = note
-        .split("whole-forest (informational, ungated) engine/native throughput ratio ")
+        .split("whole-forest (gated, AtLeast 0.80) engine/native throughput ratio ")
         .nth(1)
         .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit() && c != '.').next())
         .and_then(|num| num.parse().ok())
         .expect("note must carry a parseable aggregate-ratio number");
+    let whole_forest = parsed["metrics"]
+        .as_array()
+        .expect("metrics array")
+        .iter()
+        .find(|metric| metric["name"] == "copy-tree-whole-forest-throughput-ratio")
+        .unwrap_or_else(|| panic!("report must carry the whole-forest metric: {parsed}"));
+    assert_eq!(
+        whole_forest["budget"], 0.8,
+        "the whole-forest ratio must be gated at AtLeast 0.8: {whole_forest}"
+    );
+    let measured = whole_forest["measured"]
+        .as_f64()
+        .expect("whole-forest metric must carry a measured value");
     assert!(
-        aggregate < 0.95,
+        (measured - aggregate).abs() < 0.00005,
+        "the note's whole-forest ratio {aggregate} must be the gated metric's value {measured}"
+    );
+    assert!(
+        aggregate < 0.8,
         "at MICRO_ENTRIES scale the per-invocation queue overhead must dominate the tiny byte \
-         count, driving the aggregate ratio genuinely below the strict 0.95 budget (this test \
-         would need updating if that were no longer true) — got {aggregate}"
+         count, driving the aggregate ratio genuinely below the strict 0.8 budget, so this PASS \
+         proves the multiplier loosened it (this test would need updating if that were no \
+         longer true) — got {aggregate}"
     );
 }
 
@@ -331,7 +353,7 @@ fn without_the_corrupt_hook_the_same_micro_run_reports_no_hash_mismatch() {
 }
 
 /// A product-level micro run large enough to materialize the normal gated
-/// subset drives all eight real queue/native rows. It asserts report shape and
+/// subset drives all sixteen real queue/native rows. It asserts report shape and
 /// validation evidence only, never host-sensitive timing thresholds.
 #[test]
 fn counterbalanced_product_gate_reports_all_metrics_order_and_validated_work() {
@@ -375,26 +397,41 @@ fn counterbalanced_product_gate_reports_all_metrics_order_and_validated_work() {
             "copy-tree-large-file-throughput-ratio",
             "copy-tree-large-file-queue-first-throughput-ratio",
             "copy-tree-large-file-native-first-throughput-ratio",
+            "copy-tree-whole-forest-throughput-ratio",
         ]
     );
-    assert!(
-        parsed["metrics"]
-            .as_array()
-            .expect("metrics array")
-            .iter()
-            .all(|metric| metric["budget"] == 0.95),
-        "all three counterbalanced ratios must retain the strict 0.95 gate: {parsed}"
-    );
+    for metric in parsed["metrics"].as_array().expect("metrics array") {
+        let expected_budget = if metric["name"] == "copy-tree-whole-forest-throughput-ratio" {
+            0.8
+        } else {
+            0.95
+        };
+        assert!(
+            metric["budget"] == expected_budget,
+            "all three counterbalanced ratios must retain the strict 0.95 gate and the \
+             whole-forest ratio its 0.8 gate: {parsed}"
+        );
+    }
 
     let note = parsed["note"].as_str().expect("report note");
+    // Spec "Cache controls and provenance are disclosed": Unix syncs before
+    // every row; other platforms disclose `platform_sync_unavailable`.
+    #[cfg(unix)]
+    let cache_evidence = "sync_before_each_row;page_cache_not_dropped";
+    #[cfg(not(unix))]
+    let cache_evidence = "platform_sync_unavailable;page_cache_not_dropped";
     for evidence in [
-        "counterbalanced order: Q,N / N,Q / N,Q / Q,N (flat: Q N N Q N Q Q N)",
+        "counterbalanced order: Q,N / N,Q / N,Q / Q,N / Q,N / N,Q / N,Q / Q,N (flat: Q N N Q N Q Q N Q N N Q N Q Q N)",
         "pair 1 Q=",
         "pair 2 Q=",
         "pair 3 Q=",
         "pair 4 Q=",
-        "sync_before_each_row;page_cache_not_dropped",
-        "8/8 rows validated exact membership, per-file sizes, file/byte totals, and deterministic content-hash sample",
+        "pair 5 Q=",
+        "pair 6 Q=",
+        "pair 7 Q=",
+        "pair 8 Q=",
+        cache_evidence,
+        "16/16 rows validated exact membership, per-file sizes, file/byte totals, and deterministic content-hash sample",
         "local fast-copy mechanism:",
     ] {
         assert!(note.contains(evidence), "note missing `{evidence}`: {note}");

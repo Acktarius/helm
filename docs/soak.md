@@ -79,7 +79,7 @@ etc.), and the `multiplier` applied.
 
 | Scenario | What it proves | Strict budgets | Profile scale |
 |----------|---|---|---|
-| [copy-tree](#copy-tree) | Operation engine throughput at scale | Large-file engine ≥ 95% of native-tool throughput (whole-forest ratio informational) | Smoke: 100k entries; Full: 1M entries |
+| [copy-tree](#copy-tree) | Operation engine throughput at scale | Large-file engine ≥ 95% of native-tool throughput; whole-forest engine ≥ 80% | Smoke: 100k entries; Full: 1M entries |
 | [watch-storm](#watch-storm) | Watch liveness, boundedness, recovery under event churn | Storm duration + RSS growth + recovery deadline, generator paced to the 10k events/s target | Smoke: 20s/96MB/5s; Full: 5m/128MB/10s |
 | [nav-leak](#nav-leak) | Memory stability during repeated navigation | Absolute projected RSS growth over the full run ≤ a calibrated byte budget (ratio-to-baseline and percentiles informational) | Smoke: 1k navigations; Full: 10k navigations |
 | [remote-transfer](#remote-transfer) | Multi-hour remote transfer correctness through reconnects | Transfer completion + verification within deadline | Smoke: 2m; Full: 2h |
@@ -101,47 +101,77 @@ small-file-dominated aggregate.
 - **Large-file counterbalanced throughput ratios** — **all three gated** with
   direction `at_least`, strict budget `0.95`, and unit `ratio`:
   - Primary (stable name): `copy-tree-large-file-throughput-ratio`, measured as
-    `sum(N seconds) / sum(Q seconds)` across all four equal-work pairs, where
+    `sum(N seconds) / sum(Q seconds)` across all eight equal-work pairs, where
     `Q` is the real operation queue and `N` is the platform native copy tool.
   - Queue-first order group:
     `copy-tree-large-file-queue-first-throughput-ratio`, the same summed ratio
-    over pairs 1 and 4.
+    over pairs 1, 4, 5 and 8.
   - Native-first order group:
     `copy-tree-large-file-native-first-throughput-ratio`, the same summed ratio
-    over pairs 2 and 3.
-  - The fixed schedule is `Q,N / N,Q / N,Q / Q,N` (compact:
-    `QN/NQ/NQ/QN`). Each metric is evaluated independently: the scenario fails
+    over pairs 2, 3, 6 and 7.
+  - The fixed schedule is `Q,N / N,Q / N,Q / Q,N / Q,N / N,Q / N,Q / Q,N`
+    (compact: `QN/NQ/NQ/QN/QN/NQ/NQ/QN`; sixteen timed rows). Eight pairs
+    rather than four halve the per-ratio sampling variance: with four pairs
+    each ratio had a 4–7 % coefficient of variation on Windows, so a true
+    ≈ 1.0 ratio failed the 0.95 floor in 3 of 12 ratios across 4 runs
+    (finding F15). Budgets are unchanged (ADR-0064; ADR-0067 as amended
+    2026-09-26). Runtime: the sixteen rows double the gated phase's timed
+    copies; on the Windows F6 host (smoke, fixture on the local `S:` volume) the rows
+    themselves total ≈ 25 s and a whole smoke `copy-tree` run takes ≈ 12 min,
+    most of it generation, the fixture flush and the whole-forest copies.
+    Each metric is evaluated independently: the scenario fails
     if the aggregate or either order group falls below `0.95` at multiplier
-    1.0. The profile scale is 100,000 forest
+    1.0 — on Linux (and every non-Windows platform).
+  - **On Windows the three large-file ratios are informational** (task 7.3b
+    of `copy-engine-throughput`, finding F6): same `0.95` budgets, still
+    measured, validated and listed in the report `note` as
+    `` `name` value (budget AtLeast 0.95, effective …) below budget, informational ``
+    (or `pass, informational`), but they never fail the scenario. The note
+    says why: `large-file ratios informational on windows (publish rename
+    waits behind write-back twice; finding F6)` — the last large file's
+    publishing rename waits behind write-back of the just-copied data twice
+    where robocopy waits once. The JSONL metric records keep their budgets
+    (the per-metric stdout line still prints `OVER BUDGET`); only the
+    scenario outcome, and therefore the `--check` exit status of
+    `soak copy-tree` and `soak all`, differs. Two eight-pair Windows smoke
+    runs measured 0.88 and 0.93 (primary) before this change. The profile scale is 100,000 forest
     entries for Smoke and 1,000,000 for Full.
-- **Whole-forest (aggregate) throughput ratio** — **informational, never
-  gated**:
+- **Whole-forest (aggregate) throughput ratio** —
+  `copy-tree-whole-forest-throughput-ratio`, **gated** with direction
+  `at_least`, strict budget `0.8`, and unit `ratio`:
   - Measured over the later single engine copy and native copy of the entire
-    forest (small files included).
-  - Recorded only in the report's `note` field, alongside the native tool and
-    gated-row evidence — never as a `ScenarioMetric`, so it cannot fail the
-    run.
-  - Why it is never gated: small-file-dominated throughput is structurally
-    dominated by per-entry operation-queue overhead (journaling, progress),
-    a cost §3's budget never covered. A real smoke run measured this ratio at
-    **0.041** (finding F74) against the strict 0.95 floor — an honest
-    small-file-overhead result, not an engine regression, which is exactly
-    why gating it would be wrong.
+    forest (small files included), as native seconds over engine seconds,
+    against the same platform-native recursive copy the large-file phase uses.
+  - The fourth `ScenarioMetric`, evaluated after `HELM_SOAK_MULTIPLIER` like
+    the other three; below it the scenario FAILs naming the ratio and its
+    value, on every platform (Windows included). The report `note` also records it as
+    `whole-forest (gated, AtLeast 0.80) engine/native throughput ratio …`.
+  - Why 0.8 and not 0.95: §3's 0.95 budget covers large files. Small-file
+    throughput carries per-entry operation-queue work (journaling, progress)
+    that a native copy does not, so it holds its own, lower stated budget.
+    It was informational while that overhead dominated (finding F74: a smoke
+    run once measured **0.041**); with the `copy-engine-throughput` executor
+    Windows smoke runs measure it above 1.0, so it is now held to a budget
+    rather than only reported (task 7.2 of `copy-engine-throughput`).
 
 **Schema notes:**
 
-- Forest is generated once. The large-file phase runs the fixed four-pair
-  schedule above before the informational whole-forest copies, so whole-forest
-  writeback cannot precede the gated measurement. Before every one of the eight
-  timed rows, that method's destination is removed and recreated. On Unix, a
+- Forest is generated once. The large-file phase runs the fixed eight-pair
+  schedule above before the whole-forest copies, so whole-forest
+  writeback cannot precede the gated measurement. Before the first timed row
+  every generated forest file and large-subset file is flushed to stable
+  storage (`File::sync_all`, outside every timer, on every platform) so row 1
+  — always a queue row — does not pay for the fixture's pending write-back
+  (finding F6, task 6c.2; ≈ 18 s for the smoke forest on the F6 host). Before
+  every one of the sixteen timed rows, that method's destination is removed and recreated. On Unix, a
   checked `sync` must succeed before the row. On non-Unix, the report records
   `platform_sync_unavailable`; the page cache is **never** dropped on any
   platform (`page_cache_not_dropped`).
 - A row is accepted only after out-of-timer validation of exact membership and
   type, every file size, file and byte totals, and the deterministic content-hash
   sample. No retry, outlier removal, or invalid-row exclusion changes the sums.
-- All four `Q` rows reuse `engine-copy-large`; all four `N` rows reuse
-  `native-baseline-large`. Thus four lifetime pairs still need only two gated
+- All eight `Q` rows reuse `engine-copy-large`; all eight `N` rows reuse
+  `native-baseline-large`. Thus eight lifetime pairs still need only two gated
   destination trees at peak. Large-subset scratch paths are removed before the
   whole-forest phase, so the existing peak-concurrent projection and 2×
   preflight headroom are 41.9 GiB (45.0 GB) / 83.8 GiB (90.0 GB) at Full
@@ -169,7 +199,8 @@ FICLONE attempted first; mechanism on the calibration host is `CopyFileRange`
 mix so the ratio measures byte throughput rather than per-item journal/
 staging overhead; the 0.95 floor is unmoved (ADR-0064). Calibration-host
 smoke runs after the change measured gated ratios **≥ 1.0** (engine ahead of
-warm-cache `cp` on quiet disk). Whole-forest ratio stays informational (F74).
+warm-cache `cp` on quiet disk). The whole-forest ratio, informational at the
+time (F74), is now gated at `0.8` (see above).
 
 ### watch-storm
 
