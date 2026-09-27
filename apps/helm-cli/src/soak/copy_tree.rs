@@ -720,8 +720,8 @@ fn flush_files_under(dir: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The `copy-tree` soak scenario (spec: `soak-suite`, "Copy-tree soak
-/// proves the operation engine at scale").
+/// The `copy-tree` soak scenario (spec: `soak-scenarios`, "Copy-tree soak
+/// gates large-file and whole-forest throughput").
 pub struct CopyTreeScenario;
 
 impl Scenario for CopyTreeScenario {

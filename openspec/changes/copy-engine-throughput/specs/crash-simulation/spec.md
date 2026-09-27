@@ -16,3 +16,7 @@ This is `ARCHITECTURE.md` §8.1's crash-safety simulation, in the spirit of dete
 #### Scenario: A kill inside a parallel batch leaves no orphan and loses no completed item
 - **WHEN** a job runs several items concurrently and the engine is killed after the batch's staging records are durable and after some, but not all, of the batch's items have completed, and the queue is reopened and resumed
 - **THEN** every in-flight item's staging artefact is removed, no completed item is executed again, no item is skipped, and the resumed job reaches the same final state as an uninterrupted run
+
+#### Scenario: A kill between publication and the completion record resumes cleanly under every policy
+- **WHEN** the engine is killed after an item's destination is published and before its completion is recorded, serially and inside a parallel batch, and the job is resumed under each conflict policy
+- **THEN** the resumed job reaches the same final state as an uninterrupted run, with no renamed duplicate, no conflict question, no extra skip and no failure caused by its own output

@@ -42,7 +42,7 @@ use helm_api::{ConflictDecision, ConflictPolicy, JobState};
 use crate::job::{JobRequest, JobSpec, PlanItem};
 use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo};
 use crate::runner::{
-    execute, execute_pack_members, pack_batch_end, BackupCheckpoint, Control, ControlState,
+    execute_item, execute_pack_members, pack_batch_end, BackupCheckpoint, Control, ControlState,
     Executed, ItemContext, ItemMutation, OverwriteBackupContext,
 };
 use crate::{
@@ -791,6 +791,13 @@ struct JobRecord {
     /// [`nth_pending_file`] leaves them out of the pending view. Seeded from
     /// the journal by [`JobRecord::recovered`]; empty for every other job.
     finished_ahead: BTreeSet<usize>,
+    /// Items that were in flight when this job was recovered — started and
+    /// never recorded finished before the process died, so each may already
+    /// have published (F18). Its copy is told so, and recognises its own
+    /// output instead of treating it as a collision. An index leaves the set
+    /// when its item settles. Seeded by [`Engine::open`]; empty for every
+    /// other job.
+    recovered_in_flight: BTreeSet<usize>,
     state: JobState,
     control: Control,
     progress: Progress,
@@ -1132,6 +1139,9 @@ fn shift_item_indices(indices: &mut [usize], at: usize, added: usize) {
 /// completed above it, out of order within a parallel batch, wait in
 /// [`JobRecord::finished_ahead`] until it catches up.
 fn settle_index(record: &mut JobRecord, index: usize, count: usize) {
+    for settled in index..index.saturating_add(count) {
+        record.recovered_in_flight.remove(&settled);
+    }
     if index == record.cursor {
         record.cursor = record.cursor.saturating_add(count);
         skip_finished_ahead(record);
@@ -1661,6 +1671,7 @@ impl JobRecord {
             items: job.items,
             cursor: job.cursor,
             finished_ahead: job.finished_beyond_cursor,
+            recovered_in_flight: BTreeSet::new(),
             state,
             control: Control::default(),
             progress: Progress {
@@ -2155,6 +2166,7 @@ fn reverse_job_record(
         items: Vec::new(),
         cursor: 0,
         finished_ahead: BTreeSet::new(),
+        recovered_in_flight: BTreeSet::new(),
         state: JobState::Queued,
         control: Control::default(),
         progress: Progress {
@@ -2677,6 +2689,7 @@ impl Engine {
         // already terminal before this restart.
         let mut recovered_jobs = recovered.jobs;
         recovered_jobs.sort_by_key(|job| job.id.get());
+        let mut in_flight_items = recovered.in_flight_items;
 
         let mut jobs = BTreeMap::new();
         let mut next_terminal_seq = 0u64;
@@ -2691,6 +2704,9 @@ impl Engine {
             }
             let id = job.id.get();
             let mut record = JobRecord::recovered(job);
+            if !record.needs_scan {
+                record.recovered_in_flight = in_flight_items.remove(&id).unwrap_or_default();
+            }
             if record.order_group == ActiveGroup::Terminal {
                 record.terminal_sequence = Some(next_terminal_seq);
                 next_terminal_seq += 1;
@@ -3094,6 +3110,7 @@ impl Engine {
             spec,
             cursor: 0,
             finished_ahead: BTreeSet::new(),
+            recovered_in_flight: BTreeSet::new(),
             state: JobState::Queued,
             control: Control::default(),
             skipped: 0,
@@ -4221,9 +4238,11 @@ fn run_item(
     } else {
         item.known_bytes()
     };
+    let mut recovered_in_flight = false;
     {
         let mut jobs = lock(&shared.jobs);
         if let Some(record) = jobs.get_mut(&id) {
+            recovered_in_flight = record.recovered_in_flight.contains(&index);
             start_in_flight(
                 record,
                 index,
@@ -4374,7 +4393,7 @@ fn run_item(
         set_finalizing(shared, id, false);
         result
     } else {
-        execute(item, &ctx)
+        execute_item(item, &ctx, recovered_in_flight)
     };
     let announced_bytes = *lock(&announced);
     Ok((outcome, announced_bytes))
@@ -4635,6 +4654,8 @@ fn checkpoint_item(
             let added = items.len();
             record.items.splice(at..=at, items);
             shift_finished_ahead(&mut record.finished_ahead, at, added);
+            // The move was in flight, not the items replacing it.
+            shift_finished_ahead(&mut record.recovered_in_flight, at, added);
             shift_item_indices(&mut record.undo_effect_items, at, added);
             record.progress.items_total = record
                 .progress

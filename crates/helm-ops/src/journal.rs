@@ -520,6 +520,17 @@ impl Journal {
         let path = path.as_ref().to_path_buf();
         let replayed = replay_with_format(&path)?;
         let existed = path.exists();
+        // Replay discards a torn tail; remove those same bytes before writing
+        // anything new, or the tail would swallow the next version/job record.
+        // Trim through its own write handle: on Windows an append-only handle
+        // lacks `FILE_WRITE_DATA`, so `set_len` on it is refused.
+        if replayed.discarded_tail {
+            OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|trim| trim.set_len(replayed.valid_bytes))
+                .map_err(|err| Self::io(&path, "truncate", &err))?;
+        }
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -532,14 +543,6 @@ impl Journal {
             recovered: Some(replayed.recovered),
             format: replayed.format_version.max(DEFERRED_FORMAT_VERSION),
         };
-        // Replay discards a torn tail; remove those same bytes before writing
-        // anything new, or the tail would swallow the next version/job record.
-        if replayed.discarded_tail {
-            journal
-                .file
-                .set_len(replayed.valid_bytes)
-                .map_err(|err| Self::io(&journal.path, "truncate", &err))?;
-        }
         if replayed.needs_separator {
             journal
                 .file
@@ -949,6 +952,12 @@ pub struct Recovered {
     pub pending_backups: Vec<RecoveredBackup>,
     /// Exact obsolete backups whose provider cleanup has not completed durably.
     pub pending_backup_cleanups: Vec<BackupOwnership>,
+    /// Per job id, the plan indices of the items that were started and never
+    /// recorded finished — the items [`RecoveredJob::in_flight`] names, by
+    /// index, as they stand in [`RecoveredJob::items`] after every replayed
+    /// expansion. Such an item may have published before the kill (F18).
+    /// Jobs with none, or whose plan was never committed, are absent.
+    pub in_flight_items: BTreeMap<u64, BTreeSet<usize>>,
 }
 
 /// Last durable checkpoint for one exact overwrite backup.
@@ -1217,10 +1226,15 @@ struct ItemProgress {
     /// The job holds a batch record, so a `Finished` settles only its own
     /// index (see [`Self::finish`]).
     batched: bool,
+    /// Indices started and not yet finished — exactly, unlike
+    /// [`Self::in_flight`], which keeps an older entry for an index a later
+    /// run re-started and finished.
+    in_flight_items: BTreeSet<usize>,
 }
 
 impl ItemProgress {
     fn finish(&mut self, cursor: &mut usize, index: usize, effects: Vec<crate::UndoEffect>) {
+        self.in_flight_items.remove(&index);
         if let Some(at) = self.in_flight.iter().rposition(|entry| entry.0 == index) {
             self.in_flight.remove(at);
         } else if !self.batched {
@@ -1257,6 +1271,13 @@ impl ItemProgress {
         for entry in &mut self.in_flight {
             entry.0 = shift(entry.0);
         }
+        // Nor does the replaced item's being in flight: it was the move that
+        // started, not any of the items replacing it.
+        self.in_flight_items = std::mem::take(&mut self.in_flight_items)
+            .into_iter()
+            .filter(|&key| key != index)
+            .map(shift)
+            .collect();
         // The replaced item's own completion, if any, does not carry over to
         // the items that replace it: none of them has run.
         self.finished = std::mem::take(&mut self.finished)
@@ -1366,6 +1387,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         entry.exact = false;
                     }
                     state.in_flight.push((index, target.to_vpath(), tag));
+                    state.in_flight_items.insert(index);
                 }
             }
             Record::StartedBatch { job, items } => {
@@ -1375,6 +1397,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         if !item.target.exact {
                             entry.exact = false;
                         }
+                        state.in_flight_items.insert(item.index);
                         state
                             .in_flight
                             .push((item.index, item.target.to_vpath(), item.tag));
@@ -1442,6 +1465,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 }
                 if let Some(items) = progress.get_mut(&job) {
                     items.in_flight.clear();
+                    items.in_flight_items.clear();
                 }
             }
             Record::UndoReceipt { receipt, .. } => {
@@ -1571,10 +1595,14 @@ fn fold(records: Vec<Record>) -> Recovered {
         }
     }
 
+    let mut in_flight_items = BTreeMap::new();
     for (id, entry) in &mut jobs {
         let Some(state) = progress.remove(id) else {
             continue;
         };
+        if !entry.deferred_scan && !state.in_flight_items.is_empty() {
+            in_flight_items.insert(*id, state.in_flight_items);
+        }
         let mut in_flight = state.in_flight;
         // Stable: entries sharing an index keep their record order.
         in_flight.sort_by_key(|entry| entry.0);
@@ -1597,6 +1625,7 @@ fn fold(records: Vec<Record>) -> Recovered {
         undo,
         pending_backups: pending_backups.into_values().collect(),
         pending_backup_cleanups: pending_backup_cleanups.into_values().collect(),
+        in_flight_items,
     }
 }
 

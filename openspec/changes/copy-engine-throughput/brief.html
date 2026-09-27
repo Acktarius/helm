@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:a4557c036e752fb3 -->
+<!-- forge-brief-specs-hash:f7ab47ea2342b008 -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -56,6 +56,8 @@ flowchart LR
   <li>Nothing new to learn. F5, F6, Delete and the operations bar work as before, just faster.</li>
   <li>On Windows, copied files keep their original modified time, because the native copy call preserves it. Linux doesn't yet, and that gap is recorded as a follow-up.</li>
   <li>A queue journal written by this version can't be opened by an older build. Finish or clear pending jobs before downgrading.</li>
+  <li>After a crash, resuming a copy no longer trips over files it had already finished writing: no "file exists" question, no <code>name (2)</code> duplicates.</li>
+  <li>On Windows, a queue whose last journal line was cut off by a power loss opens again instead of refusing.</li>
 </ul>
 
 <h2>Risks and open questions</h2>
@@ -84,9 +86,10 @@ flowchart LR
   <tr><td>5</td><td>Parallel small-file executor with pause/cancel/conflict rules and correct undo</td><td>4</td></tr>
   <tr><td>6</td><td>Rate-limited progress updates</td><td>1</td></tr>
   <tr><td>6b</td><td>Windows publish-path fixes found by profiling: skip redundant checks, plain read-and-write for small files, re-tune worker count</td><td>3</td></tr>
-  <tr><td>6c</td><td>Soak gate first-row bias removed (the background-close large-file publish was tried and dropped: it blocked renaming the folder right after a copy)</td><td>2</td></tr>
+  <tr><td>6c</td><td>Soak gate first-row bias removed (the background-close large-file publish was tried and dropped: it blocked renaming the folder right after a copy)</td><td>1</td></tr>
   <tr><td>7</td><td>Crash tests, nightly speed gate on Linux + Windows with eight measurement pairs instead of four (Windows large files reported, not gated), records</td><td>6</td></tr>
   <tr><td>8</td><td>Wiring check and a real end-to-end copy/pause/crash/delete run</td><td>2</td></tr>
+  <tr><td>9</td><td>Final-review fixes: CLI debug build no longer overflows its stack on Windows; torn journal tail can be trimmed on Windows; resume recognises files it had already published</td><td>3</td></tr>
 </table>
 
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>

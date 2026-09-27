@@ -354,13 +354,26 @@ pub enum CopyPathKind {
 
 /// Do one item's work.
 pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    execute_item(item, ctx, false)
+}
+
+/// [`execute`], told whether the item was in flight when its job was
+/// recovered — started, and never recorded finished, before the process died.
+/// Only the engine knows that, from the journal, and only a copy uses it: its
+/// destination may already hold its own publication (see
+/// [`recognise_own_publication`]).
+pub(crate) fn execute_item(
+    item: &PlanItem,
+    ctx: &ItemContext<'_>,
+    recovered_in_flight: bool,
+) -> Executed {
     if ctx.control.interrupted() {
         return Executed::Interrupted;
     }
     match item.action() {
         ItemAction::CreateDir => execute_create_dir(item, ctx),
         ItemAction::EnsureDir => execute_ensure_dir(item, ctx),
-        ItemAction::CopyFile => execute_copy(item, ctx),
+        ItemAction::CopyFile => execute_copy(item, ctx, recovered_in_flight),
         ItemAction::MoveEntry => execute_move(item, ctx),
         ItemAction::Remove => match ctx.provider.delete(item.target(), DeleteMode::Single) {
             Ok(()) => Executed::Done {
@@ -874,15 +887,23 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 ///
 /// Every `CopyFile` item reaches this through [`execute`] — planned copies
 /// and the copy half of a cross-device move's expansion alike.
-fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+///
+/// `recovered_in_flight`: on either path, an occupant is first offered to
+/// [`recognise_own_publication`], and only goes to the policy if it is not
+/// this item's own output.
+fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: bool) -> Executed {
     let Some(source) = item.source() else {
         return Executed::Failed(VfsError::InvalidInput {
             message: format!("a copy of {} has no source", item.target().display()),
         });
     };
     let target = item.target();
+    // Unreachable for a recovered item today — the journal records no
+    // planning-time collision, so a recovered item always starts on the
+    // no-replace path below — but the flag is passed on rather than assumed
+    // away.
     if item.collision().is_some() {
-        return copy_checking_first(ctx, source, target);
+        return copy_checking_first(ctx, source, target, recovered_in_flight);
     }
 
     let mut retried = false;
@@ -898,7 +919,7 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             // The medium cannot refuse replacement: fall back to looking
             // first, for this item, rather than failing it.
             Err(err) if err.is_no_replace_unsupported() => {
-                return copy_checking_first(ctx, source, target)
+                return copy_checking_first(ctx, source, target, recovered_in_flight)
             }
             Err(err) => err,
         };
@@ -912,7 +933,12 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         }
         match occupant(ctx.provider, target) {
             Some(found) if refused_as_occupied || matches!(found.existing, FileType::Dir) => {
-                return settle_collision(ctx, source, target, found, true)
+                if recovered_in_flight {
+                    if let Some(done) = recognise_own_publication(ctx, source, target, &found) {
+                        return done;
+                    }
+                }
+                return settle_collision(ctx, source, target, found, true);
             }
             // Refused, but nothing is there any more: whatever was in the way
             // left between the refusal and the look. Try again, once.
@@ -923,10 +949,134 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 }
 
 /// The check-first copy: read the occupant, resolve, then copy.
-fn copy_checking_first(ctx: &ItemContext<'_>, source: &VPath, target: &VPath) -> Executed {
+fn copy_checking_first(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+    recovered_in_flight: bool,
+) -> Executed {
     match occupant(ctx.provider, target) {
-        Some(found) => settle_collision(ctx, source, target, found, false),
+        Some(found) => {
+            if recovered_in_flight {
+                if let Some(done) = recognise_own_publication(ctx, source, target, &found) {
+                    return done;
+                }
+            }
+            settle_collision(ctx, source, target, found, false)
+        }
         None => publish_copy(ctx, source, target, false, false),
+    }
+}
+
+/// Recognise an occupied `target` as this item's own publication (F18).
+///
+/// Items publish atomically and the engine records them finished afterwards,
+/// so a process killed between the two leaves an item in flight whose output
+/// already exists. Run again, its no-replace publish is refused by that output
+/// and the policy would fail it, ask about it, skip it or rename beside it.
+/// Called only for an item that was in flight when its job was recovered.
+///
+/// The occupant is this item's output when it is a regular file holding
+/// exactly the source's bytes: equal sizes, then both streams read side by
+/// side and compared chunk for chunk (exact equality — no digest, which would
+/// also cost `helm-ops` a hashing dependency its `tests/independence.rs`
+/// guard forbids). Then the item is done as if this run had published it:
+/// counted, reported copied, nothing written, no policy applied.
+///
+/// Its undo fact is the one a publish without a proof gets — irreversible —
+/// never a `Created` effect. Being in flight does not mean the item got as
+/// far as publishing: an item that parked on a pre-existing identical file
+/// (or was paused) before the restart is in flight too, and a deletable proof
+/// would let undo remove a file the user had before the job. So undo leaves a
+/// recognised file in place.
+///
+/// A decision recorded for the item before the kill (say Rename) does not
+/// apply: identical bytes already sit at the planned target, so nothing is
+/// left for the decision to settle.
+///
+/// `None` for anything else — different bytes, a directory, a symlink, an
+/// unreadable file, a file that changed while it was compared (where the
+/// provider can prove state, a proof taken before the comparison must still
+/// match after it) — which the policy then settles exactly as before.
+fn recognise_own_publication(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+    found: &Collision,
+) -> Option<Executed> {
+    if !matches!(found.existing, FileType::File) {
+        return None;
+    }
+    let source_meta = ctx.provider.metadata(source).ok()?;
+    if !matches!(source_meta.file_type, FileType::File) || source_meta.size != found.size {
+        return None;
+    }
+    let before = ctx.provider.capture_mutation_proof(target).ok();
+    let bytes = match same_content(ctx, source, target) {
+        Ok(Some(bytes)) => bytes,
+        Err(err) if is_interrupt(&err) => return Some(Executed::Interrupted),
+        Ok(None) | Err(_) => return None,
+    };
+    if let Some(before) = before {
+        // Replaced while it was being read: not the state compared. An `Err`
+        // (the provider cannot re-check) keeps the byte comparison's verdict.
+        if matches!(
+            ctx.provider.mutation_proof_matches(target, &before),
+            Ok(false)
+        ) {
+            return None;
+        }
+    }
+    Some(Executed::Done {
+        bytes,
+        mutations: vec![ItemMutation::Irreversible {
+            reason: format!(
+                "{} was recognised after recovery as already copied; this run cannot \
+                 prove it created the file, so undo leaves it in place",
+                target.display()
+            ),
+        }],
+    })
+}
+
+/// `Some(bytes)` when `a` and `b` hold exactly the same bytes, `None` at the
+/// first chunk that differs. Streamed in [`CHUNK`]s, never whole; stops with
+/// the interrupt sentinel at a chunk boundary, as a copy does.
+fn same_content(ctx: &ItemContext<'_>, a: &VPath, b: &VPath) -> Result<Option<u64>, VfsError> {
+    let mut left = ctx.provider.read(a)?;
+    let mut right = ctx.provider.read(b)?;
+    let mut left_buf = vec![0u8; CHUNK];
+    let mut right_buf = vec![0u8; CHUNK];
+    let mut total: u64 = 0;
+    loop {
+        if ctx.control.interrupted() {
+            return Err(INTERRUPTED);
+        }
+        // Fill both to the same length: a reader may return short reads.
+        let mut filled = 0;
+        while filled < CHUNK {
+            let read = left.read(&mut left_buf[filled..])?;
+            if read == 0 {
+                break;
+            }
+            filled += read;
+        }
+        let mut matched = 0;
+        while matched < filled {
+            let read = right.read(&mut right_buf[matched..filled])?;
+            if read == 0 {
+                return Ok(None);
+            }
+            matched += read;
+        }
+        if left_buf[..filled] != right_buf[..filled] {
+            return Ok(None);
+        }
+        if filled == 0 {
+            // `a` is exhausted; equal only if `b` is too.
+            return Ok((right.read(&mut right_buf[..1])? == 0).then_some(total));
+        }
+        total = total.saturating_add(filled as u64);
     }
 }
 

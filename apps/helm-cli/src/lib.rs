@@ -1562,29 +1562,24 @@ pub enum ConnectionsAction {
     },
 }
 
-/// Stack reserved before parsing and dispatching the bench command. Windows
-/// gives the process main thread less stack than Rust-spawned threads, and
-/// Clap's full command graph consumes most of it before `run_bench` is called.
-/// Keep that platform detail out of every other command by crossing the stack
-/// boundary as soon as the raw bench subcommand is visible.
-#[cfg(feature = "dev-fixtures")]
-const BENCH_DISPATCH_STACK_BYTES: usize = 8 * 1024 * 1024;
+/// Stack reserved for parsing and dispatching every command. Windows gives the
+/// process main thread only 1 MiB, and Clap's full command graph plus the
+/// dispatch frames overflow it in the debug build before any command runs
+/// (even `--help`). Rust-spawned threads take an explicit size, so the whole
+/// CLI runs on one worker thread with this much stack on every platform.
+const DISPATCH_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// Run the CLI with process args; write listing rows to stdout.
 pub fn run_main() -> Result<(), CliError> {
-    #[cfg(feature = "dev-fixtures")]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("bench")) {
-        let worker = std::thread::Builder::new()
-            .name("helm-bench".to_owned())
-            .stack_size(BENCH_DISPATCH_STACK_BYTES)
-            .spawn(run_main_inner)
-            .map_err(|err| CliError::Msg(format!("failed to start bench worker: {err}")))?;
-        return worker
-            .join()
-            .map_err(|_| CliError::Msg("bench worker panicked".to_owned()))?;
-    }
-
-    run_main_inner()
+    let worker = std::thread::Builder::new()
+        .name("helm-cli".to_owned())
+        .stack_size(DISPATCH_STACK_BYTES)
+        .spawn(run_main_inner)
+        .map_err(|err| CliError::Msg(format!("failed to start cli worker: {err}")))?;
+    // A panic keeps Rust's own exit (101 and its message), as on the main thread.
+    worker
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 #[inline(never)]

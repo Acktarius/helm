@@ -17,6 +17,11 @@ This follows from the write contract rather than being a free choice: publicatio
 - **WHEN** items 5 and 7 of a job are recorded complete but item 6 is not, and the queue is reopened and resumed
 - **THEN** resuming executes item 6 and then continues from item 8, and neither item 5 nor item 7 is written again
 
+#### Scenario: An item published before the kill but not yet recorded complete is not redone
+- **WHEN** an item's destination was published but the kill came before its completion was recorded, and the queue is reopened and resumed
+- **THEN** resume finds the destination holding the source's content, records the item complete without writing it again, and neither applies the conflict policy to it nor reports it as skipped
+- **AND** the recognised item's undo is recorded as unavailable, with a reason naming the file, so undo of that job is refused and removes nothing
+
 ### Requirement: A killed process leaves no orphan staging artefact
 Before creating a write handle for an item, the engine SHALL journal the item's destination together with the staging tag it will pass to the provider, and SHALL make that record durable. The records of several items MAY be made durable together, by one durable write, provided that write completes before a write handle exists for any of those items. On recovery, the engine SHALL ask the provider to discard any incomplete write for each destination recorded as in flight, however many there are.
 
