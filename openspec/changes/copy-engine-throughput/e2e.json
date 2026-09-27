@@ -33,8 +33,8 @@
     },
     {
       "name": "soak-copy-tree-smoke-gate",
-      "cmd": "cargo run --release -p helm-cli --features dev-fixtures -- soak copy-tree --profile smoke --check",
-      "expect": "copy-tree-whole-forest-throughput-ratio",
+      "cmd": "python scripts/e2e/copy_engine_loop.py soak",
+      "expect": "copy-tree-whole-forest-throughput-ratio[\\s\\S]*SOAK OK fixture=repo-drive",
       "timeoutMs": 3600000
     }
   ]

@@ -56,5 +56,5 @@
 
 ## 8. Product loop
 
-- [ ] 8.1 Wiring check: confirm the desktop, CLI and TUI engines are built over providers whose `parallel_items` resolves above one for local-to-local copies (mounted provider path) and that no entry point constructs a width-1 wrapper by accident; verify with an integration test through the `helm-core` workspace dispatch (`file.copy` of a local tree) that the job runs batches.
+- [x] 8.1 Wiring check: confirm the desktop, CLI and TUI engines are built over providers whose `parallel_items` resolves above one for local-to-local copies (mounted provider path) and that no entry point constructs a width-1 wrapper by accident; verify with an integration test through the `helm-core` workspace dispatch (`file.copy` of a local tree) that the job runs batches.
 - [ ] 8.2 Product-loop acceptance: write `scripts/e2e/copy_engine_loop.py` with modes `copy` (generate N small files, `helm-cli copy --queue --wait`, assert membership + hash sample, print files/s), `control` (pause, resume, cancel mid-run via `helm-cli queue`, assert latency and no orphans), `kill-recover` (kill the CLI mid-batch, `queue recover --resume`, assert no orphan / none redone / none missing) and `delete` (`helm-cli delete --recursive --yes`, assert nothing remains); verify with a green `forge e2e run` on Windows and Linux, then delete the throwaway probe remnants.
