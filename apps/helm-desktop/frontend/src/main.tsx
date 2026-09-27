@@ -238,6 +238,7 @@ import { JobPanel } from "./queue/JobPanel";
 import { ActivityRow } from "./queue/ActivityRow.tsx";
 import { TransferDetails } from "./queue/TransferDetails.tsx";
 import { createQueueStore } from "./queue/store";
+import { preparingInto } from "./queue/routeDestination";
 import { applyDensity, applyIconSize, applyTheme } from "./theme";
 import {
   activePanePath,
@@ -494,6 +495,8 @@ function Pane(props: {
   dragFeedback: DragFeedback | null;
   /** The exact target and effect a drop would submit; the panel highlights and names it. */
   dropTarget: DropTargetFeedback | null;
+  /** Target-pane cue for a transfer into `folder` still preparing. */
+  incomingFor: (folder: string) => string | null;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
   onDragOver: (request: DropRequest) => DragFeedback | null;
   onDragLeave: (pane: PaneSide) => void;
@@ -684,6 +687,7 @@ function Pane(props: {
                 tab={fileTab().tab}
                 total={fileTab().total}
                 banner={recoveryBannerFor(fileTab().tab)}
+                incoming={props.incomingFor(fileTab().path)}
                 chromeIdentity={`${fileTab().path}\u0000${fileTab().listing_kind ?? ""}\u0000${fileTab().sort_key}\u0000${fileTab().sort_direction}`}
                 revision={props.revisionOf(fileTab().tab)}
                 capacityRevision={props.capacityRevision}
@@ -1330,6 +1334,9 @@ function App(props: AppProps) {
   const queue = createQueueStore({
     query, dispatch, onTerminalJob: () => refreshReconciledPanes(),
   });
+  // Featured jobs are the ones the band already fetches `TransferDetail` for.
+  const incomingFor = (folder: string) =>
+    preparingInto((queue.queueSummary()?.featured ?? []).map((id) => queue.transferDetail(id)()), folder);
 
   const focusedConflictJob = () => {
     const id = queue.focusedConflictId();
@@ -5143,6 +5150,7 @@ function App(props: AppProps) {
                   onCursorRow={noteCursorRow}
                   dragFeedback={dragFeedback()}
                   dropTarget={dropTarget()}
+                  incomingFor={incomingFor}
                   onPointerDragDown={pointerDragDown}
                   onDragOver={dragOver}
                   onDragLeave={(pane) => dragDrop.leave(pane)}
@@ -5192,6 +5200,7 @@ function App(props: AppProps) {
                   onCursorRow={noteCursorRow}
                   dragFeedback={dragFeedback()}
                   dropTarget={dropTarget()}
+                  incomingFor={incomingFor}
                   onPointerDragDown={pointerDragDown}
                   onDragOver={dragOver}
                   onDragLeave={(pane) => dragDrop.leave(pane)}

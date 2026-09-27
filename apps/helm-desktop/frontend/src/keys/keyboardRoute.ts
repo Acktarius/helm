@@ -96,6 +96,10 @@ export async function routeKeyDown(
   event: RoutableKeyEvent,
   deps: KeyboardRouteDeps,
 ): Promise<void> {
+  // Before every early return: an unclaimed F5/Ctrl+R reloads the WebView2
+  // page (white window while it reboots), and Tauri then replays the
+  // in-flight `file.copy` over postMessage — two jobs from one keypress.
+  if (claimsBrowserAccelerator(event)) event.preventDefault();
   const editableTarget = isEditableTarget(event.target);
   const allowedEditableTarget = editableTarget && deps.allowEditableTarget?.(event) === true;
   if (editableTarget && !allowedEditableTarget) {
@@ -231,6 +235,17 @@ const NATIVE_DEFAULT_NAV_KEYS = new Set([
   "Tab",
   "Backspace",
 ]);
+
+/**
+ * F1–F11 (any modifier but Alt — Alt+F4 closes the window) and Ctrl+R: keys a
+ * file manager owns whose webview defaults reload, find or caret-browse.
+ * ponytail: F12 left to devtools; add Ctrl+P/F/J if their dialogs show up.
+ */
+export function claimsBrowserAccelerator(event: KeyEventLike): boolean {
+  if (event.altKey) return false;
+  if (/^F([1-9]|1[01])$/.test(event.key)) return true;
+  return event.ctrlKey && event.key.toLowerCase() === "r";
+}
 
 /** Must this key's browser default be cancelled before core resolves it? */
 export function claimsNativeDefault(event: KeyEventLike): boolean {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Observation } from "../generated/api";
-import { routeDestination } from "./routeDestination";
+import { preparingInto, routeDestination } from "./routeDestination";
 
 function observation(partial: Partial<Observation> = {}): Observation {
   return {
@@ -46,5 +46,21 @@ describe("routeDestination — route is the destination, not the conflict target
     expect(
       routeDestination(observation({ route: { Rename: { from, to } } })),
     ).toBe(to);
+  });
+});
+
+describe("preparingInto — the target pane's preparing cue", () => {
+  const into = (destination: string, count = 3) =>
+    observation({ phase: "Preparing", route: { Transfer: { destination, sources: { count, representative: "a" } } } });
+
+  it("names a preparing transfer into this folder only", () => {
+    expect(preparingInto([undefined, into("/S/Test", 135311)], "/S/Test")).toBe(
+      `Preparing ${(135311).toLocaleString()} incoming items…`,
+    );
+    expect(preparingInto([into("/S/Other")], "/S/Test")).toBeNull();
+  });
+
+  it("goes quiet once the transfer runs", () => {
+    expect(preparingInto([{ ...into("/S/Test"), phase: "Transferring" }], "/S/Test")).toBeNull();
   });
 });

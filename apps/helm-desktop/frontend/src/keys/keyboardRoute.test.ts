@@ -147,7 +147,8 @@ describe("chord suppression while modal chrome owns focus", () => {
 
     expect(h.fed).toEqual([]);
     expect(h.executed).toEqual([]);
-    expect(h.prevented).toBe(0);
+    // F5's webview default (reload) is still claimed — nothing is fed.
+    expect(h.prevented).toBe(1);
     expect(
       Object.entries(h.overlays).filter(([, open]) => open).map(([name]) => name),
     ).toEqual(["helpOpen"]);
@@ -609,12 +610,21 @@ describe("claiming native defaults during dispatch", () => {
     expect(h.prevented).toBe(1);
   });
 
-  it.each(["a", "F5", "Enter", "Delete"])("leaves %j to core's resolution", (key) => {
+  it.each(["a", "Enter", "Delete"])("leaves %j to core's resolution", (key) => {
     let resolve!: (outcome: FeedOutcome) => void;
     const h = harness(() => new Promise<FeedOutcome>((r) => (resolve = r)));
     const routed = routeKeyDown(navEvent(h, key), h.deps);
     expect(h.prevented).toBe(0);
     resolve({ kind: "unbound", sequence: [key] });
+    return routed;
+  });
+
+  it("claims F5 synchronously — its webview default reloads the page", () => {
+    let resolve!: (outcome: FeedOutcome) => void;
+    const h = harness(() => new Promise<FeedOutcome>((r) => (resolve = r)));
+    const routed = routeKeyDown(navEvent(h, "F5"), h.deps);
+    expect(h.prevented).toBe(1);
+    resolve({ kind: "executed", id: "file.copy" });
     return routed;
   });
 

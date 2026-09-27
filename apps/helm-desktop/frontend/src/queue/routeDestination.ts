@@ -17,3 +17,23 @@ export function routeDestination(observation: Observation | undefined): string {
   if ("Remove" in route) return route.Remove.targets.representative;
   return "—";
 }
+
+/**
+ * Target-pane cue while a transfer into `folder` is still being planned
+ * ("Preparing" — the deferred scan). `null` once it starts transferring.
+ * ponytail: reads only the band's featured observations (≤2); a queued
+ * transfer behind them shows nothing, which is right — it is not preparing.
+ */
+export function preparingInto(
+  observations: readonly (Observation | undefined)[],
+  folder: string,
+): string | null {
+  for (const observation of observations) {
+    if (observation?.phase !== "Preparing" || !("Transfer" in observation.route)) continue;
+    const { destination, sources } = observation.route.Transfer;
+    if (destination !== folder) continue;
+    const n = sources.count.toLocaleString();
+    return `Preparing ${n} incoming ${sources.count === 1 ? "item" : "items"}…`;
+  }
+  return null;
+}
