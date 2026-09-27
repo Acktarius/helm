@@ -478,6 +478,16 @@ pub trait Trash: Send + Sync {
     /// Typed [`TrashError`] variants for unsupported, refused, or IO failure.
     fn move_to_trash(&self, path: &Path) -> Result<TrashMoveOutcome, TrashError>;
 
+    /// [`Self::move_to_trash`] for several paths: one result per path, in
+    /// order, under the same contract (an `Err` path MUST remain in place).
+    ///
+    /// Exists so a backend can amortise per-call cost across a group — one
+    /// shell operation on Windows, one trash inventory per group on Linux. The
+    /// default is one [`Self::move_to_trash`] per path.
+    fn move_many_to_trash(&self, paths: &[PathBuf]) -> Vec<Result<TrashMoveOutcome, TrashError>> {
+        paths.iter().map(|path| self.move_to_trash(path)).collect()
+    }
+
     /// Restore the exact item named by `receipt` to its original path.
     ///
     /// The default fails closed for backends that have not added exact restore
@@ -520,46 +530,14 @@ impl Trash for OsTrash {
     fn move_to_trash(&self, path: &Path) -> Result<TrashMoveOutcome, TrashError> {
         #[cfg(target_os = "linux")]
         {
-            let original_path = resolve_native_original_path(path)?;
-            let held_entry = hold_linux_entry(&original_path);
-            let before = trash::os_limited::list();
-
-            trash::delete(path).map_err(|err| map_trash_crate_error(path, err))?;
-
-            let before = match before {
-                Ok(items) => items,
-                Err(err) => {
-                    return Ok(TrashMoveOutcome::MovedWithoutReceipt {
-                        reason: bounded_unavailable_reason(format!(
-                            "native trash moved the item, but inventory before moving failed ({err}); recover it from the OS trash"
-                        )),
-                    });
-                }
-            };
-            let after = match trash::os_limited::list() {
-                Ok(items) => items,
-                Err(err) => {
-                    return Ok(TrashMoveOutcome::MovedWithoutReceipt {
-                        reason: bounded_unavailable_reason(format!(
-                            "native trash moved the item, but inventory after moving failed ({err}); recover it from the OS trash"
-                        )),
-                    });
-                }
-            };
-
-            match discover_native_receipt(
-                &original_path,
-                NativeTrashPlatform::current(),
-                held_entry.as_ref().map_err(String::as_str),
-                Ok(&before),
-                Ok(&after),
-            ) {
-                Ok(native) => Ok(TrashMoveOutcome::Restorable(TrashReceipt::native(
-                    original_path,
-                    native,
-                ))),
-                Err(reason) => Ok(TrashMoveOutcome::MovedWithoutReceipt { reason }),
-            }
+            linux_trash_many(&[path.to_path_buf()])
+                .pop()
+                .unwrap_or_else(|| {
+                    Err(TrashError::Io {
+                        path: path.display().to_string(),
+                        reason: "native trash returned no outcome".to_string(),
+                    })
+                })
         }
         #[cfg(windows)]
         {
@@ -584,6 +562,21 @@ impl Trash for OsTrash {
                 path: path.display().to_string(),
                 reason: "OS trash is not available on this target".to_string(),
             })
+        }
+    }
+
+    fn move_many_to_trash(&self, paths: &[PathBuf]) -> Vec<Result<TrashMoveOutcome, TrashError>> {
+        #[cfg(target_os = "linux")]
+        {
+            linux_trash_many(paths)
+        }
+        #[cfg(windows)]
+        {
+            windows_trash_many(self, paths)
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            paths.iter().map(|path| self.move_to_trash(path)).collect()
         }
     }
 
@@ -670,6 +663,130 @@ fn bounded_unavailable_reason(mut reason: String) -> String {
         reason.pop();
     }
     reason
+}
+
+/// One shell operation for the whole group: a per-path `trash::delete` pays
+/// the shell's fixed cost every time, which dominated large trash jobs. When
+/// the group fails as a whole, whatever is still in place is retried one by
+/// one so each path gets its own typed outcome — a path present before the
+/// group and gone after it was moved. A path already absent before never
+/// joins the group, so its absence afterwards is not mistaken for a move; it
+/// takes the single-path call and its typed error.
+#[cfg(windows)]
+fn windows_trash_many(
+    port: &OsTrash,
+    paths: &[PathBuf],
+) -> Vec<Result<TrashMoveOutcome, TrashError>> {
+    let moved = || {
+        Ok(TrashMoveOutcome::MovedWithoutReceipt {
+            reason: WINDOWS_TRASH_UNDO_UNAVAILABLE.to_string(),
+        })
+    };
+    let present: Vec<bool> = paths
+        .iter()
+        .map(|path| fs::symlink_metadata(path).is_ok())
+        .collect();
+    let group: Vec<&PathBuf> = paths
+        .iter()
+        .zip(&present)
+        .filter_map(|(path, &here)| here.then_some(path))
+        .collect();
+    let group_moved = !group.is_empty() && trash::delete_all(&group).is_ok();
+    paths
+        .iter()
+        .zip(present)
+        .map(|(path, was_here)| {
+            if !was_here {
+                return port.move_to_trash(path);
+            }
+            if group_moved {
+                return moved();
+            }
+            match fs::symlink_metadata(path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => moved(),
+                _ => port.move_to_trash(path),
+            }
+        })
+        .collect()
+}
+
+/// Trash `paths` with ONE inventory of the trash before and ONE after the
+/// whole group. Listing per item made a large trash job quadratic in the
+/// trash's size; receipts are still matched per item by original path and
+/// held kernel identity ([`discover_native_receipt`]), so sharing the two
+/// inventories changes nothing about which candidate each item claims.
+#[cfg(target_os = "linux")]
+fn linux_trash_many(paths: &[PathBuf]) -> Vec<Result<TrashMoveOutcome, TrashError>> {
+    type Prepared = (PathBuf, Result<HeldLinuxEntry, String>);
+    let prepared: Vec<Result<Prepared, TrashError>> = paths
+        .iter()
+        .map(|path| {
+            let original_path = resolve_native_original_path(path)?;
+            let held_entry = hold_linux_entry(&original_path);
+            Ok((original_path, held_entry))
+        })
+        .collect();
+    let list = || trash::os_limited::list().map_err(|err| err.to_string());
+    let before = if prepared.iter().any(Result::is_ok) {
+        list()
+    } else {
+        Ok(Vec::new())
+    };
+    let moved: Vec<Result<Prepared, TrashError>> = prepared
+        .into_iter()
+        .zip(paths)
+        .map(|(prepared, path)| {
+            let prepared = prepared?;
+            trash::delete(path).map_err(|err| map_trash_crate_error(path, err))?;
+            Ok(prepared)
+        })
+        .collect();
+    let after = if moved.iter().any(Result::is_ok) {
+        list()
+    } else {
+        Ok(Vec::new())
+    };
+
+    moved
+        .into_iter()
+        .map(|moved| {
+            let (original_path, held_entry) = moved?;
+            let before = match &before {
+                Ok(items) => items.as_slice(),
+                Err(err) => {
+                    return Ok(TrashMoveOutcome::MovedWithoutReceipt {
+                        reason: bounded_unavailable_reason(format!(
+                            "native trash moved the item, but inventory before moving failed ({err}); recover it from the OS trash"
+                        )),
+                    });
+                }
+            };
+            let after = match &after {
+                Ok(items) => items.as_slice(),
+                Err(err) => {
+                    return Ok(TrashMoveOutcome::MovedWithoutReceipt {
+                        reason: bounded_unavailable_reason(format!(
+                            "native trash moved the item, but inventory after moving failed ({err}); recover it from the OS trash"
+                        )),
+                    });
+                }
+            };
+            Ok(
+                match discover_native_receipt(
+                    &original_path,
+                    NativeTrashPlatform::current(),
+                    held_entry.as_ref().map_err(String::as_str),
+                    Ok(before),
+                    Ok(after),
+                ) {
+                    Ok(native) => {
+                        TrashMoveOutcome::Restorable(TrashReceipt::native(original_path, native))
+                    }
+                    Err(reason) => TrashMoveOutcome::MovedWithoutReceipt { reason },
+                },
+            )
+        })
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -2875,6 +2992,73 @@ mod tests {
             error,
             TrashRestoreError::UnsupportedReceipt { .. }
         ));
+    }
+
+    /// Grouped Recycle Bin move: every present path goes in one shell call and
+    /// is reported moved; a path absent beforehand keeps its own typed error
+    /// instead of being counted as moved because it is gone afterwards.
+    #[cfg(windows)]
+    #[test]
+    fn os_trash_many_moves_present_paths_and_types_the_missing_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut paths: Vec<PathBuf> = (0..3)
+            .map(|i| {
+                let path = dir.path().join(format!("group-{i}.txt"));
+                fs::write(&path, b"x").expect("write fixture");
+                path
+            })
+            .collect();
+        paths.insert(1, dir.path().join("never-existed.txt"));
+
+        let results = OsTrash::new().move_many_to_trash(&paths);
+
+        assert_eq!(results.len(), paths.len());
+        for (path, result) in paths.iter().zip(&results) {
+            if path.ends_with("never-existed.txt") {
+                assert!(result.is_err(), "a missing path is not a move: {result:?}");
+            } else {
+                assert!(
+                    matches!(result, Ok(TrashMoveOutcome::MovedWithoutReceipt { .. })),
+                    "{result:?}"
+                );
+                assert!(!path.exists(), "moved paths leave their original location");
+            }
+        }
+    }
+
+    /// Timing probe, not a gate: per-path vs grouped trash of the same number
+    /// of small files. `cargo test -p helm-platform --lib trash_group_timing
+    /// -- --ignored --nocapture`. Leaves its files in the Recycle Bin.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "timing probe; fills the Recycle Bin"]
+    fn trash_group_timing_probe() {
+        const N: usize = 200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let make = |tag: &str| -> Vec<PathBuf> {
+            (0..N)
+                .map(|i| {
+                    let path = dir.path().join(format!("{tag}-{i}.txt"));
+                    fs::write(&path, b"x").expect("write fixture");
+                    path
+                })
+                .collect()
+        };
+        let trash = OsTrash::new();
+        let single = make("single");
+        let started = std::time::Instant::now();
+        for path in &single {
+            trash.move_to_trash(path).expect("per-path trash");
+        }
+        let per_path = started.elapsed();
+        let grouped_paths = make("grouped");
+        let started = std::time::Instant::now();
+        assert!(trash
+            .move_many_to_trash(&grouped_paths)
+            .iter()
+            .all(Result::is_ok));
+        let grouped = started.elapsed();
+        println!("{N} files: per-path {per_path:?}, grouped {grouped:?}");
     }
 
     /// Live smoke: trash a tempfile on this host. Success ⇒ original gone.

@@ -5277,6 +5277,7 @@ function App(props: AppProps) {
           <ConfirmDeletePrompt
             request={request()}
             onAccept={() => void confirmDeleteGate.accept()}
+            onAcceptPermanent={() => void confirmDeleteGate.acceptPermanent()}
             onDismiss={() => confirmDeleteGate.dismiss()}
           />
         )}

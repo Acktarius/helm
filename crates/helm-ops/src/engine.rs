@@ -42,7 +42,7 @@ use helm_api::{ConflictDecision, ConflictPolicy, JobState};
 use crate::job::{JobRequest, JobSpec, PlanItem};
 use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo};
 use crate::runner::{
-    execute_item, execute_pack_members, pack_batch_end, BackupCheckpoint, Control, ControlState,
+    execute_item, execute_pack_members, execute_trash_group, pack_batch_end, BackupCheckpoint, Control, ControlState,
     Executed, ItemContext, ItemMutation, OverwriteBackupContext,
 };
 use crate::{
@@ -3066,13 +3066,21 @@ impl Engine {
         self.submit_inner(spec, false)
     }
 
-    /// Accept explicit copy/move intent without probing storage. Planning uses
-    /// the same bounded worker admission as execution; failures become job state.
+    /// Accept explicit copy/move/delete/trash intent without probing storage.
+    /// Planning uses the same bounded worker admission as execution; failures
+    /// become job state.
     pub fn submit_deferred(&self, spec: JobSpec) -> Result<JobId> {
-        if !matches!(&spec.request, JobRequest::Copy { sources, .. } | JobRequest::Move { sources, .. } if !sources.is_empty())
-        {
+        if !matches!(
+            &spec.request,
+            JobRequest::Copy { sources, .. }
+                | JobRequest::Move { sources, .. }
+                | JobRequest::Delete { targets: sources, .. }
+                | JobRequest::Trash { targets: sources }
+                if !sources.is_empty()
+        ) {
             return Err(OpsError::InvalidRequest {
-                message: "deferred submission requires a nonempty copy or move".into(),
+                message: "deferred submission requires a nonempty copy, move, delete or trash"
+                    .into(),
             });
         }
         self.submit_inner(spec, true)
@@ -4028,14 +4036,24 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                                     policy,
                                 })
                             }
-                            None => {
-                                let end = pack_batch_end(&record.items, cursor);
-                                Some(Step::Serial {
-                                    members: record.items[cursor..end].to_vec(),
+                            None => match trash_group(record, cursor) {
+                                Some(indices) => Some(Step::TrashGroup {
+                                    items: indices
+                                        .iter()
+                                        .map(|&index| record.items[index].clone())
+                                        .collect(),
+                                    indices,
                                     policy,
-                                    index: cursor,
-                                })
-                            }
+                                }),
+                                None => {
+                                    let end = pack_batch_end(&record.items, cursor);
+                                    Some(Step::Serial {
+                                        members: record.items[cursor..end].to_vec(),
+                                        policy,
+                                        index: cursor,
+                                    })
+                                }
+                            },
                         }
                     }
                 }
@@ -4067,6 +4085,11 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 policy,
                 durable_undo_provider,
             ),
+            Some(Step::TrashGroup {
+                indices,
+                items,
+                policy,
+            }) => trash_group_step(&shared, id, &indices, &items, policy),
         };
         if !keep_going {
             return;
@@ -4093,6 +4116,46 @@ enum Step {
         width: usize,
         policy: ConflictPolicy,
     },
+    /// Consecutive trash items handed to the OS trash in one call (see
+    /// [`trash_group`]).
+    TrashGroup {
+        /// Plan indices, ascending, none of them finished ahead.
+        indices: Vec<usize>,
+        /// `items[n]` is the plan item at `indices[n]`.
+        items: Vec<PlanItem>,
+        policy: ConflictPolicy,
+    },
+}
+
+/// Most trash items one OS trash call takes. The OS trash costs tens of
+/// milliseconds per item on Windows, so this also bounds how long progress
+/// goes unreported: 64 items is a few seconds.
+const TRASH_GROUP_ITEMS: usize = 64;
+
+/// The run of trash items starting at `cursor` worth one grouped OS trash
+/// call: consecutive unguarded [`crate::ItemAction::Trash`] items (stepping
+/// over items finished ahead), capped at [`TRASH_GROUP_ITEMS`]. `None` when
+/// shorter than two. An item in flight at recovery ends the run: it runs
+/// alone so its own already-happened check (F25) applies.
+fn trash_group(record: &JobRecord, cursor: usize) -> Option<Vec<usize>> {
+    let mut indices = Vec::new();
+    let mut index = cursor;
+    while index < record.items.len() && indices.len() < TRASH_GROUP_ITEMS {
+        if record.finished_ahead.contains(&index) {
+            index += 1;
+            continue;
+        }
+        let item = &record.items[index];
+        if item.action() != crate::ItemAction::Trash
+            || item.is_guarded()
+            || record.recovered_in_flight.contains(&index)
+        {
+            break;
+        }
+        indices.push(index);
+        index += 1;
+    }
+    (indices.len() >= 2).then_some(indices)
 }
 
 /// Largest copy a batch runs concurrently (design D6). Anything bigger runs
@@ -4906,6 +4969,118 @@ fn serial_step(
     }
     shared.changed.notify_all();
     !stop
+}
+
+/// One grouped OS trash call over `items` ([`execute_trash_group`]). Returns
+/// whether the job's loop goes on.
+///
+/// Journals the group up front as one batch — the same durable record a
+/// parallel batch writes, so recovery sees every item as possibly started —
+/// then settles each item through the same checkpoint a serial item uses. A
+/// stop-on-error failure stops the job after the group settles; the items the
+/// OS already trashed are recorded as done, because they are.
+fn trash_group_step(
+    shared: &Arc<Shared>,
+    id: u64,
+    indices: &[usize],
+    items: &[PlanItem],
+    policy: ConflictPolicy,
+) -> bool {
+    let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
+        .iter()
+        .zip(items)
+        .filter_map(|(&index, item)| {
+            staging_tag_for(id, index).map(|tag| (index, tag, item.target()))
+        })
+        .collect();
+    let started: Vec<(usize, &str, &helm_vfs::VPath)> = tags
+        .iter()
+        .map(|(index, tag, target)| (*index, tag.as_str(), *target))
+        .collect();
+    if let Err(err) = journal_write(shared, |journal| {
+        journal.starting_batch(JobId::new(id), &started)
+    }) {
+        fail_job(shared, id, &err);
+        return false;
+    }
+    let control = {
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
+            return false;
+        };
+        start_in_flight(
+            record,
+            indices[0],
+            CurrentItem {
+                path: items[0].target().display(),
+                source: None,
+                total: items[0].known_bytes(),
+                transferred: WorkTotal::Unknown,
+            },
+            shared.clock.now(),
+            false,
+        );
+        record.control.clone()
+    };
+    let ctx = ItemContext {
+        provider: &*shared.provider,
+        policy,
+        control,
+        progress: None,
+        staging_tag: None,
+        on_copy_path: None,
+        force_generic_copy: false,
+        require_copy_proof: false,
+        trash: &*shared.trash,
+        overwrite_backup: None,
+    };
+    let outcomes = execute_trash_group(items, &ctx);
+
+    let mut failed_stop = false;
+    let mut parked = None;
+    for ((&index, item), outcome) in indices.iter().zip(items).zip(outcomes) {
+        let Some((settled, event)) = checkpoint_locked(
+            shared,
+            id,
+            index,
+            std::slice::from_ref(item),
+            outcome,
+            0,
+            false,
+        ) else {
+            return false;
+        };
+        failed_stop |= settled.failed_stop;
+        if parked.is_none() {
+            parked.clone_from(&settled.parked);
+        }
+        if let Err(err) = journal_settled(shared, id, index, &settled) {
+            fail_job(shared, id, &err);
+            return false;
+        }
+        if let Some(event) = event {
+            (shared.sink)(event);
+        }
+    }
+    shared.changed.notify_all();
+    if !failed_stop && parked.is_none() {
+        return true;
+    }
+    let event = {
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
+            return false;
+        };
+        apply_stop(record, parked, failed_stop);
+        shared.touch(&mut jobs, id)
+    };
+    // A terminal stop notifies its own, newer generation (see `mark_stopped`).
+    let superseded = mark_stopped(shared, id);
+    if let (false, Some(event)) = (superseded, event) {
+        (shared.sink)(event);
+    }
+    shared.changed.notify_all();
+    false
 }
 
 /// A run of independent small items, `width` at a time (design D6). Returns

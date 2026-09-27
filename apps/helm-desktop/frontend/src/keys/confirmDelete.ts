@@ -90,8 +90,9 @@ import type { ApiError } from "../generated/api";
 export interface ConfirmDeleteRequest {
   /** The command id to re-issue verbatim — never a rewritten one. */
   commandId: string;
-  /** Core's own display form of what would be deleted: one or more paths,
-   *  comma-joined. Shown whole; see {@link confirmDeleteTargetText}. */
+  /** Core's own display form of what would be deleted: up to five paths,
+   *  comma-joined, else core's "N items in <folder>" summary. Shown whole;
+   *  see {@link confirmDeleteTargetText}. */
   target: string;
   /**
    * Core's own explanation of the refusal (`ApiError.reason`), extracted
@@ -271,6 +272,16 @@ export function confirmDeleteWording(commandId: string): ConfirmDeleteWording {
   };
 }
 
+/**
+ * Whether the prompt offers "Delete permanently" beside its own accept — on
+ * every `file.trash` prompt. Core forces that prompt for a large selection
+ * (its reason says so), because the OS trash takes items one at a time and a
+ * permanent delete of the same set is far faster.
+ */
+export function offersPermanentDelete(commandId: string): boolean {
+  return commandId === "file.trash";
+}
+
 /** The part of `HTMLDialogElement` the prompt drives — structural, so this
  *  stays testable without a DOM. */
 export interface ConfirmDeleteDialog {
@@ -429,9 +440,26 @@ export class ConfirmDeleteGate {
    * slow round trip cannot queue a second permanent delete.
    */
   async accept(): Promise<void> {
+    await this.#acceptAs((request) => request.commandId);
+  }
+
+  /**
+   * "Delete permanently" on a `file.trash` prompt
+   * ({@link offersPermanentDelete}): dispatch `file.delete_permanent`,
+   * confirmed, over the same chosen set — under the same staleness guard as
+   * {@link accept}, so it can only act on exactly what the prompt named. A
+   * no-op on any other prompt.
+   */
+  async acceptPermanent(): Promise<void> {
+    if (this.#open === null || !offersPermanentDelete(this.#open.commandId)) return;
+    await this.#acceptAs(() => "file.delete_permanent");
+  }
+
+  async #acceptAs(commandFor: (request: ConfirmDeleteRequest) => string): Promise<void> {
     const request = this.#open;
     const mark = this.#openMark;
     if (request === null || mark === null || this.#accepting) return;
+    const commandId = commandFor(request);
 
     if (this.#moved(mark)) {
       this.#close();
@@ -443,8 +471,8 @@ export class ConfirmDeleteGate {
     this.#close();
     this.callbacks.onError(null);
     try {
-      await this.execute(request.commandId, confirmedDeleteArgs());
-      this.callbacks.onDeleted(request.commandId);
+      await this.execute(commandId, confirmedDeleteArgs());
+      this.callbacks.onDeleted(commandId);
     } catch (err) {
       this.callbacks.onError(err instanceof Error ? err.message : String(err));
     } finally {

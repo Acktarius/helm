@@ -91,12 +91,18 @@ pub fn scan_until(
         JobRequest::Delete { targets, recursive } => {
             require_sources(targets)?;
             for target in targets {
+                if stop() {
+                    break;
+                }
                 scan_delete(provider, target, *recursive, &mut items, &mut errors);
             }
         }
         JobRequest::Trash { targets } => {
             require_sources(targets)?;
             for target in targets {
+                if stop() {
+                    break;
+                }
                 scan_trash(provider, target, &mut items, &mut errors);
             }
         }

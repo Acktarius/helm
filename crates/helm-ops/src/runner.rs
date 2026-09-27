@@ -17,7 +17,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-use helm_platform::trash::{Trash, TrashMoveOutcome, TrashReceipt};
+use helm_platform::trash::{Trash, TrashError, TrashMoveOutcome, TrashReceipt};
 use helm_vfs::{
     member_names_for_sources, pack_and_publish_with_proof, pack_kind_from_name, DeleteMode,
     FastCopyOptions, FastCopyProgress, FileType, GuardedBackupRestoreOutcome, MutationProof,
@@ -370,6 +370,11 @@ pub(crate) fn execute_item(
     if ctx.control.interrupted() {
         return Executed::Interrupted;
     }
+    if recovered_in_flight {
+        if let Some(done) = already_removed(item, ctx) {
+            return done;
+        }
+    }
     match item.action() {
         ItemAction::CreateDir => execute_create_dir(item, ctx),
         ItemAction::EnsureDir => execute_ensure_dir(item, ctx),
@@ -393,6 +398,27 @@ pub(crate) fn execute_item(
         // batch consecutive members targeting the same archive so the dest is
         // published only after every member has been staged in memory.
         ItemAction::PackMember => execute_pack_members(std::slice::from_ref(item), ctx),
+    }
+}
+
+/// F25: a remove or trash that was in flight when its job was recovered may
+/// already have happened. Its target being gone then means done, not a
+/// `NotFound` failure. `None` for every other case, which runs normally.
+fn already_removed(item: &PlanItem, ctx: &ItemContext<'_>) -> Option<Executed> {
+    if !matches!(item.action(), ItemAction::Remove | ItemAction::Trash) {
+        return None;
+    }
+    match ctx.provider.metadata(item.target()) {
+        Err(VfsError::NotFound { .. }) => Some(Executed::Done {
+            bytes: item.bytes(),
+            mutations: vec![ItemMutation::Irreversible {
+                reason: format!(
+                    "{} was already removed before the job was interrupted;                      if it went to the OS trash, recover it from there",
+                    item.target().display()
+                ),
+            }],
+        }),
+        _ => None,
     }
 }
 
@@ -651,7 +677,50 @@ fn execute_trash(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         Err(err) => return Executed::Failed(err),
     };
 
-    match ctx.trash.move_to_trash(&os_path) {
+    trash_executed(item, ctx.trash.move_to_trash(&os_path))
+}
+
+/// Several [`ItemAction::Trash`] items through ONE
+/// [`Trash::move_many_to_trash`] call — the OS trash's per-call cost dominated
+/// large trash jobs. One outcome per item, in order. Items whose provider has
+/// no OS path take [`execute_trash`]'s own permanent-delete fallback one by
+/// one, exactly as a lone item would.
+pub(crate) fn execute_trash_group(items: &[PlanItem], ctx: &ItemContext<'_>) -> Vec<Executed> {
+    if ctx.control.interrupted() {
+        return items.iter().map(|_| Executed::Interrupted).collect();
+    }
+    let mut outcomes: Vec<Option<Executed>> = Vec::with_capacity(items.len());
+    let mut grouped = Vec::new();
+    for (position, item) in items.iter().enumerate() {
+        match ctx.provider.to_os_path(item.target()) {
+            Ok(path) => {
+                grouped.push((position, path));
+                outcomes.push(None);
+            }
+            Err(VfsError::Unsupported { .. }) => outcomes.push(Some(execute_trash(item, ctx))),
+            Err(err) => outcomes.push(Some(Executed::Failed(err))),
+        }
+    }
+    let paths: Vec<_> = grouped.iter().map(|(_, path)| Clone::clone(path)).collect();
+    let mut results = ctx.trash.move_many_to_trash(&paths).into_iter();
+    for (position, path) in &grouped {
+        let result = results.next().unwrap_or_else(|| {
+            Err(TrashError::Io {
+                path: path.display().to_string(),
+                reason: "the trash returned no outcome for this path".to_owned(),
+            })
+        });
+        outcomes[*position] = Some(trash_executed(&items[*position], result));
+    }
+    outcomes
+        .into_iter()
+        .map(|outcome| outcome.unwrap_or(Executed::Interrupted))
+        .collect()
+}
+
+/// One trash port answer as the item's outcome.
+fn trash_executed(item: &PlanItem, result: Result<TrashMoveOutcome, TrashError>) -> Executed {
+    match result {
         Ok(TrashMoveOutcome::Restorable(receipt)) => Executed::Done {
             bytes: item.bytes(),
             mutations: vec![ItemMutation::Trashed {
@@ -1725,4 +1794,36 @@ const INTERRUPTED: VfsError = VfsError::Other {
 
 fn is_interrupt(err: &VfsError) -> bool {
     matches!(err, VfsError::Other { message } if message.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helm_platform::trash::FakeTrash;
+    use helm_testkit::FakeVfs;
+
+    /// F25: a remove or trash in flight at recovery whose target is already
+    /// gone is done, not a `NotFound` failure — and only when recovered.
+    #[test]
+    fn a_recovered_remove_or_trash_whose_target_is_gone_counts_as_done() {
+        let vfs = FakeVfs::builder().build();
+        let trash = FakeTrash::new();
+        let ctx = ItemContext {
+            provider: &vfs,
+            policy: ConflictPolicy::Fail,
+            control: Control::default(),
+            progress: None,
+            staging_tag: None,
+            on_copy_path: None,
+            force_generic_copy: false,
+            require_copy_proof: false,
+            trash: &trash,
+            overwrite_backup: None,
+        };
+        let gone = VPath::parse("/gone.txt").expect("path");
+        for item in [PlanItem::remove(gone.clone(), 1), PlanItem::trash(gone.clone())] {
+            assert!(matches!(execute_item(&item, &ctx, true), Executed::Done { .. }));
+            assert!(matches!(execute_item(&item, &ctx, false), Executed::Failed(_)));
+        }
+    }
 }
