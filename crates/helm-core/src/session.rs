@@ -148,12 +148,13 @@ const DEBOUNCE: Duration = Duration::from_millis(50);
 /// — rather than reintroducing a real-time dependency into an otherwise
 /// fully clock-injected loop.
 ///
-/// Set to 8x `DEBOUNCE` — the same ratio [`MAX_BATCH_AGE`] (32 ms) sits
-/// above [`BATCH_IDLE_FLUSH`] (4 ms) on the enumeration side — comfortably
-/// above the ~50 ms trailing-edge window so it never fires on the normal
-/// bursts-then-silence path, while still bounding worst-case starvation to
-/// a fraction of a second instead of indefinitely.
-const WATCH_MAX_BATCH_AGE: Duration = Duration::from_millis(400);
+/// Set to 3x `DEBOUNCE`: still above the ~50 ms trailing-edge window so it
+/// never fires on the normal bursts-then-silence path, and it is also how
+/// stale a listing can look during sustained churn such as a bulk delete —
+/// 150 ms keeps rows of already-deleted files from lingering visibly (it was
+/// 400 ms). Each flush is one cheap batch apply, so the extra flushes cost
+/// little.
+const WATCH_MAX_BATCH_AGE: Duration = Duration::from_millis(150);
 
 /// Wall-clock sleep between the watch worker's `try_recv` polls. This only
 /// bounds LATENCY (how promptly an already-elapsed debounce window gets
