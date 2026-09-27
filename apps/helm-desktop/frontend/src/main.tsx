@@ -5540,6 +5540,7 @@ function App(props: AppProps) {
                   observation={queue.transferDetail(job().id)()}
                   pending={queue.pendingActions()[job().id]}
                   fileOutcomes={queue.fileOutcomeWindow(job().id)()}
+                  fileOutcomesOffset={queue.fileOutcomeOffset(job().id)()}
                   jobErrors={queue.jobErrors(job().id)()}
                   onClose={() => queue.closeDetails()}
                   onAction={(target, action) => {

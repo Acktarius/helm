@@ -7482,6 +7482,9 @@ img.row__icon {
    OPERATIONS.md's 920–980px target; colour is tokens only. */
 .shell-overlay.transfer-details {
   width: min(60rem, 96vw);
+  /* A fixed height, not max-height: live content (names, counts, the
+     list) changing every refresh must not resize and re-center the dialog. */
+  height: min(48rem, 90vh);
   max-height: 90vh;
 }
 
@@ -7784,9 +7787,16 @@ img.row__icon {
   min-width: 0;
 }
 
+.transfer-details__current-line,
+.transfer-details__meta {
+  min-height: calc(var(--text-sm) * 1.5);
+}
+
 .transfer-details__current-line .transfer-details__current-name {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .transfer-details__footer {
@@ -7869,17 +7879,31 @@ img.row__icon {
   margin: var(--space-3) 0 var(--space-2);
   color: var(--text-primary);
   font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .transfer-details__files-list {
-  max-height: 12rem;
+  height: 12rem;
   overflow: auto;
 }
 
+/* Fixed layout: auto layout re-measured every column whenever a new file
+   name streamed in, so the table (and dialog) twitched each refresh. */
 .transfer-details__table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: var(--text-sm);
+}
+
+.transfer-details__table th:nth-child(1) {
+  width: 55%;
+}
+
+.transfer-details__table th:nth-child(2) {
+  width: 20%;
 }
 
 .transfer-details__table th {
@@ -7893,6 +7917,9 @@ img.row__icon {
   padding: var(--space-2);
   border-top: 1px solid var(--border-subtle);
   font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Per-row status icon (task 9.3): sits beside the existing state text, never

@@ -11,6 +11,7 @@ import {
   fileOutcomeState,
   fileOutcomeTransferred,
   filesTabLabel,
+  hasMoreFileOutcomes,
   issuesTabLabel,
   retainedRangeText,
 } from "./fileOutcomes";
@@ -177,10 +178,10 @@ describe("bounded paging — page size is under the API cap and loaded/total is 
         retained_from: 12,
       },
     );
-    const text = retainedRangeText(page);
-    expect(text).toContain(String(page.retained_from));
-    expect(text).toContain(String(page.rows.length));
-    expect(text).toContain(String(page.total));
+    // rows[0] is absolute file 12 — the range names positions, not "from 0".
+    expect(retainedRangeText(page, page.retained_from)).toBe(`Files 13–${12 + page.rows.length} of 40`);
+    expect(hasMoreFileOutcomes(page, 40 - page.rows.length)).toBe(false);
+    expect(hasMoreFileOutcomes(page, 12)).toBe(true);
   });
 });
 

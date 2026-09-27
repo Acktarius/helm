@@ -155,8 +155,12 @@ export function fileOutcomeTransferred(row: FileOutcomeRow, current?: CurrentIte
   return bytesText(knownBytes(row.Settled.transferred), knownBytes(row.Settled.total));
 }
 
-export function retainedRangeText(page: FileOutcomeWindow): string {
-  return `${page.rows.length} of ${page.total} loaded · retained from ${page.retained_from}`;
+/** `offset` is the absolute index of `page.rows[0]` (the store's `fileOutcomeOffset`). */
+export function retainedRangeText(page: FileOutcomeWindow, offset = 0): string {
+  if (page.rows.length === 0) return `0 of ${page.total.toLocaleString()} files`;
+  const first = (offset + 1).toLocaleString();
+  const last = (offset + page.rows.length).toLocaleString();
+  return `Files ${first}–${last} of ${page.total.toLocaleString()}`;
 }
 
 export function filesTabLabel(total: number): string {
@@ -167,6 +171,6 @@ export function issuesTabLabel(total: number): string {
   return `Issues ${total}`;
 }
 
-export function hasMoreFileOutcomes(page: FileOutcomeWindow): boolean {
-  return page.rows.length < page.total;
+export function hasMoreFileOutcomes(page: FileOutcomeWindow, offset = 0): boolean {
+  return offset + page.rows.length < page.total;
 }
