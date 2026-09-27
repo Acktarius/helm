@@ -163,6 +163,11 @@ const WATCH_MAX_BATCH_AGE: Duration = Duration::from_millis(400);
 /// argument (this is the "poll-tick" the task brief calls for).
 const WATCH_POLL_TICK: Duration = Duration::from_millis(5);
 
+/// Most watch events [`watch_worker_loop`] takes in one pass before it
+/// re-checks its flush conditions — the channel's own capacity, so one pass
+/// can empty a full channel.
+const WATCH_DRAIN_PER_TICK: usize = helm_vfs::WATCH_CHANNEL_CAPACITY;
+
 /// Above this many events in one debounce-coalesced batch, apply via one
 /// full view rebuild ([`ListingTable::apply_patch_batch`]) instead of
 /// per-entry binary-search splicing ([`ListingTable::insert_sorted`] /
@@ -2395,35 +2400,52 @@ fn watch_worker_loop(
             return;
         }
 
-        match stream.try_recv() {
-            TryRecvResult::Event(Ok(event)) => {
-                let now = clock.now();
-                if pending.is_empty() {
-                    batch_opened = Some(now);
+        // Take everything already waiting, not one event per poll tick: one
+        // per tick capped intake at ~60-200 events/s (Windows rounds the tick
+        // up to ~15 ms), so a bulk delete left the listing working through
+        // its backlog for many seconds after the files were gone — and the
+        // backed-up channel overflowed into full rescans. Capped per pass so
+        // the flush checks below still run under a flood.
+        let mut idle = false;
+        for _ in 0..WATCH_DRAIN_PER_TICK {
+            match stream.try_recv() {
+                TryRecvResult::Event(Ok(event)) => {
+                    let now = clock.now();
+                    if pending.is_empty() {
+                        batch_opened = Some(now);
+                    }
+                    pending.push(event);
+                    // F77 diagnosis: high-water mark of the per-debounce-window
+                    // buffer. No-op with the feature off.
+                    #[cfg(feature = "soak-diag")]
+                    shared
+                        .diag_pending_peak
+                        .fetch_max(pending.len(), Ordering::Relaxed);
+                    last_event_at = Some(now);
+                    #[cfg(test)]
+                    shared
+                        .test_watch_events_received
+                        .fetch_add(1, Ordering::SeqCst);
                 }
-                pending.push(event);
-                // F77 diagnosis: high-water mark of the per-debounce-window
-                // buffer. No-op with the feature off.
-                #[cfg(feature = "soak-diag")]
-                shared
-                    .diag_pending_peak
-                    .fetch_max(pending.len(), Ordering::Relaxed);
-                last_event_at = Some(now);
-                #[cfg(test)]
-                shared
-                    .test_watch_events_received
-                    .fetch_add(1, Ordering::SeqCst);
-            }
-            TryRecvResult::Event(Err(err)) => {
-                lock_or_recover(&shared.errors).record(CoreError::from(err));
-            }
-            TryRecvResult::Terminated => {
-                if !pending.is_empty() {
-                    apply_watch_batch(shared, provider, watched_path, std::mem::take(&mut pending));
+                TryRecvResult::Event(Err(err)) => {
+                    lock_or_recover(&shared.errors).record(CoreError::from(err));
                 }
-                return;
+                TryRecvResult::Terminated => {
+                    if !pending.is_empty() {
+                        apply_watch_batch(
+                            shared,
+                            provider,
+                            watched_path,
+                            std::mem::take(&mut pending),
+                        );
+                    }
+                    return;
+                }
+                TryRecvResult::Empty => {
+                    idle = true;
+                    break;
+                }
             }
-            TryRecvResult::Empty => {}
         }
 
         let trailing_edge_elapsed = last_event_at
@@ -2438,7 +2460,10 @@ fn watch_worker_loop(
             batch_opened = None;
         }
 
-        thread::sleep(WATCH_POLL_TICK);
+        // Sleep only when caught up; with a backlog, go straight back to it.
+        if idle {
+            thread::sleep(WATCH_POLL_TICK);
+        }
     }
 }
 
