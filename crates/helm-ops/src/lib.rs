@@ -57,6 +57,7 @@ pub use job::{
 };
 pub use journal::{
     replay, BackupState, Journal, Recovered, RecoveredBackup, RecoveredJob, RecoveredUndo,
+    RetiredTotals,
 };
 pub use plan::{scan, scan_until};
 pub use reverse::{

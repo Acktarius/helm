@@ -14,7 +14,7 @@ Opening an existing journal in the desktop MUST NOT automatically resume an inte
 
 #### Scenario: A queue reopens with its jobs
 - **WHEN** an engine with queued, running and completed jobs is dropped and a new engine opens the same journal
-- **THEN** the jobs are present with their states, plans and recorded failures
+- **THEN** the jobs are present with their states and recorded failures, unfinished jobs with their plans, and completed jobs as the compaction requirement below allows
 
 #### Scenario: A parked job is still parked after a restart
 - **WHEN** a job awaiting a conflict decision is interrupted by a restart
@@ -157,3 +157,20 @@ The journal SHALL represent a batch of in-flight items and out-of-order completi
 #### Scenario: A batch record round-trips through recovery
 - **WHEN** a journal holding a batch in-flight record and some of that batch's completions is reopened
 - **THEN** the reconstructed job lists exactly the incomplete items of the batch as in flight and the completed ones as done
+
+### Requirement: The journal is compacted so it stays bounded
+The journal SHALL be rewritten without the records finished jobs no longer need when it is opened at or above 32 MiB, and after a job finishes once it has grown past 32 MiB and doubled since its last compaction. A compacted journal SHALL replay every unfinished job, every job a pending overwrite backup depends on, the undo slot and pending backups exactly as the uncompacted journal would. The newest 50 other finished jobs SHALL be kept as summaries carrying their request's kind, first path, destination and path count, state, totals and counters, with no plan and no per-file detail; older finished jobs SHALL be dropped. Records a later `Submitted` for the same job supersedes SHALL be dropped. Compaction SHALL write and sync a complete copy beside the journal and replace the journal by rename, SHALL be skipped while an undo is being submitted, and a failure to compact SHALL leave the journal as it was. A compacted journal declares format 5, which older readers refuse.
+
+An append-only journal that keeps every finished job grows without bound: one 135,311-file move journals every path three times, and a journal reached 761 MB on a nearly full system disk before a write to it failed. Replaying it also cost every startup the time to parse all of it.
+
+#### Scenario: Finished jobs shrink to summaries
+- **WHEN** a journal holding more than 50 finished jobs is compacted and reopened
+- **THEN** the newest 50 read with the same state, route, totals and counters as before, per-file rows are reported unavailable rather than invented, older ones are absent, and new job ids continue past every id the journal held
+
+#### Scenario: Unfinished work is untouched
+- **WHEN** a journal holding a parked or interrupted job and a ready undo slot is compacted and reopened
+- **THEN** that job, its plan and checkpoints, and the undo slot are reconstructed exactly as without compaction, and the undo still reverses what its job did
+
+#### Scenario: An interrupted compaction changes nothing
+- **WHEN** the process dies after writing part of the compacted copy
+- **THEN** the next open recovers the original journal and discards the partial copy

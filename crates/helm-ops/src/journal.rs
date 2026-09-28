@@ -49,7 +49,10 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = BATCH_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = RETIRED_FORMAT_VERSION;
+/// Format 5: [`Record::Retired`]. Only a compacted journal declares it — as
+/// its first record, since compaction rewrites the whole file ([`compacted`]).
+const RETIRED_FORMAT_VERSION: u32 = 5;
 /// Format 4: [`Record::StartedBatch`]. Declared lazily — durably, in the same
 /// write as the first batch record — so a journal that never holds a batch
 /// stays readable by a format-3 build, while one that does is refused by it
@@ -201,6 +204,21 @@ enum Record {
     },
     /// A job stopped for good.
     Terminal { job: u64, state: JobState },
+    /// A finished job reduced by compaction to what History shows: no plan,
+    /// no checkpoints. The request keeps only the first path of each list;
+    /// [`RetiredTotals::source_count`] keeps how many there were. Format 5.
+    Retired {
+        job: u64,
+        request: RequestRecord,
+        conflict: ConflictPolicy,
+        error: ErrorPolicy,
+        state: JobState,
+        totals: RetiredTotals,
+        items_done: u64,
+        bytes_done: u64,
+        failures: u64,
+        skipped: u64,
+    },
     /// Complete semantic receipt, durable before any slot can name it ready.
     UndoReceipt { version: u16, receipt: UndoReceipt },
     /// Commit that makes a previously durable receipt the global ready slot.
@@ -462,6 +480,67 @@ impl RequestRecord {
         }
     }
 
+    /// This request with every path list cut to its first entry, and how
+    /// many entries the longest list had — what a [`Record::Retired`] keeps.
+    fn trimmed(&self) -> (Self, u64) {
+        let first = |paths: &[PathRecord]| paths.iter().take(1).cloned().collect::<Vec<_>>();
+        match self {
+            Self::Copy {
+                sources,
+                destination,
+            } => (
+                Self::Copy {
+                    sources: first(sources),
+                    destination: destination.clone(),
+                },
+                sources.len() as u64,
+            ),
+            Self::Move {
+                sources,
+                destination,
+            } => (
+                Self::Move {
+                    sources: first(sources),
+                    destination: destination.clone(),
+                },
+                sources.len() as u64,
+            ),
+            Self::Pack {
+                sources,
+                destination,
+            } => (
+                Self::Pack {
+                    sources: first(sources),
+                    destination: destination.clone(),
+                },
+                sources.len() as u64,
+            ),
+            Self::Delete { targets, recursive } => (
+                Self::Delete {
+                    targets: first(targets),
+                    recursive: *recursive,
+                },
+                targets.len() as u64,
+            ),
+            Self::Trash { targets } => (
+                Self::Trash {
+                    targets: first(targets),
+                },
+                targets.len() as u64,
+            ),
+            Self::MultiRename { pairs } => (
+                Self::MultiRename {
+                    pairs: pairs.iter().take(1).cloned().collect(),
+                },
+                pairs.len() as u64,
+            ),
+            Self::Rename { .. }
+            | Self::Mkdir { .. }
+            | Self::CreateFile { .. }
+            | Self::Undo { .. } => (self.clone(), 1),
+        }
+    }
+
     fn is_exact(&self) -> bool {
         let all = |paths: &[PathRecord]| paths.iter().all(|p| p.exact);
         match self {
@@ -503,7 +582,15 @@ pub struct Journal {
     format: u32,
     /// Move `Started` records written since the last sync ([`Self::starting_move`]).
     unsynced_moves: usize,
+    /// The file's length after the last compaction (or at open): it must
+    /// double past this before another is tried, so a journal whose live
+    /// jobs are themselves large is not rewritten after every job.
+    compacted_len: u64,
 }
+
+/// Below this a journal is never compacted: rewriting it would cost more
+/// than the bytes it saves.
+const COMPACT_MIN_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Most move starts left unsynced before one fsync covers them: the bound on
 /// how many finished moves a crash can forget (each re-runs and reports its
@@ -525,17 +612,36 @@ impl Journal {
     /// to.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        let replayed = replay_with_format(&path)?;
+        // A compaction a crash interrupted before its rename: the journal
+        // itself is intact, the half-written copy is not.
+        let _ = std::fs::remove_file(compact_temp_path(&path));
+        let mut read = read_records(&path)?;
+        if read.valid_bytes >= COMPACT_MIN_BYTES {
+            // Best effort: a journal that cannot be rewritten (a full disk is
+            // the likely reason) still opens exactly as it was.
+            if let Some(records) = compacted(&read.records) {
+                if let Ok((file, len)) = write_compacted(&path, &records) {
+                    drop(file);
+                    read = ReadRecords {
+                        records,
+                        format_version: RETIRED_FORMAT_VERSION,
+                        valid_bytes: len,
+                        discarded_tail: false,
+                        needs_separator: false,
+                    };
+                }
+            }
+        }
         let existed = path.exists();
         // Replay discards a torn tail; remove those same bytes before writing
         // anything new, or the tail would swallow the next version/job record.
         // Trim through its own write handle: on Windows an append-only handle
         // lacks `FILE_WRITE_DATA`, so `set_len` on it is refused.
-        if replayed.discarded_tail {
+        if read.discarded_tail {
             OpenOptions::new()
                 .write(true)
                 .open(&path)
-                .and_then(|trim| trim.set_len(replayed.valid_bytes))
+                .and_then(|trim| trim.set_len(read.valid_bytes))
                 .map_err(|err| Self::io(&path, "truncate", &err))?;
         }
         let file = OpenOptions::new()
@@ -547,28 +653,77 @@ impl Journal {
         let mut journal = Journal {
             file,
             path,
-            recovered: Some(replayed.recovered),
-            format: replayed.format_version.max(DEFERRED_FORMAT_VERSION),
+            recovered: None,
+            format: read.format_version.max(DEFERRED_FORMAT_VERSION),
             unsynced_moves: 0,
+            compacted_len: read.valid_bytes,
         };
-        if replayed.needs_separator {
+        if read.needs_separator {
             journal
                 .file
-                .write_all(b"\n")
+                .write_all(
+                    b"
+",
+                )
                 .map_err(|err| Self::io(&journal.path, "separate records in", &err))?;
         }
-        if replayed.discarded_tail || replayed.needs_separator {
+        if read.discarded_tail || read.needs_separator {
             journal.sync()?;
         }
         if !existed {
             journal.format = DEFERRED_FORMAT_VERSION;
             journal.append(&Record::Version(DEFERRED_FORMAT_VERSION))?;
-        } else if replayed.format_version < DEFERRED_FORMAT_VERSION {
+        } else if read.format_version < DEFERRED_FORMAT_VERSION {
             // Declare the transition durably before pending-scan records.
             // Older readers must refuse rather than treat these as empty plans.
             journal.append(&Record::Version(DEFERRED_FORMAT_VERSION))?;
         }
+        journal.recovered = Some(fold(read.records));
         Ok(journal)
+    }
+
+    /// Rewrite the journal without the records finished jobs no longer need
+    /// (see [`compacted`]). Returns whether it was rewritten.
+    ///
+    /// Crash-safe: the compacted copy is written and synced beside the
+    /// journal and renamed over it, so a kill leaves either the old journal
+    /// or the new one, never a mix.
+    ///
+    /// # Errors
+    ///
+    /// The journal cannot be read or the copy cannot be written. The journal
+    /// is left as it was and stays open for appending.
+    pub fn compact(&mut self) -> Result<bool> {
+        self.sync()?;
+        let read = read_records(&self.path)?;
+        let Some(records) = compacted(&read.records) else {
+            self.compacted_len = read.valid_bytes;
+            return Ok(false);
+        };
+        // The append handle must not be open on the old file across the
+        // rename (Windows refuses to replace an open file); the copy's own
+        // handle follows it through the rename and becomes the journal's.
+        let (file, len) = write_compacted(&self.path, &records)?;
+        self.file = file;
+        self.format = RETIRED_FORMAT_VERSION;
+        self.compacted_len = len;
+        Ok(true)
+    }
+
+    /// Compact once the file has grown past [`COMPACT_MIN_BYTES`] and doubled
+    /// since the last compaction. Best effort: failing leaves the journal as
+    /// it was, which is merely large.
+    fn maybe_compact(&mut self) {
+        let Ok(len) = self.file.metadata().map(|meta| meta.len()) else {
+            return;
+        };
+        if len >= COMPACT_MIN_BYTES
+            && len >= self.compacted_len.saturating_mul(2)
+            && self.compact().is_err()
+        {
+            // Do not retry on every terminal record of a disk that is full.
+            self.compacted_len = len;
+        }
     }
 
     /// Take the queue this journal remembered. Empty on the second call.
@@ -864,6 +1019,12 @@ impl Journal {
     }
 
     pub(crate) fn terminal(&mut self, job: JobId, state: JobState) -> Result<()> {
+        self.terminal_record(job, state)?;
+        self.maybe_compact();
+        Ok(())
+    }
+
+    fn terminal_record(&mut self, job: JobId, state: JobState) -> Result<()> {
         self.append(&Record::Terminal {
             job: job.get(),
             state,
@@ -1073,6 +1234,20 @@ pub struct RecoveredJob {
     pub undo_unavailable_reasons: Vec<String>,
     /// Versioned inverse items for an engine-created undo job.
     pub reverse_items: Vec<ReversePlanItem>,
+    /// Set for a job compaction reduced to a summary: its plan is gone, so
+    /// these stand in for what the plan would have counted.
+    pub retired: Option<RetiredTotals>,
+}
+
+/// What a retired job's plan counted, kept so History still reads true.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetiredTotals {
+    /// How many paths the request named (its trimmed copy keeps one).
+    pub source_count: u64,
+    pub items_total: u64,
+    pub bytes_total: u64,
+    pub files_total: u64,
+    pub files_settled: u64,
 }
 
 /// Replay `path` into the queue it describes.
@@ -1082,21 +1257,22 @@ pub struct RecoveredJob {
 /// starts with a version this build does not know, is refused rather than
 /// guessed at.
 pub fn replay(path: impl AsRef<Path>) -> Result<Recovered> {
-    Ok(replay_with_format(path.as_ref())?.recovered)
+    Ok(fold(read_records(path.as_ref())?.records))
 }
 
-struct ReplayResult {
-    recovered: Recovered,
+/// A journal's valid records, validated against its declared format.
+struct ReadRecords {
+    records: Vec<Record>,
     format_version: u32,
     valid_bytes: u64,
     discarded_tail: bool,
     needs_separator: bool,
 }
 
-fn replay_with_format(path: &Path) -> Result<ReplayResult> {
+fn read_records(path: &Path) -> Result<ReadRecords> {
     if !path.exists() {
-        return Ok(ReplayResult {
-            recovered: Recovered::default(),
+        return Ok(ReadRecords {
+            records: Vec::new(),
             format_version: DEFERRED_FORMAT_VERSION,
             valid_bytes: 0,
             discarded_tail: false,
@@ -1196,6 +1372,14 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
                 ),
             });
         }
+        if format_version < RETIRED_FORMAT_VERSION && matches!(record, Record::Retired { .. }) {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains a retired job before format 5 transition",
+                    path.display()
+                ),
+            });
+        }
         if format_version < BATCH_FORMAT_VERSION && matches!(record, Record::StartedBatch { .. }) {
             return Err(OpsError::Journal {
                 message: format!(
@@ -1236,8 +1420,8 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
         }
     }
 
-    Ok(ReplayResult {
-        recovered: fold(records),
+    Ok(ReadRecords {
+        records,
         format_version,
         valid_bytes,
         discarded_tail,
@@ -1375,6 +1559,51 @@ fn fold(records: Vec<Record>) -> Recovered {
                         undo_effect_items: Vec::new(),
                         undo_unavailable_reasons: Vec::new(),
                         reverse_items: Vec::new(),
+                        retired: None,
+                    },
+                );
+            }
+            Record::Retired {
+                job,
+                request,
+                conflict,
+                error,
+                state,
+                totals,
+                items_done,
+                bytes_done,
+                failures,
+                skipped,
+            } => {
+                last_id = last_id.max(job);
+                // No `progress` entry: a stray checkpoint for a retired job
+                // (a trailing batch item settling after `Terminal`) folds
+                // into nothing, as it would for an unknown job.
+                progress.remove(&job);
+                jobs.insert(
+                    job,
+                    RecoveredJob {
+                        deferred_scan: false,
+                        id: JobId::new(job),
+                        exact: request.is_exact(),
+                        request: request.to_request(),
+                        conflict,
+                        error,
+                        items: Vec::new(),
+                        cursor: 0,
+                        state,
+                        items_done,
+                        bytes_done,
+                        failures,
+                        skipped,
+                        for_the_rest: None,
+                        in_flight: Vec::new(),
+                        finished_beyond_cursor: BTreeSet::new(),
+                        undo_effects: Vec::new(),
+                        undo_effect_items: Vec::new(),
+                        undo_unavailable_reasons: Vec::new(),
+                        reverse_items: Vec::new(),
+                        retired: Some(totals),
                     },
                 );
             }
@@ -1662,6 +1891,309 @@ fn fold(records: Vec<Record>) -> Recovered {
         pending_backup_cleanups: pending_backup_cleanups.into_values().collect(),
         in_flight_items,
     }
+}
+
+/// How many finished jobs keep a History summary through compaction.
+const RETAINED_FINISHED_JOBS: usize = 50;
+
+impl Record {
+    /// The job a job-scoped record belongs to; `None` for version, undo and
+    /// backup records, which describe the queue as a whole.
+    fn job(&self) -> Option<u64> {
+        match self {
+            Self::Submitted { job, .. }
+            | Self::Item { job, .. }
+            | Self::ReverseItem { job, .. }
+            | Self::Planned { job }
+            | Self::Started { job, .. }
+            | Self::StartedBatch { job, .. }
+            | Self::Finished { job, .. }
+            | Self::Expanded { job, .. }
+            | Self::Resolved { job, .. }
+            | Self::Terminal { job, .. }
+            | Self::Retired { job, .. } => Some(*job),
+            Self::Version(_)
+            | Self::UndoReceipt { .. }
+            | Self::UndoReady { .. }
+            | Self::UndoUnavailable { .. }
+            | Self::UndoSpent { .. }
+            | Self::UndoSpendPrepared { .. }
+            | Self::BackupOwned { .. }
+            | Self::BackupStashed { .. }
+            | Self::BackupPublished { .. }
+            | Self::BackupCleanupPending { .. }
+            | Self::BackupCleanupComplete { .. } => None,
+        }
+    }
+}
+
+/// The journal `records` describe, without what finished jobs no longer
+/// need. `None` when there is nothing to drop, or while an undo is being
+/// submitted (its reverse job must stay exactly as recorded).
+///
+/// - A job that has not finished keeps every record, verbatim and in order,
+///   so it replays exactly as before — plan, checkpoints, in-flight tags.
+/// - So does every job an overwrite backup still pending cleanup depends on:
+///   its source job, and while any backup is pending, every undo job.
+/// - The newest [`RETAINED_FINISHED_JOBS`] other finished jobs become one
+///   [`Record::Retired`] each, keeping what History shows.
+/// - Older finished jobs are dropped. The newest job is always kept one way
+///   or the other, so job ids continue past it.
+/// - The undo slot and pending backups are re-emitted from their final
+///   state: the same fold, fewer records.
+fn compacted(records: &[Record]) -> Option<Vec<Record>> {
+    let global = fold(
+        records
+            .iter()
+            .filter(|record| record.undo_version().is_some() || record.backup_version().is_some())
+            .cloned()
+            .collect(),
+    );
+    if matches!(global.undo, RecoveredUndo::Consuming { .. }) {
+        return None;
+    }
+
+    let mut finished: BTreeMap<u64, bool> = BTreeMap::new();
+    let mut already_retired = BTreeSet::new();
+    let mut reverse_jobs = BTreeSet::new();
+    // Replay starts a job afresh at each `Submitted` (a deferred job writes
+    // a second one with its plan), so whatever precedes the last is dead.
+    let mut last_submitted: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut resubmitted = BTreeSet::new();
+    for (at, record) in records.iter().enumerate() {
+        match record {
+            Record::Submitted { job, .. } => {
+                finished.insert(*job, false);
+                if last_submitted.insert(*job, at).is_some() {
+                    resubmitted.insert(*job);
+                }
+            }
+            Record::Terminal { job, .. } => {
+                if let Some(done) = finished.get_mut(job) {
+                    *done = true;
+                }
+            }
+            Record::Retired { job, .. } => {
+                finished.insert(*job, true);
+                already_retired.insert(*job);
+            }
+            Record::ReverseItem { job, .. } => {
+                reverse_jobs.insert(*job);
+            }
+            _ => {}
+        }
+    }
+
+    let mut pinned: BTreeSet<u64> = finished
+        .iter()
+        .filter(|(_, done)| !**done)
+        .map(|(job, _)| *job)
+        .collect();
+    pinned.extend(
+        global
+            .pending_backups
+            .iter()
+            .map(|backup| &backup.ownership)
+            .chain(&global.pending_backup_cleanups)
+            .map(|ownership| ownership.source_job_id().get()),
+    );
+    if !global.pending_backups.is_empty() || !global.pending_backup_cleanups.is_empty() {
+        pinned.extend(&reverse_jobs);
+    }
+
+    let retained: BTreeSet<u64> = finished
+        .keys()
+        .rev()
+        .filter(|job| !pinned.contains(job))
+        .take(RETAINED_FINISHED_JOBS)
+        .copied()
+        .collect();
+    let dropped = finished
+        .keys()
+        .any(|job| !pinned.contains(job) && !retained.contains(job));
+    if !dropped
+        && resubmitted.is_disjoint(&pinned)
+        && retained.iter().all(|job| already_retired.contains(job))
+    {
+        return None;
+    }
+
+    let mut out = vec![Record::Version(RETIRED_FORMAT_VERSION)];
+    let mut by_job: BTreeMap<u64, Vec<Record>> = BTreeMap::new();
+    for (at, record) in records.iter().enumerate() {
+        let live = |job: u64| last_submitted.get(&job).is_none_or(|&first| at >= first);
+        match record.job() {
+            Some(job) if !live(job) => {}
+            Some(job) if pinned.contains(&job) => out.push(record.clone()),
+            Some(job) if retained.contains(&job) => {
+                by_job.entry(job).or_default().push(record.clone());
+            }
+            _ => {}
+        }
+    }
+    out.extend(by_job.into_values().filter_map(retire));
+
+    match global.undo {
+        RecoveredUndo::Empty | RecoveredUndo::Consuming { .. } => {}
+        RecoveredUndo::Unavailable(descriptor) => out.push(Record::UndoUnavailable {
+            version: UNDO_RECORD_VERSION,
+            descriptor,
+        }),
+        RecoveredUndo::Ready(receipt) => out.extend(undo_ready_records(receipt)),
+        RecoveredUndo::Spent(receipt) => {
+            let spent = Record::UndoSpent {
+                version: UNDO_RECORD_VERSION,
+                source_job: receipt.source_job_id().get(),
+                submission_sequence: receipt.submission_sequence(),
+            };
+            out.extend(undo_ready_records(receipt));
+            out.push(spent);
+        }
+    }
+    for backup in global.pending_backups {
+        let (source_job, item_index, tag) = (
+            backup.ownership.source_job_id().get(),
+            backup.ownership.item_index(),
+            backup.ownership.tag().clone(),
+        );
+        out.push(Record::BackupOwned {
+            version: BACKUP_RECORD_VERSION,
+            ownership: backup.ownership,
+        });
+        if matches!(backup.state, BackupState::Stashed | BackupState::Published) {
+            out.push(Record::BackupStashed {
+                version: BACKUP_RECORD_VERSION,
+                source_job,
+                item_index,
+                tag: tag.clone(),
+            });
+        }
+        if backup.state == BackupState::Published {
+            out.push(Record::BackupPublished {
+                version: BACKUP_RECORD_VERSION,
+                source_job,
+                item_index,
+                tag,
+            });
+        }
+    }
+    out.extend(global.pending_backup_cleanups.into_iter().map(|ownership| {
+        Record::BackupCleanupPending {
+            version: BACKUP_RECORD_VERSION,
+            ownership,
+        }
+    }));
+    Some(out)
+}
+
+fn undo_ready_records(receipt: UndoReceipt) -> [Record; 2] {
+    let ready = Record::UndoReady {
+        version: UNDO_RECORD_VERSION,
+        source_job: receipt.source_job_id().get(),
+        submission_sequence: receipt.submission_sequence(),
+    };
+    [
+        Record::UndoReceipt {
+            version: UNDO_RECORD_VERSION,
+            receipt,
+        },
+        ready,
+    ]
+}
+
+/// One finished job's records as a single [`Record::Retired`]; a job already
+/// retired keeps its summary.
+fn retire(records: Vec<Record>) -> Option<Record> {
+    if let Some(summary) = records
+        .iter()
+        .rev()
+        .find(|record| matches!(record, Record::Retired { .. }))
+    {
+        return Some(summary.clone());
+    }
+    let request = records.iter().rev().find_map(|record| match record {
+        Record::Submitted { request, .. } => Some(request.clone()),
+        _ => None,
+    })?;
+    let job = fold(records).jobs.pop()?;
+    // An unplanned job's partial items were never its plan.
+    let items: &[PlanItem] = if job.deferred_scan { &[] } else { &job.items };
+    let files_settled = crate::engine::count_file_items(&items[..job.cursor.min(items.len())])
+        + job
+            .finished_beyond_cursor
+            .iter()
+            .filter_map(|&index| items.get(index))
+            .filter(|item| crate::engine::is_file_item(item))
+            .count() as u64;
+    let (request, source_count) = request.trimmed();
+    Some(Record::Retired {
+        job: job.id.get(),
+        request,
+        conflict: job.conflict,
+        error: job.error,
+        state: job.state,
+        totals: RetiredTotals {
+            source_count,
+            items_total: if job.reverse_items.is_empty() {
+                items.len() as u64
+            } else {
+                job.reverse_items.len() as u64
+            },
+            bytes_total: items
+                .iter()
+                .fold(0u64, |sum, item| sum.saturating_add(item.bytes())),
+            files_total: crate::engine::count_file_items(items),
+            files_settled,
+        },
+        items_done: job.items_done,
+        bytes_done: job.bytes_done,
+        failures: job.failures,
+        skipped: job.skipped,
+    })
+}
+
+fn compact_temp_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".compact");
+    PathBuf::from(name)
+}
+
+/// Write `records` beside `path`, sync, and rename over it. Returns the
+/// append handle the copy was written through — after the rename it is the
+/// journal's — and the new length.
+fn write_compacted(path: &Path, records: &[Record]) -> Result<(File, u64)> {
+    let temp = compact_temp_path(path);
+    let written = (|| -> std::io::Result<(File, u64)> {
+        let _ = std::fs::remove_file(&temp);
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .append(true)
+            .open(&temp)?;
+        let mut len = 0u64;
+        {
+            let mut out = std::io::BufWriter::new(&file);
+            for record in records {
+                let mut line = serde_json::to_vec(record).map_err(std::io::Error::other)?;
+                line.push(b'\n');
+                out.write_all(&line)?;
+                len += line.len() as u64;
+            }
+            out.flush()?;
+        }
+        file.sync_all()?;
+        std::fs::rename(&temp, path)?;
+        // The rename itself must survive a crash too.
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            File::open(dir)?.sync_all()?;
+        }
+        Ok((file, len))
+    })();
+    written.map_err(|err| {
+        let _ = std::fs::remove_file(&temp);
+        Journal::io(path, "compact", &err)
+    })
 }
 
 /// The path a source-less item gets when the journal somehow lacks one.

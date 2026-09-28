@@ -42,8 +42,8 @@ use helm_api::{ConflictDecision, ConflictPolicy, JobState};
 use crate::job::{JobRequest, JobSpec, PlanItem};
 use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo};
 use crate::runner::{
-    execute_item, execute_pack_members, execute_trash_group, pack_batch_end, BackupCheckpoint, Control, ControlState,
-    Executed, ItemContext, ItemMutation, OverwriteBackupContext,
+    execute_item, execute_pack_members, execute_trash_group, pack_batch_end, BackupCheckpoint,
+    Control, ControlState, Executed, ItemContext, ItemMutation, OverwriteBackupContext,
 };
 use crate::{
     execute_reverse_item_with_trash, plan_reversal, preflight_reverse_plan_with_trash,
@@ -914,6 +914,9 @@ struct JobRecord {
     /// `Executed::Expanded` splices new items in, exactly like
     /// `progress.items_total` does for the item-count aggregate.
     files_total: u64,
+    /// How many paths the request named, for a job compaction retired: its
+    /// kept request names only the first ([`crate::journal::RetiredTotals`]).
+    source_count: Option<u64>,
     files_succeeded: u64,
     files_skipped: u64,
     files_failed: u64,
@@ -1050,11 +1053,11 @@ fn unreviewed_issues(record: &JobRecord) -> bool {
 /// [`JobRecord::files_total`] is computed against, at submission, after a
 /// deferred scan, after a recovery, and again for each `Executed::Expanded`
 /// splice.
-fn is_file_item(item: &PlanItem) -> bool {
+pub(crate) fn is_file_item(item: &PlanItem) -> bool {
     !item.action().makes_directory() && !item.is_directory_step() && !item.is_guarded()
 }
 
-fn count_file_items(items: &[PlanItem]) -> u64 {
+pub(crate) fn count_file_items(items: &[PlanItem]) -> u64 {
     items.iter().filter(|item| is_file_item(item)).count() as u64
 }
 
@@ -1561,6 +1564,22 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
     }
 }
 
+/// `route` with its path count replaced by `count`, when known — a retired
+/// job's kept request names only its first path.
+fn with_source_count(mut route: RouteSummary, count: Option<u64>) -> RouteSummary {
+    if let Some(count) = count {
+        match &mut route {
+            RouteSummary::Transfer { sources, .. } => sources.count = count,
+            RouteSummary::MultiRename { pairs, .. } => pairs.count = count,
+            RouteSummary::Remove { targets } => targets.count = count,
+            RouteSummary::Rename { .. }
+            | RouteSummary::Create { .. }
+            | RouteSummary::Undo { .. } => {}
+        }
+    }
+    route
+}
+
 /// Bytes for the requests that stream bytes; items for everything else. See
 /// [`WorkUnit`]'s docs for why the "everything else" list is structural, not
 /// an oversight.
@@ -1643,6 +1662,16 @@ impl JobRecord {
                     .filter(|item| is_file_item(item))
                     .count() as u64,
             );
+        // A retired job's plan is gone; its summary says what it counted.
+        let (items_total, bytes_total, files_total, files_settled_total) = match job.retired {
+            Some(totals) => (
+                totals.items_total,
+                totals.bytes_total,
+                totals.files_total,
+                totals.files_settled,
+            ),
+            None => (items_total, bytes_total, files_total, files_settled_total),
+        };
         let mut failures = Vec::new();
         for _ in 0..job.failures {
             failures.push(ItemFailure {
@@ -1743,6 +1772,7 @@ impl JobRecord {
             // saturating-subs to 0 while real files are still unresolved,
             // which the capability spec forbids outright.
             files_total,
+            source_count: job.retired.map(|totals| totals.source_count),
             files_succeeded: 0,
             files_skipped: 0,
             files_failed: 0,
@@ -2202,6 +2232,7 @@ fn reverse_job_record(
         current_index: None,
         other_in_flight: Vec::new(),
         files_total: 0,
+        source_count: None,
         files_succeeded: 0,
         files_skipped: 0,
         files_failed: 0,
@@ -3143,6 +3174,7 @@ impl Engine {
             current_index: None,
             other_in_flight: Vec::new(),
             files_total: count_file_items(plan.items()),
+            source_count: None,
             files_succeeded: 0,
             files_skipped: 0,
             files_failed: 0,
@@ -3341,7 +3373,7 @@ impl Engine {
         let phase = phase(record);
         let total = work_total(record);
         Some(Observation {
-            route: route_summary(&record.spec.request),
+            route: with_source_count(route_summary(&record.spec.request), record.source_count),
             phase,
             unit: work_unit(&record.spec.request),
             total,
@@ -5965,6 +5997,7 @@ mod samples_capacity_tests {
             undo_effect_items: Vec::new(),
             undo_unavailable_reasons: Vec::new(),
             reverse_items: Vec::new(),
+            retired: None,
         });
         assert_eq!(
             record.samples.capacity(),

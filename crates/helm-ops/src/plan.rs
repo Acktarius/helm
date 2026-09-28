@@ -89,7 +89,14 @@ pub fn scan_until(
                 if stop() {
                     break;
                 }
-                scan_move(provider, source, destination, &mut known, &mut items, &mut errors);
+                scan_move(
+                    provider,
+                    source,
+                    destination,
+                    &mut known,
+                    &mut items,
+                    &mut errors,
+                );
             }
         }
         JobRequest::Delete { targets, recursive } => {
