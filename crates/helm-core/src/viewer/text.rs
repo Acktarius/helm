@@ -1,7 +1,7 @@
 //! Windowed text reads with a sparse line-offset index (re-open + skip).
 
 use crate::error::Result;
-use crate::find::find_literal;
+use crate::find::LiteralFinder;
 
 use super::search::{SearchCriteria, SearchMatch};
 use super::session::{DetectedEncoding, ViewerSession};
@@ -304,11 +304,12 @@ pub(super) fn match_spans_for_window(
     active_match: Option<&SearchMatch>,
 ) -> Vec<MatchSpan> {
     let needle = criteria.needle.as_bytes();
+    let finder = LiteralFinder::new(needle, criteria.match_case);
     let mut spans = Vec::new();
     for line in lines {
         let bytes = line.text.as_bytes();
         let mut from = 0usize;
-        while let Some(position) = find_literal(bytes, needle, criteria.match_case, from) {
+        while let Some(position) = finder.find_at(bytes, from) {
             let absolute_start = line.byte_offset.saturating_add(position as u64);
             let absolute_end = absolute_start.saturating_add(needle.len() as u64);
             spans.push(MatchSpan {

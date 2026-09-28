@@ -14,7 +14,7 @@ use crate::error::{CoreError, Result};
 use crate::listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
 use crate::name_filter::FindNameMatcher;
 
-use super::content::{content_contains, ContentMatchOptions};
+use super::content::{content_contains, ContentMatchOptions, ContentMatcher};
 
 fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -463,12 +463,16 @@ fn find_worker(
     // a Stop button, and cancel; only a walk that stops advancing is dead.
     let mut last_progress = (0u64, started);
     let filters = query.filters.clone();
-    let content_needle = query.content_pattern.clone();
-    let content_search = content_needle.is_some();
-    let content_options = ContentMatchOptions {
-        case_sensitive: filters.case_sensitive,
-        whole_words: filters.whole_words,
-    };
+    // Compiled once for the whole walk, not per file.
+    let content_matcher = query.content_pattern.as_deref().map(|needle| {
+        ContentMatcher::new(
+            needle,
+            ContentMatchOptions {
+                case_sensitive: filters.case_sensitive,
+                whole_words: filters.whole_words,
+            },
+        )
+    });
     let root = query.root.clone();
 
     // (directory, depth): the root is depth 0, so its own entries are the
@@ -535,12 +539,11 @@ fn find_worker(
                 continue;
             }
 
-            if content_search {
+            if let Some(matcher) = &content_matcher {
                 // Content applies only to readable non-directory files.
                 if entry.metadata.is_dir() || entry.metadata.is_symlink() {
                     continue;
                 }
-                let needle = content_needle.as_deref().unwrap_or("");
                 // Open/read failures are SKIPS, not errors: the spec scopes
                 // content search to "readable non-directory files", and real
                 // trees contain unreadable candidates as a matter of course —
@@ -549,13 +552,11 @@ fn find_worker(
                 // entry must not taint the session's error slot, let alone
                 // the whole walk.
                 if let Ok(mut handle) = provider.read(&child) {
-                    if let Ok(true) = content_contains(
-                        &mut handle,
-                        needle,
-                        options.chunk_size,
-                        content_options,
-                        || shared.cancelled(),
-                    ) {
+                    if let Ok(true) =
+                        content_contains(&mut handle, matcher, options.chunk_size, || {
+                            shared.cancelled()
+                        })
+                    {
                         shared.push_hit(FindHit::from_entry(child, &entry));
                     }
                 }

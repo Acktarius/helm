@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use helm_vfs::{VPath, VfsProvider};
 
 use crate::error::{CoreError, Result};
-use crate::find::find_literal;
+use crate::find::LiteralFinder;
 
 /// Literal text and comparison choice for one viewer search.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +194,7 @@ fn run_worker(
         }
     };
     let needle = request.criteria.needle.as_bytes();
+    let finder = LiteralFinder::new(needle, request.criteria.match_case);
     let overlap = needle.len().saturating_sub(1);
     let mut carry = Vec::new();
     let mut carry_line = 0u64;
@@ -230,8 +231,7 @@ fn run_worker(
         window.extend_from_slice(&buf[..n]);
         let window_base = old_scanned.saturating_sub(carry.len() as u64);
         let mut from = 0usize;
-        while let Some(position) = find_literal(&window, needle, request.criteria.match_case, from)
-        {
+        while let Some(position) = finder.find_at(&window, from) {
             let absolute_start = window_base.saturating_add(position as u64);
             let absolute_end = absolute_start.saturating_add(needle.len() as u64);
             from = position.saturating_add(1);
