@@ -2009,16 +2009,30 @@ impl VfsProvider for LocalProvider {
 
     fn read(&self, path: &VPath) -> Result<ReadHandle> {
         let real = self.resolve(path)?;
-        // Checked before opening: on Unix `File::open` on a directory
-        // succeeds and only the first `read` fails, which would surface the
-        // error at an arbitrary later point instead of from `read` itself.
-        let meta = fs::symlink_metadata(&real).map_err(|err| map_io_error(&err, path))?;
+        // Open first, then ask the handle: a stat before the open is a
+        // second open/close on Windows, nearly doubling the per-file cost of
+        // a content search. On Unix `File::open` on a directory succeeds and
+        // only the first `read` fails, so the handle's own metadata names
+        // it here instead of at an arbitrary later point.
+        let file = match fs::File::open(&real) {
+            Ok(file) => file,
+            Err(err) => {
+                // Windows refuses to open a directory at all; only on that
+                // failure path is a stat worth its cost.
+                if fs::metadata(&real).is_ok_and(|meta| meta.is_dir()) {
+                    return Err(VfsError::IsADirectory {
+                        path: path.display(),
+                    });
+                }
+                return Err(map_io_error(&err, path));
+            }
+        };
+        let meta = file.metadata().map_err(|err| map_io_error(&err, path))?;
         if meta.is_dir() {
             return Err(VfsError::IsADirectory {
                 path: path.display(),
             });
         }
-        let file = fs::File::open(&real).map_err(|err| map_io_error(&err, path))?;
         Ok(ReadHandle::new(Box::new(LocalReadSource::new(
             file,
             path.clone(),
@@ -3262,6 +3276,26 @@ mod tests {
                 target: Some(TargetKind::File),
             } => {}
             other => panic!("expected Symlink{{target: Some(File)}} in listing, got {other:?}"),
+        }
+    }
+
+    /// `read` checks the opened handle, which follows the link, so a
+    /// symlink to a directory is refused at `read` — not by the first chunk
+    /// read failing later, as when the check was a pre-open `lstat`.
+    #[test]
+    #[cfg(unix)]
+    fn read_through_a_symlink_to_a_directory_is_refused_at_read() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("target_dir")).expect("mkdir");
+        symlink(dir.path().join("target_dir"), dir.path().join("dirlink")).expect("symlink");
+
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        match as_trait(&provider).read(&vp("/dirlink")) {
+            Err(VfsError::IsADirectory { path }) => assert_eq!(path, "/dirlink"),
+            Err(other) => panic!("expected IsADirectory, got {other:?}"),
+            Ok(_) => panic!("expected IsADirectory, got a read handle"),
         }
     }
 
