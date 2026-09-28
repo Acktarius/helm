@@ -84,8 +84,12 @@ pub fn scan_until(
         } => {
             require_sources(sources)?;
             require_directory(provider, destination)?;
+            let mut known = KnownEntries::for_sources(provider, sources, destination);
             for source in sources {
-                scan_move(provider, source, destination, &mut items, &mut errors);
+                if stop() {
+                    break;
+                }
+                scan_move(provider, source, destination, &mut known, &mut items, &mut errors);
             }
         }
         JobRequest::Delete { targets, recursive } => {
@@ -622,6 +626,7 @@ fn scan_move(
     provider: &dyn VfsProvider,
     source: &VPath,
     destination: &VPath,
+    known: &mut KnownEntries,
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
@@ -634,13 +639,19 @@ fn scan_move(
         });
         return;
     };
-    match provider.metadata(source) {
+    let meta = known
+        .source(provider, source)
+        .map_or_else(|| provider.metadata(source), Ok);
+    match meta {
         Ok(meta) => {
             let mut item = PlanItem::move_entry(source.clone(), target.clone(), meta.size);
             if meta.is_dir() {
                 item = item.as_directory();
             }
-            items.push(with_collision(provider, item, &target));
+            let occupant = known
+                .destination(&target)
+                .unwrap_or_else(|| look_for_collision(provider, &target));
+            items.push(collided(item, occupant));
         }
         Err(error) => errors.push(ScanError {
             path: source.clone(),
@@ -824,13 +835,6 @@ fn read_children(
     // downstream assertion about item order untestable.
     entries.sort_by(|a, b| a.name.as_os_str().cmp(b.name.as_os_str()));
     entries
-}
-
-fn with_collision(provider: &dyn VfsProvider, item: PlanItem, target: &VPath) -> PlanItem {
-    match look_for_collision(provider, target) {
-        Some(collision) => item.with_collision(collision),
-        None => item,
-    }
 }
 
 /// Everything a cross-device move has to do instead of renaming.

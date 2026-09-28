@@ -908,6 +908,41 @@ fn a_large_flat_selection_is_planned_from_listings_not_per_file_stats() {
     );
 }
 
+/// Regression: moving a large flat selection sat in "Preparing" for ages —
+/// the move scan never got the copy scan's listing batch.
+#[test]
+fn a_large_flat_move_is_planned_from_listings_not_per_file_stats() {
+    let mut builder = FakeVfs::builder()
+        .dir("/src")
+        .dir("/dst")
+        .file("/dst/f0007.txt", 3);
+    for i in 0..200 {
+        builder = builder.file(&format!("/src/f{i:04}.txt"), 10 + i);
+    }
+    let vfs = builder.build();
+    let sources: Vec<VPath> = (0..200).map(|i| vp(&format!("/src/f{i:04}.txt"))).collect();
+    let calls = count_metadata(&vfs);
+
+    let plan = plan_for(
+        &vfs,
+        JobRequest::Move {
+            sources,
+            destination: vp("/dst"),
+        },
+    );
+
+    assert!(calls() <= 2, "saw {} metadata calls", calls());
+    assert_eq!(plan.items().len(), 200);
+    assert_eq!(plan.items()[42].bytes(), 52);
+    let collided: Vec<String> = plan
+        .items()
+        .iter()
+        .filter(|item| item.collision().is_some())
+        .map(|item| item.target().display())
+        .collect();
+    assert_eq!(collided, vec!["/dst/f0007.txt"]);
+}
+
 /// Nothing can already sit inside a directory the copy is about to create, so
 /// its subtree is planned without a collision probe per entry.
 #[test]
