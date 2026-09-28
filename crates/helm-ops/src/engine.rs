@@ -4267,7 +4267,11 @@ fn run_item(
     if journal_start {
         if let Some(tag) = tag.as_ref() {
             journal_write(shared, |journal| {
-                journal.starting(JobId::new(id), index, tag.as_str(), item.target())
+                if item.action() == crate::ItemAction::MoveEntry {
+                    journal.starting_move(JobId::new(id), index, tag.as_str(), item.target())
+                } else {
+                    journal.starting(JobId::new(id), index, tag.as_str(), item.target())
+                }
             })?;
         }
     }

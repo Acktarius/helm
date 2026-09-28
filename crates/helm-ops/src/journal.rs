@@ -501,7 +501,14 @@ pub struct Journal {
     /// transition is written exactly once (a repeated `Version(4)` would be
     /// an invalid `4 -> 4` transition and make the journal unreadable).
     format: u32,
+    /// Move `Started` records written since the last sync ([`Self::starting_move`]).
+    unsynced_moves: usize,
 }
+
+/// Most move starts left unsynced before one fsync covers them: the bound on
+/// how many finished moves a crash can forget (each re-runs and reports its
+/// source gone).
+const MOVE_SYNC_EVERY: usize = 64;
 
 impl std::fmt::Debug for Journal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -542,6 +549,7 @@ impl Journal {
             path,
             recovered: Some(replayed.recovered),
             format: replayed.format_version.max(DEFERRED_FORMAT_VERSION),
+            unsynced_moves: 0,
         };
         if replayed.needs_separator {
             journal
@@ -596,6 +604,7 @@ impl Journal {
 
     /// Force every record written so far onto the medium.
     fn sync(&mut self) -> Result<()> {
+        self.unsynced_moves = 0;
         self.file
             .sync_data()
             .map_err(|err| Self::io(&self.path, "sync", &err))
@@ -722,6 +731,32 @@ impl Journal {
             tag: tag.to_owned(),
             target: PathRecord::of(target),
         })
+    }
+
+    /// [`Self::starting`] for a move, without an fsync per item — that fsync
+    /// was most of a mass move's time. A rename leaves no staging artefact
+    /// for recovery to find; the only one a move can create, an overwrite
+    /// backup, is preceded by a synced `BackupOwned` that makes this record
+    /// durable too (the file is append-only). Synced every
+    /// [`MOVE_SYNC_EVERY`] so a crash forgets a bounded number of finishes.
+    pub(crate) fn starting_move(
+        &mut self,
+        job: JobId,
+        index: usize,
+        tag: &str,
+        target: &helm_vfs::VPath,
+    ) -> Result<()> {
+        self.write_record(&Record::Started {
+            job: job.get(),
+            index,
+            tag: tag.to_owned(),
+            target: PathRecord::of(target),
+        })?;
+        self.unsynced_moves += 1;
+        if self.unsynced_moves >= MOVE_SYNC_EVERY {
+            self.sync()?;
+        }
+        Ok(())
     }
 
     /// Record the intent to write several items of `job` — `(index, tag,
