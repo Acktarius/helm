@@ -269,8 +269,10 @@ fn multi_source_route_is_bounded_and_names_one_representative() {
     }
 }
 
-/// A job copying known empty files reports a *known* zero byte total, not an
-/// unknown one, and completes cleanly.
+/// A job copying known empty files reports known work, not an unknown total,
+/// and completes cleanly. With no bytes to count it counts items: a byte
+/// total of zero left the band an endless indeterminate "0 B of 0 B" while a
+/// 135k-file move of empty files ran.
 #[test]
 fn known_zero_byte_files_report_a_known_total_and_complete_cleanly() {
     let vfs = Arc::new(
@@ -288,16 +290,19 @@ fn known_zero_byte_files_report_a_known_total_and_complete_cleanly() {
         .expect("submit");
 
     let before = engine.observation(id).expect("observation");
-    assert_eq!(before.unit, WorkUnit::Bytes);
+    assert_eq!(before.unit, WorkUnit::Items);
     assert_eq!(
         before.total,
-        WorkTotal::Known(0),
+        WorkTotal::Known(1),
         "a known-empty source is known work, not an unknown total"
     );
 
     assert_eq!(engine.wait(id), Some(JobState::Completed));
     let after = engine.observation(id).expect("observation");
-    assert_eq!(after.total, WorkTotal::Known(0));
+    assert_eq!(
+        (after.unit, after.total),
+        (WorkUnit::Items, WorkTotal::Known(1))
+    );
 }
 
 /// A deferred plan that has not been scanned yet reports an unknown total —

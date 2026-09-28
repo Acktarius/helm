@@ -228,7 +228,8 @@ export function speedEtaText(job: JobInfo, observation?: Observation): string | 
   if (rate_bytes_per_sec != null) parts.push(`${formatBytes(rate_bytes_per_sec)}/s`);
   if (eta_ms != null) parts.push(formatEta(eta_ms));
   if (parts.length > 0) return parts.join(" · ");
-  return job.state === "Running" ? "Calculating…" : undefined;
+  // Rate and ETA are measured in bytes; an item-counted job never gets one.
+  return job.state === "Running" && observation.unit === "Bytes" ? "Calculating…" : undefined;
 }
 
 /**

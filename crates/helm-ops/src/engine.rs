@@ -1598,6 +1598,22 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
     }
 }
 
+/// [`work_unit`], except that a planned job with no bytes to count at all — a
+/// move of empty files — counts items: a byte total of zero has no progress
+/// to show, and the band drew it as an endless indeterminate "0 B of 0 B".
+fn record_unit(record: &JobRecord) -> WorkUnit {
+    match work_unit(&record.spec.request) {
+        WorkUnit::Bytes
+            if !record.needs_scan
+                && record.progress.bytes_total == 0
+                && record.progress.items_total > 0 =>
+        {
+            WorkUnit::Items
+        }
+        unit => unit,
+    }
+}
+
 /// The job's total in its own unit, or `Unknown` while a deferred plan has
 /// not been scanned yet. `needs_scan` is the same flag `prepare_deferred_plan`
 /// clears once `plan::scan` returns — the moment the total stops being a
@@ -1606,7 +1622,7 @@ fn work_total(record: &JobRecord) -> WorkTotal {
     if record.needs_scan {
         return WorkTotal::Unknown;
     }
-    WorkTotal::Known(match work_unit(&record.spec.request) {
+    WorkTotal::Known(match record_unit(record) {
         WorkUnit::Bytes => record.progress.bytes_total,
         WorkUnit::Items => record.progress.items_total,
     })
@@ -1916,6 +1932,33 @@ fn validated_provider_identity(
 /// An item executed without a durable record is an item recovery cannot clean
 /// up, which turns a full disk into exactly the orphan the journal exists to
 /// prevent. So the engine stops rather than proceeding un-journaled.
+/// Record `id` settled as `state`, then compact the journal in the
+/// background if it has grown enough ([`Journal::begin_compaction`]) — never
+/// on the path that settles the job.
+fn journal_terminal(shared: &Arc<Shared>, id: u64, state: JobState) -> Result<()> {
+    let written = journal_write(shared, |journal| journal.terminal(JobId::new(id), state));
+    let snapshot = lock(&shared.journal)
+        .as_mut()
+        .and_then(Journal::begin_compaction);
+    if let Some(snapshot) = snapshot {
+        let worker = Arc::clone(shared);
+        let spawned = thread::Builder::new()
+            .name("helm-journal-compact".to_owned())
+            .spawn(move || {
+                let prepared = snapshot.prepare();
+                if let Some(journal) = lock(&worker.journal).as_mut() {
+                    journal.finish_compaction(prepared);
+                }
+            });
+        if spawned.is_err() {
+            if let Some(journal) = lock(&shared.journal).as_mut() {
+                journal.finish_compaction(Ok(None));
+            }
+        }
+    }
+    written
+}
+
 fn journal_write(
     shared: &Arc<Shared>,
     write: impl FnOnce(&mut Journal) -> Result<()>,
@@ -3310,9 +3353,7 @@ impl Engine {
         // job is cancelled and the journal does not yet know. Writing it
         // outside the jobs lock keeps a journal fsync off the path every query
         // waits on.
-        let _ = journal_write(&self.shared, |journal| {
-            journal.terminal(id, JobState::Cancelled)
-        });
+        let _ = journal_terminal(&self.shared, id.get(), JobState::Cancelled);
 
         let event = {
             let mut jobs = lock(&self.shared.jobs);
@@ -3375,7 +3416,7 @@ impl Engine {
         Some(Observation {
             route: with_source_count(route_summary(&record.spec.request), record.source_count),
             phase,
-            unit: work_unit(&record.spec.request),
+            unit: record_unit(record),
             total,
             current_item: record.current_item.clone(),
             file_outcomes: FileOutcomes {
@@ -3959,9 +4000,7 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
     let plan = match scanned {
         Ok(plan) => plan,
         Err(error) => {
-            let _ = journal_write(shared, |journal| {
-                journal.terminal(JobId::new(id), JobState::Failed)
-            });
+            let _ = journal_terminal(shared, id, JobState::Failed);
             fail_job(shared, id, &error);
             return false;
         }
@@ -5479,7 +5518,7 @@ fn finish(shared: &Arc<Shared>, id: u64) {
         }
     };
     if settled.is_terminal() {
-        let _ = journal_write(shared, |journal| journal.terminal(JobId::new(id), settled));
+        let _ = journal_terminal(shared, id, settled);
     }
     let event = {
         let mut jobs = lock(&shared.jobs);
@@ -5525,9 +5564,7 @@ fn mark_stopped(shared: &Arc<Shared>, id: u64) -> bool {
             .is_some_and(|record| record.state.is_terminal())
     };
     if terminal {
-        let _ = journal_write(shared, |journal| {
-            journal.terminal(JobId::new(id), JobState::Failed)
-        });
+        let _ = journal_terminal(shared, id, JobState::Failed);
         arm_terminal_job(shared, id);
     }
     let event = {

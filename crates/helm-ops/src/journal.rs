@@ -589,11 +589,18 @@ pub struct Journal {
     /// double past this before another is tried, so a journal whose live
     /// jobs are themselves large is not rewritten after every job.
     compacted_len: u64,
+    /// A background compaction holds a snapshot of this file
+    /// ([`Self::begin_compaction`]); no second one starts meanwhile.
+    compacting: bool,
 }
 
 /// Below this a journal is never compacted: rewriting it would cost more
 /// than the bytes it saves.
-const COMPACT_MIN_BYTES: u64 = 32 * 1024 * 1024;
+const COMPACT_MIN_BYTES: u64 = if cfg!(test) {
+    64 * 1024
+} else {
+    32 * 1024 * 1024
+};
 
 /// Most move starts left unsynced before one fsync covers them: the bound on
 /// how many finished moves a crash can forget (each re-runs and reports its
@@ -618,12 +625,14 @@ impl Journal {
         // A compaction a crash interrupted before its rename: the journal
         // itself is intact, the half-written copy is not.
         let _ = std::fs::remove_file(compact_temp_path(&path));
-        let mut read = read_records(&path)?;
+        let mut read = read_records(&path, None)?;
         if read.valid_bytes >= COMPACT_MIN_BYTES {
             // Best effort: a journal that cannot be rewritten (a full disk is
             // the likely reason) still opens exactly as it was.
             if let Some(records) = compacted(&read.records) {
-                if let Ok((file, len)) = write_compacted(&path, &records) {
+                let written = write_compact_copy(&path, &records)
+                    .and_then(|(file, len)| publish_compact_copy(&path).map(|()| (file, len)));
+                if let Ok((file, len)) = written {
                     drop(file);
                     read = ReadRecords {
                         records,
@@ -660,6 +669,7 @@ impl Journal {
             format: read.format_version.max(DEFERRED_FORMAT_VERSION),
             unsynced_moves: 0,
             compacted_len: read.valid_bytes,
+            compacting: false,
         };
         if read.needs_separator {
             journal
@@ -698,35 +708,99 @@ impl Journal {
     /// is left as it was and stays open for appending.
     pub fn compact(&mut self) -> Result<bool> {
         self.sync()?;
-        let read = read_records(&self.path)?;
+        let read = read_records(&self.path, None)?;
         let Some(records) = compacted(&read.records) else {
             self.compacted_len = read.valid_bytes;
             return Ok(false);
         };
-        // The append handle must not be open on the old file across the
-        // rename (Windows refuses to replace an open file); the copy's own
-        // handle follows it through the rename and becomes the journal's.
-        let (file, len) = write_compacted(&self.path, &records)?;
+        let (file, len) = write_compact_copy(&self.path, &records)?;
+        publish_compact_copy(&self.path)?;
+        // The copy's handle followed it through the rename: it is the
+        // journal's append handle now.
         self.file = file;
         self.format = RETIRED_FORMAT_VERSION;
         self.compacted_len = len;
         Ok(true)
     }
 
-    /// Compact once the file has grown past [`COMPACT_MIN_BYTES`] and doubled
-    /// since the last compaction. Best effort: failing leaves the journal as
-    /// it was, which is merely large.
-    fn maybe_compact(&mut self) {
-        let Ok(len) = self.file.metadata().map(|meta| meta.len()) else {
-            return;
-        };
-        if len >= COMPACT_MIN_BYTES
-            && len >= self.compacted_len.saturating_mul(2)
-            && self.compact().is_err()
-        {
-            // Do not retry on every terminal record of a disk that is full.
-            self.compacted_len = len;
+    /// Claim a background compaction once the file has grown past
+    /// [`COMPACT_MIN_BYTES`] and doubled since the last one: sync, and hand
+    /// back the durable prefix to compact. `None` when not due, or one is
+    /// already under way.
+    ///
+    /// The slow half ([`CompactionSnapshot::prepare`]) runs without the
+    /// journal lock. Done inline, it held a job's terminal record — and so
+    /// the job itself, a Cancel included — for as long as it took to parse
+    /// and rewrite a 120 MB journal.
+    pub(crate) fn begin_compaction(&mut self) -> Option<CompactionSnapshot> {
+        if self.compacting {
+            return None;
         }
+        let len = self.file.metadata().ok()?.len();
+        if len < COMPACT_MIN_BYTES || len < self.compacted_len.saturating_mul(2) {
+            return None;
+        }
+        self.sync().ok()?;
+        self.compacting = true;
+        Some(CompactionSnapshot {
+            path: self.path.clone(),
+            len,
+        })
+    }
+
+    /// Commit what [`CompactionSnapshot::prepare`] produced: carry over the
+    /// records appended since the snapshot, then replace the journal. Best
+    /// effort — on any failure the journal stays as it is, merely large, and
+    /// is not retried until it doubles again.
+    pub(crate) fn finish_compaction(&mut self, prepared: Result<Option<PreparedCompaction>>) {
+        self.compacting = false;
+        let current = self
+            .file
+            .metadata()
+            .map_or(self.compacted_len, |meta| meta.len());
+        match prepared {
+            Ok(Some(prepared)) => {
+                if let Err(_error) = self.commit_compaction(prepared) {
+                    let _ = std::fs::remove_file(compact_temp_path(&self.path));
+                    self.compacted_len = current;
+                }
+            }
+            Ok(None) | Err(_) => self.compacted_len = current,
+        }
+    }
+
+    fn commit_compaction(&mut self, prepared: PreparedCompaction) -> Result<()> {
+        self.sync()?;
+        let PreparedCompaction {
+            mut copy,
+            mut len,
+            snapshot_len,
+        } = prepared;
+        let tail = read_tail(&self.path, snapshot_len)?;
+        let mut out = std::io::BufWriter::new(&mut copy);
+        for record in tail {
+            // The copy already declares the newest format.
+            if matches!(record, Record::Version(_)) {
+                continue;
+            }
+            let mut line = serde_json::to_vec(&record).map_err(|err| OpsError::Journal {
+                message: format!("cannot encode a journal record: {err}"),
+            })?;
+            line.push(b'\n');
+            out.write_all(&line)
+                .map_err(|err| Self::io(&self.path, "compact", &err))?;
+            len += line.len() as u64;
+        }
+        out.flush()
+            .map_err(|err| Self::io(&self.path, "compact", &err))?;
+        drop(out);
+        copy.sync_all()
+            .map_err(|err| Self::io(&self.path, "compact", &err))?;
+        publish_compact_copy(&self.path)?;
+        self.file = copy;
+        self.format = RETIRED_FORMAT_VERSION;
+        self.compacted_len = len;
+        Ok(())
     }
 
     /// Take the queue this journal remembered. Empty on the second call.
@@ -1022,12 +1096,6 @@ impl Journal {
     }
 
     pub(crate) fn terminal(&mut self, job: JobId, state: JobState) -> Result<()> {
-        self.terminal_record(job, state)?;
-        self.maybe_compact();
-        Ok(())
-    }
-
-    fn terminal_record(&mut self, job: JobId, state: JobState) -> Result<()> {
         self.append(&Record::Terminal {
             job: job.get(),
             state,
@@ -1260,7 +1328,7 @@ pub struct RetiredTotals {
 /// starts with a version this build does not know, is refused rather than
 /// guessed at.
 pub fn replay(path: impl AsRef<Path>) -> Result<Recovered> {
-    Ok(fold(read_records(path.as_ref())?.records))
+    Ok(fold(read_records(path.as_ref(), None)?.records))
 }
 
 /// A journal's valid records, validated against its declared format.
@@ -1272,7 +1340,9 @@ struct ReadRecords {
     needs_separator: bool,
 }
 
-fn read_records(path: &Path) -> Result<ReadRecords> {
+/// `limit` reads only the file's first `limit` bytes — a background
+/// compaction's synced snapshot, which ends on a record boundary.
+fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
     if !path.exists() {
         return Ok(ReadRecords {
             records: Vec::new(),
@@ -1285,7 +1355,7 @@ fn read_records(path: &Path) -> Result<ReadRecords> {
     let file = File::open(path).map_err(|err| Journal::io(path, "read", &err))?;
 
     let mut records = Vec::new();
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(std::io::Read::take(file, limit.unwrap_or(u64::MAX)));
     let mut line = Vec::new();
     let mut valid_bytes = 0;
     let mut discarded_tail = false;
@@ -2161,10 +2231,85 @@ fn compact_temp_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Write `records` beside `path`, sync, and rename over it. Returns the
-/// append handle the copy was written through — after the rename it is the
-/// journal's — and the new length.
-fn write_compacted(path: &Path, records: &[Record]) -> Result<(File, u64)> {
+/// A durable prefix of the journal a background compaction works from
+/// ([`Journal::begin_compaction`]).
+pub(crate) struct CompactionSnapshot {
+    path: PathBuf,
+    len: u64,
+}
+
+/// A written, synced compacted copy not yet in place
+/// ([`Journal::finish_compaction`]).
+pub(crate) struct PreparedCompaction {
+    copy: File,
+    len: u64,
+    snapshot_len: u64,
+}
+
+impl CompactionSnapshot {
+    /// The slow half: read the snapshot, compact it, write the copy. Holds no
+    /// lock; `Ok(None)` when there is nothing to drop.
+    pub(crate) fn prepare(self) -> Result<Option<PreparedCompaction>> {
+        let read = read_records(&self.path, Some(self.len))?;
+        let Some(records) = compacted(&read.records) else {
+            return Ok(None);
+        };
+        let (copy, len) = write_compact_copy(&self.path, &records)?;
+        Ok(Some(PreparedCompaction {
+            copy,
+            len,
+            snapshot_len: self.len,
+        }))
+    }
+}
+
+/// Every record appended to the journal at `path` past byte `from`.
+fn read_tail(path: &Path, from: u64) -> Result<Vec<Record>> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = File::open(path).map_err(|err| Journal::io(path, "read", &err))?;
+    file.seek(SeekFrom::Start(from))
+        .map_err(|err| Journal::io(path, "read", &err))?;
+    let mut records = Vec::new();
+    for line in BufReader::new(file).split(b'\n') {
+        let line = line.map_err(|err| Journal::io(path, "read", &err))?;
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        records.push(
+            serde_json::from_slice(&line).map_err(|err| OpsError::Journal {
+                message: format!("cannot read a record appended during compaction: {err}"),
+            })?,
+        );
+    }
+    Ok(records)
+}
+
+/// Rename the synced copy over the journal at `path`.
+fn publish_compact_copy(path: &Path) -> Result<()> {
+    let temp = compact_temp_path(path);
+    let published = std::fs::rename(&temp, path).and_then(|()| sync_parent(path));
+    published.map_err(|err| {
+        let _ = std::fs::remove_file(&temp);
+        Journal::io(path, "compact", &err)
+    })
+}
+
+/// Make a rename in `path`'s directory survive a crash too. Windows commits
+/// a rename's metadata with the file system's own journal.
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Write `records` to a synced copy beside `path`. Returns the append handle
+/// it was written through — it follows the copy through the rename and
+/// becomes the journal's — and the copy's length.
+fn write_compact_copy(path: &Path, records: &[Record]) -> Result<(File, u64)> {
     let temp = compact_temp_path(path);
     let written = (|| -> std::io::Result<(File, u64)> {
         let _ = std::fs::remove_file(&temp);
@@ -2185,12 +2330,6 @@ fn write_compacted(path: &Path, records: &[Record]) -> Result<(File, u64)> {
             out.flush()?;
         }
         file.sync_all()?;
-        std::fs::rename(&temp, path)?;
-        // The rename itself must survive a crash too.
-        #[cfg(unix)]
-        if let Some(dir) = path.parent() {
-            File::open(dir)?.sync_all()?;
-        }
         Ok((file, len))
     })();
     written.map_err(|err| {
@@ -2258,5 +2397,96 @@ fn rebuild(
         item.guarded()
     } else {
         item
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use helm_vfs::VPath;
+
+    fn copy_of(names: &[String]) -> (JobRequest, Vec<PlanItem>) {
+        let path = |p: &str| VPath::parse(p).expect("path");
+        let sources: Vec<VPath> = names.iter().map(|n| path(&format!("/src/{n}"))).collect();
+        let items = names
+            .iter()
+            .map(|n| PlanItem::copy_file(path(&format!("/src/{n}")), path(&format!("/dst/{n}")), 1))
+            .collect();
+        (
+            JobRequest::Copy {
+                sources,
+                destination: path("/dst"),
+            },
+            items,
+        )
+    }
+
+    /// A background compaction works from a snapshot while the queue keeps
+    /// journaling; whatever lands meanwhile must survive the swap.
+    #[test]
+    fn records_appended_during_a_background_compaction_are_kept() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("queue.jsonl");
+        let mut journal = Journal::open(&path).expect("open");
+        let names: Vec<String> = (0..2_000).map(|i| format!("{:0>60}", i)).collect();
+        let (request, items) = copy_of(&names);
+        let old = JobId::new(1);
+        journal
+            .submitted(
+                old,
+                &request,
+                ConflictPolicy::Fail,
+                ErrorPolicy::Continue,
+                &items,
+            )
+            .expect("submit");
+        journal
+            .terminal(old, JobState::Completed)
+            .expect("terminal");
+        assert!(journal.file.metadata().expect("meta").len() >= COMPACT_MIN_BYTES);
+
+        let snapshot = journal.begin_compaction().expect("due");
+        assert!(journal.begin_compaction().is_none(), "one at a time");
+        let prepared = snapshot.prepare();
+
+        // Meanwhile a new job arrives and a batch declares format 4.
+        let (request, items) = copy_of(&names[..2]);
+        let new = JobId::new(2);
+        journal
+            .submitted(
+                new,
+                &request,
+                ConflictPolicy::Fail,
+                ErrorPolicy::Continue,
+                &items,
+            )
+            .expect("submit during compaction");
+        let target = VPath::parse("/dst/x").expect("path");
+        journal
+            .starting_batch(new, &[(0, "j2-i0", &target)])
+            .expect("batch");
+
+        journal.finish_compaction(prepared);
+        journal
+            .finished(new, 0, ItemOutcome::Done, 1, &[], &[])
+            .expect("after swap");
+        journal.sync().expect("sync");
+        assert!(journal.file.metadata().expect("meta").len() < COMPACT_MIN_BYTES);
+
+        let recovered = replay(&path).expect("replay");
+        let old_job = recovered
+            .jobs
+            .iter()
+            .find(|job| job.id == old)
+            .expect("old job");
+        assert!(old_job.retired.is_some(), "the finished job was retired");
+        let new_job = recovered
+            .jobs
+            .iter()
+            .find(|job| job.id == new)
+            .expect("new job");
+        assert_eq!((new_job.items.len(), new_job.items_done), (2, 1));
     }
 }
