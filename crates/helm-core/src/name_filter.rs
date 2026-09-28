@@ -87,6 +87,7 @@ pub(crate) fn glob_match(pattern: &[char], name: &[char]) -> bool {
 }
 
 /// One compiled find name-pattern alternative (OR'd with the others).
+#[derive(Clone)]
 enum FindNamePattern {
     /// Plain substring (stored casefolded when the matcher is insensitive).
     Substring(String),
@@ -104,6 +105,9 @@ enum FindNamePattern {
 /// listing filter), `matches` takes the ORIGINAL display name and casefolds
 /// internally when the matcher is case-insensitive — regexes must see the
 /// original name.
+///
+/// `Clone` so each find worker thread matches with its own scratch buffer.
+#[derive(Clone)]
 pub(crate) struct FindNameMatcher {
     parts: Vec<FindNamePattern>,
     case_sensitive: bool,

@@ -16,9 +16,10 @@ pub use engine::{
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
-    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -168,7 +169,10 @@ mod tests {
         let session = FindSession::start_with_options(
             Arc::new(vfs),
             FindQuery::new(root(), "", Some("NEEDLE".into())),
-            FindOptions { chunk_size: 4 },
+            FindOptions {
+                chunk_size: 4,
+                ..FindOptions::default()
+            },
             Arc::new(LocalTestClock::new()) as Arc<dyn Clock>,
             ListingDeadlinePolicy::default(),
         )
@@ -195,7 +199,10 @@ mod tests {
         let session = FindSession::start_with_options(
             provider,
             FindQuery::new(root(), "", Some("FIND_ME".into())),
-            FindOptions { chunk_size },
+            FindOptions {
+                chunk_size,
+                ..FindOptions::default()
+            },
             Arc::new(LocalTestClock::new()) as Arc<dyn Clock>,
             ListingDeadlinePolicy::default(),
         )
@@ -219,9 +226,10 @@ mod tests {
         )
         .expect("start");
 
-        // Root, then /first (lands hit.txt). /second stays gated until after cancel.
-        gate.release_next_list();
-        gate.release_next_list();
+        // Root, then /first (lands hit.txt). /second stays gated until after
+        // cancel — gated by path, so a parallel walk cannot list it early.
+        gate.release("/");
+        gate.release("/first");
         assert!(
             wait_for(|| session.query_window(0, 10).total >= 1, POLL_TIMEOUT),
             "first hit must land before cancel"
@@ -255,7 +263,10 @@ mod tests {
         let session = FindSession::start_with_options(
             provider as Arc<dyn VfsProvider + Send + Sync>,
             FindQuery::new(root(), "", Some("NEEDLE".into())),
-            FindOptions { chunk_size: 4 },
+            FindOptions {
+                chunk_size: 4,
+                ..FindOptions::default()
+            },
             Arc::new(LocalTestClock::new()) as Arc<dyn Clock>,
             ListingDeadlinePolicy::default(),
         )
@@ -631,7 +642,10 @@ mod tests {
                 whole_words: true,
                 ..super::FindFilters::default()
             }),
-            FindOptions { chunk_size: 2 },
+            FindOptions {
+                chunk_size: 2,
+                ..FindOptions::default()
+            },
             Arc::new(LocalTestClock::new()) as Arc<dyn Clock>,
             ListingDeadlinePolicy::default(),
         )
@@ -911,6 +925,250 @@ mod tests {
         wait_complete(&session);
     }
 
+    // --- parallel walk -----------------------------------------------------
+
+    fn walk_options(workers: usize) -> FindOptions {
+        FindOptions {
+            workers,
+            ..FindOptions::default()
+        }
+    }
+
+    fn start_with_workers(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        query: FindQuery,
+        workers: usize,
+    ) -> FindSession {
+        FindSession::start_with_options(
+            provider,
+            query,
+            walk_options(workers),
+            Arc::new(LocalTestClock::new()) as Arc<dyn Clock>,
+            ListingDeadlinePolicy::default(),
+        )
+        .expect("start")
+    }
+
+    /// A wide, nested tree: 12 top dirs × 4 subdirs, a name hit and a
+    /// content hit in each. Parallel walks must return exactly the serial
+    /// walk's hits in exactly its order, name and content search alike.
+    #[test]
+    fn parallel_walk_returns_the_serial_walks_hits_in_the_same_order() {
+        let mut builder = FakeVfs::builder().dir("/").file("/top.txt", 1);
+        for i in 0..12 {
+            builder = builder
+                .dir(&format!("/d{i}"))
+                .file_with_content(&format!("/d{i}/a.txt"), "has needle")
+                .file_with_content(&format!("/d{i}/b.log"), "nothing");
+            for j in 0..4 {
+                builder = builder
+                    .dir(&format!("/d{i}/s{j}"))
+                    .file_with_content(&format!("/d{i}/s{j}/c.txt"), "needle too");
+            }
+        }
+        let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(builder.build());
+
+        for content in [None, Some("needle".to_owned())] {
+            let run = |workers| {
+                let session = start_with_workers(
+                    Arc::clone(&provider),
+                    FindQuery::new(root(), "*.txt", content.clone()),
+                    workers,
+                );
+                wait_complete(&session);
+                (hit_paths(&session), session.scanned())
+            };
+            let (serial, serial_scanned) = run(1);
+            assert_eq!(
+                serial.len(),
+                if content.is_some() { 60 } else { 61 },
+                "fixture sanity: {serial:?}"
+            );
+            for workers in [2, 8] {
+                let (parallel, scanned) = run(workers);
+                assert_eq!(parallel, serial, "{workers} workers, content {content:?}");
+                assert_eq!(scanned, serial_scanned);
+            }
+        }
+    }
+
+    /// `/second` lists while `/first` is still blocked — two listings in
+    /// flight — yet its hit waits: hits publish in walk order.
+    #[test]
+    fn a_blocked_directory_holds_back_later_hits_listed_in_parallel() {
+        let (provider, gate) = GatedTreeProvider::new();
+        let session = start_with_workers(
+            provider as Arc<dyn VfsProvider + Send + Sync>,
+            FindQuery::new(root(), "*.txt", None),
+            2,
+        );
+
+        gate.release("/");
+        gate.release("/second");
+        assert!(
+            wait_for(|| session.scanned() >= 3, POLL_TIMEOUT),
+            "/second must be listed while /first is still blocked"
+        );
+        assert_eq!(
+            session.query_window(0, 10).total,
+            0,
+            "/second's hit must wait for /first, which comes first in walk order"
+        );
+
+        gate.release("/first");
+        wait_complete(&session);
+        assert_eq!(
+            hit_paths(&session),
+            vec!["/first/hit.txt".to_owned(), "/second/hit.txt".to_owned()]
+        );
+    }
+
+    /// Two files of one directory are scanned at once — `b.txt` while
+    /// `a.txt`'s read is blocked — and still publish in listing order.
+    #[test]
+    fn content_scans_run_in_parallel_and_publish_in_listing_order() {
+        let (provider, release_a) = GatedReadProvider::new();
+        let session = start_with_workers(
+            Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>,
+            FindQuery::new(root(), "", Some("needle".into())),
+            2,
+        );
+
+        assert!(
+            wait_for(|| provider.b_read.load(Ordering::SeqCst), POLL_TIMEOUT),
+            "b.txt must be scanned while a.txt's read is blocked"
+        );
+        assert_eq!(
+            session.query_window(0, 10).total,
+            0,
+            "b.txt's hit must wait for a.txt, which comes first"
+        );
+
+        drop(release_a);
+        wait_complete(&session);
+        assert_eq!(
+            hit_paths(&session),
+            vec!["/a.txt".to_owned(), "/b.txt".to_owned()]
+        );
+    }
+
+    /// A chain of single-child directories never has two tasks to run at
+    /// once, so the walk must never start a second thread for it.
+    #[test]
+    fn a_walk_with_nothing_to_parallelise_starts_no_extra_thread() {
+        let mut builder = FakeVfs::builder().dir("/");
+        let mut dir = String::new();
+        for depth in 0..6 {
+            dir.push_str(&format!("/d{depth}"));
+            builder = builder.dir(&dir).file(&format!("{dir}/f.txt"), 1);
+        }
+        let provider = Arc::new(ThreadSpyProvider {
+            inner: builder.build(),
+            threads: Mutex::new(HashSet::new()),
+        });
+        let session = start_with_workers(
+            Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>,
+            FindQuery::new(root(), "*.txt", None),
+            8,
+        );
+        wait_complete(&session);
+
+        assert_eq!(hit_paths(&session).len(), 6);
+        assert_eq!(
+            lock_or_recover(&provider.threads).len(),
+            1,
+            "a walk with no parallel work must stay on one thread"
+        );
+    }
+
+    /// Delegates to a [`FakeVfs`], recording which threads call `list`.
+    struct ThreadSpyProvider {
+        inner: FakeVfs,
+        threads: Mutex<HashSet<thread::ThreadId>>,
+    }
+
+    impl VfsProvider for ThreadSpyProvider {
+        fn capabilities(&self) -> Capabilities {
+            self.inner.capabilities()
+        }
+
+        fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            lock_or_recover(&self.threads).insert(thread::current().id());
+            self.inner.list(path, opts)
+        }
+    }
+
+    /// Root holds `a.txt` and `b.txt`, both containing `needle`. Reading
+    /// `a.txt` blocks until the returned sender drops; reading `b.txt` sets
+    /// `b_read`.
+    struct GatedReadProvider {
+        a_gate: Mutex<Option<Receiver<()>>>,
+        b_read: AtomicBool,
+    }
+
+    impl GatedReadProvider {
+        fn new() -> (Arc<Self>, Sender<()>) {
+            let (tx, rx) = mpsc::channel();
+            (
+                Arc::new(Self {
+                    a_gate: Mutex::new(Some(rx)),
+                    b_read: AtomicBool::new(false),
+                }),
+                tx,
+            )
+        }
+    }
+
+    impl VfsProvider for GatedReadProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                list: true,
+                read: true,
+                ..Capabilities::default()
+            }
+        }
+
+        fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            let file = |name: &str| DirEntry {
+                name: VfsName::from(name),
+                metadata: Metadata {
+                    object_identity: None,
+                    file_type: FileType::File,
+                    is_hidden: false,
+                    size: 6,
+                    mtime: None,
+                },
+            };
+            Ok(ListingStream::from_entries(if path.segments().is_empty() {
+                vec![file("a.txt"), file("b.txt")]
+            } else {
+                vec![]
+            }))
+        }
+
+        fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
+            if path.display() == "/a.txt" {
+                let gate = lock_or_recover(&self.a_gate).take();
+                if let Some(gate) = gate {
+                    let _ = gate.recv();
+                }
+            } else {
+                self.b_read.store(true, Ordering::SeqCst);
+            }
+            struct Needle(usize);
+            impl ReadSource for Needle {
+                fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+                    let rest = &b"needle"[self.0.min(6)..];
+                    let n = rest.len().min(buf.len());
+                    buf[..n].copy_from_slice(&rest[..n]);
+                    self.0 += n;
+                    Ok(n)
+                }
+            }
+            Ok(ReadHandle::new(Box::new(Needle(0))))
+        }
+    }
+
     // --- test doubles -------------------------------------------------------
 
     /// Spy provider: one file whose `read` records the largest buffer size
@@ -973,42 +1231,61 @@ mod tests {
     }
 
     /// Tree with `/first/hit.txt` and `/second/hit.txt`; each `list` waits
-    /// for an explicit release so the test can cancel between them.
+    /// until the test releases that path, so the test can cancel between
+    /// them — by path, not by turn, because a parallel walk lists `/first`
+    /// and `/second` at once.
     struct GatedTreeProvider {
-        releases: Mutex<Receiver<()>>,
+        gate: Arc<PathGate>,
+    }
+
+    struct PathGate {
+        /// Released paths, or `None` once everything is released.
+        released: Mutex<Option<HashSet<String>>>,
+        changed: Condvar,
     }
 
     struct GateHandle {
-        tx: Sender<()>,
+        gate: Arc<PathGate>,
     }
 
     impl GateHandle {
-        fn release_next_list(&self) {
-            self.tx.send(()).expect("worker still waiting");
+        fn release(&self, path: &str) {
+            if let Some(released) = lock_or_recover(&self.gate.released).as_mut() {
+                released.insert(path.to_owned());
+            }
+            self.gate.changed.notify_all();
         }
 
         fn release_all(&self) {
-            // Enough tokens for remaining list calls in this fixture.
-            for _ in 0..8 {
-                let _ = self.tx.send(());
-            }
+            *lock_or_recover(&self.gate.released) = None;
+            self.gate.changed.notify_all();
         }
     }
 
     impl GatedTreeProvider {
         fn new() -> (Arc<Self>, GateHandle) {
-            let (tx, rx) = mpsc::channel();
+            let gate = Arc::new(PathGate {
+                released: Mutex::new(Some(HashSet::new())),
+                changed: Condvar::new(),
+            });
             (
                 Arc::new(Self {
-                    releases: Mutex::new(rx),
+                    gate: Arc::clone(&gate),
                 }),
-                GateHandle { tx },
+                GateHandle { gate },
             )
         }
 
-        fn wait_for_release(&self) {
-            let rx = lock_or_recover(&self.releases);
-            let _ = rx.recv();
+        fn wait_for_release(&self, path: &VPath) {
+            let path = path.display();
+            let released = lock_or_recover(&self.gate.released);
+            let _released = self
+                .gate
+                .changed
+                .wait_while(released, |released| {
+                    released.as_ref().is_some_and(|set| !set.contains(&path))
+                })
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -1021,7 +1298,7 @@ mod tests {
         }
 
         fn list(&self, path: &VPath, _opts: ListOptions) -> helm_vfs::Result<ListingStream> {
-            self.wait_for_release();
+            self.wait_for_release(path);
 
             let segs = path.segments();
             let entries = if segs.is_empty() {
@@ -1169,7 +1446,14 @@ mod tests {
         let session = FindSession::start_with_options(
             provider as Arc<dyn VfsProvider + Send + Sync>,
             FindQuery::new(root(), "hit.txt", None),
-            FindOptions::default(),
+            // One worker: this pins the stall rule itself, which is checked
+            // before each listing. With more, a second worker can start
+            // `/second` after the clock jump but before `/first` scans —
+            // correctly a stall, but a race against this script.
+            FindOptions {
+                workers: 1,
+                ..FindOptions::default()
+            },
             Arc::new(clock.clone()) as Arc<dyn Clock>,
             ListingDeadlinePolicy::default(),
         )
@@ -1178,13 +1462,13 @@ mod tests {
         // Root lists two subdirs (progress). Advance the clock far past the
         // 30s hard deadline between releases — with progress landing each
         // time, the walk must keep going.
-        gate.release_next_list();
+        gate.release("/");
         assert!(
             wait_for(|| session.scanned() >= 2, POLL_TIMEOUT),
             "root entries must be scanned"
         );
         clock.advance(Duration::from_secs(45));
-        gate.release_next_list();
+        gate.release("/first");
         assert!(
             wait_for(|| session.scanned() >= 3, POLL_TIMEOUT),
             "first subdir must be scanned after 45s of healthy progress"
@@ -1502,8 +1786,8 @@ mod tests {
 
     /// Every `list()` call sleeps `delay` first. Root returns one
     /// subdirectory; every other path (that subdirectory included) returns
-    /// empty. `find_worker` only re-checks its deadline policy *between*
-    /// directory listings, never while one is in flight — so root's delay
+    /// empty. The walk only re-checks its deadline policy *before* each
+    /// directory listing, never while one is in flight — so root's delay
     /// is what pushes the SECOND deadline check (made just before the
     /// subdirectory is listed) comfortably past a threshold, and the
     /// subdirectory's own delay is what keeps the walk visibly in progress

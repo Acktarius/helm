@@ -1244,6 +1244,9 @@ streaming hits into a workspace `FindSession` that exposes the same bounded
 `query_window` → `WindowResult` shape as a listing (ADR-0041). Walk uses
 `VfsProvider::list` (skips symlink directories); content scan is chunked
 `ReadHandle::read` with overlap — no global index, no full-file load.
+Directories are listed and files scanned on up to 8 threads (started only
+as work queues up), yet hits land in the same breadth-first order a
+single-threaded walk produces.
 
 Default keymap: **`Alt+F7` → `find.start`**. Command ids
 `find.start` / `find.cancel` / `find.jump` / `find.feed_to_listbox` are

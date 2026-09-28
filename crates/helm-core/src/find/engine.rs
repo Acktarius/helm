@@ -1,10 +1,10 @@
 //! Find session, query types, and recursive walk worker.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use helm_api::{ApiError, EnumerationPhase as ApiEnumerationPhase, Row, WindowResult};
 use helm_vfs::{DirEntry, FileType, ListOptions, VPath, VfsProvider};
@@ -94,18 +94,36 @@ impl FindQuery {
     }
 }
 
+/// Upper bound on [`FindOptions::workers`] by default. Listing and opening
+/// files are syscall-bound: past a handful of threads the file system's own
+/// locking, not the core count, sets the ceiling.
+const MAX_WORKERS: usize = 8;
+
+/// Directories a worker may list ahead of the oldest one not yet published.
+/// Hits publish in walk order, so everything listed past a slow directory
+/// waits in memory; this bounds that backlog.
+const LOOKAHEAD: u64 = 4096;
+
 /// Tunables for a find walk (chunk size is injectable so tests can force
 /// boundary straddles without huge files).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FindOptions {
     /// Max bytes per [`helm_vfs::ReadHandle::read`] on the content path.
     pub chunk_size: usize,
+    /// Most threads listing directories and scanning file contents at once.
+    /// Hits still land in single-threaded walk order. A thread starts only
+    /// when queued work finds no idle one, so a small search stays on one.
+    /// `0` is treated as `1`.
+    pub workers: usize,
 }
 
 impl Default for FindOptions {
     fn default() -> Self {
         Self {
             chunk_size: 64 * 1024,
+            workers: thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .clamp(1, MAX_WORKERS),
         }
     }
 }
@@ -169,6 +187,11 @@ struct Shared {
     /// feedback. `None` once the walk settles (complete, failed, cancelled).
     current_dir: Mutex<Option<String>>,
     first_error: Mutex<Option<CoreError>>,
+    /// Walk scheduling (see [`Walk`]). Lock order: `walk` before `hits`,
+    /// `current_dir` and `first_error`.
+    walk: Mutex<Walk>,
+    /// Signalled when claimable work appears or the walk settles.
+    work: Condvar,
 }
 
 impl Shared {
@@ -184,10 +207,28 @@ impl Shared {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn push_hit(&self, hit: FindHit) {
+    /// Publish one directory's hits in one step: a single lock and a single
+    /// generation bump, however many there are.
+    fn push_hits(&self, new: impl IntoIterator<Item = FindHit>) {
         let mut hits = lock_or_recover(&self.hits);
-        hits.push(hit);
-        self.bump();
+        let before = hits.len();
+        hits.extend(new);
+        if hits.len() > before {
+            self.bump();
+            // Leaving Slow once results exist.
+            if self.phase() == EnumerationPhase::Slow {
+                self.set_phase(EnumerationPhase::Streaming);
+            }
+        }
+    }
+
+    /// Set the cancel flag and wake every idle worker to observe it.
+    fn request_cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        // Passing through the lock orders this wake-up after any worker's
+        // check of the flag, so no worker can miss it and sleep on.
+        drop(lock_or_recover(&self.walk));
+        self.work.notify_all();
     }
 
     fn record_error(&self, err: CoreError) {
@@ -298,6 +339,7 @@ impl FindSession {
             query.filters.case_sensitive,
             query.filters.regex,
         )?;
+        let started = clock.now();
         let shared = Arc::new(Shared {
             source_id: crate::session::next_source_id(),
             hits: Mutex::new(Vec::new()),
@@ -308,23 +350,37 @@ impl FindSession {
             scanned: AtomicU64::new(0),
             current_dir: Mutex::new(None),
             first_error: Mutex::new(None),
+            walk: Mutex::new(Walk::new(query.root.clone(), started)),
+            work: Condvar::new(),
         });
         let summary = FindSummary {
             root: query.root.display(),
             pattern: query.name_pattern.clone(),
         };
-        let worker_shared = Arc::clone(&shared);
-        thread::spawn(move || {
-            find_worker(
-                worker_shared,
-                provider,
-                query,
-                name_matcher,
-                options,
-                clock.as_ref(),
-                policy,
-            );
+        // Compiled once for the whole walk, not per file.
+        let content_matcher = query.content_pattern.as_deref().map(|needle| {
+            ContentMatcher::new(
+                needle,
+                ContentMatchOptions {
+                    case_sensitive: query.filters.case_sensitive,
+                    whole_words: query.filters.whole_words,
+                },
+            )
         });
+        let context = Arc::new(WalkContext {
+            shared: Arc::clone(&shared),
+            provider,
+            filters: query.filters,
+            name_matcher,
+            content_matcher,
+            chunk_size: options.chunk_size,
+            max_workers: options.workers.max(1),
+            clock,
+            policy,
+            started,
+        });
+        // One thread up front; the walk starts more as work queues up.
+        thread::spawn(move || walk_worker(&context));
         Ok(Self { shared, summary })
     }
 
@@ -437,145 +493,370 @@ impl FindSession {
 
     /// Signal the worker to stop appending hits and finish.
     pub fn cancel(&self) {
-        self.shared.cancel.store(true, Ordering::SeqCst);
+        self.shared.request_cancel();
     }
 }
 
 impl Drop for FindSession {
     fn drop(&mut self) {
-        self.shared.cancel.store(true, Ordering::SeqCst);
+        self.shared.request_cancel();
     }
 }
 
-fn find_worker(
+/// A directory to list: its number in walk order, and its depth (the root
+/// is depth 0, so its own entries are the depth-0 candidates a
+/// `max_depth: Some(0)` walk still matches).
+struct DirTask {
+    seq: u64,
+    dir: VPath,
+    depth: u32,
+}
+
+/// One listed directory, waiting for its turn to publish.
+#[derive(Default)]
+struct DirOutcome {
+    /// Entries that passed the filters, in listing order. A content
+    /// candidate stays `Some` until its scan rules it out.
+    hits: Vec<Option<FindHit>>,
+    /// Subdirectories to walk, in listing order, with their depth.
+    subdirs: Vec<(VPath, u32)>,
+    /// Content scans of `hits` still outstanding.
+    pending_scans: usize,
+}
+
+enum Task {
+    List(DirTask),
+    Scan { seq: u64, slot: usize, path: VPath },
+}
+
+/// Scheduling state the walk's worker threads share.
+///
+/// Directories are numbered when their parent is published, so the numbers
+/// follow exactly the breadth-first order a single-threaded walk visits.
+/// Workers list directories and scan files in any order; outcomes publish
+/// (hits appended, subdirectories numbered) strictly by number. Parallelism
+/// changes how fast hits arrive, never which or in what order.
+struct Walk {
+    /// Numbered directories nobody has claimed, in number order.
+    dirs: VecDeque<DirTask>,
+    /// Content scans nobody has claimed, by (directory number, hit slot).
+    scans: BTreeMap<(u64, usize), VPath>,
+    /// Listed directories not published yet, by number.
+    outcomes: BTreeMap<u64, DirOutcome>,
+    /// Number the next discovered directory gets.
+    next_seq: u64,
+    /// Oldest directory not published yet.
+    next_publish: u64,
+    /// (scanned count at last observed progress, when it was observed) — the
+    /// hard deadline measures STALL, not total walk time. A content search
+    /// over a large tree legitimately runs for minutes with live progress,
+    /// a Stop button, and cancel; only a walk that stops advancing is dead.
+    last_progress: (u64, Instant),
+    /// Worker threads started, and how many of them wait for work.
+    workers: usize,
+    idle: usize,
+    /// Set once the walk has settled — completed, failed or cancelled. No
+    /// worker claims or publishes anything after.
+    finished: bool,
+}
+
+impl Walk {
+    fn new(root: VPath, started: Instant) -> Self {
+        Self {
+            dirs: VecDeque::from([DirTask {
+                seq: 0,
+                dir: root,
+                depth: 0,
+            }]),
+            scans: BTreeMap::new(),
+            outcomes: BTreeMap::new(),
+            next_seq: 1,
+            next_publish: 0,
+            last_progress: (0, started),
+            workers: 1,
+            idle: 0,
+            finished: false,
+        }
+    }
+
+    /// The claimable task earliest in walk order: work that unblocks
+    /// publishing goes first, which also keeps the backlog small.
+    fn claim(&mut self) -> Option<Task> {
+        let horizon = self.next_publish.saturating_add(LOOKAHEAD);
+        let dir_seq = self
+            .dirs
+            .front()
+            .map(|task| task.seq)
+            .filter(|&seq| seq < horizon);
+        if let Some(scan) = self.scans.first_entry() {
+            if dir_seq.is_none_or(|dir_seq| scan.key().0 <= dir_seq) {
+                let ((seq, slot), path) = scan.remove_entry();
+                return Some(Task::Scan { seq, slot, path });
+            }
+        }
+        dir_seq?;
+        self.dirs.pop_front().map(Task::List)
+    }
+
+    fn has_work(&self) -> bool {
+        !self.dirs.is_empty() || !self.scans.is_empty()
+    }
+
+    /// Publish every outcome that is next in walk order and fully scanned,
+    /// and finish the walk once nothing is left. Returns whether anything
+    /// published (which can make new work claimable).
+    fn publish(&mut self, shared: &Shared) -> bool {
+        let mut published = false;
+        while let Some(next) = self.outcomes.first_entry() {
+            if *next.key() != self.next_publish
+                || next.get().pending_scans > 0
+                || shared.cancelled()
+            {
+                break;
+            }
+            let outcome = next.remove();
+            shared.push_hits(outcome.hits.into_iter().flatten());
+            for (dir, depth) in outcome.subdirs {
+                self.dirs.push_back(DirTask {
+                    seq: self.next_seq,
+                    dir,
+                    depth,
+                });
+                self.next_seq += 1;
+            }
+            self.next_publish += 1;
+            published = true;
+        }
+        if self.next_publish == self.next_seq {
+            self.finish(shared, Settle::Complete);
+        }
+        published
+    }
+
+    fn finish(&mut self, shared: &Shared, how: Settle) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        match how {
+            Settle::Complete => shared.finish_ok(),
+            Settle::Failed(err) => shared.finish_failed(err),
+        }
+    }
+}
+
+enum Settle {
+    /// Completed or cancelled — both settle as `Complete`.
+    Complete,
+    Failed(CoreError),
+}
+
+/// Everything the walk's workers read, shared by all of them.
+struct WalkContext {
     shared: Arc<Shared>,
     provider: Arc<dyn VfsProvider + Send + Sync>,
-    query: FindQuery,
-    mut name_matcher: FindNameMatcher,
-    options: FindOptions,
-    clock: &dyn Clock,
+    filters: FindFilters,
+    /// Cloned per worker: matching reuses a per-matcher scratch buffer.
+    name_matcher: FindNameMatcher,
+    content_matcher: Option<ContentMatcher>,
+    chunk_size: usize,
+    max_workers: usize,
+    clock: Arc<dyn Clock>,
     policy: ListingDeadlinePolicy,
-) {
-    let started = clock.now();
-    // (scanned count at last observed progress, when it was observed) — the
-    // hard deadline measures STALL, not total walk time. A content search
-    // over a large tree legitimately runs for minutes with live progress,
-    // a Stop button, and cancel; only a walk that stops advancing is dead.
-    let mut last_progress = (0u64, started);
-    let filters = query.filters.clone();
-    // Compiled once for the whole walk, not per file.
-    let content_matcher = query.content_pattern.as_deref().map(|needle| {
-        ContentMatcher::new(
-            needle,
-            ContentMatchOptions {
-                case_sensitive: filters.case_sensitive,
-                whole_words: filters.whole_words,
-            },
-        )
-    });
-    let root = query.root.clone();
+    started: Instant,
+}
 
-    // (directory, depth): the root is depth 0, so its own entries are the
-    // depth-0 candidates a `max_depth: Some(0)` walk still matches.
-    let mut queue: VecDeque<(VPath, u32)> = VecDeque::new();
-    queue.push_back((query.root, 0));
-
-    while let Some((dir, depth)) = queue.pop_front() {
-        if shared.cancelled() {
-            shared.finish_ok();
-            return;
-        }
-        if apply_deadlines(&shared, clock, policy, started, &mut last_progress) {
-            return;
-        }
-        *lock_or_recover(&shared.current_dir) = Some(dir.display());
-
-        let stream = match provider.list(&dir, ListOptions::default()) {
-            Ok(stream) => stream,
-            Err(err) => {
-                // Root list failure aborts; nested list errors are recorded
-                // and the walk continues.
-                if dir == root {
-                    shared.finish_failed(CoreError::from(err));
+/// One walk thread: claim the earliest task, run it without the lock, file
+/// the result and publish whatever became publishable, until the walk
+/// settles.
+fn walk_worker(context: &Arc<WalkContext>) {
+    let shared = &context.shared;
+    let mut name_matcher = context.name_matcher.clone();
+    loop {
+        let (task, start_another) = {
+            let mut walk = lock_or_recover(&shared.walk);
+            let task = loop {
+                if walk.finished {
                     return;
                 }
+                if shared.cancelled() {
+                    walk.finish(shared, Settle::Complete);
+                    drop(walk);
+                    shared.work.notify_all();
+                    return;
+                }
+                if let Some(task) = walk.claim() {
+                    break task;
+                }
+                walk.idle += 1;
+                walk = shared
+                    .work
+                    .wait(walk)
+                    .unwrap_or_else(PoisonError::into_inner);
+                walk.idle -= 1;
+            };
+            if let Task::List(list) = &task {
+                // Checked before each listing, as the serial walk always did.
+                if apply_deadlines(
+                    shared,
+                    context.clock.as_ref(),
+                    context.policy,
+                    context.started,
+                    &mut walk.last_progress,
+                ) {
+                    walk.finished = true;
+                    drop(walk);
+                    shared.work.notify_all();
+                    return;
+                }
+                *lock_or_recover(&shared.current_dir) = Some(list.dir.display());
+            }
+            // More work queued and nobody idle to take it: start a thread.
+            let start_another =
+                walk.idle == 0 && walk.has_work() && walk.workers < context.max_workers;
+            if start_another {
+                walk.workers += 1;
+            }
+            (task, start_another)
+        };
+        if start_another {
+            spawn_worker(context);
+        }
+
+        match task {
+            Task::List(list) => {
+                let listed = list_dir(context, &mut name_matcher, &list);
+                let mut walk = lock_or_recover(&shared.walk);
+                if walk.finished {
+                    return;
+                }
+                match listed {
+                    Ok((outcome, scans)) => {
+                        walk.scans.extend(
+                            scans
+                                .into_iter()
+                                .map(|(slot, path)| ((list.seq, slot), path)),
+                        );
+                        walk.outcomes.insert(list.seq, outcome);
+                    }
+                    // Root list failure aborts; nested list errors are
+                    // recorded and the walk continues.
+                    Err(err) if list.seq == 0 => walk.finish(shared, Settle::Failed(err)),
+                    Err(err) => {
+                        shared.record_error(err);
+                        walk.outcomes.insert(list.seq, DirOutcome::default());
+                    }
+                }
+                walk.publish(shared);
+                drop(walk);
+                shared.work.notify_all();
+            }
+            Task::Scan { seq, slot, path } => {
+                let matched = scan_file(context, &path);
+                let mut walk = lock_or_recover(&shared.walk);
+                if walk.finished {
+                    return;
+                }
+                if let Some(outcome) = walk.outcomes.get_mut(&seq) {
+                    if !matched {
+                        if let Some(hit) = outcome.hits.get_mut(slot) {
+                            *hit = None;
+                        }
+                    }
+                    outcome.pending_scans = outcome.pending_scans.saturating_sub(1);
+                }
+                if walk.publish(shared) {
+                    drop(walk);
+                    shared.work.notify_all();
+                }
+            }
+        }
+    }
+}
+
+fn spawn_worker(context: &Arc<WalkContext>) {
+    let worker = Arc::clone(context);
+    let spawned = thread::Builder::new()
+        .name("helm-find".into())
+        .spawn(move || walk_worker(&worker));
+    if spawned.is_err() {
+        // One thread fewer is slower, never wrong: the others drain the queue.
+        lock_or_recover(&context.shared.walk).workers -= 1;
+    }
+}
+
+/// List one directory: count its entries, apply every filter but content,
+/// and return content candidates to scan as `(hit slot, path)`.
+fn list_dir(
+    context: &WalkContext,
+    name_matcher: &mut FindNameMatcher,
+    task: &DirTask,
+) -> Result<(DirOutcome, Vec<(usize, VPath)>)> {
+    let shared = &context.shared;
+    let stream = context.provider.list(&task.dir, ListOptions::default())?;
+    let mut outcome = DirOutcome::default();
+    let mut scans = Vec::new();
+    for item in stream {
+        if shared.cancelled() {
+            break;
+        }
+        let entry = match item {
+            Ok(entry) => entry,
+            Err(err) => {
                 shared.record_error(CoreError::from(err));
                 continue;
             }
         };
+        shared.scanned.fetch_add(1, Ordering::SeqCst);
 
-        if shared.cancelled() {
-            shared.finish_ok();
-            return;
+        let mut child = task.dir.clone();
+        child.push(entry.name.clone());
+
+        // Only real directories are descended — never symlink-to-dir
+        // (match helm-ops plan walk policy). Depth-capped walks stop
+        // enqueuing once the cap's level is being listed.
+        if matches!(entry.metadata.file_type, FileType::Dir)
+            && context.filters.max_depth.is_none_or(|cap| task.depth < cap)
+        {
+            outcome.subdirs.push((child.clone(), task.depth + 1));
         }
 
-        for item in stream {
-            if shared.cancelled() {
-                shared.finish_ok();
-                return;
-            }
-            let entry = match item {
-                Ok(entry) => entry,
-                Err(err) => {
-                    shared.record_error(CoreError::from(err));
-                    continue;
-                }
-            };
-            shared.scanned.fetch_add(1, Ordering::SeqCst);
-
-            let mut child = dir.clone();
-            child.push(entry.name.clone());
-
-            // Only real directories are descended — never symlink-to-dir
-            // (match helm-ops plan walk policy). Depth-capped walks stop
-            // enqueuing once the cap's level is being listed.
-            if matches!(entry.metadata.file_type, FileType::Dir)
-                && filters.max_depth.is_none_or(|cap| depth < cap)
-            {
-                queue.push_back((child.clone(), depth + 1));
-            }
-
-            if !entry_passes_filters(&mut name_matcher, &entry, &filters) {
+        if !entry_passes_filters(name_matcher, &entry, &context.filters) {
+            continue;
+        }
+        if context.content_matcher.is_some() {
+            // Content applies only to readable non-directory files.
+            if entry.metadata.is_dir() || entry.metadata.is_symlink() {
                 continue;
             }
-
-            if let Some(matcher) = &content_matcher {
-                // Content applies only to readable non-directory files.
-                if entry.metadata.is_dir() || entry.metadata.is_symlink() {
-                    continue;
-                }
-                // Open/read failures are SKIPS, not errors: the spec scopes
-                // content search to "readable non-directory files", and real
-                // trees contain unreadable candidates as a matter of course —
-                // /tmp holds unix sockets (open => ENXIO "no such device or
-                // address"), other users' files deny permission. One such
-                // entry must not taint the session's error slot, let alone
-                // the whole walk.
-                if let Ok(mut handle) = provider.read(&child) {
-                    if let Ok(true) =
-                        content_contains(&mut handle, matcher, options.chunk_size, || {
-                            shared.cancelled()
-                        })
-                    {
-                        shared.push_hit(FindHit::from_entry(child, &entry));
-                    }
-                }
-            } else {
-                shared.push_hit(FindHit::from_entry(child, &entry));
-            }
-
-            // Leaving Slow once results exist.
-            if shared.phase() == EnumerationPhase::Slow {
-                shared.set_phase(EnumerationPhase::Streaming);
-            }
+            scans.push((outcome.hits.len(), child.clone()));
         }
+        outcome.hits.push(Some(FindHit::from_entry(child, &entry)));
     }
+    outcome.pending_scans = scans.len();
+    Ok((outcome, scans))
+}
 
-    if shared.cancelled() {
-        shared.finish_ok();
-        return;
-    }
-    shared.finish_ok();
+/// Whether the file at `path` contains the content needle.
+///
+/// Open/read failures are SKIPS, not errors: the spec scopes content search
+/// to "readable non-directory files", and real trees contain unreadable
+/// candidates as a matter of course — /tmp holds unix sockets (open =>
+/// ENXIO "no such device or address"), other users' files deny permission.
+/// One such entry must not taint the session's error slot, let alone the
+/// whole walk.
+fn scan_file(context: &WalkContext, path: &VPath) -> bool {
+    let Some(matcher) = &context.content_matcher else {
+        return true;
+    };
+    context.provider.read(path).is_ok_and(|mut handle| {
+        matches!(
+            content_contains(&mut handle, matcher, context.chunk_size, || {
+                context.shared.cancelled()
+            }),
+            Ok(true)
+        )
+    })
 }
 
 /// Name / target / size / mtime gates, in that order; content is applied by
