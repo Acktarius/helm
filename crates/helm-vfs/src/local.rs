@@ -15,7 +15,7 @@ use crate::error::{Result, VfsError};
 use crate::list_pool::{parallel_map, PoolConfig};
 use crate::local_undo::{
     backup_paths, capture_entry_state, capture_marker_fingerprint, cheap_entry_identity,
-    contains_owned_backup, create_or_validate_marker, discard_quarantine_path,
+    contains_owned_backup, create_or_validate_marker, discard_quarantine_path, is_internal_name,
     is_owned_internal_path, marker_parent_identity, physical_parent_identity,
     publish_cleanup_marker, remove_marker_if_unchanged, remove_validated_cleanup,
     valid_cleanup_marker, valid_marker_content, valid_marker_content_at,
@@ -1803,13 +1803,17 @@ impl LocalProvider {
         // `OsString` allocation per entry to ask for the name a second time,
         // on the path where 100k of them measurably cost ~44 ms (see
         // `classify_file_type`). Staging entries are normally absent, so
-        // stat-ing the occasional one is the cheaper trade by far.
+        // stat-ing the occasional one is the cheaper trade by far. The name
+        // alone rules out an undo backup or marker for nearly every entry,
+        // so the joined path is only built for a name shaped like one.
         let ownership_dir = dir.clone();
         let entries = parallel_map(read_dir, entry_result_from_fs, self.stat_pool, liveness)
             .filter(move |item| {
                 item.as_ref().map_or(true, |entry| {
-                    !is_staging_name(entry.name.as_os_str())
-                        && !is_owned_internal_path(&ownership_dir.join(entry.name.as_os_str()))
+                    let name = entry.name.as_os_str();
+                    !is_staging_name(name)
+                        && (!is_internal_name(name)
+                            || !is_owned_internal_path(&ownership_dir.join(name)))
                 })
             });
         Ok(ListingStream::from_iter(entries))

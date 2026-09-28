@@ -507,6 +507,13 @@ pub(crate) fn backup_paths(
     })
 }
 
+/// Whether `name` is shaped like an undo backup or marker — the name-only
+/// first step of [`is_owned_internal_path`]. Almost no real name is, so a
+/// listing checks this before paying for a joined path per entry.
+pub(crate) fn is_internal_name(name: &OsStr) -> bool {
+    parse_internal_name(name).is_some()
+}
+
 pub(crate) fn is_owned_internal_path(path: &Path) -> bool {
     let Some((kind, suffix)) = path.file_name().and_then(parse_internal_name) else {
         return false;
@@ -1558,5 +1565,28 @@ fn map_io_error(err: &std::io::Error, path: &VPath) -> VfsError {
         _ => VfsError::Io {
             message: format!("{}: {err}", path.display()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A listing skips the full ownership check for any name this rejects,
+    /// so every real backup and marker name must pass it — or undo files
+    /// would show up in panes.
+    #[test]
+    fn backup_and_marker_names_pass_the_name_pre_check() {
+        let tag = UndoBackupTag::new("pre-check").expect("tag");
+        let vpath = VPath::parse("/report.txt").expect("vpath");
+        let paths = backup_paths(&Path::new("parent").join("report.txt"), &vpath, &tag)
+            .expect("backup paths");
+        for path in [&paths.backup, &paths.marker] {
+            let name = path.file_name().expect("file name");
+            assert!(is_internal_name(name), "{path:?} must pass the pre-check");
+        }
+        for ordinary in ["report.txt", "node_modules", ".git", "a.b.c", ""] {
+            assert!(!is_internal_name(OsStr::new(ordinary)), "{ordinary:?}");
+        }
     }
 }
