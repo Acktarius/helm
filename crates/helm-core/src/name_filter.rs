@@ -113,6 +113,8 @@ pub(crate) struct FindNameMatcher {
     case_sensitive: bool,
     /// Scratch for glob matching so matching does not allocate per entry.
     name_chars: Vec<char>,
+    /// Scratch for casefolding ASCII names without allocating per entry.
+    folded: String,
 }
 
 impl FindNameMatcher {
@@ -159,6 +161,7 @@ impl FindNameMatcher {
             parts,
             case_sensitive,
             name_chars: Vec::new(),
+            folded: String::new(),
         })
     }
 
@@ -167,17 +170,28 @@ impl FindNameMatcher {
         if self.parts.is_empty() {
             return true;
         }
-        let folded;
-        let name: &str = if self.case_sensitive {
+        // Disjoint field borrows: casefolding fills `folded` and glob
+        // matching fills `name_chars` while `parts` stays shared.
+        let Self {
+            parts,
+            case_sensitive,
+            name_chars,
+            folded,
+        } = self;
+        let non_ascii_folded;
+        let name: &str = if *case_sensitive {
             display_name
+        } else if display_name.is_ascii() {
+            // Same result as `str::to_lowercase` for ASCII, into a reused
+            // buffer: a walk casefolds every name it lists.
+            folded.clear();
+            folded.push_str(display_name);
+            folded.make_ascii_lowercase();
+            folded.as_str()
         } else {
-            folded = display_name.to_lowercase();
-            &folded
+            non_ascii_folded = display_name.to_lowercase();
+            &non_ascii_folded
         };
-        // Disjoint field borrows: glob matching needs `name_chars` mutable
-        // while `parts` stays shared.
-        let parts = &self.parts;
-        let name_chars = &mut self.name_chars;
         parts.iter().any(|part| match part {
             FindNamePattern::Substring(needle) => name.contains(needle.as_str()),
             FindNamePattern::Glob(pattern) => {
@@ -223,6 +237,25 @@ mod tests {
         // Whitespace / empty `;` parts are ignored — still "match all".
         let mut m = FindNameMatcher::new(" ; ; ", true, false).expect("compile");
         assert!(m.matches("anything"));
+    }
+
+    /// ASCII names casefold in a reused buffer, others through
+    /// `str::to_lowercase`; either way the result is what it always was.
+    #[test]
+    fn find_matcher_casefolds_ascii_and_unicode_names_alike() {
+        let mut m = FindNameMatcher::new("readme", false, false).expect("compile");
+        assert!(m.matches("README.md"));
+        assert!(m.matches("ReadMe.txt"));
+        assert!(
+            !m.matches("notes.md"),
+            "the reused buffer must not keep an earlier name"
+        );
+        // Word-final capital sigma folds to `ς`, which a char-by-char
+        // lowercase would miss.
+        let mut m = FindNameMatcher::new("οδος", false, false).expect("compile");
+        assert!(m.matches("ΟΔΟΣ"));
+        let mut m = FindNameMatcher::new("*.TXT", false, false).expect("compile");
+        assert!(m.matches("Straße.txt"));
     }
 
     #[test]

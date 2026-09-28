@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use helm_api::{ApiError, EnumerationPhase as ApiEnumerationPhase, Row, WindowResult};
-use helm_vfs::{DirEntry, FileType, ListOptions, VPath, VfsProvider};
+use helm_vfs::{DirEntry, FileType, ListOptions, VPath, VfsName, VfsProvider};
 
 use crate::clock::{Clock, SystemClock};
 use crate::error::{CoreError, Result};
@@ -809,19 +809,22 @@ fn list_dir(
         };
         shared.scanned.fetch_add(1, Ordering::SeqCst);
 
-        let mut child = task.dir.clone();
-        child.push(entry.name.clone());
-
         // Only real directories are descended — never symlink-to-dir
         // (match helm-ops plan walk policy). Depth-capped walks stop
         // enqueuing once the cap's level is being listed.
-        if matches!(entry.metadata.file_type, FileType::Dir)
-            && context.filters.max_depth.is_none_or(|cap| task.depth < cap)
-        {
+        let descend = matches!(entry.metadata.file_type, FileType::Dir)
+            && context.filters.max_depth.is_none_or(|cap| task.depth < cap);
+        let passes = entry_passes_filters(name_matcher, &entry, &context.filters);
+        if !descend && !passes {
+            // Most entries end here; a full path costs an allocation per
+            // segment, so it is built only for entries that need one.
+            continue;
+        }
+        let child = child_path(&task.dir, &entry.name);
+        if descend {
             outcome.subdirs.push((child.clone(), task.depth + 1));
         }
-
-        if !entry_passes_filters(name_matcher, &entry, &context.filters) {
+        if !passes {
             continue;
         }
         if context.content_matcher.is_some() {
@@ -835,6 +838,14 @@ fn list_dir(
     }
     outcome.pending_scans = scans.len();
     Ok((outcome, scans))
+}
+
+/// `dir` + `name`, allocated at its final size.
+fn child_path(dir: &VPath, name: &VfsName) -> VPath {
+    let mut segments = Vec::with_capacity(dir.segments().len() + 1);
+    segments.extend_from_slice(dir.segments());
+    segments.push(name.clone());
+    VPath::from_segments(segments)
 }
 
 /// Whether the file at `path` contains the content needle.
@@ -866,7 +877,8 @@ fn entry_passes_filters(
     entry: &DirEntry,
     filters: &FindFilters,
 ) -> bool {
-    let display = entry.name.display();
+    // Borrowed, not copied, for any name that is valid Unicode.
+    let display = entry.name.as_os_str().to_string_lossy();
     if !name_matcher.matches(&display) {
         return false;
     }
