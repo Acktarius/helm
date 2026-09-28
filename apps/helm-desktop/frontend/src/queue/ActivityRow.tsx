@@ -70,6 +70,7 @@ import {
 } from "./bandText";
 import type { JobAction } from "./controls";
 import { operationTitle } from "./operationTitle";
+import { startingOperation } from "./starting";
 import type { PendingAction } from "./store";
 import { upNextJobId } from "./upNext";
 
@@ -445,6 +446,7 @@ function RowSlots(props: {
 }
 
 function IdleRow(props: { selection: BandSelection; jobs: JobInfo[]; trailing: BandTrailingProps; onOpenDetails: (jobId: number) => void }) {
+  const starting = startingOperation;
   const issueJob = () => {
     const sel = props.selection;
     return sel.kind === "idle" ? findJob(props.jobs, sel.issueJobId) : undefined;
@@ -452,10 +454,24 @@ function IdleRow(props: { selection: BandSelection; jobs: JobInfo[]; trailing: B
   return (
     <div class="activity-row__idle-line">
       <span class="activity-row__idle-status" role="status">
-        <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-          <path d={phosphorPaths.emptyQueue} />
-        </svg>
-        No active operations
+        <Show
+          when={starting()}
+          fallback={
+            <>
+              <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.emptyQueue} />
+              </svg>
+              No active operations
+            </>
+          }
+        >
+          {(text) => (
+            <>
+              <span class="panel__listing-spinner" aria-hidden="true" />
+              {text()}
+            </>
+          )}
+        </Show>
       </span>
       <Show when={issueJob()}>
         {(job) => (

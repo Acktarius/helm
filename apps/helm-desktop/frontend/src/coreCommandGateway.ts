@@ -1,5 +1,6 @@
 import type { Command, FileDestination, PaneSide, QueryResult, WorkspaceSnapshot } from "./generated/api";
 import { sendCoreCommand } from "./coreCommandBridge";
+import { trackStarting } from "./queue/starting";
 
 export type CommandSender = (command: Command) => Promise<QueryResult | null>;
 export type AddressedOutcome = "published" | "superseded" | "stale";
@@ -69,7 +70,7 @@ export class CoreCommandGateway {
   }
 
   execute(id: string, args?: Record<string, unknown>): Promise<QueryResult | null> {
-    return this.dispatch({ Execute: { id, ...(args === undefined ? {} : { args }) } });
+    return trackStarting(id, this.dispatch({ Execute: { id, ...(args === undefined ? {} : { args }) } }));
   }
 
   addressed<C, W>(intent: AddressedCommand<C, W>): Promise<AddressedOutcome> {
@@ -95,7 +96,7 @@ export class CoreCommandGateway {
   }
 
   transfer(intent: TransferIntent): Promise<TransferOutcome> {
-    return this.#enqueue(async (raw) => {
+    return trackStarting(intent.effect === "copy" ? "file.copy" : "file.move", this.#enqueue(async (raw) => {
       if (intent.sourcePane === intent.destinationPane) return "stale";
       if (
         intent.destination != null
@@ -136,7 +137,7 @@ export class CoreCommandGateway {
         },
       });
       return "executed";
-    });
+    }));
   }
 
   #enqueue<T>(unit: (raw: CommandSender) => Promise<T>): Promise<T> {
