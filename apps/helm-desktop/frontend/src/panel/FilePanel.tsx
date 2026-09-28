@@ -1237,7 +1237,7 @@ export function FilePanel(props: FilePanelProps) {
           tabindex="0"
         >
           <Show
-            when={state().kind === "empty"}
+            when={state().kind === "empty" && !props.incoming}
             fallback={
               /* Full-height spacer: the scrollbar reflects the whole directory
                  while only a window of rows exists in the DOM. */
