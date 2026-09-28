@@ -262,6 +262,13 @@ const PROVIDER_HANDOFF: &[&str] = &["VfsProvider", "MountTable", "MountedProvide
 /// Both directions, as everywhere in this file: a receiver that disappears
 /// leaves an entry claiming something untrue, and that is also a failure.
 const READ_WRITE_RECEIVERS: &[&str] = &[
+    // Not a provider: `std::fs::OpenOptions` in a soak test, probing whether
+    // a read-only fixture file is still writable (as root it is) on the host
+    // disk.
+    "copy_tree.rs::a_forest_file_that_cannot_be_flushed_fails_before_timing_starts — std::fs::OpenOptions::new().write(…)",
+    // Not a provider: `std::fs::OpenOptions` opening each host fixture file
+    // so it can be `sync_all`ed before the soak's timed rows start.
+    "copy_tree.rs::flush_files_under — std::fs::OpenOptions::new().write(…)",
     // Not a provider: `std::fs::OpenOptions` in the scripted-opener fixture,
     // recording the mount argv it was handed to a log file.
     "lib.rs::invoke_wait — create().write(…)",
@@ -601,9 +608,9 @@ fn the_cli_reaches_the_provider_only_where_it_says_it_does() {
 /// nothing `helm-vfs` owns, and those two methods are what the narrowed
 /// exception is entirely about. So they are pinned from the other side: not
 /// "which functions call a provider" but "which receivers are read or written
-/// at all, anywhere in `src/`". Four today, and the two that are not
-/// providers are as load-bearing as the two that are — they are the reason
-/// `.read(`/`.write(` cannot simply be forbidden.
+/// at all, anywhere in `src/`". The ones that are not providers are as
+/// load-bearing as the ones that are — they are the reason `.read(`/`.write(`
+/// cannot simply be forbidden.
 #[test]
 fn the_only_receivers_of_read_and_write_are_the_ones_argued_for() {
     assert_eq!(
