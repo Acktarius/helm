@@ -31,6 +31,13 @@
 //! free. A stream that is constructed and dropped without ever being
 //! consumed therefore costs zero threads.
 //!
+//! # Small sources
+//! The first `next()` pulls one chunk on the caller's thread. If the source
+//! ends inside it, the chunk is mapped right there and no thread is ever
+//! spawned: for a directory under [`CHUNK`] entries, two thread spawns cost
+//! more than every `stat` in it. Only a full chunk starts the pool (which
+//! then maps that chunk first).
+//!
 //! # Bounded memory
 //! Every channel is a `sync_channel` of [`QUEUE_DEPTH`] chunks, in both
 //! directions, so a consumer that stops pulling stalls the producer after
@@ -53,7 +60,9 @@
 //! A panicking `map` unwinds that one worker thread, which drops its
 //! channel ends — so the producer stops and the consumer observes the
 //! stream as *ended* (truncated) at that point. It can never hang, and it
-//! can never poison the other workers into a deadlock.
+//! can never poison the other workers into a deadlock. A small source is
+//! mapped on the caller's thread, so there a panic unwinds the caller like
+//! any other iterator adapter's would.
 
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
@@ -296,11 +305,27 @@ where
     F: Fn(I::Item) -> Result<DirEntry> + Send + Sync + 'static,
 {
     let Pending {
-        source,
+        mut source,
         map,
         config,
         liveness,
     } = pending;
+
+    // A source that fits in one chunk — nearly every real directory — is
+    // mapped right here. Spawning the producer and a worker costs more than
+    // the whole listing (~450 µs per spawn measured on Windows), and a
+    // recursive find lists thousands of such directories back to back. A
+    // full chunk may have more behind it, so it goes to the pool, first.
+    let first: Vec<I::Item> = source.by_ref().take(config.chunk).collect();
+    if first.len() < config.chunk {
+        let mapped: Batch = first.into_iter().map(map.as_ref()).collect();
+        return Running {
+            outputs: Vec::new(),
+            cursor: 0,
+            buffer: mapped.into_iter(),
+        };
+    }
+    let source = first.into_iter().chain(source);
 
     let mut outputs = Vec::with_capacity(config.workers);
     let mut slots = Vec::with_capacity(config.workers);
@@ -628,28 +653,73 @@ mod tests {
         );
     }
 
-    /// A source smaller than one chunk uses exactly one worker (plus the
-    /// producer) — listing a two-entry directory must not spawn a full pool.
+    /// A source smaller than one chunk is mapped on the caller's thread —
+    /// listing a two-entry directory spawns nothing. A recursive find lists
+    /// one small directory after another, and two spawns per directory
+    /// (~450 µs each on Windows) cost ten times the walk itself.
     #[test]
-    fn a_source_smaller_than_one_chunk_spawns_a_single_worker() {
-        let liveness = Arc::new(());
-        let mut peak = 0usize;
-        let mut stream = parallel_map(
+    fn a_source_smaller_than_one_chunk_is_mapped_inline_without_spawning() {
+        let (off_caller, map) = counting_off_caller_map();
+        let names: Vec<String> = parallel_map(
             0..3usize,
-            |i: usize| Ok(entry(&format!("f{i}"))),
+            map,
             PoolConfig::with_workers(8).with_chunk(CHUNK),
-            Arc::clone(&liveness),
+            Arc::new(()),
+        )
+        .map(|item| item.map(|e| e.name.display()).unwrap_or_default())
+        .collect();
+        assert_eq!(
+            off_caller.load(Ordering::SeqCst),
+            0,
+            "a sub-chunk source must be mapped on the caller's thread"
         );
-        while stream.next().is_some() {
-            peak = peak.max(Arc::strong_count(&liveness));
-        }
-        // 1 test clone + 1 producer + 1 worker.
-        assert!(
-            peak <= 3,
-            "a sub-chunk source must not spawn the whole pool, saw {peak} live tokens"
+        assert_eq!(
+            names,
+            ["f0", "f1", "f2"],
+            "inline mapping keeps source order"
         );
-        drop(stream);
-        assert!(wait_for(|| Arc::strong_count(&liveness) == 1, DEADLINE));
+    }
+
+    /// A source of exactly one chunk cannot be told apart from a larger one
+    /// without pulling past it, so it goes to the pool — and the chunk the
+    /// caller already pulled must come out first, in order, exactly once.
+    #[test]
+    fn a_source_past_one_chunk_hands_the_pulled_chunk_to_the_pool_in_order() {
+        let (off_caller, map) = counting_off_caller_map();
+        let names: Vec<String> = parallel_map(
+            0..10usize,
+            map,
+            PoolConfig::with_workers(2).with_chunk(4),
+            Arc::new(()),
+        )
+        .map(|item| item.map(|e| e.name.display()).unwrap_or_default())
+        .collect();
+        assert_eq!(
+            off_caller.load(Ordering::SeqCst),
+            10,
+            "a multi-chunk source must be mapped by the pool"
+        );
+        let expected: Vec<String> = (0..10).map(|i| format!("f{i}")).collect();
+        assert_eq!(names, expected);
+    }
+
+    /// A map that counts the items it maps on any thread other than the
+    /// test's own — a deterministic witness of where the work ran, unlike a
+    /// liveness count, which a fast pool can drop back to 1 before it is read.
+    fn counting_off_caller_map() -> (
+        Arc<AtomicUsize>,
+        impl Fn(usize) -> Result<DirEntry> + Send + Sync + 'static,
+    ) {
+        let caller = thread::current().id();
+        let off_caller = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&off_caller);
+        let map = move |i: usize| {
+            if thread::current().id() != caller {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(entry(&format!("f{i}")))
+        };
+        (off_caller, map)
     }
 
     #[test]

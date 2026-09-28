@@ -1977,7 +1977,8 @@ impl VfsProvider for LocalProvider {
     /// still yields entries in `read_dir` order, still yields a per-entry
     /// failure as an `Err` item in place rather than aborting, and is still
     /// lazy — no thread is spawned, and no directory entry is read, until
-    /// the caller pulls the first item. Dropping the stream tears the pool
+    /// the caller pulls the first item. A directory smaller than one pool
+    /// chunk spawns no thread at all. Dropping the stream tears the pool
     /// down; see the `list_pool` module docs for the full protocol.
     fn list(&self, path: &VPath, _opts: ListOptions) -> Result<ListingStream> {
         self.list_with_liveness(path, Arc::new(()))
