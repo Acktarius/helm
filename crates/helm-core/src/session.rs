@@ -1171,6 +1171,12 @@ impl ListingSession {
         &self,
         selected: &HashSet<EntryId>,
     ) -> Vec<crate::SelectionEntryInput> {
+        // Nothing to summarize — and no table lock or whole-view set. The
+        // pane asks after every landed batch, so a 135k-entry listing
+        // otherwise rebuilt a 135k set per batch while it was streaming.
+        if selected.is_empty() {
+            return Vec::new();
+        }
         let table = lock_or_recover(&self.shared.table);
         let in_view: HashSet<EntryId> = table.view_ids().into_iter().collect();
         selected

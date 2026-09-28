@@ -36,6 +36,7 @@ import { paneBackTestId, paneBreadcrumbTestId, paneCancelTestId, paneDriveMenuTe
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { paneCapacityPresentation } from "./paneCapacity";
 import { paneSelectionSummary } from "./paneFooter";
+import { createSingleFlightTrailingRequest } from "../listingRefreshGate";
 import { providerChipClass, providerGlyph, providerPresentation } from "./paneLocations";
 import { paneSortHeaders, sameSortHeaders, type VisibleSortKey } from "./sortHeaders";
 import { fileNameParts, pendingExtension } from "./fileNameParts";
@@ -743,16 +744,21 @@ export function FilePanel(props: FilePanelProps) {
   const positioned = createMemo(() => placeRows(rows(), held()?.offset ?? 0, null));
   const [coreSelectionSummary, setCoreSelectionSummary] = createSignal<SelectionSummary | null>(null);
   const selectionRevision = createMemo(() => props.revision ?? 0);
-  createEffect(on(() => [props.tab, selectionRevision(), props.chromeIdentity] as const, () => {
+  // One summary query in flight per pane, plus one trailing: chrome identity
+  // moves with every landed batch, and a query per batch sent ~150 of them
+  // through the workspace lock while a 135k-entry folder streamed in.
+  const refreshSelectionSummary = createSingleFlightTrailingRequest(async () => {
     const requested = props.tab;
-    void query({ SelectionSummary: { tab: props.tab } })
-      .then((result) => {
-        if (props.tab !== requested) return;
-        if ("SelectionSummary" in result) setCoreSelectionSummary(result.SelectionSummary);
-      })
-      .catch(() => {
-        if (props.tab === requested) setCoreSelectionSummary(null);
-      });
+    try {
+      const result = await query({ SelectionSummary: { tab: props.tab } });
+      if (props.tab !== requested) return;
+      if ("SelectionSummary" in result) setCoreSelectionSummary(result.SelectionSummary);
+    } catch {
+      if (props.tab === requested) setCoreSelectionSummary(null);
+    }
+  });
+  createEffect(on(() => [props.tab, selectionRevision(), props.chromeIdentity] as const, () => {
+    refreshSelectionSummary();
   }));
   const selectionSummary = createMemo(() =>
     paneSelectionSummary({
