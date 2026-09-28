@@ -106,12 +106,15 @@ impl PathRecord {
         let segments = path
             .segments()
             .iter()
-            .map(|name| {
-                let text = name.display();
-                if helm_vfs::VfsName::from(text.as_str()).as_os_str() != name.as_os_str() {
+            // A name that is valid Unicode is its own faithful text; only
+            // the rest go through the lossy display. Converting every name
+            // both ways cost a 135k-path request ~0.2 s to journal.
+            .map(|name| match name.as_os_str().to_str() {
+                Some(text) => text.to_owned(),
+                None => {
                     exact = false;
+                    name.display()
                 }
-                text
             })
             .collect();
         Self { segments, exact }

@@ -1135,22 +1135,24 @@ impl Workspace {
                     .ok_or(CoreError::NothingChosen)?;
             }
         }
-        let mut names: Vec<VfsName> = rows
-            .into_iter()
-            .map(|row| VfsName::from(row.name.as_str()))
-            .collect();
-        if names.is_empty() {
+        if rows.is_empty() {
             return Err(CoreError::NothingChosen);
         }
         // Sorted so a job's item order does not depend on a `HashSet`'s
         // iteration order, which changes between runs.
-        names.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
-        Ok(names
+        rows.sort_unstable_by(|a, b| {
+            std::ffi::OsStr::new(&a.name).cmp(std::ffi::OsStr::new(&b.name))
+        });
+        // Sized once per path: cloning the folder and pushing onto it
+        // reallocated every one of a 135k-file selection's paths.
+        let folder = tab.path().segments();
+        Ok(rows
             .into_iter()
-            .map(|name| {
-                let mut path = tab.path().clone();
-                path.push(name);
-                path
+            .map(|row| {
+                let mut segments = Vec::with_capacity(folder.len() + 1);
+                segments.extend_from_slice(folder);
+                segments.push(VfsName::from(row.name));
+                VPath::from_segments(segments)
             })
             .collect())
     }

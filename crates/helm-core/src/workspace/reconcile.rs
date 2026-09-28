@@ -454,14 +454,11 @@ fn proven_entries(sources: &[CapturedSource], proof: &Proof) -> Vec<EntryId> {
 /// simply stay where the user put them, which is the same safe direction every
 /// other "not proven" case takes. That covers requests with no per-source
 /// destination at all (`Mkdir`, `CreateFile`, `Pack`, engine-owned undo).
-fn source_destination_pairs(request: &helm_ops::JobRequest, limit: usize) -> Vec<(VPath, VPath)> {
-    fn into_directory(destination: &VPath, source: &VPath) -> Option<(VPath, VPath)> {
-        let name = source.segments().last()?;
-        let mut target = destination.clone();
-        target.push(name.clone());
-        Some((source.clone(), target))
-    }
-
+///
+/// Borrowed, with each destination resolved only for a source a capture
+/// keeps: cloning two paths per source cost a 135k-file move ~0.3 s on the
+/// path that blocks the shell, for at most [`MAX_CAPTURED_SOURCES`] kept.
+fn source_destination_pairs(request: &helm_ops::JobRequest) -> Vec<(&VPath, Landing<'_>)> {
     match request {
         helm_ops::JobRequest::Copy {
             sources,
@@ -472,23 +469,106 @@ fn source_destination_pairs(request: &helm_ops::JobRequest, limit: usize) -> Vec
             destination,
         } => sources
             .iter()
-            .take(limit)
-            .filter_map(|source| into_directory(destination, source))
+            .map(|source| (source, Landing::Into(destination)))
             .collect(),
         helm_ops::JobRequest::Delete { targets, .. } | helm_ops::JobRequest::Trash { targets } => {
             targets
                 .iter()
-                .map(|target| (target.clone(), target.clone()))
+                .map(|target| (target, Landing::At(target)))
                 .collect()
         }
-        helm_ops::JobRequest::Rename { from, to } => vec![(from.clone(), to.clone())],
+        helm_ops::JobRequest::Rename { from, to } => vec![(from, Landing::At(to))],
         // A multi-rename already IS the pairing, so it is taken verbatim.
         // Planning may park a source under a sibling temp when its
         // destination is still occupied, but the item that finally lands is
         // the one targeting `to` — which is what the outcome row names and
         // therefore what proof is asked about.
-        helm_ops::JobRequest::MultiRename { pairs } => pairs.clone(),
+        helm_ops::JobRequest::MultiRename { pairs } => pairs
+            .iter()
+            .map(|(from, to)| (from, Landing::At(to)))
+            .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// Where one source of a request lands (see [`source_destination_pairs`]).
+#[derive(Clone, Copy)]
+enum Landing<'a> {
+    /// Under this directory, by the source's own name.
+    Into(&'a VPath),
+    /// At exactly this path.
+    At(&'a VPath),
+}
+
+impl Landing<'_> {
+    fn resolve(self, source: &VPath) -> Option<VPath> {
+        match self {
+            Self::Into(directory) => {
+                let mut target = directory.clone();
+                target.push(source.segments().last()?.clone());
+                Some(target)
+            }
+            Self::At(path) => Some(path.clone()),
+        }
+    }
+}
+
+/// Rows of one tab, found by the request paths that name them: a path names a
+/// row only when it sits directly in the tab's folder under the row's name.
+/// Keyed by name, not by a formatted path per row, which cost a 135k-mark
+/// selection ~0.4 s.
+struct RowsByName<'a> {
+    folder: &'a VPath,
+    rows: HashMap<&'a str, &'a (EntryId, Row, u64)>,
+}
+
+impl<'a> RowsByName<'a> {
+    fn new(folder: &'a VPath, rows: &'a [(EntryId, Row, u64)]) -> Self {
+        Self {
+            folder,
+            rows: rows.iter().map(|row| (row.1.name.as_str(), row)).collect(),
+        }
+    }
+
+    fn get(&self, path: &VPath) -> Option<&'a (EntryId, Row, u64)> {
+        let (name, parent) = path.segments().split_last()?;
+        if parent != self.folder.segments() {
+            return None;
+        }
+        self.rows
+            .get(name.as_os_str().to_string_lossy().as_ref())
+            .copied()
+    }
+
+    /// The first [`MAX_CAPTURED_SOURCES`] rows `pairs` names, each once, with
+    /// where it lands; `seen` collects their ids.
+    fn capture(
+        &self,
+        pairs: &[(&VPath, Landing<'_>)],
+        seen: &mut HashSet<EntryId>,
+    ) -> Vec<CapturedSource> {
+        let mut sources = Vec::new();
+        for (source, landing) in pairs {
+            if sources.len() >= MAX_CAPTURED_SOURCES {
+                break;
+            }
+            let Some((entry, row, stamp)) = self.get(source) else {
+                continue;
+            };
+            let Some(destination) = landing.resolve(source) else {
+                continue;
+            };
+            if !seen.insert(*entry) {
+                continue;
+            }
+            sources.push(CapturedSource {
+                entry: *entry,
+                row: row.clone(),
+                stamp: *stamp,
+                destination: destination.display(),
+            });
+        }
+        sources
     }
 }
 
@@ -523,7 +603,7 @@ fn parent_of(path: &VPath) -> Option<VPath> {
 /// rename-follow below must never see it.
 fn capture_cursor(
     tab: &super::FileTab,
-    pairs: &[(VPath, VPath)],
+    pairs: &[(&VPath, Landing<'_>)],
     captured: &HashSet<EntryId>,
     is_copy: bool,
 ) -> Option<CapturedCursor> {
@@ -533,14 +613,16 @@ fn capture_cursor(
     let (entry, observed) = tab.cursor_capture(captured)?;
     let mut path = tab.path().clone();
     path.push(VfsName::from(observed.row.name.as_str()));
-    let (source, destination) = pairs.iter().find(|(source, _)| *source == path)?;
+    let (source, landing) = pairs.iter().find(|(source, _)| **source == path)?;
+    let destination = &landing.resolve(source)?;
     // A destination that lands in this very directory under a DIFFERENT name
     // is a rename in place. A delete "lands" at the path it removes, so the
     // two paths being equal is exactly what tells a removal from a rename
     // without this having to know the request's shape.
-    let renamed_to = (destination != source && parent_of(destination).as_ref() == Some(tab.path()))
-        .then(|| destination.segments().last().map(VfsName::display))
-        .flatten();
+    let renamed_to = (destination != *source
+        && parent_of(destination).as_ref() == Some(tab.path()))
+    .then(|| destination.segments().last().map(VfsName::display))
+    .flatten();
     Some(CapturedCursor {
         object_identity: observed.object_identity,
         entry,
@@ -587,52 +669,19 @@ impl Workspace {
         request: &helm_ops::JobRequest,
     ) -> Option<PendingCapture> {
         let is_copy = matches!(request, helm_ops::JobRequest::Copy { .. });
-        // A copy captures at most MAX_CAPTURED_SOURCES marks and neither a
-        // cursor nor a pending cut, so pairing the rest of a 100k-file
-        // selection was pure cost on the path that blocks the shell.
-        let limit = if is_copy {
-            MAX_CAPTURED_SOURCES
-        } else {
-            usize::MAX
-        };
-        let pairs = source_destination_pairs(request, limit);
-        let parent = parent_of(&pairs.first()?.0)?;
+        let pairs = source_destination_pairs(request);
+        let parent = parent_of(pairs.first()?.0)?;
         let tab = self.tab_showing(&parent)?.file().ok()?;
         // One lock hold, refused outright when the ids belong to an
         // enumeration a `Rescan` has superseded (ADR-0011).
         let marked = tab.marked_rows_within_epoch()?;
-        let by_path: HashMap<String, (EntryId, Row, u64)> = marked
-            .into_iter()
-            .map(|(entry, row, stamp)| {
-                let mut path = tab.path().clone();
-                path.push(VfsName::from(row.name.as_str()));
-                (path.display(), (entry, row, stamp))
-            })
-            .collect();
-
-        let mut sources = Vec::new();
         // Deduplicated by `EntryId`: a request may legally name the same
         // source twice (`JobSubmission::Delete { targets }` does not dedupe),
         // and the report counts MARKS, not list entries — two pairings for one
         // mark would report clearing it twice. First pairing wins, which for
         // every shape captured here means the same destination anyway.
         let mut seen: HashSet<EntryId> = HashSet::new();
-        for (source, destination) in &pairs {
-            if sources.len() >= MAX_CAPTURED_SOURCES {
-                break;
-            }
-            if let Some((entry, row, stamp)) = by_path.get(&source.display()) {
-                if !seen.insert(*entry) {
-                    continue;
-                }
-                sources.push(CapturedSource {
-                    entry: *entry,
-                    row: row.clone(),
-                    stamp: *stamp,
-                    destination: destination.display(),
-                });
-            }
-        }
+        let sources = RowsByName::new(tab.path(), &marked).capture(&pairs, &mut seen);
         let cursor = capture_cursor(tab, &pairs, &seen, is_copy);
         // A Cut staged with nothing marked pins the cursor's own row, so a
         // paste of it can carry pending rows with no marks and no captured
@@ -675,7 +724,7 @@ impl Workspace {
     fn capture_pending_cut(
         &self,
         tab: &super::FileTab,
-        pairs: &[(VPath, VPath)],
+        pairs: &[(&VPath, Landing<'_>)],
         is_copy: bool,
     ) -> (Option<u64>, Vec<CapturedSource>) {
         let none = (None, Vec::new());
@@ -695,33 +744,11 @@ impl Workspace {
         let Some(rows) = tab.session().ids_and_rows_within_epoch(pending.epoch, &ids) else {
             return none;
         };
-        let by_path: HashMap<String, (EntryId, Row, u64)> = rows
+        let rows: Vec<(EntryId, Row, u64)> = rows
             .into_iter()
             .filter(|(entry, _, stamp)| pending.entries.get(entry) == Some(stamp))
-            .map(|(entry, row, stamp)| {
-                let mut path = tab.path().clone();
-                path.push(VfsName::from(row.name.as_str()));
-                (path.display(), (entry, row, stamp))
-            })
             .collect();
-        let mut sources = Vec::new();
-        let mut seen: HashSet<EntryId> = HashSet::new();
-        for (source, destination) in pairs {
-            if sources.len() >= MAX_CAPTURED_SOURCES {
-                break;
-            }
-            if let Some((entry, row, stamp)) = by_path.get(&source.display()) {
-                if !seen.insert(*entry) {
-                    continue;
-                }
-                sources.push(CapturedSource {
-                    entry: *entry,
-                    row: row.clone(),
-                    stamp: *stamp,
-                    destination: destination.display(),
-                });
-            }
-        }
+        let sources = RowsByName::new(tab.path(), &rows).capture(pairs, &mut HashSet::new());
         if sources.is_empty() {
             return none;
         }
