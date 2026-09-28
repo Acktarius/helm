@@ -2,7 +2,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-09-26
-- **OpenSpec**: `openspec/changes/copy-engine-throughput/`
+- **OpenSpec**: `openspec/changes/archive/2026-09-28-copy-engine-throughput/`
 - **Related**: ADR-0012 (atomic publish is a provider obligation), ADR-0021 (checkpoint is the item boundary, amended 2026-09-26), ADR-0065 (local same-provider fast copy)
 
 ## Context
@@ -63,5 +63,5 @@ out of scope.
 
 ## References
 
-- Change: `openspec/changes/copy-engine-throughput/` (proposal, design §D1)
+- Change: `openspec/changes/archive/2026-09-28-copy-engine-throughput/` (proposal, design §D1)
 - Specs: `openspec/specs/vfs-write/spec.md`, `openspec/specs/local-provider/spec.md`, `openspec/specs/crash-simulation/spec.md`

@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change phase-3a-i-write-path-harness. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: An in-flight write can be abandoned at a chosen instant
 The harness SHALL let a test abandon a write handle at a chosen point — after a given number of bytes or a given number of calls — simulating a process that died mid-operation, and then **inspect the resulting state of the medium**.
 
@@ -55,6 +57,14 @@ This is `ARCHITECTURE.md` §8.1's crash-safety simulation, in the spirit of dete
 - **WHEN** the engine is killed while an item is mid-write and the queue is reopened
 - **THEN** recovery removes the staging artefact and no leftover entry remains in the destination's parent
 
+#### Scenario: A kill inside a parallel batch leaves no orphan and loses no completed item
+- **WHEN** a job runs several items concurrently and the engine is killed after the batch's staging records are durable and after some, but not all, of the batch's items have completed, and the queue is reopened and resumed
+- **THEN** every in-flight item's staging artefact is removed, no completed item is executed again, no item is skipped, and the resumed job reaches the same final state as an uninterrupted run
+
+#### Scenario: A kill between publication and the completion record resumes cleanly under every policy
+- **WHEN** the engine is killed after an item's destination is published and before its completion is recorded, serially and inside a parallel batch, and the job is resumed under each conflict policy
+- **THEN** the resumed job reaches the same final state as an uninterrupted run, with no renamed duplicate, no conflict question, no extra skip and no failure caused by its own output
+
 ### Requirement: Simulated crashes do not unwind
 An engine-level crash simulation SHALL terminate without running destructors, so that `Drop`-based cleanup does not execute.
 
@@ -67,4 +77,3 @@ A test that simulates a crash by panicking would exercise the unwinding path —
 #### Scenario: Recovery, not unwinding, is what cleans up
 - **WHEN** the queue is reopened after such a crash
 - **THEN** the artefact is removed by recovery, and the test asserts that it existed beforehand
-

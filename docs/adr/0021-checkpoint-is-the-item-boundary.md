@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-07-30
 - **Area**: helm-ops / queue persistence
-- **Related**: openspec/changes/archive/2026-07-30-phase-3a-ii-operation-engine/, openspec/changes/copy-engine-throughput/, ADR-0012, ADR-0013, ADR-0014
+- **Related**: openspec/changes/archive/2026-07-30-phase-3a-ii-operation-engine/, openspec/changes/archive/2026-09-28-copy-engine-throughput/, ADR-0012, ADR-0013, ADR-0014
 - **Amended**: 2026-09-26 — staging-tag durability may be per batch, and
   checkpoints are keyed by item index so items may complete out of order
   (change `copy-engine-throughput`; see "Batched in-flight records" below)
@@ -98,6 +98,6 @@ where it was and makes only the *pre-write* durability coarser:
 ## References
 
 - Archive: `openspec/changes/archive/2026-07-30-phase-3a-ii-operation-engine/`
-- Amendment: `openspec/changes/copy-engine-throughput/` (design §D5)
+- Amendment: `openspec/changes/archive/2026-09-28-copy-engine-throughput/` (design §D5)
 - Specs: `openspec/specs/queue-persistence/spec.md`, `openspec/specs/crash-simulation/spec.md`,
   `openspec/specs/operation-engine/spec.md`

@@ -79,3 +79,8 @@ _None._
   budgets.
 - **Follow-ups (separate changes)**: batched trash, recursive no-undo delete, compact
   request form for instant submission, cross-platform timestamp preservation.
+
+## Decision record
+
+This change is recorded as ADR-0116 (docs/adr/0116-atomic-publish-without-per-file-data-sync.md)
+and amends ADR-0021 (docs/adr/0021-checkpoint-is-the-item-boundary.md, "Batched in-flight records").

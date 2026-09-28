@@ -2,11 +2,13 @@
 
 ## Purpose
 TBD - created by archiving change phase-7-soak-release-gate. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Nightly soak workflow is committed and dispatchable
 The repository SHALL carry a soak workflow with both a nightly cron schedule and a
-manual dispatch trigger, running `soak all --profile smoke --check` and uploading
-the JSONL report as a build artifact. While repository CI remains disabled, the
+manual dispatch trigger, running `soak all --profile smoke --check` on both a Linux and a Windows runner
+and uploading each run's JSONL report as a build artifact. While repository CI remains disabled, the
 workflow SHALL remain dispatchable and carry the same explicit re-enable convention
 the main CI workflow uses, so promotion to a scheduled gate is a trigger change, not
 new work.
@@ -14,6 +16,10 @@ new work.
 #### Scenario: Dispatch runs the smoke suite
 - **WHEN** the soak workflow is manually dispatched
 - **THEN** it runs `soak all --profile smoke --check` and uploads the run's JSONL report artifact
+
+#### Scenario: Both platforms are gated
+- **WHEN** the nightly soak workflow runs
+- **THEN** the smoke suite runs on a Linux runner and on a Windows runner, each uploads its own JSONL report, and a failing gate on either platform fails the workflow
 
 ### Requirement: Release rule consumes the soak exit code
 `docs/soak.md` SHALL record the release rule: a release tag requires a green
@@ -45,4 +51,3 @@ gate.
 #### Scenario: Budgets are traceable to architecture
 - **WHEN** a reader checks a soak budget in `docs/soak.md`
 - **THEN** the entry names the architecture budget or taxonomy row it derives from and the profile parameters it is measured under
-

@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change phase-1-vfs-listing. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Local provider lists real directories
 `helm_vfs::local::LocalProvider` SHALL implement `VfsProvider` over a root `PathBuf`, streaming directory entries via `read_dir` with metadata taken from the directory entry (`DirEntry::metadata` — an `lstat` per entry on Linux, fanned out across a bounded worker pool because it dominates the cost of a large listing; no *second* stat beyond symlink-target resolution), declaring `list`, `metadata`, and `watch` in its capabilities.
 
@@ -73,7 +75,7 @@ On Windows the local provider SHALL handle paths exceeding 260 characters (exten
 - **THEN** the write-side flags it reports true are exactly those the conformance suite passes
 
 ### Requirement: Publish is atomic on a real filesystem
-`LocalProvider` SHALL make a destination observable only when its content is complete, by writing to a temporary on the **same filesystem** as the destination and renaming into place. A temporary left by an abandoned write MUST NOT be observable as an ordinary entry at the destination's name.
+`LocalProvider` SHALL make a destination observable only when its content is complete, by writing to a temporary on the **same filesystem** as the destination and renaming into place. A temporary left by an abandoned write MUST NOT be observable as an ordinary entry at the destination's name. When the caller requested no-replace, the rename SHALL NOT replace an existing entry, using the platform's no-replace rename where one exists. File data SHALL NOT be forced to stable storage before the rename; the streaming path and every fast-copy mechanism behave alike in this.
 
 Choosing the temporary's location is precisely why this obligation belongs to the provider: a rename is only atomic within a filesystem, and only the provider knows where the destination actually lives.
 
@@ -84,6 +86,10 @@ Choosing the temporary's location is precisely why this obligation belongs to th
 #### Scenario: Overwriting preserves the original until completion
 - **WHEN** a write replacing an existing file fails partway
 - **THEN** the original file is still present with its original content
+
+#### Scenario: An occupied destination is reported at publish
+- **WHEN** a write that requested no-replace completes after a file appeared at its destination
+- **THEN** the provider reports the occupied outcome, the existing file keeps its content, and the temporary is gone
 
 ### Requirement: Hostile filenames are written, not only listed
 Every write-side operation SHALL be exercised against the hostile-filename fixture library, honouring its per-OS applicability flags. Creating such a name is a distinct problem from listing one: a name that enumerates correctly may be uncreatable, may be silently normalised, or may collide with an existing entry on a case-insensitive filesystem.
@@ -108,7 +114,11 @@ Write-side operations SHALL work for paths exceeding the legacy Windows length l
 mechanisms — `copy_file_range` on Linux (attempting reflink first on capable
 same-filesystem targets), `clonefile`/`copyfile` on macOS, `CopyFileExW` on
 Windows — executed in bounded segments into the staged artefact, and SHALL report
-which mechanism ran so measurements can name it. Cross-device conditions (EXDEV)
+which mechanism ran so measurements can name it. On Windows, a file no larger than a
+measured cut-over on a local fixed drive MAY instead be copied by plain read and write
+into the same staged artefact, because per-file setup of the kernel mechanism costs
+more than it saves for small files; the report then names that mechanism honestly.
+Network paths keep the kernel mechanism at every size. Cross-device conditions (EXDEV)
 and any runtime fast-path failure surface as a typed fallback signal, not as an
 item error.
 
@@ -119,6 +129,10 @@ item error.
 #### Scenario: Cross-device falls back without error
 - **WHEN** a fast copy hits a cross-device boundary (EXDEV) mid-negotiation
 - **THEN** the operation reports the typed fallback signal and no error is recorded against the item
+
+#### Scenario: A small local file on Windows is copied by read and write
+- **WHEN** a file at or below the cut-over is fast-copied between local fixed-drive paths on Windows
+- **THEN** it is written through the staged artefact and published atomically, the reported mechanism is read-and-write, and a file one byte larger is reported as the kernel mechanism
 
 ### Requirement: Full-profile large-file fast copy meets the soak ratio
 On the calibration host, `LocalProvider` fast copy SHALL achieve a large-file
@@ -141,3 +155,9 @@ SHALL remain accurate.
 - **THEN** incomplete bytes are never published at the destination path and
   cancel still returns within the segment-bounded delay
 
+### Requirement: Local provider runs independent items in parallel
+`LocalProvider` SHALL report a parallel width greater than one, so independent local items of one job may run concurrently, and SHALL keep every publish obligation under that concurrency.
+
+#### Scenario: Local provider reports parallel width
+- **WHEN** a caller asks a `LocalProvider` how many independent items may run concurrently
+- **THEN** it reports a width greater than one
