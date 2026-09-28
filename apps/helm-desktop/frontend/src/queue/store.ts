@@ -125,6 +125,15 @@ export interface QueueStore {
   reopenConflict: (jobId: number) => void;
 }
 
+/**
+ * Whether an action on a job is still in flight — its controls stay disabled
+ * until core's answer lands, so a slow Cancel shows it was heard instead of
+ * looking ignored.
+ */
+export function jobActionBusy(pending: PendingAction | undefined): boolean {
+  return pending != null && !pending.error;
+}
+
 export function createQueueStore(deps: {
   query: QueueQueryFn;
   dispatch?: QueueDispatchFn;
@@ -418,6 +427,9 @@ export function createQueueStore(deps: {
   }
 
   async function runJobAction(info: JobInfo, action: JobAction): Promise<void> {
+    // One action at a time per job: the controls are disabled while one is
+    // in flight (`jobActionBusy`), and a second click must not queue behind it.
+    if (jobActionBusy(pendingActions()[info.id])) return;
     if (action === "showErrors") {
       await refreshJobErrors(info.id);
       return;

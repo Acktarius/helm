@@ -1600,6 +1600,27 @@ body {
   animation: panel-listing-spin 800ms linear infinite;
 }
 
+/* A job control whose action is in flight: still focusable (it stays
+   explained), visibly unavailable until core answers. */
+.activity-row__control[aria-disabled="true"],
+.job-panel__btn[aria-disabled="true"],
+.shell-overlay__btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.action-spinner {
+  box-sizing: border-box;
+  display: inline-block;
+  flex: none;
+  width: 0.85em;
+  height: 0.85em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: panel-listing-spin 800ms linear infinite;
+}
+
 @keyframes panel-listing-spin {
   to {
     transform: rotate(360deg);
@@ -7392,6 +7413,10 @@ img.row__icon {
   }
 
   .panel__listing-spinner {
+    animation: none;
+  }
+
+  .action-spinner {
     animation: none;
   }
 

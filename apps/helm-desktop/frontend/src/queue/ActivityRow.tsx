@@ -71,7 +71,7 @@ import {
 import type { JobAction } from "./controls";
 import { operationTitle } from "./operationTitle";
 import { startingOperation } from "./starting";
-import type { PendingAction } from "./store";
+import { jobActionBusy, type PendingAction } from "./store";
 import { upNextJobId } from "./upNext";
 
 export interface ActivityRowProps {
@@ -222,6 +222,7 @@ function RowActionButton(props: {
       data-job-id={props.jobId}
       aria-label={`${slotLabel(props.slot)} job ${props.jobId}`}
       aria-busy={isPending()}
+      aria-disabled={jobActionBusy(props.pending)}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
       onClick={() => {
@@ -231,9 +232,16 @@ function RowActionButton(props: {
         if (command) props.onJobAction(captured, resolvedAction);
       }}
     >
-      <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-        <path d={slotGlyph(props.slot)} />
-      </svg>
+      <Show
+        when={isPending()}
+        fallback={
+          <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path d={slotGlyph(props.slot)} />
+          </svg>
+        }
+      >
+        <span class="action-spinner" aria-hidden="true" />
+      </Show>
       <span>{slotLabel(props.slot)}</span>
     </button>
   );

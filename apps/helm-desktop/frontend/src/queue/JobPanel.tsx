@@ -50,7 +50,7 @@ import { MIN_DRAWER_HEIGHT_PX, defaultDrawerHeight, clampDrawerHeight, maxDrawer
 import { historyRowPresentation } from "./historyRow";
 import { operationTitle } from "./operationTitle";
 import { routeDestination } from "./routeDestination";
-import type { PendingAction } from "./store";
+import { jobActionBusy, type PendingAction } from "./store";
 import { trackLabelText } from "./trackLabel";
 import { upNextJobId } from "./upNext";
 
@@ -199,6 +199,7 @@ function RowActionButton(props: {
       data-action={action()}
       data-job-id={props.jobId}
       aria-busy={isPending()}
+      aria-disabled={jobActionBusy(props.pending)}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
       onClick={() => {
@@ -208,6 +209,9 @@ function RowActionButton(props: {
         if (command) props.onJobAction(captured, resolvedAction);
       }}
     >
+      <Show when={isPending()}>
+        <span class="action-spinner" aria-hidden="true" />
+      </Show>
       {slotLabel(props.slot)}
     </button>
   );

@@ -14,7 +14,7 @@ import { closeShellDialog } from "../overlays/dialog";
 import { Glyph } from "../overlays/Glyph";
 import { waitingRef } from "./bandText";
 import { controlsFor, type JobAction } from "./controls";
-import type { PendingAction } from "./store";
+import { jobActionBusy, type PendingAction } from "./store";
 import {
   FILE_OUTCOME_PAGE_SIZE,
   fileOutcomeIcon,
@@ -527,8 +527,12 @@ export function TransferDetails(props: TransferDetailsProps) {
               data-action="cancel"
               aria-label="Cancel operation"
               aria-busy={props.pending?.action === "cancel" && !props.pending?.error}
+              aria-disabled={jobActionBusy(props.pending)}
               onClick={() => props.onAction(props.job, "cancel")}
             >
+              <Show when={props.pending?.action === "cancel" && !props.pending?.error}>
+                <span class="action-spinner" aria-hidden="true" />
+              </Show>
               Cancel operation
             </button>
           </Show>
@@ -540,10 +544,18 @@ export function TransferDetails(props: TransferDetailsProps) {
                 data-action={action()}
                 aria-label={action() === "pause" ? "Pause" : action() === "reopenConflict" ? "Review" : "Resume"}
                 aria-busy={props.pending?.action === action() && !props.pending?.error}
+                aria-disabled={jobActionBusy(props.pending)}
                 onClick={() => props.onAction(props.job, action())}
               >
-                <Show when={action() === "pause"}>
-                  <Glyph name="pause" class="transfer-details__icon" />
+                <Show
+                  when={props.pending?.action === action() && !props.pending?.error}
+                  fallback={
+                    <Show when={action() === "pause"}>
+                      <Glyph name="pause" class="transfer-details__icon" />
+                    </Show>
+                  }
+                >
+                  <span class="action-spinner" aria-hidden="true" />
                 </Show>
                 {action() === "pause" ? "Pause" : action() === "reopenConflict" ? "Review" : "Resume"}
               </button>
