@@ -32,7 +32,13 @@ fn local_streamed_write_returns_a_matching_proof_that_a_same_size_edit_invalidat
     assert_eq!(original.len(), changed.len(), "fixture must keep its size");
 
     let mut handle = provider
-        .write(&path, WriteOptions::default())
+        .write(
+            &path,
+            WriteOptions {
+                require_proof: true,
+                ..WriteOptions::default()
+            },
+        )
         .expect("open streamed write");
     handle
         .write_all(&original[..4])
@@ -209,7 +215,13 @@ fn local_streamed_proof_opens_and_reads_the_published_path_zero_times() {
     let provider = LocalProvider::new(root.path().to_path_buf());
     let path = vp("/no-reread.bin");
     let mut handle = provider
-        .write(&path, WriteOptions::default())
+        .write(
+            &path,
+            WriteOptions {
+                require_proof: true,
+                ..WriteOptions::default()
+            },
+        )
         .expect("open streamed write");
     handle
         .write_all(b"proof comes from accepted staging bytes")
@@ -241,7 +253,13 @@ fn post_publication_edit_never_becomes_the_streamed_proof_or_a_failed_write() {
         "race fixture keeps its size"
     );
     let mut handle = provider
-        .write(&path, WriteOptions::default())
+        .write(
+            &path,
+            WriteOptions {
+                require_proof: true,
+                ..WriteOptions::default()
+            },
+        )
         .expect("open streamed write");
     handle.write_all(streamed).expect("stream original bytes");
     LocalProvider::set_post_publish_test_hook(Some(Box::new(move || {

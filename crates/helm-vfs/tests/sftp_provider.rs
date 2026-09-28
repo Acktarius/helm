@@ -283,6 +283,7 @@ fn sftp_discard_incomplete_removes_orphaned_staging() {
             &vp("/killed.bin"),
             WriteOptions {
                 staging_tag: Some(tag.clone()),
+                ..Default::default()
             },
         )
         .expect("tagged write");

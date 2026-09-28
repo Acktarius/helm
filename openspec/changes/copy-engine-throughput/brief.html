@@ -1,0 +1,98 @@
+<!-- forge-brief-specs-hash:f7ab47ea2342b008 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copy engine throughput</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #1b1b1b; background: #fff; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  table { border-collapse: collapse; margin: .6rem 0; }
+  th, td { border: 1px solid #ddd; padding: .3rem .6rem; text-align: left; }
+  th { background: #f5f5f5; }
+  .muted { color: #555; }
+  pre.mermaid { background: #fafafa; border: 1px solid #eee; padding: .5rem; }
+</style>
+</head>
+<body>
+<h1>Copy engine throughput</h1>
+<p class="muted">Change <code>copy-engine-throughput</code> · plan for approval</p>
+
+<h2>TL;DR</h2>
+<p>Copying many small files currently runs at about a fifth of native speed: 135,000 files took roughly nine minutes, where <code>robocopy</code> needs under two. This change removes the per-file costs that aren't needed and runs small files in parallel. The goal is at least 80% of native single-threaded copy speed for small files. Crash safety stays exactly as it is, and the app stays responsive throughout.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Copying, moving across drives and deleting large numbers of small files gets several times faster. Measured on your disk today the engine does about 250 files/s, a plain copy does about 1,100, and eight parallel copies do about 2,400.</li>
+  <li>A copy never silently overwrites a file that someone created while the job was running. It follows your conflict choice (skip, ask, overwrite, or fail) at that moment.</li>
+  <li>Pause and Cancel still take effect almost immediately, even with several files in flight.</li>
+  <li>The app gets far fewer progress updates to process, so the window stays smooth during huge jobs.</li>
+  <li>Small-file speed is checked every night on both Linux and Windows, so a regression fails the build instead of reaching you. Large-file speed is gated on Linux; on Windows it is measured and reported but does not fail the build yet (about 7–12% behind robocopy there, tracked as a follow-up).</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Each copied file currently costs three waits: the journal forces a note to disk ("about to write file N"), the file itself is forced to disk, and then the next file starts. After this change:</p>
+<ol>
+  <li><b>No forced disk sync per file.</b> Files are still written to a hidden temporary name and renamed into place in one step, so a crash can never leave a half-written file under its real name. That's the same guarantee Explorer, <code>cp</code> and robocopy give. Windows switches to its native copy call.</li>
+  <li><b>One journal sync per batch.</b> The engine notes up to 64 upcoming files in the journal with a single disk sync, instead of one sync per file.</li>
+  <li><b>Small files run side by side.</b> Up to 8 small files (16 MiB or less) are copied or deleted at once. Folders, renames, big files and anything with a known conflict still run one at a time, in order.</li>
+</ol>
+<pre class="mermaid">
+flowchart LR
+  A[Next items in the job] --> B{Small independent files?}
+  B -- no --> S[Run alone, in order<br/>folders, renames, big files, conflicts]
+  B -- yes --> J[Note the whole batch in the journal<br/>one disk sync]
+  J --> P[Up to 8 files at once<br/>temp name, then rename into place]
+  P --> C[Each finished file recorded]
+  S --> C
+  C --> A
+</pre>
+<p>If the app is killed mid-batch, reopening the queue removes the leftover temporary files, never copies a finished file twice, and never skips one. Crash tests check exactly that.</p>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Nothing new to learn. F5, F6, Delete and the operations bar work as before, just faster.</li>
+  <li>On Windows, copied files keep their original modified time, because the native copy call preserves it. Linux doesn't yet, and that gap is recorded as a follow-up.</li>
+  <li>A queue journal written by this version can't be opened by an older build. Finish or clear pending jobs before downgrading.</li>
+  <li>After a crash, resuming a copy no longer trips over files it had already finished writing: no "file exists" question, no <code>name (2)</code> duplicates.</li>
+  <li>On Windows, a queue whose last journal line was cut off by a power loss opens again instead of refusing.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><b>Power loss</b> right after a file is copied could leave that file empty or truncated. Native copy tools have the same risk. A crash or a kill still can't cause it.</li>
+  <li>Parallel files could expose a hidden assumption that only one file is ever in flight. Running with one worker reproduces today's behaviour exactly, and the parallel tests compare their results against that.</li>
+  <li>Some network filesystems lack a "rename only if free" operation. Those fall back to a documented, slightly weaker check.</li>
+  <li>The worker count of 8 is a starting value, tuned by measurement.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Running several jobs at once (still one job at a time).</li>
+  <li>Parallel big files, and parallel transfers over SFTP or into archives.</li>
+  <li>Faster batched trash and recursive "no-undo" delete. These are separate follow-up changes.</li>
+  <li>Making F5 instant for 100k+ selections (a compact request form). Also a follow-up.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Tasks</th></tr>
+  <tr><td>1</td><td>Baseline measurement; stop forcing each file to disk; only compute undo hashes when needed</td><td>3</td></tr>
+  <tr><td>2</td><td>"Publish only if free" in the file-system layer, on every provider</td><td>4</td></tr>
+  <tr><td>3</td><td>Native Windows copy; handle a file that appears during the job</td><td>3</td></tr>
+  <tr><td>4</td><td>Journal batching and recovery by item number; ADR update</td><td>3</td></tr>
+  <tr><td>5</td><td>Parallel small-file executor with pause/cancel/conflict rules and correct undo</td><td>4</td></tr>
+  <tr><td>6</td><td>Rate-limited progress updates</td><td>1</td></tr>
+  <tr><td>6b</td><td>Windows publish-path fixes found by profiling: skip redundant checks, plain read-and-write for small files, re-tune worker count</td><td>3</td></tr>
+  <tr><td>6c</td><td>Soak gate first-row bias removed (the background-close large-file publish was tried and dropped: it blocked renaming the folder right after a copy)</td><td>1</td></tr>
+  <tr><td>7</td><td>Crash tests, nightly speed gate on Linux + Windows with eight measurement pairs instead of four (Windows large files reported, not gated), records</td><td>6</td></tr>
+  <tr><td>8</td><td>Wiring check and a real end-to-end copy/pause/crash/delete run</td><td>2</td></tr>
+  <tr><td>9</td><td>Final-review fixes: CLI debug build no longer overflows its stack on Windows; torn journal tail can be trimmed on Windows; resume recognises files it had already published</td><td>3</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

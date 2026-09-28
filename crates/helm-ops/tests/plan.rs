@@ -847,3 +847,109 @@ fn one_unreadable_entry_does_not_cost_the_rest_of_the_directory() {
         "the entries that did read must still be planned"
     );
 }
+
+// ------------------------------------------------ large-selection cost ---
+
+/// Counts `metadata` calls: a zero-length delay changes nothing but is seen.
+fn count_metadata(vfs: &FakeVfs) -> impl Fn() -> u64 + '_ {
+    vfs.schedule(FaultRule::delay(
+        OpKind::Metadata,
+        std::time::Duration::ZERO,
+    ));
+    move || {
+        vfs.fault_reports()
+            .iter()
+            .map(|report| report.calls_seen)
+            .sum()
+    }
+}
+
+/// Regression: copying 135k marked files spent ~30 s "Preparing" because the
+/// scan stat'ed every source and probed every target — two stats per file.
+/// A large flat selection answers both from one listing per directory.
+#[test]
+fn a_large_flat_selection_is_planned_from_listings_not_per_file_stats() {
+    let mut builder = FakeVfs::builder()
+        .dir("/src")
+        .dir("/dst")
+        .file("/dst/f0007.txt", 3);
+    for i in 0..200 {
+        builder = builder.file(&format!("/src/f{i:04}.txt"), 10 + i);
+    }
+    let vfs = builder.build();
+    let sources: Vec<VPath> = (0..200).map(|i| vp(&format!("/src/f{i:04}.txt"))).collect();
+    let calls = count_metadata(&vfs);
+
+    let plan = plan_for(
+        &vfs,
+        JobRequest::Copy {
+            sources,
+            destination: vp("/dst"),
+        },
+    );
+
+    assert!(
+        calls() <= 2,
+        "a 200-file selection must not stat per file; saw {} metadata calls",
+        calls()
+    );
+    assert_eq!(plan.items().len(), 200);
+    assert_eq!(plan.items()[42].bytes(), 52, "sizes come from the listing");
+    let collided: Vec<String> = plan
+        .items()
+        .iter()
+        .filter(|item| item.collision().is_some())
+        .map(|item| item.target().display())
+        .collect();
+    assert_eq!(
+        collided,
+        vec!["/dst/f0007.txt"],
+        "the occupant is still found"
+    );
+}
+
+/// Nothing can already sit inside a directory the copy is about to create, so
+/// its subtree is planned without a collision probe per entry.
+#[test]
+fn a_tree_copied_into_a_fresh_folder_skips_per_entry_collision_probes() {
+    let mut builder = FakeVfs::builder().dir("/src").dir("/src/tree").dir("/dst");
+    for i in 0..100 {
+        builder = builder.file(&format!("/src/tree/f{i:03}.txt"), 1);
+    }
+    let vfs = builder.build();
+    let calls = count_metadata(&vfs);
+
+    let plan = plan_for(
+        &vfs,
+        JobRequest::Copy {
+            sources: vec![vp("/src/tree")],
+            destination: vp("/dst"),
+        },
+    );
+
+    assert_eq!(plan.items().len(), 101);
+    assert!(
+        calls() <= 3,
+        "destination check, source stat and one target probe only; saw {}",
+        calls()
+    );
+}
+
+/// Regression: Pause/Cancel during "Preparing" waited for the whole walk.
+#[test]
+fn a_stopped_scan_gives_up_without_walking_the_rest() {
+    let vfs = tree();
+    let plan = helm_ops::scan_until(
+        &vfs,
+        &JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/src")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ),
+        &|| true,
+    )
+    .expect("a stopped scan is not an error");
+    assert!(plan.items().is_empty(), "got {:?}", targets(&plan));
+}

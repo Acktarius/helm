@@ -204,6 +204,8 @@ export interface FilePanelProps {
    * shell composes it; the panel only gives it this one slot.
    */
   banner?: JSX.Element;
+  /** A transfer into this folder is still being planned (`preparingInto`). */
+  incoming?: string | null;
   /** Drive-menu button: open this pane's locations dropdown (shell routes it). */
   onDriveMenu: () => void;
   /** Workspace-wide exclusive product-command gateway. */
@@ -1503,6 +1505,16 @@ export function FilePanel(props: FilePanelProps) {
               </Show>
             </div>
           </div>
+        </Show>
+        <Show when={!panelWorkingIndicator(state()) && props.incoming}>
+          {(text) => (
+            <div class="panel__listing-state" data-testid={`${props.side}-pane-incoming`}>
+              <div class="panel__listing-state-content">
+                <span class="panel__listing-spinner" aria-hidden="true" />
+                <span>{text()}</span>
+              </div>
+            </div>
+          )}
         </Show>
         {/* The inline rename error, OUT of the row it belongs to.
             `.row` carries `contain: layout paint`, so an error positioned below

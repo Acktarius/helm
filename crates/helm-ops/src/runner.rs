@@ -17,7 +17,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-use helm_platform::trash::{Trash, TrashMoveOutcome, TrashReceipt};
+use helm_platform::trash::{Trash, TrashError, TrashMoveOutcome, TrashReceipt};
 use helm_vfs::{
     member_names_for_sources, pack_and_publish_with_proof, pack_kind_from_name, DeleteMode,
     FastCopyOptions, FastCopyProgress, FileType, GuardedBackupRestoreOutcome, MutationProof,
@@ -354,13 +354,31 @@ pub enum CopyPathKind {
 
 /// Do one item's work.
 pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    execute_item(item, ctx, false)
+}
+
+/// [`execute`], told whether the item was in flight when its job was
+/// recovered — started, and never recorded finished, before the process died.
+/// Only the engine knows that, from the journal, and only a copy uses it: its
+/// destination may already hold its own publication (see
+/// [`recognise_own_publication`]).
+pub(crate) fn execute_item(
+    item: &PlanItem,
+    ctx: &ItemContext<'_>,
+    recovered_in_flight: bool,
+) -> Executed {
     if ctx.control.interrupted() {
         return Executed::Interrupted;
+    }
+    if recovered_in_flight {
+        if let Some(done) = already_removed(item, ctx) {
+            return done;
+        }
     }
     match item.action() {
         ItemAction::CreateDir => execute_create_dir(item, ctx),
         ItemAction::EnsureDir => execute_ensure_dir(item, ctx),
-        ItemAction::CopyFile => execute_copy(item, ctx),
+        ItemAction::CopyFile => execute_copy(item, ctx, recovered_in_flight),
         ItemAction::MoveEntry => execute_move(item, ctx),
         ItemAction::Remove => match ctx.provider.delete(item.target(), DeleteMode::Single) {
             Ok(()) => Executed::Done {
@@ -380,6 +398,27 @@ pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         // batch consecutive members targeting the same archive so the dest is
         // published only after every member has been staged in memory.
         ItemAction::PackMember => execute_pack_members(std::slice::from_ref(item), ctx),
+    }
+}
+
+/// F25: a remove or trash that was in flight when its job was recovered may
+/// already have happened. Its target being gone then means done, not a
+/// `NotFound` failure. `None` for every other case, which runs normally.
+fn already_removed(item: &PlanItem, ctx: &ItemContext<'_>) -> Option<Executed> {
+    if !matches!(item.action(), ItemAction::Remove | ItemAction::Trash) {
+        return None;
+    }
+    match ctx.provider.metadata(item.target()) {
+        Err(VfsError::NotFound { .. }) => Some(Executed::Done {
+            bytes: item.bytes(),
+            mutations: vec![ItemMutation::Irreversible {
+                reason: format!(
+                    "{} was already removed before the job was interrupted;                      if it went to the OS trash, recover it from there",
+                    item.target().display()
+                ),
+            }],
+        }),
+        _ => None,
     }
 }
 
@@ -480,6 +519,11 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
         ctx.progress,
         WriteOptions {
             staging_tag: ctx.staging_tag.clone(),
+            // The archive's proof becomes its undo fact (`published_mutation`).
+            require_proof: true,
+            // Replacing publish on purpose: an occupied target was already
+            // resolved by the conflict policy before this item ran.
+            no_replace: false,
         },
     ) {
         Ok(publication) => {
@@ -590,6 +634,11 @@ fn publish_empty_file(
         target,
         WriteOptions {
             staging_tag: ctx.staging_tag.clone(),
+            // The empty file's proof becomes its undo fact.
+            require_proof: true,
+            // Replacing publish on purpose: the caller's occupant check has
+            // already applied the conflict policy (Overwrite stashes first).
+            no_replace: false,
         },
     )?;
     writer
@@ -628,7 +677,50 @@ fn execute_trash(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         Err(err) => return Executed::Failed(err),
     };
 
-    match ctx.trash.move_to_trash(&os_path) {
+    trash_executed(item, ctx.trash.move_to_trash(&os_path))
+}
+
+/// Several [`ItemAction::Trash`] items through ONE
+/// [`Trash::move_many_to_trash`] call — the OS trash's per-call cost dominated
+/// large trash jobs. One outcome per item, in order. Items whose provider has
+/// no OS path take [`execute_trash`]'s own permanent-delete fallback one by
+/// one, exactly as a lone item would.
+pub(crate) fn execute_trash_group(items: &[PlanItem], ctx: &ItemContext<'_>) -> Vec<Executed> {
+    if ctx.control.interrupted() {
+        return items.iter().map(|_| Executed::Interrupted).collect();
+    }
+    let mut outcomes: Vec<Option<Executed>> = Vec::with_capacity(items.len());
+    let mut grouped = Vec::new();
+    for (position, item) in items.iter().enumerate() {
+        match ctx.provider.to_os_path(item.target()) {
+            Ok(path) => {
+                grouped.push((position, path));
+                outcomes.push(None);
+            }
+            Err(VfsError::Unsupported { .. }) => outcomes.push(Some(execute_trash(item, ctx))),
+            Err(err) => outcomes.push(Some(Executed::Failed(err))),
+        }
+    }
+    let paths: Vec<_> = grouped.iter().map(|(_, path)| Clone::clone(path)).collect();
+    let mut results = ctx.trash.move_many_to_trash(&paths).into_iter();
+    for (position, path) in &grouped {
+        let result = results.next().unwrap_or_else(|| {
+            Err(TrashError::Io {
+                path: path.display().to_string(),
+                reason: "the trash returned no outcome for this path".to_owned(),
+            })
+        });
+        outcomes[*position] = Some(trash_executed(&items[*position], result));
+    }
+    outcomes
+        .into_iter()
+        .map(|outcome| outcome.unwrap_or(Executed::Interrupted))
+        .collect()
+}
+
+/// One trash port answer as the item's outcome.
+fn trash_executed(item: &PlanItem, result: Result<TrashMoveOutcome, TrashError>) -> Executed {
+    match result {
         Ok(TrashMoveOutcome::Restorable(receipt)) => Executed::Done {
             bytes: item.bytes(),
             mutations: vec![ItemMutation::Trashed {
@@ -844,31 +936,259 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     }
 }
 
-fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+/// Copy one file.
+///
+/// Two paths, chosen by what planning saw:
+///
+/// - **Planned collision** (`item.collision()` is `Some`): check first, as
+///   always — read the occupant, resolve the policy, then copy (replacing
+///   only when the policy said so).
+/// - **Planned free** (the common case): copy straight away with a
+///   no-replace publish, without stat-ing the destination first. Only if the
+///   publication is refused because something now sits there does the runner
+///   read the occupant and resolve the policy — the same resolution a planned
+///   collision gets — so an entry created after planning is never silently
+///   replaced (operation-engine "A destination occupied at publication follows
+///   the conflict policy"). Overwrite then copies again with the replacing
+///   publish: the refused staged copy is gone, and collisions are rare enough
+///   that a second copy is cheaper than keeping staged work alive across a
+///   decision.
+///
+/// Every `CopyFile` item reaches this through [`execute`] — planned copies
+/// and the copy half of a cross-device move's expansion alike.
+///
+/// `recovered_in_flight`: on either path, an occupant is first offered to
+/// [`recognise_own_publication`], and only goes to the policy if it is not
+/// this item's own output.
+fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: bool) -> Executed {
     let Some(source) = item.source() else {
         return Executed::Failed(VfsError::InvalidInput {
             message: format!("a copy of {} has no source", item.target().display()),
         });
     };
-    let mut target = item.target().clone();
-    let mut overwrite = false;
-
-    if let Some(found) = occupant(ctx.provider, &target) {
-        match resolve(ctx, &target, found) {
-            Resolution::Proceed => overwrite = true,
-            Resolution::Skip => return Executed::Skipped,
-            Resolution::Park(found) => return Executed::Parked(found),
-            Resolution::Refuse => {
-                return Executed::Failed(VfsError::AlreadyExists {
-                    path: target.display(),
-                })
-            }
-            Resolution::Beside(alternative) => target = alternative,
-        }
+    let target = item.target();
+    // Unreachable for a recovered item today — the journal records no
+    // planning-time collision, so a recovered item always starts on the
+    // no-replace path below — but the flag is passed on rather than assumed
+    // away.
+    if item.collision().is_some() {
+        return copy_checking_first(ctx, source, target, recovered_in_flight);
     }
 
+    let mut retried = false;
+    loop {
+        let refusal = match copy_bytes(ctx, source, target, true) {
+            Ok((bytes, proof)) => {
+                return Executed::Done {
+                    bytes,
+                    mutations: published_mutation(ctx, target, false, proof),
+                }
+            }
+            Err(err) if is_interrupt(&err) => return Executed::Interrupted,
+            // The medium cannot refuse replacement: fall back to looking
+            // first, for this item, rather than failing it.
+            Err(err) if err.is_no_replace_unsupported() => {
+                return copy_checking_first(ctx, source, target, recovered_in_flight)
+            }
+            Err(err) => err,
+        };
+        // "Occupied" arrives as `AlreadyExists` from the publish — or, for a
+        // directory, as `IsADirectory` from a streaming write that refuses it
+        // at open. Either way the occupant's metadata decides, exactly as a
+        // planned collision's would.
+        let refused_as_occupied = matches!(refusal, VfsError::AlreadyExists { .. });
+        if !refused_as_occupied && !matches!(refusal, VfsError::IsADirectory { .. }) {
+            return Executed::Failed(refusal);
+        }
+        match occupant(ctx.provider, target) {
+            Some(found) if refused_as_occupied || matches!(found.existing, FileType::Dir) => {
+                if recovered_in_flight {
+                    if let Some(done) = recognise_own_publication(ctx, source, target, &found) {
+                        return done;
+                    }
+                }
+                return settle_collision(ctx, source, target, found, true);
+            }
+            // Refused, but nothing is there any more: whatever was in the way
+            // left between the refusal and the look. Try again, once.
+            None if refused_as_occupied && !retried => retried = true,
+            _ => return Executed::Failed(refusal),
+        }
+    }
+}
+
+/// The check-first copy: read the occupant, resolve, then copy.
+fn copy_checking_first(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+    recovered_in_flight: bool,
+) -> Executed {
+    match occupant(ctx.provider, target) {
+        Some(found) => {
+            if recovered_in_flight {
+                if let Some(done) = recognise_own_publication(ctx, source, target, &found) {
+                    return done;
+                }
+            }
+            settle_collision(ctx, source, target, found, false)
+        }
+        None => publish_copy(ctx, source, target, false, false),
+    }
+}
+
+/// Recognise an occupied `target` as this item's own publication (F18).
+///
+/// Items publish atomically and the engine records them finished afterwards,
+/// so a process killed between the two leaves an item in flight whose output
+/// already exists. Run again, its no-replace publish is refused by that output
+/// and the policy would fail it, ask about it, skip it or rename beside it.
+/// Called only for an item that was in flight when its job was recovered.
+///
+/// The occupant is this item's output when it is a regular file holding
+/// exactly the source's bytes: equal sizes, then both streams read side by
+/// side and compared chunk for chunk (exact equality — no digest, which would
+/// also cost `helm-ops` a hashing dependency its `tests/independence.rs`
+/// guard forbids). Then the item is done as if this run had published it:
+/// counted, reported copied, nothing written, no policy applied.
+///
+/// Its undo fact is the one a publish without a proof gets — irreversible —
+/// never a `Created` effect. Being in flight does not mean the item got as
+/// far as publishing: an item that parked on a pre-existing identical file
+/// (or was paused) before the restart is in flight too, and a deletable proof
+/// would let undo remove a file the user had before the job. So undo leaves a
+/// recognised file in place.
+///
+/// A decision recorded for the item before the kill (say Rename) does not
+/// apply: identical bytes already sit at the planned target, so nothing is
+/// left for the decision to settle.
+///
+/// `None` for anything else — different bytes, a directory, a symlink, an
+/// unreadable file, a file that changed while it was compared (where the
+/// provider can prove state, a proof taken before the comparison must still
+/// match after it) — which the policy then settles exactly as before.
+fn recognise_own_publication(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+    found: &Collision,
+) -> Option<Executed> {
+    if !matches!(found.existing, FileType::File) {
+        return None;
+    }
+    let source_meta = ctx.provider.metadata(source).ok()?;
+    if !matches!(source_meta.file_type, FileType::File) || source_meta.size != found.size {
+        return None;
+    }
+    let before = ctx.provider.capture_mutation_proof(target).ok();
+    let bytes = match same_content(ctx, source, target) {
+        Ok(Some(bytes)) => bytes,
+        Err(err) if is_interrupt(&err) => return Some(Executed::Interrupted),
+        Ok(None) | Err(_) => return None,
+    };
+    if let Some(before) = before {
+        // Replaced while it was being read: not the state compared. An `Err`
+        // (the provider cannot re-check) keeps the byte comparison's verdict.
+        if matches!(
+            ctx.provider.mutation_proof_matches(target, &before),
+            Ok(false)
+        ) {
+            return None;
+        }
+    }
+    Some(Executed::Done {
+        bytes,
+        mutations: vec![ItemMutation::Irreversible {
+            reason: format!(
+                "{} was recognised after recovery as already copied; this run cannot \
+                 prove it created the file, so undo leaves it in place",
+                target.display()
+            ),
+        }],
+    })
+}
+
+/// `Some(bytes)` when `a` and `b` hold exactly the same bytes, `None` at the
+/// first chunk that differs. Streamed in [`CHUNK`]s, never whole; stops with
+/// the interrupt sentinel at a chunk boundary, as a copy does.
+fn same_content(ctx: &ItemContext<'_>, a: &VPath, b: &VPath) -> Result<Option<u64>, VfsError> {
+    let mut left = ctx.provider.read(a)?;
+    let mut right = ctx.provider.read(b)?;
+    let mut left_buf = vec![0u8; CHUNK];
+    let mut right_buf = vec![0u8; CHUNK];
+    let mut total: u64 = 0;
+    loop {
+        if ctx.control.interrupted() {
+            return Err(INTERRUPTED);
+        }
+        // Fill both to the same length: a reader may return short reads.
+        let mut filled = 0;
+        while filled < CHUNK {
+            let read = left.read(&mut left_buf[filled..])?;
+            if read == 0 {
+                break;
+            }
+            filled += read;
+        }
+        let mut matched = 0;
+        while matched < filled {
+            let read = right.read(&mut right_buf[matched..filled])?;
+            if read == 0 {
+                return Ok(None);
+            }
+            matched += read;
+        }
+        if left_buf[..filled] != right_buf[..filled] {
+            return Ok(None);
+        }
+        if filled == 0 {
+            // `a` is exhausted; equal only if `b` is too.
+            return Ok((right.read(&mut right_buf[..1])? == 0).then_some(total));
+        }
+        total = total.saturating_add(filled as u64);
+    }
+}
+
+/// Apply the policy to an occupied `target`, then copy as it decided.
+///
+/// `beside_no_replace`: publish a Rename policy's alternative name with
+/// no-replace, as the publish-time path does for every free destination —
+/// the alternative was free when [`free_name_beside`] looked, which is no
+/// more than a planning-time answer.
+fn settle_collision(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+    found: Collision,
+    beside_no_replace: bool,
+) -> Executed {
+    match resolve(ctx, target, found) {
+        Resolution::Proceed => publish_copy(ctx, source, target, true, false),
+        Resolution::Skip => Executed::Skipped,
+        Resolution::Park(found) => Executed::Parked(found),
+        Resolution::Refuse => Executed::Failed(VfsError::AlreadyExists {
+            path: target.display(),
+        }),
+        Resolution::Beside(alternative) => {
+            publish_copy(ctx, source, &alternative, false, beside_no_replace)
+        }
+    }
+}
+
+/// Copy `source` to `target`, stashing the occupant first when `overwrite`.
+///
+/// A `no_replace` publish the medium cannot perform is repeated with the
+/// replacing publish: a caller passing `no_replace` has just seen `target`
+/// free, which is all the check-first path would have established.
+fn publish_copy(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+    overwrite: bool,
+    no_replace: bool,
+) -> Executed {
     let stashed = if overwrite {
-        match stash_overwrite_backup(ctx, &target) {
+        match stash_overwrite_backup(ctx, target) {
             Ok(stashed) => stashed,
             Err(err) => return Executed::Failed(err),
         }
@@ -876,16 +1196,22 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         false
     };
 
-    match copy_bytes(ctx, source, &target) {
+    let copied = match copy_bytes(ctx, source, target, no_replace) {
+        Err(err) if no_replace && err.is_no_replace_unsupported() => {
+            copy_bytes(ctx, source, target, false)
+        }
+        copied => copied,
+    };
+    match copied {
         Ok((bytes, proof)) => {
             if let Err(err) = record_backup_published(ctx, stashed) {
-                return rollback_published_overwrite(ctx, &target, stashed, proof.as_ref(), err);
+                return rollback_published_overwrite(ctx, target, stashed, proof.as_ref(), err);
             }
-            let mutations = published_mutation(ctx, &target, overwrite, proof);
+            let mutations = published_mutation(ctx, target, overwrite, proof);
             Executed::Done { bytes, mutations }
         }
-        Err(err) if is_interrupt(&err) => restore_after_failed_publish(ctx, &target, stashed, None),
-        Err(err) => restore_after_failed_publish(ctx, &target, stashed, Some(err)),
+        Err(err) if is_interrupt(&err) => restore_after_failed_publish(ctx, target, stashed, None),
+        Err(err) => restore_after_failed_publish(ctx, target, stashed, Some(err)),
     }
 }
 
@@ -1035,6 +1361,7 @@ fn copy_bytes(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: &VPath,
+    no_replace: bool,
 ) -> Result<(u64, Option<MutationProof>), VfsError> {
     let force_generic =
         ctx.force_generic_copy || std::env::var_os("HELM_COPY_FORCE_FALLBACK").is_some();
@@ -1070,6 +1397,9 @@ fn copy_bytes(
             FastCopyOptions {
                 staging_tag: ctx.staging_tag.clone(),
                 require_proof: ctx.require_copy_proof,
+                // `execute_copy` decides: no-replace for a destination planned
+                // free, replacing once the policy has been applied.
+                no_replace,
             },
             &mut on_segment,
         ) {
@@ -1097,7 +1427,7 @@ fn copy_bytes(
         observe_path(ctx, CopyPathKind::Generic);
     }
 
-    copy_bytes_generic(ctx, source, target)
+    copy_bytes_generic(ctx, source, target, no_replace)
 }
 
 fn observe_path(ctx: &ItemContext<'_>, kind: CopyPathKind) {
@@ -1110,12 +1440,23 @@ fn copy_bytes_generic(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: &VPath,
+    no_replace: bool,
 ) -> Result<(u64, Option<MutationProof>), VfsError> {
     let mut reader = ctx.provider.read(source)?;
     let mut writer = ctx.provider.write(
         target,
         WriteOptions {
             staging_tag: ctx.staging_tag.clone(),
+            // Always requested, unlike `FastCopyOptions::require_proof`:
+            // `ctx.require_copy_proof` decides whether a proof is worth giving
+            // up the native fast path for, not whether one is consumed. Every
+            // streamed proof becomes the item's undo fact via
+            // `published_mutation` — including large files and cross-mount
+            // copies that stream because no fast path exists — so skipping it
+            // here would turn undoable copies into undo barriers.
+            require_proof: true,
+            // As for the fast copy above: chosen by `execute_copy`.
+            no_replace,
         },
     )?;
 
@@ -1453,4 +1794,36 @@ const INTERRUPTED: VfsError = VfsError::Other {
 
 fn is_interrupt(err: &VfsError) -> bool {
     matches!(err, VfsError::Other { message } if message.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helm_platform::trash::FakeTrash;
+    use helm_testkit::FakeVfs;
+
+    /// F25: a remove or trash in flight at recovery whose target is already
+    /// gone is done, not a `NotFound` failure — and only when recovered.
+    #[test]
+    fn a_recovered_remove_or_trash_whose_target_is_gone_counts_as_done() {
+        let vfs = FakeVfs::builder().build();
+        let trash = FakeTrash::new();
+        let ctx = ItemContext {
+            provider: &vfs,
+            policy: ConflictPolicy::Fail,
+            control: Control::default(),
+            progress: None,
+            staging_tag: None,
+            on_copy_path: None,
+            force_generic_copy: false,
+            require_copy_proof: false,
+            trash: &trash,
+            overwrite_backup: None,
+        };
+        let gone = VPath::parse("/gone.txt").expect("path");
+        for item in [PlanItem::remove(gone.clone(), 1), PlanItem::trash(gone.clone())] {
+            assert!(matches!(execute_item(&item, &ctx, true), Executed::Done { .. }));
+            assert!(matches!(execute_item(&item, &ctx, false), Executed::Failed(_)));
+        }
+    }
 }

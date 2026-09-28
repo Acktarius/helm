@@ -40,7 +40,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,6 +67,118 @@ fn run_post_publish_test_hook() {
     POST_PUBLISH_TEST_HOOK.with(|slot| {
         if let Some(hook) = slot.borrow_mut().as_mut() {
             hook();
+        }
+    });
+}
+
+/// A durability-relevant step a local publish path took (test observation).
+///
+/// Recorded by the streaming publish and the fast-copy publish alike, so a
+/// test can assert the exact sequence of steps between "content staged" and
+/// "destination visible" on both paths. Neither path forces file data to
+/// stable storage; a data sync reintroduced on either must be recorded here
+/// (as a new variant) so the publish-durability tests catch it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublishTestEvent {
+    /// The staged artefact was renamed onto its final name.
+    Rename,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PUBLISH_TEST_EVENTS: std::cell::RefCell<Option<Vec<PublishTestEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Start recording [`PublishTestEvent`]s on this thread.
+#[cfg(test)]
+pub(crate) fn observe_publish_events() {
+    PUBLISH_TEST_EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
+}
+
+/// Stop recording and return what was recorded since [`observe_publish_events`].
+#[cfg(test)]
+pub(crate) fn take_publish_events() -> Vec<PublishTestEvent> {
+    PUBLISH_TEST_EVENTS.with(|events| events.borrow_mut().take().unwrap_or_default())
+}
+
+#[cfg(test)]
+pub(crate) fn record_publish_event(event: PublishTestEvent) {
+    PUBLISH_TEST_EVENTS.with(|events| {
+        if let Some(events) = events.borrow_mut().as_mut() {
+            events.push(event);
+        }
+    });
+}
+
+/// A stat a local write or fast copy made *before* acting, to refuse a bad
+/// source or destination early (test observation).
+///
+/// Recorded where the pre-checks run, never by the stat that types an error
+/// after the real operation failed, so a test can assert which paths still
+/// look before they act.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrecheckTestEvent {
+    /// The copy source was stat-ed to refuse a directory.
+    Source,
+    /// The destination's parent was stat-ed to refuse a missing or
+    /// non-directory parent.
+    Parent,
+    /// The destination was stat-ed to refuse a directory.
+    Destination,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PRECHECK_TEST_EVENTS: std::cell::RefCell<Option<Vec<PrecheckTestEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Start recording [`PrecheckTestEvent`]s on this thread.
+#[cfg(test)]
+pub(crate) fn observe_prechecks() {
+    PRECHECK_TEST_EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
+}
+
+/// Stop recording and return what was recorded since [`observe_prechecks`].
+#[cfg(test)]
+pub(crate) fn take_prechecks() -> Vec<PrecheckTestEvent> {
+    PRECHECK_TEST_EVENTS.with(|events| events.borrow_mut().take().unwrap_or_default())
+}
+
+#[cfg(test)]
+pub(crate) fn record_precheck(event: PrecheckTestEvent) {
+    PRECHECK_TEST_EVENTS.with(|events| {
+        if let Some(events) = events.borrow_mut().as_mut() {
+            events.push(event);
+        }
+    });
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROOF_HASHED_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Start counting the bytes this thread's streaming writes feed a proof hasher.
+#[cfg(test)]
+pub(crate) fn observe_proof_hashing() {
+    PROOF_HASHED_BYTES.with(|count| count.set(Some(0)));
+}
+
+/// Stop counting and return the bytes hashed since [`observe_proof_hashing`].
+#[cfg(test)]
+pub(crate) fn take_proof_hashed_bytes() -> u64 {
+    PROOF_HASHED_BYTES.with(|count| count.take().unwrap_or(0))
+}
+
+#[cfg(test)]
+fn record_proof_hashed(bytes: usize) {
+    PROOF_HASHED_BYTES.with(|count| {
+        if let Some(total) = count.get() {
+            count.set(Some(total + bytes as u64));
         }
     });
 }
@@ -277,8 +389,15 @@ pub(crate) struct StagedFile {
     /// Keeps the accepted Linux provider directory alive through staging,
     /// publication, and cleanup. Paths above are derived from this descriptor.
     bound_root: BoundRoot,
-    /// Updated only with bytes the staging handle actually accepted.
-    proof_hasher: blake3::Hasher,
+    /// Updated only with bytes the staging handle actually accepted. `None`
+    /// when the caller did not request a proof
+    /// ([`WriteOptions::require_proof`](crate::WriteOptions::require_proof)):
+    /// nothing is hashed and publication reports no proof.
+    proof_hasher: Option<blake3::Hasher>,
+    /// [`WriteOptions::no_replace`](crate::WriteOptions::no_replace): publish
+    /// with the platform's no-replace rename and report an occupant as
+    /// [`VfsError::AlreadyExists`].
+    no_replace: bool,
 }
 
 impl StagedFile {
@@ -290,6 +409,8 @@ impl StagedFile {
         dest: PathBuf,
         dest_vpath: VPath,
         tag: Option<&StagingTag>,
+        require_proof: bool,
+        no_replace: bool,
         mutation_lock: MutationLock,
         bound_root: BoundRoot,
     ) -> Result<Self> {
@@ -313,7 +434,8 @@ impl StagedFile {
             dest_vpath,
             mutation_lock,
             bound_root,
-            proof_hasher: crate::local_undo::file_proof_hasher(),
+            proof_hasher: require_proof.then(crate::local_undo::file_proof_hasher),
+            no_replace,
         })
     }
 
@@ -353,7 +475,11 @@ impl WriteSink for StagedFile {
         let accepted = file.write(buf).map_err(|err| VfsError::Io {
             message: format!("write {}: {err}", self.dest_vpath.display()),
         })?;
-        self.proof_hasher.update(&buf[..accepted]);
+        if let Some(hasher) = self.proof_hasher.as_mut() {
+            hasher.update(&buf[..accepted]);
+            #[cfg(test)]
+            record_proof_hashed(accepted);
+        }
         Ok(accepted)
     }
 
@@ -372,6 +498,144 @@ impl WriteSink for StagedFile {
     }
 }
 
+/// Refuse to publish over a directory.
+///
+/// Under no-replace the directory is an occupant like any other and is
+/// reported as [`VfsError::AlreadyExists`]; otherwise it keeps its historic
+/// [`VfsError::IsADirectory`]. Either way it is never replaced. Shared by the
+/// streaming and fast-copy publish paths.
+pub(crate) fn refuse_directory_destination(
+    dest: &Path,
+    dest_vpath: &VPath,
+    no_replace: bool,
+) -> Result<()> {
+    #[cfg(test)]
+    record_precheck(PrecheckTestEvent::Destination);
+    match fs::symlink_metadata(dest) {
+        Ok(meta) if meta.is_dir() && no_replace => Err(VfsError::AlreadyExists {
+            path: dest_vpath.display(),
+        }),
+        Ok(meta) if meta.is_dir() => Err(VfsError::IsADirectory {
+            path: dest_vpath.display(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Does a local write or fast copy stat before it acts?
+///
+/// Not on Windows under no-replace, which is how the runner copies every
+/// destination its plan found free. There the operation itself refuses every
+/// case the pre-checks exist for: `CopyFileExW` and the staging open fail on
+/// a missing or non-directory parent and on a directory source, and the
+/// no-replace `MoveFileExW` refuses any occupant — file or directory — in the
+/// same step that publishes. Each pre-check is a full path walk (the F9
+/// profile of `copy-engine-throughput` measured four per fast copy at
+/// ≈ 246 µs per file from one thread, ≈ 701 µs from eight), so they are
+/// skipped there, and a failure is typed afterwards by a stat on the error
+/// path ([`parent_refusal`], [`directory_occupant`]) into the same variants
+/// the pre-checks produce. Two differences remain, both between "refused"
+/// and "refused": a directory at a streaming write's destination is found at
+/// publish (as `AlreadyExists`, the variant a directory arriving mid-write
+/// already gets) rather than at open (as `IsADirectory`) — the runner treats
+/// both as occupied — and a stream into it is staged before the refusal.
+///
+/// A replacing publish keeps every pre-check: a replacing rename onto a
+/// directory behaves differently per platform. Linux and macOS keep them as
+/// well — their no-replace renames would refuse a directory too, but that
+/// path was neither measured nor exercised where this was decided.
+pub(crate) const fn prechecks_before_acting(no_replace: bool) -> bool {
+    !(cfg!(windows) && no_replace)
+}
+
+/// After an unchecked operation failed: is `parent` missing or not a
+/// directory? Answers the variant the parent pre-check would have returned,
+/// naming it `display()`, or `None` when the parent is fine (or cannot be
+/// inspected, which leaves the operation's own error to speak).
+pub(crate) fn parent_refusal(parent: &Path, display: impl FnOnce() -> String) -> Option<VfsError> {
+    match fs::metadata(parent) {
+        Ok(meta) if meta.is_dir() => None,
+        Ok(_) => Some(VfsError::NotADirectory { path: display() }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            Some(VfsError::NotFound { path: display() })
+        }
+        Err(_) => None,
+    }
+}
+
+/// After an unchecked no-replace publish failed: is a directory in the way?
+/// Answers the occupant outcome [`refuse_directory_destination`] gives it
+/// under no-replace.
+fn directory_occupant(dest: &Path, dest_vpath: &VPath) -> Option<VfsError> {
+    fs::symlink_metadata(dest)
+        .is_ok_and(|meta| meta.is_dir())
+        .then(|| VfsError::AlreadyExists {
+            path: dest_vpath.display(),
+        })
+}
+
+/// Refuse a directory destination, then publish — or, where
+/// [`prechecks_before_acting`] says not to look first, publish and let the
+/// no-replace rename's refusal be typed afterwards. Shared by the streaming
+/// and fast-copy publish paths; the caller removes the staged file on error.
+pub(crate) fn publish_unless_refused(
+    staging: &Path,
+    dest: &Path,
+    dest_vpath: &VPath,
+    no_replace: bool,
+) -> Result<()> {
+    if prechecks_before_acting(no_replace) {
+        refuse_directory_destination(dest, dest_vpath, no_replace)?;
+        return publish_rename(staging, dest, dest_vpath, no_replace);
+    }
+    publish_rename(staging, dest, dest_vpath, no_replace).map_err(|err| match err {
+        VfsError::Io { .. } => directory_occupant(dest, dest_vpath).unwrap_or(err),
+        other => other,
+    })
+}
+
+/// Move a complete staged file onto its final name.
+///
+/// Default: `fs::rename`, which atomically replaces an existing file. Under
+/// no-replace: the platform's no-replace rename (`MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`, `renameat2(RENAME_NOREPLACE)`,
+/// `renamex_np(RENAME_EXCL)`), so the vacancy check and the publication are a
+/// single step and an entry created while the bytes were flowing is reported
+/// as [`VfsError::AlreadyExists`] rather than replaced. The caller removes the
+/// staged file on error.
+pub(crate) fn publish_rename(
+    staging: &Path,
+    dest: &Path,
+    dest_vpath: &VPath,
+    no_replace: bool,
+) -> Result<()> {
+    let renamed = if no_replace {
+        helm_platform::rename_no_replace(staging, dest)
+    } else {
+        fs::rename(staging, dest)
+    };
+    renamed.map_err(|err| publish_error(&err, no_replace, dest_vpath))
+}
+
+/// Type a failed publishing rename.
+///
+/// Under no-replace, an occupied destination is [`VfsError::AlreadyExists`],
+/// and a filesystem with no primitive that refuses replacement (the platform
+/// layer reports [`io::ErrorKind::Unsupported`]) is
+/// [`VfsError::no_replace_unsupported`] — a signal the caller answers by
+/// checking the destination itself, never by matching message text.
+fn publish_error(err: &io::Error, no_replace: bool, dest_vpath: &VPath) -> VfsError {
+    match err.kind() {
+        io::ErrorKind::AlreadyExists if no_replace => VfsError::AlreadyExists {
+            path: dest_vpath.display(),
+        },
+        io::ErrorKind::Unsupported if no_replace => VfsError::no_replace_unsupported(),
+        _ => VfsError::Io {
+            message: format!("publishing {}: {err}", dest_vpath.display()),
+        },
+    }
+}
+
 impl StagedFile {
     fn publish(&mut self, with_proof: bool) -> Result<Option<crate::MutationProof>> {
         let mut file = self.file.take().ok_or_else(|| VfsError::Other {
@@ -380,17 +644,19 @@ impl StagedFile {
                 self.dest_vpath.display()
             ),
         })?;
-        // Flush and fsync *before* the rename, in that order: the rename is
-        // what makes the content visible, so publishing content that is still
-        // only in the page cache would make the atomicity a lie after a power
-        // loss rather than after a process death.
-        let durable = file
-            .flush()
-            .and_then(|()| file.sync_all())
-            .map_err(|err| VfsError::Io {
-                message: format!("flushing {}: {err}", self.dest_vpath.display()),
-            });
-        if let Err(err) = durable {
+        // Flush *before* the rename: the rename is what makes the content
+        // visible, so every accepted byte must have left this writer's own
+        // buffers first. The guarantee is the atomic staged rename — a process
+        // that dies at any point never exposes a partial file at the final
+        // name. File data is deliberately not forced to stable storage: power-
+        // loss durability of a just-published file matches the platform's
+        // native copy tools, which do not fsync either (vfs-write "A
+        // destination is never observable before it is complete"). The
+        // fast-copy publish in `local_fast_copy` behaves the same.
+        let flushed = file.flush().map_err(|err| VfsError::Io {
+            message: format!("flushing {}: {err}", self.dest_vpath.display()),
+        });
+        if let Err(err) = flushed {
             drop(file);
             let _ = fs::remove_file(&self.staging);
             return Err(err);
@@ -424,34 +690,350 @@ impl StagedFile {
         // A directory at the destination is not something a file write may
         // replace: `fs::rename` would either fail obscurely or, on some
         // platforms with an empty directory, succeed and discard it.
-        if let Ok(meta) = fs::symlink_metadata(&self.dest) {
-            if meta.is_dir() {
-                drop(file);
-                let _ = fs::remove_file(&self.staging);
-                return Err(VfsError::IsADirectory {
-                    path: self.dest_vpath.display(),
-                });
-            }
-        }
-
-        if let Err(err) = fs::rename(&self.staging, &self.dest) {
+        if let Err(err) =
+            publish_unless_refused(&self.staging, &self.dest, &self.dest_vpath, self.no_replace)
+        {
             drop(file);
             let _ = fs::remove_file(&self.staging);
-            return Err(VfsError::Io {
-                message: format!("publishing {}: {err}", self.dest_vpath.display()),
-            });
+            return Err(err);
         }
+        #[cfg(test)]
+        record_publish_event(PublishTestEvent::Rename);
 
         #[cfg(debug_assertions)]
         run_post_publish_test_hook();
+        let Some(hasher) = self.proof_hasher.take() else {
+            return Ok(None);
+        };
         if !with_proof
             || !strong_proof_before_publish
             || !self.bound_root.strong_path_supported(&self.dest_vpath)
         {
             return Ok(None);
         }
-        Ok(file.metadata().ok().and_then(|metadata| {
-            crate::local_undo::streamed_file_proof(self.proof_hasher.clone(), &metadata)
-        }))
+        Ok(file
+            .metadata()
+            .ok()
+            .and_then(|metadata| crate::local_undo::streamed_file_proof(hasher, &metadata)))
+    }
+}
+
+#[cfg(test)]
+mod publish_durability_tests {
+    use super::*;
+    use crate::provider::{FastCopyOptions, VfsProvider, WriteOptions};
+    use crate::LocalProvider;
+
+    fn payload() -> Vec<u8> {
+        // Longer than one streaming chunk, and not a repeated byte, so a
+        // truncated or reordered publish cannot compare equal.
+        (0..(150 * 1024 + 11))
+            .map(|index| ((index * 31 + 7) % 251) as u8)
+            .collect()
+    }
+
+    fn staging_leftovers(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .expect("read fixture directory")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| is_staging_name(&entry.file_name()))
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    #[test]
+    fn a_completed_streaming_write_publishes_without_a_data_sync() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let dest = VPath::parse("/streamed.bin").expect("vpath");
+        let payload = payload();
+
+        observe_publish_events();
+        let mut handle = provider
+            .write(&dest, WriteOptions::default())
+            .expect("open write");
+        handle.write_all(&payload).expect("stream payload");
+        handle.finish().expect("publish");
+        let events = take_publish_events();
+
+        assert_eq!(
+            events,
+            vec![PublishTestEvent::Rename],
+            "the streaming publish must rename exactly once and force no data to disk"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("streamed.bin")).expect("read destination"),
+            payload
+        );
+        let leftovers = staging_leftovers(dir.path());
+        assert!(leftovers.is_empty(), "staging left behind: {leftovers:?}");
+    }
+
+    #[test]
+    fn a_completed_fast_copy_publishes_without_a_data_sync() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let payload = payload();
+        fs::write(dir.path().join("source.bin"), &payload).expect("write source");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let source = VPath::parse("/source.bin").expect("vpath");
+        let dest = VPath::parse("/copied.bin").expect("vpath");
+
+        observe_publish_events();
+        let report = provider
+            .fast_copy(&source, &dest, FastCopyOptions::default(), &mut |_| true)
+            .expect("fast copy");
+        let events = take_publish_events();
+
+        assert_eq!(
+            events,
+            vec![PublishTestEvent::Rename],
+            "the fast-copy publish must rename exactly once and force no data to disk"
+        );
+        assert_eq!(report.bytes_copied, payload.len() as u64);
+        assert_eq!(
+            fs::read(dir.path().join("copied.bin")).expect("read destination"),
+            payload
+        );
+        let leftovers = staging_leftovers(dir.path());
+        assert!(leftovers.is_empty(), "staging left behind: {leftovers:?}");
+    }
+}
+
+#[cfg(test)]
+mod proof_request_tests {
+    use super::*;
+    use crate::provider::{VfsProvider, WriteOptions};
+    use crate::LocalProvider;
+
+    fn payload() -> Vec<u8> {
+        (0..(96 * 1024 + 5))
+            .map(|index| ((index * 17 + 3) % 253) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn an_unrequested_proof_is_never_hashed_or_returned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let dest = VPath::parse("/unproved.bin").expect("vpath");
+        let payload = payload();
+
+        observe_proof_hashing();
+        let mut handle = provider
+            .write(&dest, WriteOptions::default())
+            .expect("open write");
+        handle.write_all(&payload).expect("stream payload");
+        let publication = handle.finish_with_proof().expect("publish");
+        let hashed = take_proof_hashed_bytes();
+
+        assert_eq!(
+            hashed, 0,
+            "no proof was requested, so nothing may be hashed"
+        );
+        assert_eq!(publication.proof, None);
+        assert_eq!(
+            fs::read(dir.path().join("unproved.bin")).expect("read destination"),
+            payload
+        );
+    }
+
+    #[test]
+    fn a_requested_proof_hashes_every_accepted_byte() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+        let dest = VPath::parse("/proved.bin").expect("vpath");
+        let payload = payload();
+
+        observe_proof_hashing();
+        let mut handle = provider
+            .write(
+                &dest,
+                WriteOptions {
+                    require_proof: true,
+                    ..WriteOptions::default()
+                },
+            )
+            .expect("open write");
+        handle.write_all(&payload).expect("stream payload");
+        let publication = handle.finish_with_proof().expect("publish");
+        let hashed = take_proof_hashed_bytes();
+
+        assert_eq!(hashed, payload.len() as u64);
+        assert_eq!(
+            fs::read(dir.path().join("proved.bin")).expect("read destination"),
+            payload
+        );
+        if provider.capabilities().strong_mutation_proof {
+            let proof = publication
+                .proof
+                .expect("a requested proof on a strong-proof host");
+            assert_eq!(
+                proof,
+                provider
+                    .capture_mutation_proof(&dest)
+                    .expect("capture current proof")
+            );
+        } else {
+            assert_eq!(publication.proof, None, "no strong proofs on this host");
+        }
+    }
+}
+
+#[cfg(test)]
+mod no_replace_mapping_tests {
+    use super::*;
+
+    fn dest() -> VPath {
+        VPath::parse("/claimed.bin").expect("vpath")
+    }
+
+    #[test]
+    fn a_platform_without_a_no_replace_primitive_maps_to_the_typed_signal() {
+        let unsupported = io::Error::new(io::ErrorKind::Unsupported, "RENAME_EXCL rejected");
+        let err = publish_error(&unsupported, true, &dest());
+        assert!(err.is_no_replace_unsupported(), "got {err:?}");
+    }
+
+    #[test]
+    fn only_a_no_replace_publish_reports_the_typed_signal() {
+        let unsupported = io::Error::new(io::ErrorKind::Unsupported, "rename unsupported");
+        let err = publish_error(&unsupported, false, &dest());
+        assert!(matches!(err, VfsError::Io { .. }), "got {err:?}");
+
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let err = publish_error(&denied, true, &dest());
+        assert!(matches!(err, VfsError::Io { .. }), "got {err:?}");
+
+        let occupied = io::Error::from(io::ErrorKind::AlreadyExists);
+        let err = publish_error(&occupied, true, &dest());
+        assert!(
+            matches!(&err, VfsError::AlreadyExists { path } if path == "/claimed.bin"),
+            "got {err:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod precheck_tests {
+    use super::*;
+    use crate::provider::{FastCopyOptions, VfsProvider, WriteOptions};
+    use crate::LocalProvider;
+
+    fn staging_leftovers(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .expect("read fixture directory")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| is_staging_name(&entry.file_name()))
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    fn copy(provider: &LocalProvider, dest: &str, no_replace: bool) -> u64 {
+        provider
+            .fast_copy(
+                &VPath::parse("/source.bin").expect("vpath"),
+                &VPath::parse(dest).expect("vpath"),
+                FastCopyOptions {
+                    no_replace,
+                    ..FastCopyOptions::default()
+                },
+                &mut |_| true,
+            )
+            .expect("fast copy")
+            .bytes_copied
+    }
+
+    fn write(provider: &LocalProvider, dest: &str, no_replace: bool, bytes: &[u8]) {
+        let mut handle = provider
+            .write(
+                &VPath::parse(dest).expect("vpath"),
+                WriteOptions {
+                    no_replace,
+                    ..WriteOptions::default()
+                },
+            )
+            .expect("open write");
+        handle.write_all(bytes).expect("stream");
+        handle.finish().expect("publish");
+    }
+
+    /// Under no-replace on Windows, `CopyFileExW` (or the staging open) and
+    /// the no-replace rename refuse every bad case themselves, so the
+    /// engine's copy looks at nothing before acting.
+    #[test]
+    #[cfg(windows)]
+    fn a_no_replace_fast_copy_on_windows_makes_no_precheck_stat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("source.bin"), b"precheck source").expect("source");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+
+        observe_prechecks();
+        let copied = copy(&provider, "/copied.bin", true);
+        let prechecks = take_prechecks();
+
+        assert_eq!(prechecks, Vec::new(), "no stat may precede the copy");
+        assert_eq!(copied, b"precheck source".len() as u64);
+        assert_eq!(
+            fs::read(dir.path().join("copied.bin")).expect("read copy"),
+            b"precheck source"
+        );
+        assert_eq!(staging_leftovers(dir.path()), Vec::<PathBuf>::new());
+    }
+
+    /// The streaming counterpart: a no-replace write on Windows opens its
+    /// staging file and publishes without a stat before either.
+    #[test]
+    #[cfg(windows)]
+    fn a_no_replace_streaming_write_on_windows_makes_no_precheck_stat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+
+        observe_prechecks();
+        write(&provider, "/written.bin", true, b"precheck write");
+        let prechecks = take_prechecks();
+
+        assert_eq!(prechecks, Vec::new(), "no stat may precede the write");
+        assert_eq!(
+            fs::read(dir.path().join("written.bin")).expect("read write"),
+            b"precheck write"
+        );
+        assert_eq!(staging_leftovers(dir.path()), Vec::<PathBuf>::new());
+    }
+
+    /// A replacing publish keeps every pre-check on every platform: a
+    /// replacing rename would otherwise meet a directory at the destination
+    /// with platform-specific results.
+    #[test]
+    fn a_replacing_fast_copy_and_write_keep_their_precheck_stats() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("source.bin"), b"precheck source").expect("source");
+        let provider = LocalProvider::new(dir.path().to_path_buf());
+
+        if provider.capabilities().fast_copy {
+            observe_prechecks();
+            copy(&provider, "/copied.bin", false);
+            assert_eq!(
+                take_prechecks(),
+                vec![
+                    PrecheckTestEvent::Source,
+                    PrecheckTestEvent::Parent,
+                    PrecheckTestEvent::Destination,
+                    PrecheckTestEvent::Destination,
+                ],
+                "a replacing fast copy checks source, parent, and destination at start and publish"
+            );
+        }
+
+        observe_prechecks();
+        write(&provider, "/written.bin", false, b"precheck write");
+        assert_eq!(
+            take_prechecks(),
+            vec![
+                PrecheckTestEvent::Parent,
+                PrecheckTestEvent::Destination,
+                PrecheckTestEvent::Destination,
+            ],
+            "a replacing write checks parent and destination at open and publish"
+        );
     }
 }

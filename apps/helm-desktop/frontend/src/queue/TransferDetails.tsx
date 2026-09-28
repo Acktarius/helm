@@ -39,6 +39,8 @@ export interface TransferDetailsProps {
   observation: Observation | undefined;
   pending?: PendingAction;
   fileOutcomes?: FileOutcomeWindow;
+  /** Absolute file index of `fileOutcomes.rows[0]`. */
+  fileOutcomesOffset?: number;
   jobErrors?: JobErrorWindow;
   onClose: () => void;
   onAction: (job: JobInfo, action: JobAction) => void;
@@ -422,14 +424,13 @@ export function TransferDetails(props: TransferDetailsProps) {
 
           <Show when={tab() === "files"}>
             <div class="transfer-details__files" role="tabpanel">
-              <Show when={presented().currentFile.name || presented().currentFile.phaseNote}>
-                <p class="transfer-details__current-summary">
-                  {presented().currentFile.phaseNote ?? presented().currentFile.name}
-                  <Show when={presented().currentFile.bytesText}>
-                    {(text) => <> · {text()}</>}
-                  </Show>
-                </p>
-              </Show>
+              {/* Always mounted: toggling it between files moved the table. */}
+              <p class="transfer-details__current-summary">
+                {presented().currentFile.phaseNote ?? presented().currentFile.name ?? " "}
+                <Show when={presented().currentFile.bytesText}>
+                  {(text) => <> · {text()}</>}
+                </Show>
+              </p>
               <div class="transfer-details__files-list">
                 <table class="transfer-details__table">
                   <thead>
@@ -479,8 +480,8 @@ export function TransferDetails(props: TransferDetailsProps) {
               <Show when={props.fileOutcomes}>
                 {(page) => (
                   <div class="transfer-details__paging">
-                    <span>{retainedRangeText(page())}</span>
-                    <Show when={hasMoreFileOutcomes(page())}>
+                    <span>{retainedRangeText(page(), props.fileOutcomesOffset)}</span>
+                    <Show when={hasMoreFileOutcomes(page(), props.fileOutcomesOffset)}>
                       <button
                         type="button"
                         class="shell-overlay__btn"

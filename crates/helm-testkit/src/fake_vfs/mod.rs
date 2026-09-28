@@ -124,6 +124,9 @@ pub struct FakeVfs {
     clock: TestClock,
     /// Scripted watch feeds, keyed by watched path segments.
     scripts: Mutex<HashMap<Key, WatchScript>>,
+    /// What [`VfsProvider::parallel_items`] reports. One unless a test opts
+    /// in, so every deterministic test keeps its serial schedule.
+    parallel_items: usize,
 }
 
 impl Default for FakeVfs {
@@ -148,7 +151,16 @@ impl FakeVfs {
             faults: Arc::new(Mutex::new(FaultSchedule::new(clock.clone()))),
             clock,
             scripts: Mutex::new(HashMap::new()),
+            parallel_items: 1,
         }
+    }
+
+    /// Report `width` from [`VfsProvider::parallel_items`] — for tests that
+    /// opt into parallel item execution. Every write-side obligation already
+    /// holds under concurrent writes (the medium is behind one lock).
+    pub fn with_parallel_items(mut self, width: usize) -> Self {
+        self.parallel_items = width;
+        self
     }
 
     /// Load a tree from the TOML fixture schema documented in
@@ -199,10 +211,7 @@ impl FakeVfs {
 
     /// Consult the schedule before performing a whole-call operation.
     fn check(&self, op: OpKind, path: &VPath) -> VfsResult<()> {
-        match lock_or_recover(&self.faults).before_call(op, path) {
-            CallOutcome::Proceed => Ok(()),
-            CallOutcome::Fail(err) => Err(err),
-        }
+        consult(&self.faults, &self.tree, op, path)
     }
 
     /// How many writes have been accepted but neither published nor
@@ -269,9 +278,49 @@ impl FakeVfs {
     }
 }
 
+/// Consult the schedule before a whole-call operation on `path`, then create
+/// whatever [`FaultRule::occupy`] rules asked for before the call proceeds.
+///
+/// Shared by the provider and its write handles (which consult
+/// [`OpKind::NoReplacePublish`]). The schedule lock is released before the
+/// tree lock is taken, so a handle holding neither can call it.
+pub(crate) fn consult(
+    faults: &Mutex<FaultSchedule>,
+    tree: &Mutex<Tree>,
+    op: OpKind,
+    path: &VPath,
+) -> VfsResult<()> {
+    let (outcome, hang, occupants) = {
+        let mut schedule = lock_or_recover(faults);
+        let (outcome, hang) = schedule.before_call(op, path);
+        (outcome, hang, schedule.take_occupants())
+    };
+    // Outside the schedule lock, so a hung call blocks only itself.
+    if let Some(gate) = hang {
+        gate.await_release();
+    }
+    if !occupants.is_empty() {
+        let mut tree = lock_or_recover(tree);
+        for (occupant, content) in occupants {
+            // A refused occupant (no parent, a directory in the way) is a
+            // fixture mistake the test's own assertions on the occupant
+            // surface; the call under test still proceeds.
+            let _ = tree.occupy(&occupant, content);
+        }
+    }
+    match outcome {
+        CallOutcome::Proceed => Ok(()),
+        CallOutcome::Fail(err) => Err(err),
+    }
+}
+
 impl VfsProvider for FakeVfs {
     fn kind(&self) -> helm_vfs::ProviderKind {
         helm_vfs::ProviderKind::Virtual
+    }
+
+    fn parallel_items(&self) -> usize {
+        self.parallel_items
     }
 
     /// Every flag is `true`, and each one is an obligation the tests in this
@@ -315,7 +364,8 @@ impl VfsProvider for FakeVfs {
 
     fn write(&self, path: &VPath, opts: WriteOptions) -> VfsResult<WriteHandle> {
         self.check(OpKind::Write, path)?;
-        let stage = lock_or_recover(&self.tree).begin_write(path, opts.staging_tag)?;
+        let stage =
+            lock_or_recover(&self.tree).begin_write(path, opts.staging_tag, opts.no_replace)?;
         Ok(WriteHandle::new(Box::new(StagedWriteSink::new(
             Arc::clone(&self.tree),
             Arc::clone(&self.faults),

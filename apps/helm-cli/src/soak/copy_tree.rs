@@ -1,8 +1,8 @@
 //! `soak copy-tree`: generate a nested, size-distributed forest, copy it
 //! through the real operation engine, verify the copy, and gate the
 //! large-file subset's throughput against a same-run native-tool baseline
-//! copy of that same subset — with the whole-forest ratio also measured and
-//! recorded, informationally.
+//! copy of that same subset — and gate the whole-forest ratio against the
+//! same native tool at a lower, stated floor.
 //!
 //! Spec (`soak-suite`, "Copy-tree soak proves the operation engine at
 //! scale"): generate the forest (full: 1,000,000 entries; smoke: 100,000),
@@ -11,13 +11,15 @@
 //! The throughput budget is relative and scoped to the forest's large
 //! (multi-megabyte) files, the way ARCHITECTURE §3 scopes it: engine bytes/s
 //! over those files >= 95% of a same-run native recursive copy of the
-//! identical subset. The whole-forest ratio is measured too and recorded,
-//! but never gated — §3's budget was never written to cover
-//! small-file-dominated throughput, where per-entry queue overhead
-//! (journaling, progress) structurally dominates; gating that number would
-//! gate something §3 never promised (finding F74: a real smoke run measured
-//! a 0.041 whole-forest ratio against the strict 0.95 floor — an honest
-//! small-file-overhead result, not an engine regression).
+//! identical subset. The whole-forest ratio is gated separately at
+//! `AtLeast 0.8` (task 7.2 of `copy-engine-throughput`): §3's 0.95 budget
+//! was never written to cover small-file-dominated throughput, where
+//! per-entry queue overhead (journaling, progress) weighs more, so it holds
+//! its own stated budget instead of the large-file floor. It was recorded
+//! but ungated while that overhead dominated (finding F74: a smoke run once
+//! measured 0.041). With the `copy-engine-throughput` executor it measures
+//! above 1 on Windows smoke runs, so small-file throughput is now held to a
+//! budget rather than only reported.
 //!
 //! # Reusing the real `copy` path
 //!
@@ -30,18 +32,27 @@
 //! # Copy order: gated counterbalance before the whole-forest pair
 //!
 //! The gated large-file phase uses the fixed symmetric schedule
-//! `Q N / N Q / N Q / Q N`, where Q is the real in-process operation queue and
-//! N is the platform native copy. Every row resets its method's reused
-//! destination, requires a successful `sync` immediately before timing, and
-//! validates outside the timer. Page cache is deliberately not dropped. The
-//! primary ratio is `sum(N seconds) / sum(Q seconds)`; both replicated order
-//! groups are gated independently at the same 0.95 floor so one order cannot
-//! conceal the other. No valid row is discarded or rerun.
+//! `Q N / N Q / N Q / Q N / Q N / N Q / N Q / Q N` (eight pairs, sixteen rows),
+//! where Q is the real in-process operation queue and N is the platform native
+//! copy. Every row resets its method's reused destination, requires a
+//! successful `sync` immediately before timing, and validates outside the
+//! timer. Page cache is deliberately not dropped. The primary ratio is
+//! `sum(N seconds) / sum(Q seconds)`; both replicated order groups (pairs 1,
+//! 4, 5, 8 and pairs 2, 3, 6, 7) are gated independently at the same 0.95
+//! floor so one order cannot conceal the other. No valid row is discarded or
+//! rerun.
 //!
-//! The whole-forest pair remains second and informational. An earlier layout
-//! ran it first; on commodity hosts its multi-GB dirty writeback storm poisoned
-//! the gated measurement. Verification still uses the later whole-forest queue
-//! copy, and the informational pair remains unchanged.
+//! On Windows the three large-file ratios are informational (task 7.3b,
+//! finding F6): same budgets, still measured, validated and listed in the
+//! report with their status, but they never fail the scenario, because the
+//! last large file's publishing rename waits behind write-back of the
+//! just-copied data twice where robocopy waits once. The whole-forest ratio
+//! gates on every platform; see [`LargeFilePolicy`].
+//!
+//! The whole-forest pair runs second. An earlier layout ran it first; on
+//! commodity hosts its multi-GB dirty writeback storm poisoned the large-file
+//! measurement. Verification uses the whole-forest queue copy, and the pair's
+//! ratio is the fourth gated metric (`AtLeast 0.8`).
 //!
 //! # Two ratios, one honest measurement mechanism
 //!
@@ -59,26 +70,16 @@
 //!    file list is then mirrored into its OWN single-source directory tree
 //!    (see [`build_large_subset_source`]'s doc comment for why a single
 //!    source directory, not one top-level source per large file, is
-//!    load-bearing here) and copied through four counterbalanced real-queue/
+//!    load-bearing here) and copied through eight counterbalanced real-queue/
 //!    native pairs. The equal-work aggregate and both order groups are gated;
 //!    the aggregate preserves the stable metric name
 //!    `copy-tree-large-file-throughput-ratio`.
-//! 2. **Whole forest** (informational): one engine copy + one native copy of
-//!    the entire generated tree. Its ratio is recorded in `note`, never gated
-//!    (finding F74).
-//!
-//! # Why the aggregate ratio lives in the report `note`, not a second metric
-//!
-//! [`super::ScenarioMetric`] carries no "informational, never gated" flag —
-//! every metric a scenario returns is judged by the harness's budget check.
-//! Adding such a flag would widen that shared contract for every present
-//! and future scenario to carry a case only this scenario currently needs.
-//! `nav-leak` already establishes the house pattern for "measured, reported,
-//! not gated" (its absolute RSS percentiles live in `note`, never as a
-//! metric); the aggregate ratio follows that precedent instead of growing
-//! the harness surface. `note` still lands in the JSONL report line (spec:
-//! "recorded in the report") — it is simply never a [`super::ScenarioMetric`]
-//! for [`super::finish_single`] to evaluate.
+//! 2. **Whole forest** (gated at `AtLeast 0.8`): one engine copy + one
+//!    native copy of the entire generated tree. Its ratio
+//!    `copy-tree-whole-forest-throughput-ratio` (native seconds over engine
+//!    seconds) is the fourth [`super::ScenarioMetric`], judged by the
+//!    harness's budget check after the multiplier like the other three, and
+//!    also written into `note`.
 //!
 //! # Size mix: large enough that the §3 copy budget is about bytes, not items
 //!
@@ -162,7 +163,12 @@ const MICRO_LARGE_EVERY_NTH: usize = 10_000;
 /// of the same-run native baseline's bytes/s (spec: ">= 95%").
 const NATIVE_RATIO_BUDGET: f64 = 0.95;
 
-/// The counterbalanced gate performs eight lifetime copy rows but reuses
+/// Whole-forest floor (spec `soak-scenarios`, "Whole-forest ratio is gated"):
+/// engine bytes/s over the whole generated forest must be at least this
+/// fraction of the same-run native recursive copy's bytes/s.
+const WHOLE_FOREST_RATIO_BUDGET: f64 = 0.8;
+
+/// The counterbalanced gate performs sixteen lifetime copy rows but reuses
 /// exactly these two destination trees, so lifetime repetitions do not add
 /// any concurrent disk/inode footprint.
 const GATED_DESTINATION_TREES: u64 = 2;
@@ -195,15 +201,48 @@ impl PairOrder {
     }
 }
 
-const COUNTERBALANCED_PAIR_ORDERS: [PairOrder; 4] = [
+/// The fixed schedule: the symmetric `Q,N / N,Q / N,Q / Q,N` block run twice
+/// (task 7.2b of `copy-engine-throughput`, ADR-0067 amendment). Eight pairs
+/// rather than four halve the per-ratio sampling noise measured on Windows
+/// (4–7 % coefficient of variation with four pairs, finding F15) without
+/// changing any budget. Queue-first pairs are 1, 4, 5, 8; native-first pairs
+/// 2, 3, 6, 7.
+const COUNTERBALANCED_PAIR_ORDERS: [PairOrder; 8] = [
+    PairOrder::QueueThenNative,
+    PairOrder::NativeThenQueue,
+    PairOrder::NativeThenQueue,
+    PairOrder::QueueThenNative,
     PairOrder::QueueThenNative,
     PairOrder::NativeThenQueue,
     PairOrder::NativeThenQueue,
     PairOrder::QueueThenNative,
 ];
 
-fn counterbalanced_pair_orders() -> [PairOrder; 4] {
+fn counterbalanced_pair_orders() -> [PairOrder; 8] {
     COUNTERBALANCED_PAIR_ORDERS
+}
+
+/// The schedule as the report states it: `X,Y / …` per pair, then the flat
+/// row sequence.
+fn schedule_label() -> String {
+    let pairs: Vec<&str> = counterbalanced_pair_orders()
+        .into_iter()
+        .map(PairOrder::label)
+        .collect();
+    let rows: Vec<&str> = counterbalanced_pair_orders()
+        .into_iter()
+        .flat_map(PairOrder::methods)
+        .map(|method| match method {
+            CopyMethod::Queue => "Q",
+            CopyMethod::Native => "N",
+        })
+        .collect();
+    format!("{} (flat: {})", pairs.join(" / "), rows.join(" "))
+}
+
+/// Timed rows in the gated phase: two per pair.
+fn gated_row_count() -> usize {
+    counterbalanced_pair_orders().len() * 2
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -367,7 +406,7 @@ fn spec_for(params: &CopyTreeParams, shape: FixtureShape) -> ForestSpec {
 /// - **Gated-phase peak**: `per_tree + 3 × large_only` — whole-forest source
 ///   plus the mirrored subset source (conservative full-copy fallback for
 ///   [`build_large_subset_source`]'s hard-links) plus the two reused large-only
-///   destinations. Four lifetime pairs still hold at most those two destination
+///   destinations. Eight lifetime pairs still hold at most those two destination
 ///   trees concurrently, so counterbalancing does not change this projection.
 /// - **Whole-forest-phase peak**: `3 × per_tree` — source + engine dest +
 ///   native dest (after large-subset scratch is freed).
@@ -513,7 +552,7 @@ fn build_large_subset_source(
 }
 
 /// Measure the real product queue against the platform native recursive copy
-/// in the fixed QN/NQ/NQ/QN schedule. Destination reset, checked sync, and
+/// in the fixed QN/NQ/NQ/QN/QN/NQ/NQ/QN schedule. Destination reset, checked sync, and
 /// exact/sample validation are deliberately outside each timed copy window.
 fn measure_counterbalanced_gate(
     source: &Path,
@@ -578,8 +617,111 @@ fn measure_counterbalanced_gate(
     Ok((native_tool, pairs))
 }
 
-/// The `copy-tree` soak scenario (spec: `soak-suite`, "Copy-tree soak
-/// proves the operation engine at scale").
+/// A step of the gated phase, recorded for tests (task 6c.2).
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GatePhaseEvent {
+    /// This generated forest or large-subset file was flushed to stable
+    /// storage.
+    Flushed(PathBuf),
+    /// A gated row's timer started (recorded by a test's measurement).
+    TimingStarted,
+}
+
+#[cfg(test)]
+thread_local! {
+    static GATE_PHASE_EVENTS: std::cell::RefCell<Option<Vec<GatePhaseEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Start recording [`GatePhaseEvent`]s on this thread.
+#[cfg(test)]
+fn observe_gate_phase() {
+    GATE_PHASE_EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
+}
+
+/// Stop recording and return what was recorded since [`observe_gate_phase`].
+#[cfg(test)]
+fn take_gate_phase() -> Vec<GatePhaseEvent> {
+    GATE_PHASE_EVENTS.with(|events| events.borrow_mut().take().unwrap_or_default())
+}
+
+#[cfg(test)]
+fn record_gate_phase(event: GatePhaseEvent) {
+    GATE_PHASE_EVENTS.with(|events| {
+        if let Some(events) = events.borrow_mut().as_mut() {
+            events.push(event);
+        }
+    });
+}
+
+/// Flush every file of the generated forest `forest` and of the large-subset
+/// source `subset_source` to stable storage, then run the gated measurement
+/// `measure` (whose rows start their own timers).
+///
+/// Finding F6 (Q3) of `copy-engine-throughput`: row 1 — always the queue —
+/// ran straight after fixture generation and paid for the fixture's pending
+/// write-back (4.02 s against 2.77–3.08 s for the other queue rows on the F6
+/// host). Flushing only the two large-subset files left the bias in place
+/// (task 6c.2 smoke runs: row 1 Q 1.93 and 2.01 s against 1.29–1.33 s for
+/// the other Q rows); so did pre-opening the queue session (row 1 Q 2.18,
+/// 2.14 s — the open takes ≈ 20–40 ms). What removed it is the write-back of
+/// the ~100 000 small files generated beside them: with the whole forest
+/// flushed first, row 1 Q measured 1.27 and 1.35 s against 1.27–1.33 s for
+/// the other Q rows. Each file is flushed with `File::sync_all` (`fsync` /
+/// `FlushFileBuffers`, no administrator rights needed, unlike flushing a
+/// whole volume), outside every timer and on every platform — ≈ 18 s for the
+/// smoke forest on the F6 host. The subset is flushed after the forest
+/// because it holds copies where hard links were refused. Budgets are
+/// unchanged (ADR-0064): this is setup, not a timed row.
+fn run_gated_phase<T>(
+    forest: &Path,
+    subset_source: &Path,
+    measure: impl FnOnce() -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    flush_files_under(forest)?;
+    flush_files_under(subset_source)?;
+    measure()
+}
+
+/// `File::sync_all` every regular file under `dir`, depth first in name
+/// order. A file that cannot be opened for writing or flushed fails the
+/// phase, naming the file.
+fn flush_files_under(dir: &Path) -> Result<(), CliError> {
+    let mut entries = std::fs::read_dir(dir)
+        .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| {
+            CliError::Msg(format!(
+                "cannot list fixture directory {} to flush it: {e}",
+                dir.display()
+            ))
+        })?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            flush_files_under(&path)?;
+        } else if file_type.is_file() {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| {
+                    CliError::Msg(format!(
+                        "cannot flush fixture file {} before the gated rows: {e}",
+                        path.display()
+                    ))
+                })?;
+            #[cfg(test)]
+            record_gate_phase(GatePhaseEvent::Flushed(path));
+        }
+    }
+    Ok(())
+}
+
+/// The `copy-tree` soak scenario (spec: `soak-scenarios`, "Copy-tree soak
+/// gates large-file and whole-forest throughput").
 pub struct CopyTreeScenario;
 
 impl Scenario for CopyTreeScenario {
@@ -643,22 +785,27 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
         )));
     }
 
-    // Gated phase first, before the whole-forest write storm. Four
-    // predeclared counterbalanced pairs reuse the same two destination trees;
-    // every row resets, syncs, times, and validates independently.
+    // Gated phase first, before the whole-forest write storm. The generated
+    // forest and the subset are flushed to stable storage before the first
+    // row (task 6c.2);
+    // then eight predeclared counterbalanced pairs reuse the same two
+    // destination trees, and every row resets, syncs, times, and validates
+    // independently.
     let subset_source = root.path().join("source-large-subset");
     build_large_subset_source(&source, &large_files, &subset_source)?;
     let engine_large_dest = root.path().join("engine-copy-large");
     let native_large_dest = root.path().join("native-baseline-large");
     let large_file_count = u64::try_from(large_files.len())
         .map_err(|_| CliError::Msg("copy-tree large-file count exceeds u64".to_owned()))?;
-    let (native_tool, pair_measurements) = measure_counterbalanced_gate(
-        &subset_source,
-        &engine_large_dest,
-        &native_large_dest,
-        large_file_count,
-        large_total_bytes,
-    )?;
+    let (native_tool, pair_measurements) = run_gated_phase(&source, &subset_source, || {
+        measure_counterbalanced_gate(
+            &subset_source,
+            &engine_large_dest,
+            &native_large_dest,
+            large_file_count,
+            large_total_bytes,
+        )
+    })?;
     let counterbalanced = summarize_counterbalanced_pairs(&pair_measurements);
 
     // Probe LocalProvider's fast-copy mechanism on this host (outside the
@@ -670,7 +817,7 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     // so gated and whole-forest phases do not hold disk concurrently.
     remove_large_subset_scratch(root.path())?;
 
-    // Informational phase: whole forest, same engine-first order.
+    // Whole-forest phase (gated at AtLeast 0.8): engine copy, then native.
     let engine_start = Instant::now();
     run_copy(
         std::slice::from_ref(&source),
@@ -699,31 +846,9 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     let native_throughput = summary.total_bytes as f64 / native_secs;
     let aggregate_ratio = engine_throughput / native_throughput;
 
-    let large_ratio_metric = ScenarioMetric {
-        name: "copy-tree-large-file-throughput-ratio".to_owned(),
-        measured: counterbalanced.primary_ratio,
-        budget: NATIVE_RATIO_BUDGET,
-        unit: "ratio".to_owned(),
-        direction: MetricDirection::AtLeast,
-    };
-    let queue_first_metric = ScenarioMetric {
-        name: "copy-tree-large-file-queue-first-throughput-ratio".to_owned(),
-        measured: counterbalanced.queue_first_ratio,
-        budget: NATIVE_RATIO_BUDGET,
-        unit: "ratio".to_owned(),
-        direction: MetricDirection::AtLeast,
-    };
-    let native_first_metric = ScenarioMetric {
-        name: "copy-tree-large-file-native-first-throughput-ratio".to_owned(),
-        measured: counterbalanced.native_first_ratio,
-        budget: NATIVE_RATIO_BUDGET,
-        unit: "ratio".to_owned(),
-        direction: MetricDirection::AtLeast,
-    };
-    let metrics = vec![large_ratio_metric, queue_first_metric, native_first_metric];
-    let ratio_violated = metrics
-        .iter()
-        .any(|metric| metric.exceeds_budget(ctx.multiplier));
+    let metrics = gated_metrics(&counterbalanced, aggregate_ratio);
+    let policy = LargeFilePolicy::for_host();
+    let throughput_failure = throughput_failure_note(&metrics, ctx.multiplier, policy);
 
     let pair_note = pair_measurements
         .iter()
@@ -749,13 +874,14 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
     let mut note = format!(
         concat!(
             "native baseline tool: {native_tool}; counterbalanced order: ",
-            "Q,N / N,Q / N,Q / Q,N (flat: Q N N Q N Q Q N); ",
-            "{cache_treatment}; {pair_note}; aggregate sum(N)/sum(Q) {:.9}; ",
+            "{schedule}; ",
+            "{cache_treatment}; generated forest and large-subset files flushed to ",
+            "stable storage before the first row; {pair_note}; aggregate sum(N)/sum(Q) {:.9}; ",
             "queue-first group sum(N)/sum(Q) {:.9}; native-first group sum(N)/sum(Q) {:.9}; ",
-            "8/8 rows validated exact membership, per-file sizes, file/byte totals, and ",
+            "{rows}/{rows} rows validated exact membership, per-file sizes, file/byte totals, and ",
             "deterministic content-hash sample ({} files, {large_total_bytes} bytes per row); ",
-            "local fast-copy mechanism: {mechanism_note}; whole-forest (informational, ",
-            "ungated) engine/native throughput ratio {aggregate_ratio:.4}"
+            "local fast-copy mechanism: {mechanism_note}; whole-forest (gated, AtLeast ",
+            "{whole_forest_budget:.2}) engine/native throughput ratio {aggregate_ratio:.4}"
         ),
         counterbalanced.primary_ratio,
         counterbalanced.queue_first_ratio,
@@ -767,17 +893,18 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
         large_total_bytes = large_total_bytes,
         mechanism_note = mechanism_note,
         aggregate_ratio = aggregate_ratio,
+        whole_forest_budget = WHOLE_FOREST_RATIO_BUDGET,
+        schedule = schedule_label(),
+        rows = gated_row_count(),
     );
+    note.push_str(&ratio_status_note(&metrics, ctx.multiplier, policy));
     if let Some(reason) = &verify_result {
         outcome = ScenarioOutcome::Fail;
         note.push_str(&format!("; verification FAILED: {reason}"));
     }
-    if ratio_violated {
+    if let Some(failure) = throughput_failure {
         outcome = ScenarioOutcome::Fail;
-        note.push_str(&format!(
-            "; at least one counterbalanced large-file ratio fell below the effective budget (strict budget {NATIVE_RATIO_BUDGET:.2}, multiplier {:.2})",
-            ctx.multiplier,
-        ));
+        note.push_str(&failure);
     }
 
     Ok(ScenarioRun {
@@ -785,6 +912,139 @@ fn run_copy_tree(profile: SoakProfile, ctx: &ScenarioContext) -> Result<Scenario
         metrics,
         note: Some(note),
     })
+}
+
+/// The scenario's gated metrics, in report order.
+fn gated_metrics(
+    counterbalanced: &CounterbalancedSummary,
+    whole_forest_ratio: f64,
+) -> Vec<ScenarioMetric> {
+    let at_least = |name: &str, measured: f64, budget: f64| ScenarioMetric {
+        name: name.to_owned(),
+        measured,
+        budget,
+        unit: "ratio".to_owned(),
+        direction: MetricDirection::AtLeast,
+    };
+    vec![
+        at_least(
+            "copy-tree-large-file-throughput-ratio",
+            counterbalanced.primary_ratio,
+            NATIVE_RATIO_BUDGET,
+        ),
+        at_least(
+            "copy-tree-large-file-queue-first-throughput-ratio",
+            counterbalanced.queue_first_ratio,
+            NATIVE_RATIO_BUDGET,
+        ),
+        at_least(
+            "copy-tree-large-file-native-first-throughput-ratio",
+            counterbalanced.native_first_ratio,
+            NATIVE_RATIO_BUDGET,
+        ),
+        at_least(
+            "copy-tree-whole-forest-throughput-ratio",
+            whole_forest_ratio,
+            WHOLE_FOREST_RATIO_BUDGET,
+        ),
+    ]
+}
+
+/// Metric-name prefix shared by the three large-file ratios.
+const LARGE_FILE_METRIC_PREFIX: &str = "copy-tree-large-file-";
+
+/// Why the large-file ratios do not gate on Windows, as the report states it.
+const WINDOWS_LARGE_FILE_REASON: &str = "large-file ratios informational on windows (publish rename waits behind write-back twice; finding F6)";
+
+/// Whether the three large-file ratios can fail the scenario (task 7.3b of
+/// `copy-engine-throughput`, finding F6). On Windows the last large file's
+/// publishing rename waits behind write-back of the just-copied data twice
+/// where the native tool waits once, so those ratios are measured, validated
+/// and reported with the same budgets but are informational there. The
+/// whole-forest ratio gates under both policies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LargeFilePolicy {
+    Gated,
+    InformationalOnWindows,
+}
+
+impl LargeFilePolicy {
+    fn for_host() -> Self {
+        if cfg!(windows) {
+            Self::InformationalOnWindows
+        } else {
+            Self::Gated
+        }
+    }
+
+    fn gates(self, metric: &ScenarioMetric) -> bool {
+        match self {
+            Self::Gated => true,
+            Self::InformationalOnWindows => !metric.name.starts_with(LARGE_FILE_METRIC_PREFIX),
+        }
+    }
+}
+
+/// The note suffix for a throughput-gate failure, naming every ratio that
+/// `policy` gates and that is below its effective budget under `multiplier`,
+/// with its achieved value, or `None` when every gated ratio meets its budget.
+fn throughput_failure_note(
+    metrics: &[ScenarioMetric],
+    multiplier: f64,
+    policy: LargeFilePolicy,
+) -> Option<String> {
+    let violated: Vec<String> = metrics
+        .iter()
+        .filter(|metric| policy.gates(metric) && metric.exceeds_budget(multiplier))
+        .map(|metric| {
+            format!(
+                "`{}` {:.3} below effective budget {:.3} (strict budget {:.2}, multiplier {multiplier:.2})",
+                metric.name,
+                metric.measured,
+                metric.effective_budget(multiplier),
+                metric.budget,
+            )
+        })
+        .collect();
+    (!violated.is_empty()).then(|| format!("; throughput gate FAILED: {}", violated.join(", ")))
+}
+
+/// Every ratio with its value, budget, effective budget and status (`pass`
+/// or `below budget`, plus `, informational` where `policy` does not gate
+/// it), then the reason when the large-file ratios are informational.
+fn ratio_status_note(
+    metrics: &[ScenarioMetric],
+    multiplier: f64,
+    policy: LargeFilePolicy,
+) -> String {
+    let entries: Vec<String> = metrics
+        .iter()
+        .map(|metric| {
+            let status = if metric.exceeds_budget(multiplier) {
+                "below budget"
+            } else {
+                "pass"
+            };
+            let informational = if policy.gates(metric) {
+                ""
+            } else {
+                ", informational"
+            };
+            format!(
+                "`{}` {:.3} (budget AtLeast {:.2}, effective {:.3}) {status}{informational}",
+                metric.name,
+                metric.measured,
+                metric.budget,
+                metric.effective_budget(multiplier),
+            )
+        })
+        .collect();
+    let mut note = format!("; ratios: {}", entries.join(" | "));
+    if policy == LargeFilePolicy::InformationalOnWindows {
+        note.push_str("; ");
+        note.push_str(WINDOWS_LARGE_FILE_REASON);
+    }
+    note
 }
 
 /// Recursively remove the three gated-phase scratch trees under `fixture_root`
@@ -1505,33 +1765,121 @@ pub(super) fn run_layer_timing(
 mod tests {
     use super::*;
 
+    /// The spec's fixed schedule (`soak-scenarios`, "Copy-tree soak gates
+    /// large-file and whole-forest throughput"), as the spec writes it.
+    const SPEC_SCHEDULE: &str = "Q,N / N,Q / N,Q / Q,N / Q,N / N,Q / N,Q / Q,N";
+
+    /// [`SPEC_SCHEDULE`] parsed into its pairs' methods.
+    fn spec_pairs() -> Vec<[CopyMethod; 2]> {
+        SPEC_SCHEDULE
+            .split(" / ")
+            .map(|pair| {
+                let method = |code: &str| match code {
+                    "Q" => CopyMethod::Queue,
+                    "N" => CopyMethod::Native,
+                    other => panic!("unknown method `{other}` in {SPEC_SCHEDULE}"),
+                };
+                let (first, second) = pair.split_once(',').expect("pair is `X,Y`");
+                [method(first), method(second)]
+            })
+            .collect()
+    }
+
+    /// 1-based pair numbers whose first row is `first` in [`SPEC_SCHEDULE`].
+    fn spec_pair_numbers_starting_with(first: CopyMethod) -> BTreeSet<usize> {
+        spec_pairs()
+            .iter()
+            .enumerate()
+            .filter(|(_, methods)| methods[0] == first)
+            .map(|(index, _)| index + 1)
+            .collect()
+    }
+
+    /// Task 7.2b: eight fixed pairs, sixteen rows, in exactly the spec's order.
+    #[test]
+    fn the_gate_runs_sixteen_rows_in_the_spec_order() {
+        let expected_rows: Vec<CopyMethod> = spec_pairs().into_iter().flatten().collect();
+        let rows: Vec<CopyMethod> = counterbalanced_pair_orders()
+            .into_iter()
+            .flat_map(PairOrder::methods)
+            .collect();
+        assert_eq!(expected_rows.len(), 16);
+        assert_eq!(rows, expected_rows);
+
+        let flat: Vec<&str> = expected_rows
+            .iter()
+            .map(|method| match method {
+                CopyMethod::Queue => "Q",
+                CopyMethod::Native => "N",
+            })
+            .collect();
+        assert_eq!(
+            schedule_label(),
+            format!("{SPEC_SCHEDULE} (flat: {})", flat.join(" "))
+        );
+        assert_eq!(gated_row_count(), expected_rows.len());
+    }
+
+    /// Task 7.2b: the queue-first ratio covers pairs 1, 4, 5 and 8, the
+    /// native-first ratio pairs 2, 3, 6 and 7, the primary ratio all eight.
+    /// Every pair has its own durations, so a ratio over the wrong pairs (for
+    /// instance only the first four) comes out different.
+    #[test]
+    fn each_ratio_covers_the_spec_pairs() {
+        let queue_first = spec_pair_numbers_starting_with(CopyMethod::Queue);
+        let native_first = spec_pair_numbers_starting_with(CopyMethod::Native);
+        assert_eq!(queue_first, BTreeSet::from([1, 4, 5, 8]));
+        assert_eq!(native_first, BTreeSet::from([2, 3, 6, 7]));
+
+        let pairs: Vec<PairMeasurement> = counterbalanced_pair_orders()
+            .into_iter()
+            .enumerate()
+            .map(|(index, order)| {
+                let n = index as f64;
+                PairMeasurement::new(order, 2.0 + n * 1.5, 3.0 + n * n * 0.7)
+            })
+            .collect();
+        let ratio_over = |numbers: &BTreeSet<usize>| {
+            let covered = pairs
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| numbers.contains(&(index + 1)));
+            let (native, queue) = covered.fold((0.0, 0.0), |(n, q), (_, pair)| {
+                (n + pair.native_seconds, q + pair.queue_seconds)
+            });
+            native / queue
+        };
+        let all: BTreeSet<usize> = (1..=spec_pairs().len()).collect();
+        let summary = summarize_counterbalanced_pairs(&pairs);
+
+        assert_eq!(summary.primary_ratio, ratio_over(&all));
+        assert_eq!(summary.queue_first_ratio, ratio_over(&queue_first));
+        assert_eq!(summary.native_first_ratio, ratio_over(&native_first));
+
+        let first_four_only: BTreeSet<usize> =
+            queue_first.iter().copied().filter(|n| *n <= 4).collect();
+        assert_ne!(
+            ratio_over(&queue_first),
+            ratio_over(&first_four_only),
+            "fixture must tell eight-pair coverage from four-pair coverage"
+        );
+    }
+
     #[test]
     fn counterbalanced_schedule_and_aggregates_use_all_predeclared_pairs() {
         let orders = counterbalanced_pair_orders();
-        let flat: Vec<CopyMethod> = orders.iter().flat_map(|order| order.methods()).collect();
-        assert_eq!(
-            flat,
-            vec![
-                CopyMethod::Queue,
-                CopyMethod::Native,
-                CopyMethod::Native,
-                CopyMethod::Queue,
-                CopyMethod::Native,
-                CopyMethod::Queue,
-                CopyMethod::Queue,
-                CopyMethod::Native,
-            ]
-        );
 
         // Deliberately unequal queue durations make sum(N)/sum(Q) differ
         // from the mean of per-pair ratios. Every expectation is calculated
         // from this fixture rather than copied from a measured run.
-        let pairs = [
-            PairMeasurement::new(orders[0], 2.0, 3.0),
-            PairMeasurement::new(orders[1], 5.0, 4.0),
-            PairMeasurement::new(orders[2], 7.0, 8.0),
-            PairMeasurement::new(orders[3], 11.0, 10.0),
-        ];
+        let pairs: Vec<PairMeasurement> = orders
+            .iter()
+            .enumerate()
+            .map(|(index, order)| {
+                let n = index as f64;
+                PairMeasurement::new(*order, 2.0 + n * n, 3.0 + n * 2.0)
+            })
+            .collect();
         let summary = summarize_counterbalanced_pairs(&pairs);
         let expected_primary = pairs.iter().map(|pair| pair.native_seconds).sum::<f64>()
             / pairs.iter().map(|pair| pair.queue_seconds).sum::<f64>();
@@ -1616,27 +1964,29 @@ mod tests {
         assert_ne!(got.bytes, lifetime_sum_bytes);
         assert_ne!(got.inodes, lifetime_sum_inodes);
 
+        let pair_count = counterbalanced_pair_orders().len();
         let lifetime_methods: Vec<CopyMethod> = counterbalanced_pair_orders()
             .into_iter()
             .flat_map(PairOrder::methods)
             .collect();
+        assert_eq!(pair_count, 8);
         assert_eq!(
             lifetime_methods
                 .iter()
                 .filter(|method| **method == CopyMethod::Queue)
                 .count(),
-            4
+            pair_count
         );
         assert_eq!(
             lifetime_methods
                 .iter()
                 .filter(|method| **method == CopyMethod::Native)
                 .count(),
-            4
+            pair_count
         );
         assert_eq!(
             GATED_DESTINATION_TREES, 2,
-            "eight lifetime rows must reuse two destination trees, leaving peak unchanged"
+            "sixteen lifetime rows must reuse two destination trees, leaving peak unchanged"
         );
     }
 
@@ -2029,6 +2379,387 @@ mod tests {
         assert!(
             msg.contains("source-large-subset"),
             "error must name the failing scratch path, got: {msg}"
+        );
+    }
+}
+
+/// Task 7.2 of `copy-engine-throughput`: the whole-forest engine/native ratio
+/// is gated at `AtLeast 0.8` after the multiplier, beside the three large-file
+/// ratios (spec `soak-scenarios`, "Whole-forest ratio is gated" / "Whole-forest
+/// ratio at budget passes").
+#[cfg(test)]
+mod whole_forest_gate_tests {
+    use super::*;
+
+    const WHOLE_FOREST: &str = "copy-tree-whole-forest-throughput-ratio";
+
+    /// Large-file ratios that pass comfortably: each pair's native copy is
+    /// slower than its queue copy, so every group ratio is above 1.
+    fn passing_large_file_summary() -> CounterbalancedSummary {
+        let pairs: Vec<PairMeasurement> = counterbalanced_pair_orders()
+            .into_iter()
+            .enumerate()
+            .map(|(index, order)| {
+                let queue = 1.0 + index as f64;
+                PairMeasurement::new(order, queue, queue * 1.25)
+            })
+            .collect();
+        summarize_counterbalanced_pairs(&pairs)
+    }
+
+    fn whole_forest_budget(metrics: &[ScenarioMetric]) -> f64 {
+        metrics
+            .iter()
+            .find(|metric| metric.name == WHOLE_FOREST)
+            .map(|metric| metric.budget)
+            .unwrap_or_else(|| panic!("no `{WHOLE_FOREST}` metric in {metrics:?}"))
+    }
+
+    #[test]
+    fn whole_forest_ratio_below_budget_fails_naming_the_ratio_and_value() {
+        let summary = passing_large_file_summary();
+        let budget = whole_forest_budget(&gated_metrics(&summary, 1.0));
+        let whole_forest = budget * 0.9;
+        let metrics = gated_metrics(&summary, whole_forest);
+
+        let violated: Vec<&str> = metrics
+            .iter()
+            .filter(|metric| metric.exceeds_budget(1.0))
+            .map(|metric| metric.name.as_str())
+            .collect();
+        assert_eq!(violated, vec![WHOLE_FOREST]);
+
+        let note = throughput_failure_note(&metrics, 1.0, LargeFilePolicy::Gated)
+            .expect("a whole-forest ratio below budget must fail the throughput gate");
+        assert!(
+            note.contains(WHOLE_FOREST) && note.contains(&format!("{whole_forest:.3}")),
+            "the failure must name the whole-forest ratio and its value, got: {note}"
+        );
+        assert!(
+            !note.contains("copy-tree-large-file-throughput-ratio"),
+            "a passing large-file ratio must not be named as failing, got: {note}"
+        );
+    }
+
+    #[test]
+    fn whole_forest_ratio_at_budget_passes_and_all_four_ratios_are_gated() {
+        assert_eq!(WHOLE_FOREST_RATIO_BUDGET, 0.8, "spec: AtLeast 0.8");
+        let summary = passing_large_file_summary();
+        let metrics = gated_metrics(&summary, WHOLE_FOREST_RATIO_BUDGET);
+
+        assert_eq!(
+            throughput_failure_note(&metrics, 1.0, LargeFilePolicy::Gated),
+            None
+        );
+        let recorded: Vec<(&str, f64, f64)> = metrics
+            .iter()
+            .map(|metric| (metric.name.as_str(), metric.measured, metric.budget))
+            .collect();
+        assert_eq!(
+            recorded,
+            vec![
+                (
+                    "copy-tree-large-file-throughput-ratio",
+                    summary.primary_ratio,
+                    NATIVE_RATIO_BUDGET
+                ),
+                (
+                    "copy-tree-large-file-queue-first-throughput-ratio",
+                    summary.queue_first_ratio,
+                    NATIVE_RATIO_BUDGET
+                ),
+                (
+                    "copy-tree-large-file-native-first-throughput-ratio",
+                    summary.native_first_ratio,
+                    NATIVE_RATIO_BUDGET
+                ),
+                (
+                    WHOLE_FOREST,
+                    WHOLE_FOREST_RATIO_BUDGET,
+                    WHOLE_FOREST_RATIO_BUDGET
+                ),
+            ]
+        );
+        assert!(metrics
+            .iter()
+            .all(|metric| metric.direction == MetricDirection::AtLeast));
+    }
+
+    /// The multiplier loosens the whole-forest floor like every other
+    /// `AtLeast` budget: a ratio that fails strictly passes once divided.
+    #[test]
+    fn the_multiplier_loosens_the_whole_forest_floor() {
+        let summary = passing_large_file_summary();
+        let budget = whole_forest_budget(&gated_metrics(&summary, 1.0));
+        let metrics = gated_metrics(&summary, budget * 0.6);
+        assert!(throughput_failure_note(&metrics, 1.0, LargeFilePolicy::Gated).is_some());
+        assert_eq!(
+            throughput_failure_note(&metrics, 2.0, LargeFilePolicy::Gated),
+            None
+        );
+    }
+}
+
+/// Task 7.3b of `copy-engine-throughput` (finding F6): on Windows the three
+/// large-file ratios are informational — same budgets, still measured,
+/// validated and reported, never failing the scenario — while the
+/// whole-forest ratio stays gated on every platform. Both policies are
+/// exercised here whatever the host OS.
+#[cfg(test)]
+mod large_file_policy_tests {
+    use super::*;
+
+    const WHOLE_FOREST: &str = "copy-tree-whole-forest-throughput-ratio";
+    const LARGE_FILE_NAMES: [&str; 3] = [
+        "copy-tree-large-file-throughput-ratio",
+        "copy-tree-large-file-queue-first-throughput-ratio",
+        "copy-tree-large-file-native-first-throughput-ratio",
+    ];
+
+    /// Every large-file pair has the queue slower than native by `factor`.
+    fn summary_with_queue_slower_by(factor: f64) -> CounterbalancedSummary {
+        let pairs: Vec<PairMeasurement> = counterbalanced_pair_orders()
+            .into_iter()
+            .enumerate()
+            .map(|(index, order)| {
+                let native = 1.0 + index as f64 * 0.25;
+                PairMeasurement::new(order, native * factor, native)
+            })
+            .collect();
+        summarize_counterbalanced_pairs(&pairs)
+    }
+
+    /// Large-file ratios below 0.95, whole-forest ratio above its floor.
+    fn large_files_below_budget() -> Vec<ScenarioMetric> {
+        let metrics = gated_metrics(
+            &summary_with_queue_slower_by(1.0 / (NATIVE_RATIO_BUDGET * 0.9)),
+            WHOLE_FOREST_RATIO_BUDGET * 1.5,
+        );
+        for name in LARGE_FILE_NAMES {
+            let metric = metrics.iter().find(|m| m.name == name).expect("metric");
+            assert!(
+                metric.exceeds_budget(1.0),
+                "fixture: {name} must be below budget"
+            );
+        }
+        metrics
+    }
+
+    #[test]
+    fn the_host_policy_is_informational_exactly_on_windows() {
+        let expected = if cfg!(windows) {
+            LargeFilePolicy::InformationalOnWindows
+        } else {
+            LargeFilePolicy::Gated
+        };
+        assert_eq!(LargeFilePolicy::for_host(), expected);
+    }
+
+    #[test]
+    fn gated_policy_fails_on_a_large_file_ratio_below_budget() {
+        let metrics = large_files_below_budget();
+        let failure = throughput_failure_note(&metrics, 1.0, LargeFilePolicy::Gated)
+            .expect("large-file ratios below budget fail under the gated policy");
+        for name in LARGE_FILE_NAMES {
+            assert!(failure.contains(name), "must name {name}: {failure}");
+        }
+        assert!(!failure.contains(WHOLE_FOREST), "{failure}");
+        let status = ratio_status_note(&metrics, 1.0, LargeFilePolicy::Gated);
+        assert!(
+            !status.contains("informational"),
+            "nothing is informational under the gated policy: {status}"
+        );
+    }
+
+    #[test]
+    fn windows_policy_does_not_fail_on_large_file_ratios_and_says_why() {
+        let metrics = large_files_below_budget();
+        assert_eq!(
+            throughput_failure_note(&metrics, 1.0, LargeFilePolicy::InformationalOnWindows),
+            None,
+            "large-file ratios must not fail the scenario on Windows"
+        );
+
+        let status = ratio_status_note(&metrics, 1.0, LargeFilePolicy::InformationalOnWindows);
+        assert!(
+            status.contains(
+                "large-file ratios informational on windows (publish rename waits behind write-back twice; finding F6)"
+            ),
+            "the report must say the large-file ratios are informational and why: {status}"
+        );
+        for metric in &metrics {
+            let entry = format!(
+                "`{}` {:.3} (budget AtLeast {:.2}, effective {:.3})",
+                metric.name,
+                metric.measured,
+                metric.budget,
+                metric.effective_budget(1.0)
+            );
+            assert!(status.contains(&entry), "missing `{entry}` in {status}");
+        }
+        for name in LARGE_FILE_NAMES {
+            assert!(
+                status.contains(&format!("{name}` "))
+                    && status_of(&status, name) == "below budget, informational",
+                "{name} must be listed below budget and informational: {status}"
+            );
+        }
+        assert_eq!(status_of(&status, WHOLE_FOREST), "pass");
+    }
+
+    #[test]
+    fn windows_policy_still_fails_on_the_whole_forest_ratio() {
+        let metrics = gated_metrics(
+            &summary_with_queue_slower_by(1.0 / (NATIVE_RATIO_BUDGET * 0.9)),
+            WHOLE_FOREST_RATIO_BUDGET * 0.5,
+        );
+        let failure =
+            throughput_failure_note(&metrics, 1.0, LargeFilePolicy::InformationalOnWindows)
+                .expect("the whole-forest ratio stays gated on Windows");
+        assert!(failure.contains(WHOLE_FOREST), "{failure}");
+        for name in LARGE_FILE_NAMES {
+            assert!(
+                !failure.contains(name),
+                "an informational ratio must not be named as failing: {failure}"
+            );
+        }
+        let status = ratio_status_note(&metrics, 1.0, LargeFilePolicy::InformationalOnWindows);
+        assert_eq!(status_of(&status, WHOLE_FOREST), "below budget");
+    }
+
+    /// The metric records keep their budgets under either policy, so the
+    /// JSONL report is unchanged; only the scenario outcome differs.
+    #[test]
+    fn metric_budgets_do_not_depend_on_the_policy() {
+        let metrics = large_files_below_budget();
+        for metric in &metrics {
+            let expected = if metric.name == WHOLE_FOREST {
+                WHOLE_FOREST_RATIO_BUDGET
+            } else {
+                NATIVE_RATIO_BUDGET
+            };
+            assert_eq!(metric.budget, expected, "{}", metric.name);
+        }
+    }
+
+    /// The status text after `` `name` value (budget …) `` up to the next
+    /// entry separator.
+    fn status_of<'a>(status: &'a str, name: &str) -> &'a str {
+        let entry = status
+            .split(&format!("`{name}` "))
+            .nth(1)
+            .unwrap_or_else(|| panic!("`{name}` not in {status}"));
+        let after = entry.split_once(") ").map(|(_, rest)| rest).unwrap_or("");
+        after.split([';', '|']).next().unwrap_or("").trim()
+    }
+}
+
+/// Task 6c.2 of `copy-engine-throughput` (finding F6 Q3): the gated phase's
+/// first row ran straight after fixture generation with the fixture's
+/// write-back still pending, so it paid for it. Every generated forest file
+/// and every large-subset file is now flushed to stable storage before the
+/// first row's timer starts.
+#[cfg(test)]
+mod gated_flush_tests {
+    use super::*;
+
+    fn write_files(files: &[PathBuf]) {
+        for (index, file) in files.iter().enumerate() {
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+            std::fs::write(
+                file,
+                vec![u8::try_from(index).expect("small"); 4096 + index],
+            )
+            .expect("write fixture file");
+        }
+    }
+
+    /// A small forest (small files beside one "large" file) and its subset
+    /// source holding a separate copy of the large file; returns
+    /// `(forest files, subset files)`, each sorted.
+    fn fixture(root: &Path) -> (PathBuf, Vec<PathBuf>, PathBuf, Vec<PathBuf>) {
+        let forest = root.join("source");
+        let subset = root.join("source-large-subset");
+        let mut forest_files = vec![
+            forest.join("d0").join("e0").join("stress_file_000001.dat"),
+            forest.join("d0").join("stress_file_000002.dat"),
+            forest.join("d1").join("stress_file_000003.dat"),
+            forest.join("stress_file_000004.dat"),
+        ];
+        let subset_files = vec![subset.join("d0").join("stress_file_000002.dat")];
+        write_files(&forest_files);
+        write_files(&subset_files);
+        forest_files.sort();
+        (forest, forest_files, subset, subset_files)
+    }
+
+    #[test]
+    fn every_forest_and_subset_file_is_flushed_before_the_first_timed_row() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (forest, forest_files, subset, subset_files) = fixture(root.path());
+
+        observe_gate_phase();
+        let measured = run_gated_phase(&forest, &subset, || {
+            record_gate_phase(GatePhaseEvent::TimingStarted);
+            Ok(42_u32)
+        })
+        .expect("gated phase");
+        let events = take_gate_phase();
+
+        assert_eq!(measured, 42, "the measurement's own result is returned");
+        let mut expected: Vec<GatePhaseEvent> = forest_files
+            .into_iter()
+            .chain(subset_files)
+            .map(GatePhaseEvent::Flushed)
+            .collect();
+        expected.push(GatePhaseEvent::TimingStarted);
+        assert_eq!(events, expected);
+    }
+
+    /// A forest file outside the large subset that cannot be flushed fails
+    /// the phase before any timer starts, naming the file, instead of timing
+    /// a row with its write-back still pending.
+    #[test]
+    fn a_forest_file_that_cannot_be_flushed_fails_before_timing_starts() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (forest, forest_files, subset, _) = fixture(root.path());
+        let blocked = forest_files
+            .iter()
+            .find(|file| file.ends_with("stress_file_000003.dat"))
+            .expect("a forest-only file");
+        let mut permissions = std::fs::metadata(blocked).expect("stat").permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(blocked, permissions.clone()).expect("read-only");
+        #[cfg(unix)]
+        let privileged = std::fs::OpenOptions::new()
+            .write(true)
+            .open(blocked)
+            .is_ok();
+        #[cfg(not(unix))]
+        let privileged = false;
+
+        observe_gate_phase();
+        let result = run_gated_phase(&forest, &subset, || {
+            record_gate_phase(GatePhaseEvent::TimingStarted);
+            Ok(())
+        });
+        let events = take_gate_phase();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(blocked, permissions).expect("writable again");
+
+        if privileged {
+            // Root may open a read-only file for writing: nothing to refuse.
+            return;
+        }
+        let err = result.expect_err("an unflushable file fails the phase");
+        assert!(
+            err.to_string().contains("stress_file_000003.dat"),
+            "error must name the file, got: {err}"
+        );
+        assert!(
+            !events.contains(&GatePhaseEvent::TimingStarted),
+            "no row may be timed: {events:?}"
         );
     }
 }

@@ -29,6 +29,7 @@
 //! user will be asked to send us when a copy goes wrong, and a format that
 //! `cat` explains is worth more here than the bytes it costs.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -43,12 +44,21 @@ use crate::job::{ItemAction, JobRequest, PlanItem};
 use crate::reverse::ReversePlanItem;
 use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 
-/// Journal format version, written as the first record.
+/// The highest journal format this build reads.
 ///
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION: u32 = BATCH_FORMAT_VERSION;
+/// Format 4: [`Record::StartedBatch`]. Declared lazily — durably, in the same
+/// write as the first batch record — so a journal that never holds a batch
+/// stays readable by a format-3 build, while one that does is refused by it
+/// at the transition (`3 -> 4` is beyond what it knows) instead of being cut
+/// short at the first record it cannot parse, as if that were a torn tail.
+const BATCH_FORMAT_VERSION: u32 = 4;
+/// Format 3: deferred preparation. What [`Journal::open`] creates and upgrades
+/// older journals to.
+const DEFERRED_FORMAT_VERSION: u32 = 3;
 const UNDO_FORMAT_VERSION: u32 = 2;
 const LEGACY_FORMAT_VERSION: u32 = 1;
 const UNDO_RECORD_VERSION: u16 = 1;
@@ -161,6 +171,10 @@ enum Record {
         tag: String,
         target: PathRecord,
     },
+    /// [`Self::Started`] for several items of one job at once, made durable by
+    /// one write **before any of their write handles exists**. Their
+    /// [`Self::Finished`] records may then arrive in any order. Format 4.
+    StartedBatch { job: u64, items: Vec<StartedItem> },
     /// The checkpoint: an item finished. The provider's publish is atomic, so
     /// this records a fact the medium already guarantees.
     Finished {
@@ -281,6 +295,14 @@ pub enum ItemOutcome {
     Done,
     Skipped,
     Failed,
+}
+
+/// One item of a [`Record::StartedBatch`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StartedItem {
+    index: usize,
+    tag: String,
+    target: PathRecord,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -475,6 +497,10 @@ pub struct Journal {
     /// constructor taking `AsRef<Path>` over there would quietly widen the
     /// exception. `tests/independence.rs` is what noticed.
     recovered: Option<Recovered>,
+    /// The format the file is declared to be in so far, so the batch
+    /// transition is written exactly once (a repeated `Version(4)` would be
+    /// an invalid `4 -> 4` transition and make the journal unreadable).
+    format: u32,
 }
 
 impl std::fmt::Debug for Journal {
@@ -494,6 +520,17 @@ impl Journal {
         let path = path.as_ref().to_path_buf();
         let replayed = replay_with_format(&path)?;
         let existed = path.exists();
+        // Replay discards a torn tail; remove those same bytes before writing
+        // anything new, or the tail would swallow the next version/job record.
+        // Trim through its own write handle: on Windows an append-only handle
+        // lacks `FILE_WRITE_DATA`, so `set_len` on it is refused.
+        if replayed.discarded_tail {
+            OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|trim| trim.set_len(replayed.valid_bytes))
+                .map_err(|err| Self::io(&path, "truncate", &err))?;
+        }
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -504,15 +541,8 @@ impl Journal {
             file,
             path,
             recovered: Some(replayed.recovered),
+            format: replayed.format_version.max(DEFERRED_FORMAT_VERSION),
         };
-        // Replay discards a torn tail; remove those same bytes before writing
-        // anything new, or the tail would swallow the next version/job record.
-        if replayed.discarded_tail {
-            journal
-                .file
-                .set_len(replayed.valid_bytes)
-                .map_err(|err| Self::io(&journal.path, "truncate", &err))?;
-        }
         if replayed.needs_separator {
             journal
                 .file
@@ -523,11 +553,12 @@ impl Journal {
             journal.sync()?;
         }
         if !existed {
-            journal.append(&Record::Version(FORMAT_VERSION))?;
-        } else if replayed.format_version < FORMAT_VERSION {
+            journal.format = DEFERRED_FORMAT_VERSION;
+            journal.append(&Record::Version(DEFERRED_FORMAT_VERSION))?;
+        } else if replayed.format_version < DEFERRED_FORMAT_VERSION {
             // Declare the transition durably before pending-scan records.
             // Older readers must refuse rather than treat these as empty plans.
-            journal.append(&Record::Version(FORMAT_VERSION))?;
+            journal.append(&Record::Version(DEFERRED_FORMAT_VERSION))?;
         }
         Ok(journal)
     }
@@ -691,6 +722,40 @@ impl Journal {
             tag: tag.to_owned(),
             target: PathRecord::of(target),
         })
+    }
+
+    /// Record the intent to write several items of `job` — `(index, tag,
+    /// target)` each — with **one** durable write, which must return before a
+    /// write handle exists for any of them.
+    ///
+    /// The first batch in a journal carries the format-4 transition in that
+    /// same write, so the record is never readable as a torn tail by a build
+    /// that predates it. Public so the persistence contract is exercised from
+    /// outside the crate, like the undo writers below.
+    pub fn starting_batch(
+        &mut self,
+        job: JobId,
+        items: &[(usize, &str, &helm_vfs::VPath)],
+    ) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.format < BATCH_FORMAT_VERSION {
+            self.write_record(&Record::Version(BATCH_FORMAT_VERSION))?;
+            self.format = BATCH_FORMAT_VERSION;
+        }
+        self.write_record(&Record::StartedBatch {
+            job: job.get(),
+            items: items
+                .iter()
+                .map(|&(index, tag, target)| StartedItem {
+                    index,
+                    tag: tag.to_owned(),
+                    target: PathRecord::of(target),
+                })
+                .collect(),
+        })?;
+        self.sync()
     }
 
     pub(crate) fn finished(
@@ -887,6 +952,12 @@ pub struct Recovered {
     pub pending_backups: Vec<RecoveredBackup>,
     /// Exact obsolete backups whose provider cleanup has not completed durably.
     pub pending_backup_cleanups: Vec<BackupOwnership>,
+    /// Per job id, the plan indices of the items that were started and never
+    /// recorded finished — the items [`RecoveredJob::in_flight`] names, by
+    /// index, as they stand in [`RecoveredJob::items`] after every replayed
+    /// expansion. Such an item may have published before the kill (F18).
+    /// Jobs with none, or whose plan was never committed, are absent.
+    pub in_flight_items: BTreeMap<u64, BTreeSet<usize>>,
 }
 
 /// Last durable checkpoint for one exact overwrite backup.
@@ -937,7 +1008,7 @@ pub struct RecoveredJob {
     pub conflict: ConflictPolicy,
     pub error: ErrorPolicy,
     pub items: Vec<PlanItem>,
-    /// The next item to attempt.
+    /// The next item to attempt: the lowest index not recorded complete.
     pub cursor: usize,
     pub state: JobState,
     pub items_done: u64,
@@ -946,13 +1017,23 @@ pub struct RecoveredJob {
     pub skipped: u64,
     pub for_the_rest: Option<ConflictDecision>,
     /// Items that were started and never finished — what a kill left behind.
-    /// Each is a destination and the tag its staging artefact carries.
+    /// Each is a destination and the tag its staging artefact carries, in
+    /// item-index order.
     pub in_flight: Vec<(helm_vfs::VPath, String)>,
+    /// Items recorded complete above [`Self::cursor`] — items that finished
+    /// out of order ahead of a lower one that did not. Resume must not run
+    /// them again. Always empty for a journal without batch records.
+    pub finished_beyond_cursor: BTreeSet<usize>,
     /// False when any path in this job could not be recorded faithfully. Such
     /// a job is not resumed; see [`PathRecord`].
     pub exact: bool,
-    /// Successful semantic effects recovered from durable item checkpoints.
+    /// Successful semantic effects recovered from durable item checkpoints,
+    /// in item-index order.
     pub undo_effects: Vec<crate::UndoEffect>,
+    /// The item index each of [`Self::undo_effects`] came from, entry for
+    /// entry — so effects of items run after recovery merge into item order
+    /// rather than after every recovered one.
+    pub undo_effect_items: Vec<usize>,
     /// Successful mutations that lacked a complete safe inverse.
     pub undo_unavailable_reasons: Vec<String>,
     /// Versioned inverse items for an engine-created undo job.
@@ -981,7 +1062,7 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
     if !path.exists() {
         return Ok(ReplayResult {
             recovered: Recovered::default(),
-            format_version: FORMAT_VERSION,
+            format_version: DEFERRED_FORMAT_VERSION,
             valid_bytes: 0,
             discarded_tail: false,
             needs_separator: false,
@@ -1064,7 +1145,7 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
                 ),
             });
         }
-        if format_version < FORMAT_VERSION
+        if format_version < DEFERRED_FORMAT_VERSION
             && matches!(
                 record,
                 Record::Submitted {
@@ -1076,6 +1157,14 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
             return Err(OpsError::Journal {
                 message: format!(
                     "queue journal at {} contains deferred planning before format 3 transition",
+                    path.display()
+                ),
+            });
+        }
+        if format_version < BATCH_FORMAT_VERSION && matches!(record, Record::StartedBatch { .. }) {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains a batched in-flight record before format 4 transition",
                     path.display()
                 ),
             });
@@ -1121,10 +1210,93 @@ fn replay_with_format(path: &Path) -> Result<ReplayResult> {
     })
 }
 
+/// One job's item progress while its records are replayed, keyed by item
+/// index so that items completing out of order are each settled exactly.
+#[derive(Default)]
+struct ItemProgress {
+    /// Started and not yet finished, in record order. Several entries may
+    /// share an index: a resumed job re-starts its interrupted item under a
+    /// fresh tag and the older entry stays listed, as it always has.
+    in_flight: Vec<(usize, helm_vfs::VPath, String)>,
+    /// Finished indices above the cursor.
+    finished: BTreeSet<usize>,
+    /// Undo effects per item index, flattened in index order at the end —
+    /// the order reverse execution relies on, whatever order items finished.
+    effects: BTreeMap<usize, Vec<crate::UndoEffect>>,
+    /// The job holds a batch record, so a `Finished` settles only its own
+    /// index (see [`Self::finish`]).
+    batched: bool,
+    /// Indices started and not yet finished — exactly, unlike
+    /// [`Self::in_flight`], which keeps an older entry for an index a later
+    /// run re-started and finished.
+    in_flight_items: BTreeSet<usize>,
+}
+
+impl ItemProgress {
+    fn finish(&mut self, cursor: &mut usize, index: usize, effects: Vec<crate::UndoEffect>) {
+        self.in_flight_items.remove(&index);
+        if let Some(at) = self.in_flight.iter().rposition(|entry| entry.0 == index) {
+            self.in_flight.remove(at);
+        } else if !self.batched {
+            // A serially run item that journals no `Started` (a guard skip, a
+            // pack member after the first) settles the most recent leftover,
+            // as replay always has, so an older journal recovers unchanged.
+            // Serially, a leftover can only be a stale entry from an earlier
+            // interruption, discarded by the open that followed it. Once the
+            // job has a batch a leftover may be a live sibling, so nothing is
+            // removed.
+            self.in_flight.pop();
+        }
+        if index >= *cursor {
+            self.finished.insert(index);
+            while self.finished.remove(cursor) {
+                *cursor += 1;
+            }
+        }
+        if !effects.is_empty() {
+            self.effects.entry(index).or_default().extend(effects);
+        }
+    }
+
+    /// The item at `index` was replaced by `count` items: keys above it move
+    /// so that each still names the item it named before.
+    fn expand(&mut self, index: usize, count: usize) {
+        let shift = |key: usize| {
+            if key > index {
+                key - 1 + count
+            } else {
+                key
+            }
+        };
+        for entry in &mut self.in_flight {
+            entry.0 = shift(entry.0);
+        }
+        // Nor does the replaced item's being in flight: it was the move that
+        // started, not any of the items replacing it.
+        self.in_flight_items = std::mem::take(&mut self.in_flight_items)
+            .into_iter()
+            .filter(|&key| key != index)
+            .map(shift)
+            .collect();
+        // The replaced item's own completion, if any, does not carry over to
+        // the items that replace it: none of them has run.
+        self.finished = std::mem::take(&mut self.finished)
+            .into_iter()
+            .filter(|&key| key != index)
+            .map(shift)
+            .collect();
+        let mut effects: BTreeMap<usize, Vec<crate::UndoEffect>> = BTreeMap::new();
+        for (key, list) in std::mem::take(&mut self.effects) {
+            effects.entry(shift(key)).or_default().extend(list);
+        }
+        self.effects = effects;
+    }
+}
+
 /// Build the queue from the records, in order.
 fn fold(records: Vec<Record>) -> Recovered {
-    use std::collections::BTreeMap;
     let mut jobs: BTreeMap<u64, RecoveredJob> = BTreeMap::new();
+    let mut progress: BTreeMap<u64, ItemProgress> = BTreeMap::new();
     let mut receipts: BTreeMap<(u64, u64), UndoReceipt> = BTreeMap::new();
     let mut pending_backups: BTreeMap<(u64, usize), RecoveredBackup> = BTreeMap::new();
     let mut pending_backup_cleanups: BTreeMap<(u64, usize), BackupOwnership> = BTreeMap::new();
@@ -1144,6 +1316,7 @@ fn fold(records: Vec<Record>) -> Recovered {
             } => {
                 last_id = last_id.max(job);
                 let exact = request.is_exact();
+                progress.insert(job, ItemProgress::default());
                 jobs.insert(
                     job,
                     RecoveredJob {
@@ -1161,8 +1334,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                         skipped: 0,
                         for_the_rest: None,
                         in_flight: Vec::new(),
+                        finished_beyond_cursor: BTreeSet::new(),
                         exact,
                         undo_effects: Vec::new(),
+                        undo_effect_items: Vec::new(),
                         undo_unavailable_reasons: Vec::new(),
                         reverse_items: Vec::new(),
                     },
@@ -1202,13 +1377,31 @@ fn fold(records: Vec<Record>) -> Recovered {
                 }
             }
             Record::Started {
-                job, tag, target, ..
+                job,
+                index,
+                tag,
+                target,
             } => {
-                if let Some(entry) = jobs.get_mut(&job) {
+                if let (Some(entry), Some(state)) = (jobs.get_mut(&job), progress.get_mut(&job)) {
                     if !target.exact {
                         entry.exact = false;
                     }
-                    entry.in_flight.push((target.to_vpath(), tag));
+                    state.in_flight.push((index, target.to_vpath(), tag));
+                    state.in_flight_items.insert(index);
+                }
+            }
+            Record::StartedBatch { job, items } => {
+                if let (Some(entry), Some(state)) = (jobs.get_mut(&job), progress.get_mut(&job)) {
+                    state.batched = true;
+                    for item in items {
+                        if !item.target.exact {
+                            entry.exact = false;
+                        }
+                        state.in_flight_items.insert(item.index);
+                        state
+                            .in_flight
+                            .push((item.index, item.target.to_vpath(), item.tag));
+                    }
                 }
             }
             Record::Finished {
@@ -1219,15 +1412,13 @@ fn fold(records: Vec<Record>) -> Recovered {
                 effects,
                 unavailable_reasons,
             } => {
-                if let Some(entry) = jobs.get_mut(&job) {
+                if let (Some(entry), Some(state)) = (jobs.get_mut(&job), progress.get_mut(&job)) {
                     // The item is no longer in flight: whatever it staged was
                     // either published or released by the handle's own
                     // cleanup.
-                    entry.in_flight.pop();
-                    entry.cursor = index + 1;
+                    state.finish(&mut entry.cursor, index, effects);
                     entry.items_done += 1;
                     entry.bytes_done = entry.bytes_done.saturating_add(bytes);
-                    entry.undo_effects.extend(effects);
                     entry.undo_unavailable_reasons.extend(unavailable_reasons);
                     match outcome {
                         ItemOutcome::Done => {}
@@ -1237,7 +1428,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 }
             }
             Record::Expanded { job, index, items } => {
-                if let Some(entry) = jobs.get_mut(&job) {
+                if let (Some(entry), Some(state)) = (jobs.get_mut(&job), progress.get_mut(&job)) {
                     let rebuilt: Vec<PlanItem> = items
                         .iter()
                         .map(|item| {
@@ -1252,6 +1443,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         })
                         .collect();
                     if index < entry.items.len() {
+                        state.expand(index, rebuilt.len());
                         entry.items.splice(index..=index, rebuilt);
                     }
                 }
@@ -1270,7 +1462,10 @@ fn fold(records: Vec<Record>) -> Recovered {
             Record::Terminal { job, state } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.state = state;
-                    entry.in_flight.clear();
+                }
+                if let Some(items) = progress.get_mut(&job) {
+                    items.in_flight.clear();
+                    items.in_flight_items.clear();
                 }
             }
             Record::UndoReceipt { receipt, .. } => {
@@ -1400,12 +1595,37 @@ fn fold(records: Vec<Record>) -> Recovered {
         }
     }
 
+    let mut in_flight_items = BTreeMap::new();
+    for (id, entry) in &mut jobs {
+        let Some(state) = progress.remove(id) else {
+            continue;
+        };
+        if !entry.deferred_scan && !state.in_flight_items.is_empty() {
+            in_flight_items.insert(*id, state.in_flight_items);
+        }
+        let mut in_flight = state.in_flight;
+        // Stable: entries sharing an index keep their record order.
+        in_flight.sort_by_key(|entry| entry.0);
+        entry.in_flight = in_flight
+            .into_iter()
+            .map(|(_, target, tag)| (target, tag))
+            .collect();
+        for (index, effects) in state.effects {
+            entry
+                .undo_effect_items
+                .extend(std::iter::repeat_n(index, effects.len()));
+            entry.undo_effects.extend(effects);
+        }
+        entry.finished_beyond_cursor = state.finished;
+    }
+
     Recovered {
         jobs: jobs.into_values().collect(),
         last_id,
         undo,
         pending_backups: pending_backups.into_values().collect(),
         pending_backup_cleanups: pending_backup_cleanups.into_values().collect(),
+        in_flight_items,
     }
 }
 

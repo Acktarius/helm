@@ -201,7 +201,32 @@ impl VfsError {
             _ => false,
         }
     }
+
+    /// The typed signal for a no-replace publication the medium cannot
+    /// perform: [`Self::Unsupported`] with `op == "no_replace_publish"`.
+    ///
+    /// Some filesystems have no primitive that refuses replacement — macOS
+    /// network volumes that reject `RENAME_EXCL`, Linux filesystems without
+    /// `RENAME_NOREPLACE` *and* without hard links. A write or fast copy that
+    /// requested [`no_replace`](crate::WriteOptions::no_replace) there
+    /// publishes nothing, removes its staged artefact, and returns this, so
+    /// the caller can look at the destination itself and publish with the
+    /// replacing default instead of failing the item.
+    pub fn no_replace_unsupported() -> Self {
+        Self::Unsupported {
+            op: NO_REPLACE_PUBLISH_OP,
+        }
+    }
+
+    /// True for [`Self::no_replace_unsupported`], and for nothing else.
+    pub fn is_no_replace_unsupported(&self) -> bool {
+        matches!(self, Self::Unsupported { op } if *op == NO_REPLACE_PUBLISH_OP)
+    }
 }
+
+/// The [`VfsError::Unsupported`] operation name of
+/// [`VfsError::no_replace_unsupported`].
+const NO_REPLACE_PUBLISH_OP: &str = "no_replace_publish";
 
 /// Result alias for VFS fallible paths.
 pub type Result<T> = std::result::Result<T, VfsError>;

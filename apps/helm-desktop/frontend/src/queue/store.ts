@@ -102,6 +102,8 @@ export interface QueueStore {
    * `refreshFileOutcomeWindow` has been called for that id at least once.
    */
   fileOutcomeWindow: (id: number) => Accessor<FileOutcomeWindow | undefined>;
+  /** Absolute file index of `fileOutcomeWindow(id).rows[0]` (see `outcomeBase`). */
+  fileOutcomeOffset: (id: number) => Accessor<number>;
   refreshFileOutcomeWindow: (id: number, offset: number, len: number) => Promise<FileOutcomeWindow>;
   /** `Command::AcknowledgeIssues` for the failure-count version actually displayed. */
   acknowledgeIssues: (jobId: number, version: number) => Promise<void>;
@@ -150,12 +152,18 @@ export function createQueueStore(deps: {
   const transferDetailQueued = new Set<number>();
   const fileOutcomeInFlight = new Map<number, Promise<FileOutcomeWindow>>();
   const fileOutcomeQueued = new Map<number, { offset: number; len: number }>();
+  const [fileOutcomeBaseById, setFileOutcomeBaseById] = createSignal<Record<number, number>>({});
   /** Job ids for which the errors view has been opened (failures visible). */
   const visibleErrors = new Set<number>();
   const conflict = createConflictFocus();
 
   function dropFileOutcomes(id: number): void {
     fileOutcomeQueued.delete(id);
+    setFileOutcomeBaseById((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setFileOutcomeById((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
@@ -272,27 +280,41 @@ export function createQueueStore(deps: {
     len: number,
   ): Promise<FileOutcomeWindow> {
     const epoch = detailsEpoch;
+    // Callers page relative to the window's first row; core indexes files
+    // absolutely and keeps only the newest ones. A head read (offset 0)
+    // re-anchors near the live edge instead of asking for index 0, which on
+    // a big job is long expired.
+    const known = fileOutcomeById()[id];
+    let base = offset === 0 && known !== undefined
+      ? outcomeBase(known, transferDetailById()[id], len)
+      : (fileOutcomeBaseById()[id] ?? 0);
+    let page = await queryFileOutcomes(id, base + offset, len);
+    if (offset === 0 && page.rows[0] === "Expired") {
+      base = outcomeBase(page, transferDetailById()[id], len);
+      page = await queryFileOutcomes(id, base, len);
+    }
+    if (detailsEpoch !== epoch) {
+      return page;
+    }
+    const existing = fileOutcomeById()[id];
+    if (existing !== undefined && page.generation < existing.generation) {
+      return page;
+    }
+    const sameGeneration = existing !== undefined && page.generation === existing.generation;
+    const replace = offset === 0 || existing === undefined || !sameGeneration;
+    const rows = replace ? page.rows : [...existing.rows.slice(0, offset), ...page.rows];
+    // A replaced window starts where this page did.
+    if (replace) setFileOutcomeBaseById((prev) => ({ ...prev, [id]: base + offset }));
+    setFileOutcomeById((prev) => ({ ...prev, [id]: { ...page, rows } }));
+    return page;
+  }
+
+  async function queryFileOutcomes(id: number, offset: number, len: number): Promise<FileOutcomeWindow> {
     const result = await deps.query({ FileOutcomeWindow: { job: id, offset, len } });
     if (!("FileOutcomeWindow" in result)) {
       throw new Error(`expected a FileOutcomeWindow result, got ${Object.keys(result)[0]}`);
     }
-    const page = result.FileOutcomeWindow;
-    if (detailsEpoch !== epoch) {
-      return page;
-    }
-    setFileOutcomeById((prev) => {
-      const existing = prev[id];
-      if (existing !== undefined && page.generation < existing.generation) {
-        return prev;
-      }
-      const sameGeneration = existing !== undefined && page.generation === existing.generation;
-      const rows =
-        offset === 0 || existing === undefined || !sameGeneration
-          ? page.rows
-          : [...existing.rows.slice(0, offset), ...page.rows];
-      return { ...prev, [id]: { ...page, rows } };
-    });
-    return page;
+    return result.FileOutcomeWindow;
   }
 
   async function refreshFileOutcomeWindow(
@@ -475,6 +497,7 @@ export function createQueueStore(deps: {
     refreshQueueSummary,
     refreshTransferDetail,
     fileOutcomeWindow: (id) => () => fileOutcomeById()[id],
+    fileOutcomeOffset: (id) => () => fileOutcomeBaseById()[id] ?? 0,
     refreshFileOutcomeWindow,
     acknowledgeIssues,
     runUndo,
@@ -488,4 +511,23 @@ export function createQueueStore(deps: {
     dismissConflict: () => conflict.dismiss(),
     reopenConflict: (jobId) => conflict.reopen(jobId),
   };
+}
+
+/**
+ * Where a head read of a job's file outcomes should start: a few rows before
+ * the settle frontier while it runs (done rows, then the live one, then
+ * pending), the last page once everything settled, the oldest retained row while
+ * the job's observation has not landed — never before what core still retains. ponytail: settle order ≈ file order; parallel small files
+ * can settle a little out of order, which only shifts the view by a row or two.
+ */
+export function outcomeBase(
+  page: Pick<FileOutcomeWindow, "retained_from" | "total">,
+  observation: Pick<Observation, "file_outcomes"> | undefined,
+  len: number,
+): number {
+  const outcomes = observation?.file_outcomes;
+  if (!outcomes) return page.retained_from;
+  const settled = outcomes.succeeded + outcomes.skipped + outcomes.failed;
+  const lastPage = Math.max(0, page.total - len);
+  return Math.max(page.retained_from, Math.min(Math.max(0, settled - 5), lastPage));
 }

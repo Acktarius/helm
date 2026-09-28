@@ -369,6 +369,7 @@ fn orphan_a_tagged_write(provider: &LocalProvider, dir: &Path, path: &str, tag: 
             &vp(path),
             WriteOptions {
                 staging_tag: Some(StagingTag::new(tag).expect("valid tag")),
+                ..Default::default()
             },
         )
         .expect("write must open");

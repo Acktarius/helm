@@ -556,18 +556,50 @@ fn the_aggregate_counts_unfinished_jobs_and_forgets_finished_ones() {
     );
 }
 
-/// Emission is byte- and item-driven, never timed, so the same job over the
-/// same fixture produces the same sequence twice.
+/// A test clock that moves by a fixed step on every reading, so a job's
+/// notification throttle (50 ms of the engine clock) sees the same times on
+/// every run.
+struct StepClock {
+    now: Mutex<Instant>,
+    step: Duration,
+}
+
+impl helm_ops::Clock for StepClock {
+    fn now(&self) -> Instant {
+        let mut now = self.now.lock().expect("lock");
+        let reading = *now;
+        *now += self.step;
+        reading
+    }
+}
+
+/// Emission is byte- and item-driven, and its rate limit is measured on the
+/// engine's clock, never on wall time — so the same job over the same fixture
+/// on the same stepped clock produces the same sequence twice
+/// (`operation-engine` spec: "Emission is reproducible").
 #[test]
 fn the_same_job_twice_produces_the_same_event_sequence() {
     let run = || {
         let vfs = ten_files();
-        let (engine, events) = engine(&vfs);
+        let recorder = Recorder::default();
+        let clock = Arc::new(StepClock {
+            now: Mutex::new(Instant::now()),
+            step: Duration::from_millis(7),
+        });
+        let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, recorder.sink())
+            .with_clock(clock as Arc<dyn helm_ops::Clock>);
         let id = engine
             .submit(JobSpec::new(copy_all("/dst"), ConflictPolicy::Fail))
             .expect("submit");
         engine.wait(id);
-        events
+        // `wait` can return a moment before the worker hands the outcome to
+        // the sink: read the sequence only once the job's final generation
+        // has been notified.
+        let last = engine.job(id).expect("job").generation;
+        until("the final generation to be notified", || {
+            recorder.events().last().map(|e| e.generation) == Some(last)
+        });
+        recorder
             .events()
             .into_iter()
             .map(|e| e.generation)

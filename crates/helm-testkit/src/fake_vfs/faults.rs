@@ -56,7 +56,7 @@
 //! *abandonment* kills it, so nothing can publish afterwards.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -96,6 +96,13 @@ pub enum OpKind {
     RestoreBackupAfterPublish,
     /// Keyed on the *source* path, which is the one that must exist.
     Rename,
+    /// Publishing a write handle that asked for
+    /// [`no_replace`](helm_vfs::WriteOptions::no_replace) — the moment
+    /// `finish` would make the destination observable. Consulted only for
+    /// such handles, so a rule here never disturbs a replacing publish. A
+    /// failing rule discards the staged bytes, as a refused no-replace publish
+    /// does.
+    NoReplacePublish,
 }
 
 impl fmt::Display for OpKind {
@@ -113,6 +120,7 @@ impl fmt::Display for OpKind {
             Self::RestoreBackupAfterStash => "restore_backup_after_stash",
             Self::RestoreBackupAfterPublish => "restore_backup_after_publish",
             Self::Rename => "rename",
+            Self::NoReplacePublish => "no_replace_publish",
         };
         f.write_str(name)
     }
@@ -183,6 +191,17 @@ enum Effect {
     /// outstanding. The gate is the only sleep in the harness; simulated time
     /// still never moves unless something steps the clock.
     Hang(HangGate),
+    /// Before the matching call runs, another writer creates a file at
+    /// `path` holding `content` — **once**, on the first call that triggers.
+    ///
+    /// Not a failure of the call itself: the call then proceeds against the
+    /// changed medium. This is how a test puts an entry where a job planned
+    /// against a free destination, at a chosen point in the job's execution,
+    /// without a second thread racing it. One-shot, unlike every failing
+    /// effect: a second writer arriving at every retry would be a different
+    /// scenario, and a job that resolves the collision and copies again must
+    /// be able to finish.
+    Occupy { path: VPath, content: Vec<u8> },
     /// Kill the write handle where it stands: discard everything staged and
     /// refuse every later call on it, including `finish`.
     ///
@@ -211,6 +230,8 @@ struct HangInner {
     released: Mutex<bool>,
     changed: Condvar,
     entered: AtomicBool,
+    /// Calls blocked on the gate right now.
+    waiting: AtomicUsize,
 }
 
 impl HangGate {
@@ -221,6 +242,7 @@ impl HangGate {
                 released: Mutex::new(false),
                 changed: Condvar::new(),
                 entered: AtomicBool::new(false),
+                waiting: AtomicUsize::new(0),
             }),
         }
     }
@@ -238,21 +260,48 @@ impl HangGate {
         true
     }
 
+    /// Poll until at least `count` calls are blocked on this gate *at the
+    /// same time*, or `timeout` elapses.
+    ///
+    /// The concurrency probe: a caller that runs its calls one after another
+    /// never has more than one blocked here, so this returns `false` for it
+    /// rather than passing on a count that accumulated over time.
+    pub fn wait_until_waiting(&self, count: usize, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while self.inner.waiting.load(Ordering::SeqCst) < count {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    /// How many calls are blocked on this gate right now.
+    pub fn waiting(&self) -> usize {
+        self.inner.waiting.load(Ordering::SeqCst)
+    }
+
     /// Unblock every waiter. Idempotent.
     pub fn release(&self) {
         *lock_or_recover(&self.inner.released) = true;
         self.inner.changed.notify_all();
     }
 
-    fn await_release(&self) {
+    pub(crate) fn await_release(&self) {
         self.inner.entered.store(true, Ordering::SeqCst);
         let mut released = lock_or_recover(&self.inner.released);
-        while !*released {
-            released = self
-                .inner
-                .changed
-                .wait(released)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !*released {
+            self.inner.waiting.fetch_add(1, Ordering::SeqCst);
+            while !*released {
+                released = self
+                    .inner
+                    .changed
+                    .wait(released)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            self.inner.waiting.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -329,6 +378,22 @@ impl FaultRule {
     /// [`FakeVfs::clock`](super::FakeVfs::clock) — the test, or this effect.
     pub fn delay(op: OpKind, delay: Duration) -> Self {
         Self::new(op, Effect::Delay(delay))
+    }
+
+    /// Before the first triggering `op` call, create a file at `occupant`
+    /// holding `content`, then let the call proceed. See [`Effect::Occupy`].
+    ///
+    /// Only whole-call operations consult it; aimed at
+    /// [`OpKind::WriteChunk`] it never fires and shows up in
+    /// [`FakeVfs::unfired_faults`](super::FakeVfs::unfired_faults).
+    pub fn occupy(op: OpKind, occupant: &VPath, content: impl Into<Vec<u8>>) -> Self {
+        Self::new(
+            op,
+            Effect::Occupy {
+                path: occupant.clone(),
+                content: content.into(),
+            },
+        )
     }
 
     /// Block matching calls until the returned [`HangGate`] is released.
@@ -431,6 +496,7 @@ impl FaultRule {
             Effect::Delay(d) => format!("charge {d:?} to the clock on"),
             Effect::Hang(_) => "hang".to_owned(),
             Effect::Abandon => "abandon the handle during".to_owned(),
+            Effect::Occupy { path, .. } => format!("create {} before", path.display()),
         };
         let scope = match &self.scope {
             Scope::Path(path) => path.display(),
@@ -497,6 +563,9 @@ pub(crate) struct FaultSchedule {
     rules: Vec<FaultRule>,
     /// The one clock this harness has. Injected delays are charged to it.
     clock: TestClock,
+    /// Files [`Effect::Occupy`] rules asked for, not yet created. The
+    /// provider drains them right after consulting the schedule.
+    occupants: Vec<(VPath, Vec<u8>)>,
 }
 
 impl FaultSchedule {
@@ -504,7 +573,14 @@ impl FaultSchedule {
         Self {
             rules: Vec::new(),
             clock,
+            occupants: Vec::new(),
         }
+    }
+
+    /// Entries that triggered [`Effect::Occupy`] rules want created, in rule
+    /// order. Emptied by the call.
+    pub(crate) fn take_occupants(&mut self) -> Vec<(VPath, Vec<u8>)> {
+        std::mem::take(&mut self.occupants)
     }
 
     pub(crate) fn push(&mut self, rule: FaultRule) {
@@ -528,10 +604,18 @@ impl FaultSchedule {
     /// Every rule watching this event advances its own counter; the first
     /// triggered failure (in insertion order) decides the outcome, and
     /// delays accumulate regardless — a slow operation that then fails is one
-    /// scenario, not two. Hang gates block after counters/delays are applied
-    /// and before the outcome returns, so the call stays outstanding while
-    /// the test advances a shared clock.
-    pub(crate) fn before_call(&mut self, op: OpKind, path: &VPath) -> CallOutcome {
+    /// scenario, not two. A triggered hang is *returned*, not waited on: the
+    /// caller ([`super::consult`]) releases the schedule lock and then blocks
+    /// on the gate after counters/delays are applied and before the outcome
+    /// returns, so the call stays outstanding while the test advances a
+    /// shared clock — and every other call on the instance stays free to run,
+    /// which is what lets a test hold several concurrent calls inside the
+    /// provider at once ([`HangGate::wait_until_waiting`]).
+    pub(crate) fn before_call(
+        &mut self,
+        op: OpKind,
+        path: &VPath,
+    ) -> (CallOutcome, Option<HangGate>) {
         // The error travels with the index rather than being looked up again
         // afterwards: a second lookup needs a catch-all arm for variants that
         // cannot reach it, and that arm would silently *proceed* the day a new
@@ -565,21 +649,25 @@ impl FaultSchedule {
                 // here with either effect never matched what it was aimed at
                 // and shows up unfired.
                 Effect::ShortWrite(_) | Effect::Abandon => {}
+                Effect::Occupy { path, content } => {
+                    if rule.fired == 0 {
+                        self.occupants.push((path.clone(), content.clone()));
+                        rule.fired += 1;
+                    }
+                }
             }
         }
 
         self.charge(delay);
-        if let Some(gate) = hang {
-            gate.await_release();
-        }
 
-        match failure {
+        let outcome = match failure {
             Some((index, err)) => {
                 self.rules[index].fired += 1;
                 CallOutcome::Fail(err)
             }
             None => CallOutcome::Proceed,
-        }
+        };
+        (outcome, hang)
     }
 
     /// Consult the schedule before accepting `offered` bytes for `dest`.
@@ -642,6 +730,8 @@ impl FaultSchedule {
                     hang = hang.or_else(|| Some(gate.clone()));
                     rule.fired += 1;
                 }
+                // A chunk is not a whole call; the rule stays unfired.
+                Effect::Occupy { .. } => {}
             }
         }
 

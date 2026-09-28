@@ -370,6 +370,7 @@ fn hold_and_wait(root: &Path) {
         &vp("/dst/held.bin"),
         helm_vfs::WriteOptions {
             staging_tag: Some(helm_vfs::StagingTag::new(HELD_TAG).expect("tag")),
+            ..Default::default()
         },
     )
     .expect("stage");
@@ -792,24 +793,31 @@ fn killing_the_engine_at_every_checkpoint_leaves_the_medium_sound() {
         );
         assert_sound(root, &format!("{what}, after recovery"));
 
-        // And the work can be finished. The recovered job resumes if there is
-        // one; then a fresh copy completes whatever the kill left undone.
-        //
-        // Two jobs rather than one because a resumed job carries the policy it
-        // was submitted with — `Fail` — and a destination it had already
-        // published before the kill is, correctly, a collision. That is the
-        // engine being right, not the test working around it: the claim under
-        // test is that the medium stays sound and the work remains
-        // completable, not that one particular job object finishes it.
+        // And the work can be finished — by the recovered job itself, under
+        // the `Fail` policy it was submitted with: a destination it published
+        // before the kill but had not yet recorded complete is its own output,
+        // not a collision (queue-persistence: "An item published before the
+        // kill but not yet recorded complete is not redone"). Only a kill that
+        // landed before the job was journaled leaves nothing to resume; then a
+        // fresh copy does the work.
         engine.resume_recovered();
-        for job in engine.jobs() {
+        let recovered = engine.jobs();
+        for job in &recovered {
             engine.wait(job.id);
+            let summary = engine.job(job.id).expect("recovered job");
+            assert_eq!(
+                (summary.failure_count, summary.skipped),
+                (0, 0),
+                "{what}: the recovered job must finish its own work: {summary:?}"
+            );
         }
-        let finisher = engine
-            .submit(JobSpec::new(copy_all(), ConflictPolicy::Overwrite))
-            .expect("submit");
-        engine.resume_recovered();
-        engine.wait(finisher);
+        if recovered.is_empty() {
+            let finisher = engine
+                .submit(JobSpec::new(copy_all(), ConflictPolicy::Fail))
+                .expect("submit");
+            engine.resume_recovered();
+            engine.wait(finisher);
+        }
         drop(engine);
 
         for n in 0..FILES {
@@ -888,6 +896,7 @@ fn recovery_after_a_kill_leaves_another_writers_artefact_alone() {
         &vp("/dst/theirs.bin"),
         helm_vfs::WriteOptions {
             staging_tag: Some(helm_vfs::StagingTag::new("another-process").expect("tag")),
+            ..Default::default()
         },
     )
     .expect("write");

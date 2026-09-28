@@ -22,7 +22,8 @@
 //! else entirely on the disk. It also makes symlink cycles a non-issue rather
 //! than a depth limit.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 
 use helm_vfs::{FileType, ListOptions, VPath, VfsName, VfsProvider};
 
@@ -40,6 +41,17 @@ use crate::job::{Collision, JobRequest, JobSpec, Plan, PlanItem, ScanError};
 /// [`ScanError`] and the scan carries on, because one unreadable subdirectory
 /// must not stop a job from planning the other four hundred entries.
 pub fn scan(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<Plan> {
+    scan_until(provider, spec, &|| false)
+}
+
+/// [`scan`], giving up early once `stop` answers true — the walk of a large
+/// tree can take minutes, and a paused or cancelled job must not wait it out.
+/// A stopped scan returns whatever it had; the caller discards it.
+pub fn scan_until(
+    provider: &dyn VfsProvider,
+    spec: &JobSpec,
+    stop: &dyn Fn() -> bool,
+) -> Result<Plan> {
     let mut items = Vec::new();
     let mut errors = Vec::new();
 
@@ -50,8 +62,20 @@ pub fn scan(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<Plan> {
         } => {
             require_sources(sources)?;
             require_directory(provider, destination)?;
+            let mut known = KnownEntries::for_sources(provider, sources, destination);
             for source in sources {
-                scan_copy(provider, source, destination, &mut items, &mut errors);
+                if stop() {
+                    break;
+                }
+                scan_copy(
+                    provider,
+                    source,
+                    destination,
+                    &mut known,
+                    stop,
+                    &mut items,
+                    &mut errors,
+                );
             }
         }
         JobRequest::Move {
@@ -67,12 +91,18 @@ pub fn scan(provider: &dyn VfsProvider, spec: &JobSpec) -> Result<Plan> {
         JobRequest::Delete { targets, recursive } => {
             require_sources(targets)?;
             for target in targets {
+                if stop() {
+                    break;
+                }
                 scan_delete(provider, target, *recursive, &mut items, &mut errors);
             }
         }
         JobRequest::Trash { targets } => {
             require_sources(targets)?;
             for target in targets {
+                if stop() {
+                    break;
+                }
                 scan_trash(provider, target, &mut items, &mut errors);
             }
         }
@@ -332,6 +362,8 @@ fn scan_copy(
     provider: &dyn VfsProvider,
     source: &VPath,
     destination: &VPath,
+    known: &mut KnownEntries,
+    stop: &dyn Fn() -> bool,
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
@@ -344,7 +376,11 @@ fn scan_copy(
         });
         return;
     };
-    scan_copy_to(provider, source, &target, items, errors);
+    let known_target = Known {
+        meta: known.source(provider, source),
+        occupant: known.destination(&target),
+    };
+    scan_copy_to_with(provider, source, &target, known_target, stop, items, errors);
 }
 
 /// Reproduce `source` at exactly `target`.
@@ -359,8 +395,37 @@ fn scan_copy_to(
     items: &mut Vec<PlanItem>,
     errors: &mut Vec<ScanError>,
 ) {
+    scan_copy_to_with(
+        provider,
+        source,
+        target,
+        Known::default(),
+        &|| false,
+        items,
+        errors,
+    );
+}
+
+/// What a caller already knows about one top-level copy: the source's
+/// metadata (else it is stat'ed) and the target's occupant (`Some(None)` =
+/// known free, `None` = probe).
+#[derive(Default)]
+struct Known {
+    meta: Option<helm_vfs::Metadata>,
+    occupant: Option<Option<Collision>>,
+}
+
+fn scan_copy_to_with(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    target: &VPath,
+    known: Known,
+    stop: &dyn Fn() -> bool,
+    items: &mut Vec<PlanItem>,
+    errors: &mut Vec<ScanError>,
+) {
     let target = target.clone();
-    let meta = match provider.metadata(source) {
+    let meta = match known.meta.map_or_else(|| provider.metadata(source), Ok) {
         Ok(meta) => meta,
         Err(error) => {
             errors.push(ScanError {
@@ -370,12 +435,14 @@ fn scan_copy_to(
             return;
         }
     };
+    let occupant = known
+        .occupant
+        .unwrap_or_else(|| look_for_collision(provider, &target));
 
     if !meta.is_dir() {
-        items.push(with_collision(
-            provider,
-            PlanItem::copy_file(source.clone(), target.clone(), meta.size),
-            &target,
+        items.push(collided(
+            PlanItem::copy_file(source.clone(), target, meta.size),
+            occupant,
         ));
         return;
     }
@@ -383,18 +450,27 @@ fn scan_copy_to(
     // Pre-order: a directory's own item is pushed before anything that lands
     // inside it, which is the ordering `operation-engine`'s spec requires and
     // the only one a provider can actually execute.
-    items.push(with_collision(
-        provider,
-        PlanItem::ensure_dir(target.clone()),
-        &target,
-    ));
-    // Source paired with where its contents are going. A delete walk carries
-    // only the source, so the two loops keep their own shapes rather than
-    // sharing one with a field that is always `Some` here and always `None`
-    // there — an `Option` that is never really optional is a branch no test
-    // can reach and no reader can trust.
-    let mut pending = vec![(source.clone(), target)];
-    while let Some((dir_source, dir_target)) = pending.pop() {
+    let target_absent = occupant.is_none();
+    items.push(collided(PlanItem::ensure_dir(target.clone()), occupant));
+    // Source paired with where its contents are going, and whether that
+    // target directory was absent at scan time: nothing can sit inside a
+    // directory that does not exist, so its subtree skips the per-entry
+    // collision probe — one stat per entry, the bulk of a scan into a fresh
+    // folder. Collisions are advisory (module docs); the runner re-checks. A
+    // delete walk carries only the source, so the two loops keep their own
+    // shapes.
+    let mut pending = vec![(source.clone(), target, target_absent)];
+    while let Some((dir_source, dir_target, absent)) = pending.pop() {
+        if stop() {
+            return;
+        }
+        let probe = |path: &VPath| {
+            if absent {
+                None
+            } else {
+                look_for_collision(provider, path)
+            }
+        };
         for entry in read_children(provider, &dir_source, errors) {
             let mut child_source = dir_source.clone();
             child_source.push(entry.name.clone());
@@ -403,12 +479,13 @@ fn scan_copy_to(
 
             match entry.metadata.file_type {
                 FileType::Dir => {
-                    items.push(with_collision(
-                        provider,
+                    let occupant = probe(&child_target);
+                    let child_absent = occupant.is_none();
+                    items.push(collided(
                         PlanItem::ensure_dir(child_target.clone()),
-                        &child_target,
+                        occupant,
                     ));
-                    pending.push((child_source, child_target));
+                    pending.push((child_source, child_target, child_absent));
                 }
                 FileType::Symlink { target: link } => {
                     // A symlink to a directory is refused rather than
@@ -426,24 +503,110 @@ fn scan_copy_to(
                             },
                         });
                     } else {
-                        items.push(with_collision(
-                            provider,
-                            PlanItem::copy_file(
-                                child_source,
-                                child_target.clone(),
-                                entry.metadata.size,
-                            ),
-                            &child_target,
+                        let occupant = probe(&child_target);
+                        items.push(collided(
+                            PlanItem::copy_file(child_source, child_target, entry.metadata.size),
+                            occupant,
                         ));
                     }
                 }
-                FileType::File => items.push(with_collision(
-                    provider,
-                    PlanItem::copy_file(child_source, child_target.clone(), entry.metadata.size),
-                    &child_target,
-                )),
+                FileType::File => {
+                    let occupant = probe(&child_target);
+                    items.push(collided(
+                        PlanItem::copy_file(child_source, child_target, entry.metadata.size),
+                        occupant,
+                    ));
+                }
             }
         }
+    }
+}
+
+/// Selections at least this large answer source metadata and destination
+/// occupancy from one listing per directory instead of one stat per path.
+/// Below it, a stat each is cheaper than listing a possibly huge directory.
+const LISTING_BATCH_MIN: usize = 64;
+
+/// What a copy's top-level loop learns from directory listings.
+///
+/// A flat selection of 100k files cost 200k stats (source metadata plus a
+/// collision probe per target); two listings answer the same questions. A
+/// name missing from a listing falls back to a stat, so an entry created or
+/// removed since still gets an exact answer or its real error.
+struct KnownEntries {
+    batched: bool,
+    destination: Option<HashMap<OsString, Collision>>,
+    source_parents: HashMap<String, Option<HashMap<OsString, helm_vfs::Metadata>>>,
+}
+
+impl KnownEntries {
+    fn for_sources(provider: &dyn VfsProvider, sources: &[VPath], destination: &VPath) -> Self {
+        let batched = sources.len() >= LISTING_BATCH_MIN;
+        let destination = if batched {
+            list_by_name(provider, destination).map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|(name, meta)| {
+                        let collision = Collision {
+                            existing: meta.file_type,
+                            size: meta.size,
+                        };
+                        (name, collision)
+                    })
+                    .collect()
+            })
+        } else {
+            None
+        };
+        Self {
+            batched,
+            destination,
+            source_parents: HashMap::new(),
+        }
+    }
+
+    /// `Some(occupant)` when the destination listing answers for `target`.
+    fn destination(&self, target: &VPath) -> Option<Option<Collision>> {
+        let listing = self.destination.as_ref()?;
+        let name = target.segments().last()?;
+        Some(listing.get(name.as_os_str()).cloned())
+    }
+
+    /// The source's metadata from its parent's listing, when batched.
+    fn source(&mut self, provider: &dyn VfsProvider, source: &VPath) -> Option<helm_vfs::Metadata> {
+        if !self.batched {
+            return None;
+        }
+        let (name, parent) = source.segments().split_last()?;
+        let parent = VPath::from_segments(parent.to_vec());
+        self.source_parents
+            .entry(parent.display())
+            .or_insert_with(|| list_by_name(provider, &parent))
+            .as_ref()?
+            .get(name.as_os_str())
+            .cloned()
+    }
+}
+
+/// One listing of `dir`, keyed by entry name; `None` if it cannot be listed
+/// (callers then fall back to per-path stats, which report the real error).
+fn list_by_name(
+    provider: &dyn VfsProvider,
+    dir: &VPath,
+) -> Option<HashMap<OsString, helm_vfs::Metadata>> {
+    let stream = provider.list(dir, ListOptions::default()).ok()?;
+    Some(
+        stream
+            .filter_map(std::result::Result::ok)
+            .map(|entry| (entry.name.as_os_str().to_os_string(), entry.metadata))
+            .collect(),
+    )
+}
+
+fn collided(item: PlanItem, occupant: Option<Collision>) -> PlanItem {
+    match occupant {
+        Some(collision) => item.with_collision(collision),
+        None => item,
     }
 }
 

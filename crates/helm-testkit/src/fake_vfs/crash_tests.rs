@@ -510,6 +510,7 @@ fn orphan_a_tagged_write(vfs: &FakeVfs, path: &str, tag: &str) {
             &vp(path),
             WriteOptions {
                 staging_tag: Some(StagingTag::new(tag).expect("valid tag")),
+                ..WriteOptions::default()
             },
         )
         .expect("write must open");

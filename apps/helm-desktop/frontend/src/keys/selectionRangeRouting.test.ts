@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { claimsNativeDefault } from "./keyboardRoute";
+import { claimsBrowserAccelerator, claimsNativeDefault, routeKeyDown } from "./keyboardRoute";
 import { isPageCommand } from "../panel/viewports";
 
 describe("keyboard range routing", () => {
@@ -80,5 +80,26 @@ describe("keyboard range routing", () => {
         altKey: true,
       }),
     ).toBe(false);
+  });
+
+  // Regression: an unclaimed F5 reloaded WebView2 mid-`file.copy` (white
+  // window) and Tauri replayed the aborted invoke — two queued copies.
+  it("claims F5 before any early return, even from an editable target", async () => {
+    const k = (key: string, mods: Partial<{ ctrlKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) =>
+      ({ key, ctrlKey: false, altKey: false, shiftKey: false, ...mods });
+    expect(claimsBrowserAccelerator(k("F5"))).toBe(true);
+    expect(claimsBrowserAccelerator(k("F5", { ctrlKey: true }))).toBe(true);
+    expect(claimsBrowserAccelerator(k("r", { ctrlKey: true }))).toBe(true);
+    expect(claimsBrowserAccelerator(k("F4", { altKey: true }))).toBe(false);
+    expect(claimsBrowserAccelerator(k("F12"))).toBe(false);
+    expect(claimsBrowserAccelerator(k("r"))).toBe(false);
+
+    let prevented = false;
+    const input = { tagName: "INPUT" };
+    await routeKeyDown(
+      { ...k("F5"), target: input, preventDefault: () => (prevented = true) },
+      {} as Parameters<typeof routeKeyDown>[1],
+    );
+    expect(prevented).toBe(true);
   });
 });

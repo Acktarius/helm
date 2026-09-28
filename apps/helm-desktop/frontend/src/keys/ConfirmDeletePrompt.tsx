@@ -29,12 +29,9 @@
  *
  * # What it shows
  *
- * `target` is core's own display form — one or more paths, comma-joined — and
- * it is rendered **whole**, never abridged. A destructive prompt that elides
- * part of what it is about to delete is showing the user something that is not
- * true, and a count derived by splitting the joined string would be a second
- * such claim: a file name may itself contain ", ", so the wire form cannot be
- * counted reliably. Long lists scroll instead. `reason`, when core sent one,
+ * `target` is core's own display form — up to five paths, comma-joined, or
+ * core's "N items in <folder>" summary past that — rendered as sent; the shell
+ * never abridges or re-counts it. `reason`, when core sent one,
  * gets the same whole-and-unelided treatment — it is what makes a `file.trash`
  * prompt honest about a target the OS trash could not take (ADR-0029).
  */
@@ -45,6 +42,7 @@ import {
   confirmDeleteReasonText,
   confirmDeleteTargetText,
   confirmDeleteWording,
+  offersPermanentDelete,
   openConfirmDeletePrompt,
   type ConfirmDeleteRequest,
 } from "./confirmDelete";
@@ -53,6 +51,8 @@ export interface ConfirmDeletePromptProps {
   request: ConfirmDeleteRequest;
   /** Confirmed — the shell re-issues the same delete (`ConfirmDeleteGate`). */
   onAccept: () => void;
+  /** "Delete permanently" on a trash prompt (`offersPermanentDelete`). */
+  onAcceptPermanent: () => void;
   /** Dismissed — nothing is dispatched at all. */
   onDismiss: () => void;
 }
@@ -61,7 +61,7 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
   let dialogRef: HTMLDialogElement | undefined;
   /** Set before `.close()` so the single `onClose` path can tell an
    *  acceptance from a dismissal — same idiom as `LocationsOverlay`. */
-  let accepted = false;
+  let accepted: "no" | "yes" | "permanent" = "no";
   /** True from the first Enter/click onward: `close()` fires its `close`
    *  event asynchronously, so a second Enter can still reach this handler
    *  after the first has decided. One prompt, one answer. */
@@ -75,7 +75,7 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
     openConfirmDeletePrompt(dialogRef);
   });
 
-  function answer(accept: boolean) {
+  function answer(accept: "no" | "yes" | "permanent") {
     if (answered) return;
     answered = true;
     accepted = accept;
@@ -85,8 +85,10 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
   function onDialogClose() {
     // Esc closes the dialog without going through `answer` — the native
     // cancel path is a dismissal, and must dispatch nothing.
-    if (accepted) {
+    if (accepted === "yes") {
       props.onAccept();
+    } else if (accepted === "permanent") {
+      props.onAcceptPermanent();
     } else {
       props.onDismiss();
     }
@@ -102,7 +104,7 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
     }
     event.preventDefault();
     event.stopPropagation();
-    answer(true);
+    answer("yes");
   }
 
   // Keyed on the command id, not the target/reason — see `confirmDelete.ts`'s
@@ -155,15 +157,25 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
           type="button"
           class="shell-overlay__btn"
           data-testid="confirm-delete-cancel"
-          onClick={() => answer(false)}
+          onClick={() => answer("no")}
         >
           Cancel
         </button>
+        <Show when={offersPermanentDelete(props.request.commandId)}>
+          <button
+            type="button"
+            class="shell-overlay__btn"
+            data-testid="confirm-delete-permanent"
+            onClick={() => answer("permanent")}
+          >
+            Delete permanently
+          </button>
+        </Show>
         <button
           type="button"
           class="shell-overlay__btn shell-overlay__btn--primary"
           data-testid="confirm-delete-accept"
-          onClick={() => answer(true)}
+          onClick={() => answer("yes")}
         >
           Delete
         </button>

@@ -263,6 +263,7 @@ const REQ_FAST_COPY: &str = "vfs-write / Fast copy obeys the staged write contra
 const REQ_MUTATION_PROOF: &str =
     "vfs-provider / Providers expose safe mutation proofs when available";
 const REQ_UNDO_BACKUP: &str = "vfs-provider / Undo backups are hidden and addressed by exact tag";
+const REQ_NO_REPLACE: &str = "vfs-write / A caller can forbid publication from replacing an entry";
 
 /// Build a tag or fail the case: an invalid tag here is a harness bug, not a
 /// provider defect, and saying so keeps the two apart in a failure report.
@@ -718,6 +719,7 @@ fn a_tagged_write_publishes_exactly_what_an_untagged_one_would(
             &tagged,
             WriteOptions {
                 staging_tag: Some(tag("case-tagged-write")?),
+                ..WriteOptions::default()
             },
         ),
     )?;
@@ -784,6 +786,7 @@ fn discarding_never_touches_a_published_destination(
             &dest,
             WriteOptions {
                 staging_tag: Some(tag("case-published")?),
+                ..WriteOptions::default()
             },
         ),
     )?;
@@ -824,6 +827,7 @@ fn discarding_one_tag_leaves_another_tags_write_publishable(
             &doomed,
             WriteOptions {
                 staging_tag: Some(tag("case-doomed")?),
+                ..WriteOptions::default()
             },
         ),
     )?;
@@ -833,6 +837,7 @@ fn discarding_one_tag_leaves_another_tags_write_publishable(
             &survivor,
             WriteOptions {
                 staging_tag: Some(tag("case-survivor")?),
+                ..WriteOptions::default()
             },
         ),
     )?;
@@ -1099,6 +1104,268 @@ fn completing_a_write_publishes_the_whole_content(
         listing(provider, &root()?)?,
         vec!["published.bin".to_owned()],
         "the destination must be observable at its final name once finished"
+    );
+    Ok(())
+}
+
+// ------------------------------------------------------ no-replace publish ---
+//
+// Every payload here stays at or below 256 bytes. Not an accident: the
+// discrimination tests in `tests/conformance.rs` register wrappers that keep
+// only the first 256 (or 4096) bytes of a write, and pin the exact set of
+// cases each must fail. These cases are about *which* entry survives a
+// collision, which a short, non-repeating payload already decides.
+
+/// A second deterministic payload, distinct from [`payload`] at every offset
+/// that matters, so "the occupant is unchanged" cannot pass by the writer's
+/// bytes happening to equal the occupant's.
+fn other_payload(len: usize) -> Vec<u8> {
+    (0..len).map(|i| ((i * 17 + 101) % 241) as u8).collect()
+}
+
+fn no_replace() -> WriteOptions {
+    WriteOptions {
+        no_replace: true,
+        ..WriteOptions::default()
+    }
+}
+
+fn a_no_replace_write_reports_an_occupant_created_mid_write(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let dest = vp("/claimed.bin")?;
+    let kept = vp("/kept.txt")?;
+    write_file(provider, &kept, b"kept")?;
+    let mine = payload(200);
+    let theirs = other_payload(180);
+
+    let mut handle = expect_ok(
+        "write(/claimed.bin) with no_replace",
+        provider.write(&dest, no_replace()),
+    )?;
+    expect_ok("offering bytes", handle.write_all(&mine))?;
+
+    // Another writer takes the name while this write is still in flight.
+    write_file(provider, &dest, &theirs)?;
+
+    expect_err(
+        "finishing a no-replace write whose destination was taken mid-write",
+        handle.finish(),
+        "AlreadyExists",
+    )?;
+    ensure_bytes_eq(
+        "the other writer's file after a refused no-replace publish",
+        &read_file(provider, &dest)?,
+        &theirs,
+    )?;
+    ensure_eq!(
+        metadata(provider, &dest)?.size,
+        theirs.len() as u64,
+        "a refused no-replace publish must not change the occupant's size"
+    );
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec!["claimed.bin".to_owned(), "kept.txt".to_owned()],
+        "a refused no-replace publish must remove its staged artefact, leaving nothing enumerable"
+    );
+    Ok(())
+}
+
+fn a_no_replace_write_to_a_free_destination_publishes_normally(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let dest = vp("/fresh.bin")?;
+    let kept = vp("/kept.txt")?;
+    write_file(provider, &kept, b"kept")?;
+    let bytes = payload(240);
+
+    let mut handle = expect_ok(
+        "write(/fresh.bin) with no_replace",
+        provider.write(&dest, no_replace()),
+    )?;
+    for chunk in bytes.chunks(64) {
+        expect_ok("offering a chunk", handle.write_all(chunk))?;
+    }
+    expect_ok(
+        "finishing a no-replace write to a free destination",
+        handle.finish(),
+    )?;
+
+    ensure_bytes_eq(
+        "the no-replace publication",
+        &read_file(provider, &dest)?,
+        &bytes,
+    )?;
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec!["fresh.bin".to_owned(), "kept.txt".to_owned()],
+        "a no-replace publish to a free name must appear exactly once, with no staging name"
+    );
+    Ok(())
+}
+
+fn a_default_write_over_an_existing_file_replaces_it_atomically(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let path = vp("/replaced.bin")?;
+    let original = payload(250);
+    let replacement = other_payload(120);
+    write_file(provider, &path, &original)?;
+
+    let mut handle = expect_ok(
+        "write over an existing file with default options",
+        provider.write(&path, WriteOptions::default()),
+    )?;
+    expect_ok("offering bytes", handle.write_all(&replacement))?;
+
+    // Never an intermediate state: until publication the original is whole.
+    ensure_bytes_eq(
+        "the original while its replacement is in flight",
+        &read_file(provider, &path)?,
+        &original,
+    )?;
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec!["replaced.bin".to_owned()],
+        "an in-flight replacement must not add an enumerable entry"
+    );
+
+    expect_ok("finishing a default replacing write", handle.finish())?;
+
+    ensure_bytes_eq(
+        "the replaced content",
+        &read_file(provider, &path)?,
+        &replacement,
+    )?;
+    ensure_eq!(
+        metadata(provider, &path)?.size,
+        replacement.len() as u64,
+        "the replacement must be published in full, without the original's tail"
+    );
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec!["replaced.bin".to_owned()],
+        "a replacing publish must leave exactly one entry"
+    );
+    Ok(())
+}
+
+fn a_no_replace_fast_copy_never_replaces_an_occupant(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let src = vp("/nr_src.bin")?;
+    let occupied = vp("/nr_occupied.bin")?;
+    let body = payload(200);
+    let occupant = other_payload(150);
+    write_file(provider, &src, &body)?;
+    write_file(provider, &occupied, &occupant)?;
+    let opts = || FastCopyOptions {
+        no_replace: true,
+        ..FastCopyOptions::default()
+    };
+
+    if !provider.capabilities().fast_copy {
+        // The different outcome a provider without fast copy owes: the
+        // request is refused as a fallback, and the occupant is untouched.
+        let mut on_segment = |_p: FastCopyProgress| true;
+        match provider.fast_copy(&src, &occupied, opts(), &mut on_segment) {
+            Ok(report) => fail!(
+                "fast_copy is not advertised, yet a no-replace fast_copy published {report:?}"
+            ),
+            Err(err) => ensure!(
+                err.is_fast_copy_fallback(),
+                "an unadvertised fast_copy must be refused as a fallback, got {err:?}"
+            ),
+        }
+        ensure_bytes_eq(
+            "the occupant after a refused fast_copy",
+            &read_file(provider, &occupied)?,
+            &occupant,
+        )?;
+        ensure_eq!(
+            listing(provider, &root()?)?,
+            vec!["nr_occupied.bin".to_owned(), "nr_src.bin".to_owned()],
+            "a refused fast_copy must change nothing"
+        );
+        return Ok(());
+    }
+
+    // 1. Occupied before the copy starts.
+    let mut on_segment = |_p: FastCopyProgress| true;
+    expect_err(
+        "no-replace fast_copy onto an occupied destination",
+        provider.fast_copy(&src, &occupied, opts(), &mut on_segment),
+        "AlreadyExists",
+    )?;
+    ensure_bytes_eq(
+        "the occupant after a refused no-replace fast_copy",
+        &read_file(provider, &occupied)?,
+        &occupant,
+    )?;
+
+    // 2. Occupied while the copy is in progress: the check belongs to
+    //    publication, not to the start of the copy.
+    let raced = vp("/nr_raced.bin")?;
+    let late = other_payload(90);
+    let mut planted: Option<Result<(), String>> = None;
+    let mut on_segment = |_p: FastCopyProgress| {
+        if planted.is_none() {
+            planted = Some(write_file(provider, &raced, &late));
+        }
+        true
+    };
+    let outcome = provider.fast_copy(&src, &raced, opts(), &mut on_segment);
+    match planted {
+        Some(planted) => {
+            planted?;
+            expect_err(
+                "no-replace fast_copy whose destination was taken mid-copy",
+                outcome,
+                "AlreadyExists",
+            )?;
+            ensure_bytes_eq(
+                "the file planted mid-copy",
+                &read_file(provider, &raced)?,
+                &late,
+            )?;
+        }
+        // No progress callback before publication: the name was free when
+        // the copy published, so it must simply have published.
+        None => {
+            expect_ok("no-replace fast_copy to a then-free name", outcome)?;
+            ensure_bytes_eq(
+                "the fast_copy publication",
+                &read_file(provider, &raced)?,
+                &body,
+            )?;
+        }
+    }
+
+    // 3. Free destination: publishes normally.
+    let free = vp("/nr_free.bin")?;
+    let mut on_segment = |_p: FastCopyProgress| true;
+    expect_ok(
+        "no-replace fast_copy to a free destination",
+        provider.fast_copy(&src, &free, opts(), &mut on_segment),
+    )?;
+    ensure_bytes_eq(
+        "the no-replace fast_copy publication",
+        &read_file(provider, &free)?,
+        &body,
+    )?;
+    ensure_eq!(
+        listing(provider, &root()?)?,
+        vec![
+            "nr_free.bin".to_owned(),
+            "nr_occupied.bin".to_owned(),
+            "nr_raced.bin".to_owned(),
+            "nr_src.bin".to_owned(),
+        ],
+        "refused and successful no-replace fast copies must leave no staging name"
     );
     Ok(())
 }
@@ -2485,6 +2752,51 @@ pub(super) const CASES: &[Case] = &[
             Capability::List,
         ],
         run: a_publish_over_a_path_that_became_a_directory_is_refused,
+    },
+    Case {
+        name: "a_no_replace_write_reports_an_occupant_created_mid_write",
+        requirement: REQ_NO_REPLACE,
+        requires: &[
+            Capability::Write,
+            Capability::Read,
+            Capability::List,
+            Capability::Metadata,
+        ],
+        run: a_no_replace_write_reports_an_occupant_created_mid_write,
+    },
+    Case {
+        name: "a_no_replace_write_to_a_free_destination_publishes_normally",
+        requirement: REQ_NO_REPLACE,
+        requires: &[
+            Capability::Write,
+            Capability::Read,
+            Capability::List,
+            Capability::Metadata,
+        ],
+        run: a_no_replace_write_to_a_free_destination_publishes_normally,
+    },
+    Case {
+        name: "a_default_write_over_an_existing_file_replaces_it_atomically",
+        requirement: REQ_NO_REPLACE,
+        requires: &[
+            Capability::Write,
+            Capability::AtomicPublish,
+            Capability::Read,
+            Capability::List,
+            Capability::Metadata,
+        ],
+        run: a_default_write_over_an_existing_file_replaces_it_atomically,
+    },
+    Case {
+        name: "a_no_replace_fast_copy_never_replaces_an_occupant",
+        requirement: REQ_NO_REPLACE,
+        requires: &[
+            Capability::Write,
+            Capability::Read,
+            Capability::List,
+            Capability::Metadata,
+        ],
+        run: a_no_replace_fast_copy_never_replaces_an_occupant,
     },
     Case {
         name: "mkdir_creates_one_empty_directory",

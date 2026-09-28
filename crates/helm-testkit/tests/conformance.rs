@@ -881,8 +881,8 @@ fn every_case_is_accounted_for_and_named_once() {
     requirements.dedup();
     assert_eq!(
         requirements.len(),
-        10,
-        "the case table must cite all ten covered requirements, got {requirements:?}"
+        11,
+        "the case table must cite all eleven covered requirements, got {requirements:?}"
     );
 }
 
@@ -1166,6 +1166,19 @@ fn the_suite_catches_a_write_that_publishes_before_it_finishes() {
             (
                 "discarding_one_tag_leaves_another_tags_write_publishable",
                 "only the write that was left alone may appear",
+            ),
+            // The empty file published at open occupies the name, so a
+            // no-replace write can never publish to a "free" destination.
+            (
+                "a_no_replace_write_to_a_free_destination_publishes_normally",
+                "finishing a no-replace write to a free destination must succeed, \
+                 got AlreadyExists",
+            ),
+            // The replacement is visible (empty) the moment it is opened, so
+            // the original is gone before the replacing write completes.
+            (
+                "a_default_write_over_an_existing_file_replaces_it_atomically",
+                "the original while its replacement is in flight: got 0 bytes, expected 250",
             ),
         ],
     );

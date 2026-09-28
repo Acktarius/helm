@@ -146,6 +146,8 @@ pub mod file_properties;
 pub mod file_tools;
 pub mod file_type_icons;
 pub mod launcher;
+#[cfg(windows)]
+pub mod native_copy;
 pub mod opener;
 pub mod paths;
 mod rename_no_replace;

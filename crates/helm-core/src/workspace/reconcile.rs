@@ -454,7 +454,7 @@ fn proven_entries(sources: &[CapturedSource], proof: &Proof) -> Vec<EntryId> {
 /// simply stay where the user put them, which is the same safe direction every
 /// other "not proven" case takes. That covers requests with no per-source
 /// destination at all (`Mkdir`, `CreateFile`, `Pack`, engine-owned undo).
-fn source_destination_pairs(request: &helm_ops::JobRequest) -> Vec<(VPath, VPath)> {
+fn source_destination_pairs(request: &helm_ops::JobRequest, limit: usize) -> Vec<(VPath, VPath)> {
     fn into_directory(destination: &VPath, source: &VPath) -> Option<(VPath, VPath)> {
         let name = source.segments().last()?;
         let mut target = destination.clone();
@@ -472,6 +472,7 @@ fn source_destination_pairs(request: &helm_ops::JobRequest) -> Vec<(VPath, VPath
             destination,
         } => sources
             .iter()
+            .take(limit)
             .filter_map(|source| into_directory(destination, source))
             .collect(),
         helm_ops::JobRequest::Delete { targets, .. } | helm_ops::JobRequest::Trash { targets } => {
@@ -586,7 +587,15 @@ impl Workspace {
         request: &helm_ops::JobRequest,
     ) -> Option<PendingCapture> {
         let is_copy = matches!(request, helm_ops::JobRequest::Copy { .. });
-        let pairs = source_destination_pairs(request);
+        // A copy captures at most MAX_CAPTURED_SOURCES marks and neither a
+        // cursor nor a pending cut, so pairing the rest of a 100k-file
+        // selection was pure cost on the path that blocks the shell.
+        let limit = if is_copy {
+            MAX_CAPTURED_SOURCES
+        } else {
+            usize::MAX
+        };
+        let pairs = source_destination_pairs(request, limit);
         let parent = parent_of(&pairs.first()?.0)?;
         let tab = self.tab_showing(&parent)?.file().ok()?;
         // One lock hold, refused outright when the ids belong to an

@@ -119,3 +119,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0113 | Saved connection identity is a stable record ID, not its nickname or endpoint | Accepted | 2026-09-14 |
 | 0114 | Core owns a bounded, cancellable connection-attempt lifecycle | Accepted | 2026-09-14 |
 | 0115 | Reconnect before live remote listing, not before tab restore | Accepted | 2026-09-19 |
+| 0116 | Atomic publish without a per-file data sync | Accepted | 2026-09-26 |

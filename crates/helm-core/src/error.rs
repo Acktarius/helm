@@ -677,7 +677,18 @@ pub enum ConfirmationSubject {
     /// it was when this was `permanent_subset: Some(..)` —
     /// `helm-tui::mode::confirm_trash_prompt` test-locks its marker phrase.
     TrashPermanentFallback(String),
+    /// `file.trash` over more than [`LARGE_TRASH_TARGETS`] chosen items,
+    /// refused regardless of `confirm_trash`: the OS trash takes them one at a
+    /// time (tens of ms each on Windows, growing as the bin fills), so the
+    /// prompt is where the user can switch to a permanent delete instead.
+    /// Carries the item count.
+    TrashLarge(usize),
 }
+
+/// Chosen-item count above which `file.trash` always asks first — see
+/// [`ConfirmationSubject::TrashLarge`]. At the measured 40–100 ms per item on
+/// Windows, a thousand items is already a minute or more.
+pub const LARGE_TRASH_TARGETS: usize = 1000;
 
 /// [`CoreError::ConfirmationRequired`]'s `Display` text — a free function
 /// rather than inline in `#[error(...)]` because the wording genuinely
@@ -696,6 +707,10 @@ fn confirmation_required_message(target: &str, subject: &ConfirmationSubject) ->
         ConfirmationSubject::TrashPermanentFallback(subset) => format!(
             "`{subset}` cannot go to the OS trash and would be permanently \
              deleted; confirmation is required"
+        ),
+        ConfirmationSubject::TrashLarge(count) => format!(
+            "{count} items go to the trash one at a time, which can take many \
+             minutes. Delete permanently is much faster, but cannot be undone."
         ),
     }
 }

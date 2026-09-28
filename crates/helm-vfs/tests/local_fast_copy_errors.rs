@@ -28,6 +28,7 @@ fn proof_required_fast_copy_falls_back_before_publishing_without_a_proof() {
             FastCopyOptions {
                 staging_tag: None,
                 require_proof: true,
+                no_replace: false,
             },
             &mut |_| true,
         )

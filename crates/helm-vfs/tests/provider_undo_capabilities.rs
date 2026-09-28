@@ -58,7 +58,13 @@ fn assert_false_and_fail_closed(provider: &dyn VfsProvider) {
     let path = vp("/kept.txt");
     let bytes = b"must remain unchanged";
     let mut write = provider
-        .write(&path, WriteOptions::default())
+        .write(
+            &path,
+            WriteOptions {
+                require_proof: true,
+                ..WriteOptions::default()
+            },
+        )
         .expect("open kept write");
     write.write_all(bytes).expect("write kept bytes");
     assert_eq!(

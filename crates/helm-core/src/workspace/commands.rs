@@ -120,7 +120,7 @@ use crate::command::{
     ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
-use crate::error::{ConfirmationSubject, CoreError, Result};
+use crate::error::{ConfirmationSubject, CoreError, Result, LARGE_TRASH_TARGETS};
 use crate::viewer::{ResolvedMode, SearchCriteria, ViewerMode};
 use crate::workspace::AutoReconnectOptions;
 use crate::workspace::{
@@ -140,6 +140,58 @@ pub fn build_registry() -> Result<Registry<Workspace>> {
     }
     attach_handlers(&mut registry)?;
     Ok(registry)
+}
+
+/// Paths a confirmation prompt shows before it switches to a summary.
+const CONFIRMATION_LISTED: usize = 5;
+
+/// What a delete/trash confirmation names: every path up to
+/// [`CONFIRMATION_LISTED`], past that a count and the shared folder.
+///
+/// A 20k-item selection used to ship every path (twice — `target` and the
+/// error's own text) to the dialog, which stalled it for seconds.
+fn confirmation_target(paths: &[VPath]) -> String {
+    if paths.len() <= CONFIRMATION_LISTED {
+        return paths
+            .iter()
+            .map(VPath::display)
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    fn parent(p: &VPath) -> &[VfsName] {
+        let s = p.segments();
+        &s[..s.len().saturating_sub(1)]
+    }
+    let first = parent(&paths[0]);
+    let place = if paths.iter().all(|p| parent(p) == first) {
+        VPath::from_segments(first.to_vec()).display()
+    } else {
+        "several folders".to_owned()
+    };
+    format!("{} items in {place}", paths.len())
+}
+
+/// Why an unconfirmed `file.trash` over `count` targets must ask first, or
+/// `None` to proceed. In precedence order: targets that would be permanently
+/// deleted (ADR-0029, always asks); a selection over
+/// [`LARGE_TRASH_TARGETS`] (always asks — the prompt offers the much faster
+/// permanent delete); then the `[safety] confirm_trash` setting.
+fn trash_confirmation(
+    count: usize,
+    permanent_subset: &[VPath],
+    setting_on: bool,
+) -> Option<ConfirmationSubject> {
+    if !permanent_subset.is_empty() {
+        Some(ConfirmationSubject::TrashPermanentFallback(
+            confirmation_target(permanent_subset),
+        ))
+    } else if count > LARGE_TRASH_TARGETS {
+        Some(ConfirmationSubject::TrashLarge(count))
+    } else if setting_on {
+        Some(ConfirmationSubject::Trash)
+    } else {
+        None
+    }
 }
 
 /// Attach the file-operation handlers.
@@ -224,13 +276,8 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         |ws, args: DeletePermanentArgs| {
             let targets = ws.chosen_paths()?;
             if !args.confirmed && ws.confirm_permanent_delete_required() {
-                let target = targets
-                    .iter()
-                    .map(VPath::display)
-                    .collect::<Vec<_>>()
-                    .join(", ");
                 return Err(CoreError::ConfirmationRequired {
-                    target,
+                    target: confirmation_target(&targets),
                     subject: ConfirmationSubject::PermanentDelete,
                 });
             }
@@ -262,7 +309,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         |ws, args: TrashArgs| {
             let targets = ws.chosen_paths()?;
             let provider = ws.vfs_provider();
-            let permanent_subset: Vec<String> = targets
+            let permanent_subset: Vec<VPath> = targets
                 .iter()
                 .filter(|target| {
                     matches!(
@@ -270,28 +317,18 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                         Err(VfsError::Unsupported { .. })
                     )
                 })
-                .map(|target| target.display())
+                .cloned()
                 .collect();
-            let target = || {
-                targets
-                    .iter()
-                    .map(VPath::display)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            if !args.confirmed && !permanent_subset.is_empty() {
-                return Err(CoreError::ConfirmationRequired {
-                    target: target(),
-                    subject: ConfirmationSubject::TrashPermanentFallback(
-                        permanent_subset.join(", "),
-                    ),
-                });
-            }
-            if !args.confirmed && ws.confirm_trash_required() {
-                return Err(CoreError::ConfirmationRequired {
-                    target: target(),
-                    subject: ConfirmationSubject::Trash,
-                });
+            if !args.confirmed {
+                let setting_on = ws.confirm_trash_required();
+                if let Some(subject) =
+                    trash_confirmation(targets.len(), &permanent_subset, setting_on)
+                {
+                    return Err(CoreError::ConfirmationRequired {
+                        target: confirmation_target(&targets),
+                        subject,
+                    });
+                }
             }
             ws.submit_job(helm_ops::JobRequest::Trash { targets })
         },
@@ -1201,9 +1238,27 @@ impl Workspace {
         // the view the user acted on — see `workspace::reconcile`.
         let capture = self.plan_operation_capture(&request);
         let engine = self.engine().ok_or(CoreError::NoEngine)?.clone();
-        let id = engine
-            .submit(helm_ops::JobSpec::new(request, conflict))
-            .map_err(crate::dispatch::from_ops)?;
+        // Copy/move/delete walk the whole tree to plan (trash stats every
+        // target); doing that here holds the workspace lock for as long as the
+        // walk takes and the job does not exist yet, so the activity band shows
+        // nothing. Defer the scan to the worker, as `Command::ImportFiles`
+        // does — the job shows "Preparing files…" at once and scan failures
+        // become job state.
+        let deferred = matches!(
+            &request,
+            helm_ops::JobRequest::Copy { sources, .. }
+                | helm_ops::JobRequest::Move { sources, .. }
+                | helm_ops::JobRequest::Delete { targets: sources, .. }
+                | helm_ops::JobRequest::Trash { targets: sources }
+                if !sources.is_empty()
+        );
+        let spec = helm_ops::JobSpec::new(request, conflict);
+        let id = if deferred {
+            engine.submit_deferred(spec)
+        } else {
+            engine.submit(spec)
+        }
+        .map_err(crate::dispatch::from_ops)?;
         self.record_operation_capture(id, capture);
         Ok(id)
     }
@@ -1492,6 +1547,39 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn confirmation_target_lists_few_and_summarizes_many() {
+        let few: Vec<VPath> = (0..5).map(|i| vp(&format!("/S/Test/f{i}"))).collect();
+        assert_eq!(
+            confirmation_target(&few),
+            "/S/Test/f0, /S/Test/f1, /S/Test/f2, /S/Test/f3, /S/Test/f4"
+        );
+        let many: Vec<VPath> = (0..22671).map(|i| vp(&format!("/S/Test/f{i}"))).collect();
+        assert_eq!(confirmation_target(&many), "22671 items in /S/Test");
+        let mut mixed = many;
+        mixed.push(vp("/S/Other/x"));
+        assert_eq!(confirmation_target(&mixed), "22672 items in several folders");
+    }
+
+    #[test]
+    fn trash_confirmation_asks_for_large_selections_even_with_the_setting_off() {
+        let limit = LARGE_TRASH_TARGETS;
+        assert_eq!(trash_confirmation(limit, &[], false), None);
+        assert_eq!(
+            trash_confirmation(limit + 1, &[], false),
+            Some(ConfirmationSubject::TrashLarge(limit + 1))
+        );
+        assert_eq!(
+            trash_confirmation(3, &[], true),
+            Some(ConfirmationSubject::Trash)
+        );
+        // Targets the OS trash cannot take outrank the size rule.
+        assert!(matches!(
+            trash_confirmation(limit + 1, &[vp("/archive.zip/a")], false),
+            Some(ConfirmationSubject::TrashPermanentFallback(_))
+        ));
+    }
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).expect("valid test path")

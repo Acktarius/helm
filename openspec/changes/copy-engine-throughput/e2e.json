@@ -1,0 +1,41 @@
+{
+  "change": "copy-engine-throughput",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "build-cli",
+      "cmd": "cargo build --release -p helm-cli --features dev-fixtures",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "copy-20k-small-files-through-real-queue",
+      "cmd": "python scripts/e2e/copy_engine_loop.py copy --files 20000",
+      "expect": "COPY OK files=20000 hash_sample=ok files_per_s=\\d+",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "pause-and-cancel-mid-run-take-effect",
+      "cmd": "python scripts/e2e/copy_engine_loop.py control --files 20000",
+      "expect": "PAUSE OK within_ms=\\d+ .*RESUME OK .*CANCEL OK within_ms=\\d+ orphans=0",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "crash-mid-batch-recovers",
+      "cmd": "python scripts/e2e/copy_engine_loop.py kill-recover --files 5000",
+      "expect": "RECOVER OK orphans=0 redone=0 missing=0",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "delete-tree-through-real-queue",
+      "cmd": "python scripts/e2e/copy_engine_loop.py delete --files 20000",
+      "expect": "DELETE OK remaining=0",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "soak-copy-tree-smoke-gate",
+      "cmd": "python scripts/e2e/copy_engine_loop.py soak",
+      "expect": "copy-tree-whole-forest-throughput-ratio[\\s\\S]*SOAK OK fixture=repo-drive",
+      "timeoutMs": 3600000
+    }
+  ]
+}

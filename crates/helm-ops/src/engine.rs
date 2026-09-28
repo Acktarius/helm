@@ -26,8 +26,8 @@
 //! link by construction. The prohibition on callbacks is about `helm-api` —
 //! the wire — which sits above both this crate and its caller.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -42,7 +42,7 @@ use helm_api::{ConflictDecision, ConflictPolicy, JobState};
 use crate::job::{JobRequest, JobSpec, PlanItem};
 use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo};
 use crate::runner::{
-    execute, execute_pack_members, pack_batch_end, BackupCheckpoint, Control, ControlState,
+    execute_item, execute_pack_members, execute_trash_group, pack_batch_end, BackupCheckpoint, Control, ControlState,
     Executed, ItemContext, ItemMutation, OverwriteBackupContext,
 };
 use crate::{
@@ -565,6 +565,10 @@ pub struct FileOutcomeWindow {
 #[derive(Debug, Clone)]
 struct FileOutcomeEntry {
     file_index: u64,
+    /// The plan index of the item this row settles. Rows are kept in plan
+    /// order by it, so items of a parallel batch that settle out of order
+    /// still land at the position the serial run gives them.
+    item_index: usize,
     global_sequence: u64,
     path: String,
     result: FileOutcomeResult,
@@ -778,13 +782,32 @@ struct JobRecord {
     needs_scan: bool,
     spec: JobSpec,
     items: Vec<PlanItem>,
-    /// Index of the next item to attempt. The checkpoint, and the only thing
-    /// resume needs to know.
+    /// Index of the next item to attempt: the lowest one not yet complete.
     cursor: usize,
+    /// Items above [`Self::cursor`] already recorded complete — a batch that
+    /// finished them out of order ahead of a lower item that did not. They
+    /// are never executed again: [`skip_finished_ahead`] steps the cursor
+    /// over them at the one point `run_job` chooses its next item, and
+    /// [`nth_pending_file`] leaves them out of the pending view. Seeded from
+    /// the journal by [`JobRecord::recovered`]; empty for every other job.
+    finished_ahead: BTreeSet<usize>,
+    /// Items that were in flight when this job was recovered — started and
+    /// never recorded finished before the process died, so each may already
+    /// have published (F18). Its copy is told so, and recognises its own
+    /// output instead of treating it as a collision. An index leaves the set
+    /// when its item settles. Seeded by [`Engine::open`]; empty for every
+    /// other job.
+    recovered_in_flight: BTreeSet<usize>,
     state: JobState,
     control: Control,
     progress: Progress,
     failures: Vec<ItemFailure>,
+    /// The plan index of each failure an item recorded, for the trailing
+    /// entries of [`Self::failures`] that items recorded — everything before
+    /// them (scan errors, failures recovered from the journal) sorts first.
+    /// Item failures are kept in item order by it, so a batch whose items
+    /// fail out of order lists them as the serial run does.
+    failure_items: Vec<usize>,
     skipped: u64,
     /// The failure count last acknowledged in **this** engine session, if
     /// any (task 2.7, `operation-engine` spec's "Queue inspection separates
@@ -801,8 +824,14 @@ struct JobRecord {
     /// durable review state (design.md decision 4).
     acknowledged_issue_version: Option<u64>,
     parked_on: Option<crate::ParkedConflict>,
-    /// A decision that applies to the next item only, then clears.
-    once: Option<ConflictDecision>,
+    /// The plan index of the item [`Self::parked_on`] describes. In a batch
+    /// that is not necessarily the cursor: a lower item may have been left
+    /// unfinished by a pause while this one parked.
+    parked_index: Option<usize>,
+    /// A decision about one item — the one the job parked on, by plan index —
+    /// that applies to that item only, then clears. `run_job` runs that item
+    /// alone before anything else, so no other item can receive it.
+    once: Option<(usize, ConflictDecision)>,
     /// A decision that applies to every remaining collision in this job.
     ///
     /// Scoped to the job on purpose: "apply to all" means all of *this*
@@ -810,6 +839,13 @@ struct JobRecord {
     /// reach back to items already resolved.
     for_the_rest: Option<ConflictDecision>,
     generation: u64,
+    /// When, and in what [`NotifyMark`], [`Shared::touch`] last let a
+    /// notification through for this job — the per-job event throttle's only
+    /// memory (design D7). `None` until the first touch. Session-scoped and
+    /// never journaled. The job is *dirty* whenever `generation` has moved
+    /// past the last notified generation; that needs no field of its own,
+    /// because the next notification carries the current generation anyway.
+    last_notified: Option<(Instant, NotifyMark)>,
     /// True while a worker thread is executing this job, so a resume does not
     /// start a second one.
     running: bool,
@@ -821,6 +857,11 @@ struct JobRecord {
     /// at a time while an earlier worker is already running.
     awaiting_resume: bool,
     undo_facts: JobUndoFacts,
+    /// The plan index each of `undo_facts.effects` came from, entry for
+    /// entry. Effects are kept ordered by it — reverse execution walks them
+    /// backwards and relies on a directory's creation preceding everything
+    /// created inside it — whatever order a parallel batch settled in.
+    undo_effect_items: Vec<usize>,
     /// Present only for an engine-created undo job.
     reverse_items: Option<Vec<ReversePlanItem>>,
     /// This job's cached queue-ordering classification, as of the last call
@@ -859,6 +900,14 @@ struct JobRecord {
     /// cleared when the job settles. Recovered and reverse (undo) jobs never
     /// populate this — task 2.8's scope, not this one's; see `JobRecord::recovered`.
     current_item: Option<CurrentItem>,
+    /// The plan index [`Self::current_item`] describes, when it describes one.
+    current_index: Option<usize>,
+    /// Items of a parallel batch still running that [`Self::current_item`]
+    /// does not name, in the order they started, each with its own live
+    /// track. `current_item` is always the most recently started item in
+    /// flight; when it settles while others still run, the latest of these
+    /// takes its place — never a settled item. Empty outside a batch step.
+    other_in_flight: Vec<(usize, CurrentItem)>,
     /// How many plan items are file-shaped (`!action.makes_directory()`,
     /// excluding a cross-device move's guarded delete half) — the
     /// denominator [`FileOutcomes::pending`] is computed against. Grows when
@@ -868,13 +917,16 @@ struct JobRecord {
     files_succeeded: u64,
     files_skipped: u64,
     files_failed: u64,
-    /// How many file-shaped items sit at or before [`Self::cursor`] — the
-    /// settled/pending boundary [`Engine::file_outcomes`] pages against.
+    /// How many file-shaped items sit before [`Self::cursor`] or in
+    /// [`Self::finished_ahead`] — the settled/pending boundary
+    /// [`Engine::file_outcomes`] pages against.
     /// Equals `files_succeeded + files_skipped + files_failed` for a job that
     /// has run entirely in this process; a recovered job seeds this from the
     /// plan/cursor truth (`count_file_items(&items[..cursor])`) even though
     /// its outcome *detail* was not journaled per file, so the boundary stays
     /// correct without borrowing the (here, honestly zero) live counters.
+    /// Finished-ahead items are counted when they are recorded, never again
+    /// when the cursor later steps over them.
     files_settled_total: u64,
     /// Bounded ring of retained completed-file rows, capped at
     /// [`MAX_FILE_OUTCOMES_PER_JOB`], oldest evicted first — the storage
@@ -1007,8 +1059,10 @@ fn count_file_items(items: &[PlanItem]) -> u64 {
 }
 
 /// The path and size of the `pending_index`-th file-shaped item at or after
-/// `cursor` — direct reuse of the job's existing plan/cursor state, per task
-/// 2.5's "do not keep a second copy of the plan" rule. The size (task 9.3) is
+/// `cursor` that is not in `finished_ahead` (already complete, see
+/// [`JobRecord::finished_ahead`]) — direct reuse of the job's existing
+/// plan/cursor state, per task 2.5's "do not keep a second copy of the plan"
+/// rule. The size (task 9.3) is
 /// [`PlanItem::known_bytes`], which is `WorkTotal::Unknown` for the one
 /// action whose plan size is a sentinel rather than a measurement (trash) —
 /// never the live [`Observation::current_item`] value either, not even for
@@ -1021,14 +1075,172 @@ fn count_file_items(items: &[PlanItem]) -> u64 {
 fn nth_pending_file(
     items: &[PlanItem],
     cursor: usize,
+    finished_ahead: &BTreeSet<usize>,
     pending_index: u64,
 ) -> Option<(String, WorkTotal)> {
     items
         .get(cursor..)?
         .iter()
-        .filter(|item| is_file_item(item))
+        .enumerate()
+        .filter(|(offset, item)| {
+            !finished_ahead.contains(&cursor.saturating_add(*offset)) && is_file_item(item)
+        })
+        .map(|(_, item)| item)
         .nth(pending_index as usize)
         .map(|item| (item.target().display(), item.known_bytes()))
+}
+
+/// Step `record`'s cursor over every item already recorded complete ahead of
+/// it (see [`JobRecord::finished_ahead`]), consuming those entries.
+///
+/// The single point that makes "never execute a completed item again" true:
+/// `run_job` calls it immediately before it takes the item at the cursor,
+/// whichever checkpoint arm advanced the cursor last. Counters need no
+/// update here — a finished-ahead item was counted when it was recorded
+/// (`items_done`/`bytes_done` from the journal, `files_settled_total` in
+/// [`JobRecord::recovered`]).
+fn skip_finished_ahead(record: &mut JobRecord) {
+    while record.finished_ahead.remove(&record.cursor) {
+        record.cursor = record.cursor.saturating_add(1);
+    }
+}
+
+/// Keep [`JobRecord::finished_ahead`] naming the same items after the item at
+/// `at` is replaced by `added` items (`Executed::Expanded`): every index above
+/// `at` moves by `added - 1`, as the plan splice moves the items themselves.
+fn shift_finished_ahead(finished_ahead: &mut BTreeSet<usize>, at: usize, added: usize) {
+    if finished_ahead.is_empty() {
+        return;
+    }
+    *finished_ahead = std::mem::take(finished_ahead)
+        .into_iter()
+        .filter(|&index| index != at)
+        .map(|index| {
+            if index > at {
+                index.saturating_sub(1).saturating_add(added)
+            } else {
+                index
+            }
+        })
+        .collect();
+}
+
+/// [`shift_finished_ahead`] for a list of plan indices kept alongside the
+/// plan (undo effect tags): every index above `at` moves by `added - 1`.
+fn shift_item_indices(indices: &mut [usize], at: usize, added: usize) {
+    for index in indices.iter_mut().filter(|index| **index > at) {
+        *index = index.saturating_sub(1).saturating_add(added);
+    }
+}
+
+/// Record that the `count` items starting at `index` are complete. The
+/// cursor — the lowest item not complete — advances only when they sit at
+/// it, and then steps over everything already finished ahead; items that
+/// completed above it, out of order within a parallel batch, wait in
+/// [`JobRecord::finished_ahead`] until it catches up.
+fn settle_index(record: &mut JobRecord, index: usize, count: usize) {
+    for settled in index..index.saturating_add(count) {
+        record.recovered_in_flight.remove(&settled);
+    }
+    if index == record.cursor {
+        record.cursor = record.cursor.saturating_add(count);
+        skip_finished_ahead(record);
+    } else {
+        record
+            .finished_ahead
+            .extend(index..index.saturating_add(count));
+    }
+}
+
+/// Add item `index`'s undo facts, keeping effects in item-index order: after
+/// every effect of an item at or below `index`, before any above it.
+fn record_undo_facts(record: &mut JobRecord, index: usize, facts: &JobUndoFacts) {
+    let at = record
+        .undo_effect_items
+        .partition_point(|&tagged| tagged <= index);
+    record
+        .undo_facts
+        .effects
+        .splice(at..at, facts.effects.iter().cloned());
+    record
+        .undo_effect_items
+        .splice(at..at, std::iter::repeat_n(index, facts.effects.len()));
+    record
+        .undo_facts
+        .unavailable_reasons
+        .extend(facts.unavailable_reasons.iter().cloned());
+}
+
+/// Name item `index` as current: it is the most recently started item in
+/// flight. An item already named, still running in the same batch, keeps its
+/// own track in [`JobRecord::other_in_flight`]. A new current item is a new
+/// sample window (task 2.6): this one reset point covers resume (the redone
+/// item is named fresh here), item/provider transition (every new item is)
+/// and recovery (the first item taken after resuming is named for the first
+/// time in this process). Seeded with a real zero-byte sample rather than
+/// left empty, so a rate can appear as soon as one more qualifying sample
+/// lands, instead of always needing two post-item-start chunk events.
+fn start_in_flight(
+    record: &mut JobRecord,
+    index: usize,
+    item: CurrentItem,
+    now: Instant,
+    streams_bytes: bool,
+) {
+    if let (Some(previous), Some(previous_index)) =
+        (record.current_item.take(), record.current_index.take())
+    {
+        record.other_in_flight.push((previous_index, previous));
+    }
+    record.current_item = Some(item);
+    record.current_index = Some(index);
+    record.samples.clear();
+    if streams_bytes {
+        push_timing_sample(&mut record.samples, now, 0);
+    }
+}
+
+/// The live track of in-flight item `index`, whether or not it is the one
+/// [`JobRecord::current_item`] names.
+fn in_flight_entry_mut(record: &mut JobRecord, index: usize) -> Option<&mut CurrentItem> {
+    if record.current_index == Some(index) {
+        return record.current_item.as_mut();
+    }
+    record
+        .other_in_flight
+        .iter_mut()
+        .find(|(candidate, _)| *candidate == index)
+        .map(|(_, item)| item)
+}
+
+/// Item `index` is no longer in flight. When it was the current item — or
+/// nothing was named, as for a guarded step that never ran — the most
+/// recently started item still running takes the name, with a fresh sample
+/// window seeded from its own progress, or nothing does.
+fn settle_in_flight(record: &mut JobRecord, index: usize, now: Instant) {
+    if record.current_index == Some(index) || record.current_index.is_none() {
+        record.current_item = None;
+        record.current_index = None;
+        if let Some((next_index, next)) = record.other_in_flight.pop() {
+            record.samples.clear();
+            if let WorkTotal::Known(so_far) = next.transferred {
+                push_timing_sample(&mut record.samples, now, so_far);
+            }
+            record.current_item = Some(next);
+            record.current_index = Some(next_index);
+        }
+    } else {
+        record
+            .other_in_flight
+            .retain(|(candidate, _)| *candidate != index);
+    }
+}
+
+/// Nothing is in flight any more: the job settled or stopped.
+fn clear_in_flight(record: &mut JobRecord) {
+    record.current_item = None;
+    record.current_index = None;
+    record.other_in_flight.clear();
 }
 
 /// Retain one settled file's row, evicting this job's own oldest first once
@@ -1037,10 +1249,16 @@ fn nth_pending_file(
 /// from the jobs map, so this cannot also need `&mut` access to any other
 /// job; engine-wide eviction is [`evict_global_outcomes`]'s separate job,
 /// called once the per-item checkpoint's own borrow of `record` has ended.
+///
+/// Counts the file as settled ([`JobRecord::files_settled_total`]). The row is
+/// placed by `item_index`: a row settling after rows of later items — a
+/// parallel batch finishing out of order — takes the position of the first
+/// of them, and they move up one, so once every item has settled the rows
+/// read exactly as a serial run leaves them.
 fn push_file_outcome_row(
     shared: &Shared,
     record: &mut JobRecord,
-    file_index: u64,
+    item_index: usize,
     path: String,
     result: FileOutcomeResult,
     transferred: WorkTotal,
@@ -1050,24 +1268,42 @@ fn push_file_outcome_row(
         record.file_outcome_rows.pop_front();
         shared.total_outcome_rows.fetch_sub(1, Ordering::Relaxed);
     }
+    let at = record
+        .file_outcome_rows
+        .partition_point(|row| row.item_index < item_index);
+    let file_index = record
+        .file_outcome_rows
+        .get(at)
+        .map_or(record.files_settled_total, |row| row.file_index);
+    for row in record.file_outcome_rows.range_mut(at..) {
+        row.file_index = row.file_index.saturating_add(1);
+    }
     let global_sequence = shared.next_outcome_seq.fetch_add(1, Ordering::Relaxed);
-    record.file_outcome_rows.push_back(FileOutcomeEntry {
-        file_index,
-        global_sequence,
-        path,
-        result,
-        transferred,
-        total,
-    });
+    record.file_outcome_rows.insert(
+        at,
+        FileOutcomeEntry {
+            file_index,
+            item_index,
+            global_sequence,
+            path,
+            result,
+            transferred,
+            total,
+        },
+    );
+    record.files_settled_total = record.files_settled_total.saturating_add(1);
     shared.total_outcome_rows.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Evict rows engine-wide, oldest first, until [`MAX_FILE_OUTCOMES_PER_ENGINE`]
 /// is no longer exceeded.
 ///
-/// Each job's own ring keeps rows in insertion order, so the front of a job's
-/// ring is always *that job's* oldest surviving row — comparing every job's
-/// front finds the engine-wide oldest without any structure beyond the maps
+/// Each job's own ring keeps rows in plan order (see
+/// [`push_file_outcome_row`]), so the front of a job's ring is that job's
+/// lowest-indexed surviving row — its oldest too, except within a parallel
+/// batch that settled out of order, where it may be a few rows younger.
+/// Comparing every job's front therefore finds the engine-wide oldest row,
+/// or one settled moments after it, without any structure beyond the maps
 /// already in `Shared`. O(job count) per eviction, not per byte or per file:
 /// only reached when [`push_file_outcome_row`] has just pushed a row (a
 /// per-file event, far coarser than the per-chunk byte-accounting path the
@@ -1379,6 +1615,7 @@ impl JobRecord {
     fn recovered(mut job: crate::journal::RecoveredJob) -> Self {
         if job.deferred_scan {
             job.items.clear();
+            job.finished_beyond_cursor.clear();
         }
         let items_total = if job.reverse_items.is_empty() {
             job.items.len() as u64
@@ -1395,7 +1632,17 @@ impl JobRecord {
         // `files_succeeded` (which stays honestly zero below): the cursor
         // already reflects real pre-crash progress even though the per-file
         // succeeded/skipped/failed split was never journaled.
-        let files_settled_total = count_file_items(&job.items[..job.cursor.min(job.items.len())]);
+        // Items a batch finished out of order above the cursor settled too,
+        // and are counted here once: the cursor steps over them later
+        // without counting (`skip_finished_ahead`).
+        let files_settled_total = count_file_items(&job.items[..job.cursor.min(job.items.len())])
+            .saturating_add(
+                job.finished_beyond_cursor
+                    .iter()
+                    .filter_map(|&index| job.items.get(index))
+                    .filter(|item| is_file_item(item))
+                    .count() as u64,
+            );
         let mut failures = Vec::new();
         for _ in 0..job.failures {
             failures.push(ItemFailure {
@@ -1423,6 +1670,8 @@ impl JobRecord {
             },
             items: job.items,
             cursor: job.cursor,
+            finished_ahead: job.finished_beyond_cursor,
+            recovered_in_flight: BTreeSet::new(),
             state,
             control: Control::default(),
             progress: Progress {
@@ -1436,13 +1685,20 @@ impl JobRecord {
             // Session-scoped and never journaled — see the field's own docs.
             // A restart always starts here, whatever was acknowledged before it.
             acknowledged_issue_version: None,
+            failure_items: Vec::new(),
             parked_on: None,
+            parked_index: None,
             once: None,
             for_the_rest: job.for_the_rest,
             generation: 1,
+            last_notified: None,
             running: false,
             // Non-terminal recoveries wait for an explicit resume command.
             awaiting_resume: !state.is_terminal(),
+            // Each recovered effect keeps its item index, so an item run after
+            // recovery — one a batch left unfinished below items it finished
+            // out of order — merges into item order (`record_undo_facts`).
+            undo_effect_items: job.undo_effect_items,
             undo_facts: JobUndoFacts {
                 effects: job.undo_effects,
                 unavailable_reasons: job.undo_unavailable_reasons,
@@ -1468,6 +1724,8 @@ impl JobRecord {
             finalizing: false,
             // No worker is executing, so there is no current item to name.
             current_item: None,
+            current_index: None,
+            other_in_flight: Vec::new(),
             // The durable journal keeps aggregate skipped/failure *counts*,
             // not which of them were files versus directory steps — recovery
             // cannot honestly split *that* apart, so the outcome fields below
@@ -1907,6 +2165,8 @@ fn reverse_job_record(
         .with_error_policy(helm_api::ErrorPolicy::Stop),
         items: Vec::new(),
         cursor: 0,
+        finished_ahead: BTreeSet::new(),
+        recovered_in_flight: BTreeSet::new(),
         state: JobState::Queued,
         control: Control::default(),
         progress: Progress {
@@ -1918,13 +2178,17 @@ fn reverse_job_record(
         failures: Vec::new(),
         skipped: 0,
         acknowledged_issue_version: None,
+        failure_items: Vec::new(),
         parked_on: None,
+        parked_index: None,
         once: None,
         for_the_rest: None,
         generation: 1,
+        last_notified: None,
         running: false,
         awaiting_resume,
         undo_facts: JobUndoFacts::default(),
+        undo_effect_items: Vec::new(),
         reverse_items: Some(items),
         order_group: active_group(JobState::Queued, awaiting_resume),
         terminal_sequence: None,
@@ -1935,6 +2199,8 @@ fn reverse_job_record(
         // `WorkUnit::Items`, and per-item byte/file accounting for it is out
         // of this unit's `engine.rs`/`runner.rs` scope.
         current_item: None,
+        current_index: None,
+        other_in_flight: Vec::new(),
         files_total: 0,
         files_succeeded: 0,
         files_skipped: 0,
@@ -2000,13 +2266,109 @@ fn unavailable_status(receipt: &UndoReceipt, reason: impl Into<String>) -> Engin
     ))
 }
 
+/// The per-job notification interval (design D7; `operation-engine` spec,
+/// "Progress is reported per job and in aggregate"): a job notifies its sink
+/// at most once per this much of [`Shared::clock`] unless its state changed.
+const JOB_EVENT_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The part of a job's condition whose every change is notified at once,
+/// never coalesced: its [`JobState`] (Queued→Running, Running→Paused,
+/// AwaitingDecision or a terminal outcome, and back), which item it is parked
+/// on, whether it is a recovered job still waiting to be armed, and whether
+/// its plan is still being scanned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NotifyMark {
+    state: JobState,
+    parked_index: Option<usize>,
+    awaiting_resume: bool,
+    needs_scan: bool,
+}
+
+impl NotifyMark {
+    fn of(record: &JobRecord) -> Self {
+        Self {
+            state: record.state,
+            parked_index: record.parked_index,
+            awaiting_resume: record.awaiting_resume,
+            needs_scan: record.needs_scan,
+        }
+    }
+}
+
 impl Shared {
-    /// Bump a job's generation and tell the caller. Must be called with the
-    /// jobs lock held; the sink runs after it is released.
+    /// Bump a job's generation and decide whether to tell the caller. Must be
+    /// called with the jobs lock held; the sink runs after it is released.
+    /// `None` means the job vanished *or* the notification was coalesced.
+    ///
+    /// The generation bumps on **every** call — a query always reports the
+    /// true generation, which is how a consumer tells a stale view from a
+    /// fresh one. Only the notification is throttled (design D7), and only
+    /// while the job is [`JobState::Running`]. A touch notifies when
+    ///
+    /// - the job has never notified through here, or
+    /// - the job is in any state other than `Running` (queued with its plan
+    ///   just scanned, paused, parked, or terminal — every such touch is a
+    ///   transition, and there are a handful per job), or
+    /// - its [`NotifyMark`] differs from the one last notified (the first
+    ///   touch after Queued→Running, a resume or an answered park), or
+    /// - at least [`JOB_EVENT_INTERVAL`] of [`Self::clock`] has passed since
+    ///   its last notification.
+    ///
+    /// So only a `Running` touch inside the interval, with nothing in its mark
+    /// changed, is coalesced: the job is left dirty — its generation ahead of
+    /// what the sink was last told — and the next notification, which carries
+    /// the then-current generation, covers every change in between. What
+    /// holds as a result:
+    ///
+    /// - every touch that leaves a job in a non-`Running` state is notified
+    ///   with the generation it produced, so a job that has stopped (settled,
+    ///   paused, parked, abandoned, failed) has its latest generation
+    ///   notified — including a stop that touches twice (a failing checkpoint,
+    ///   then its settle) and a state repeated across a transition that never
+    ///   touched (Paused → resume → Paused before any checkpoint);
+    /// - a terminal touch on a job that exists always returns `Some` —
+    ///   `Engine::cancel` relies on that;
+    /// - a caller that drops the event it was handed (a journal refusal right
+    ///   after a checkpoint, then `fail_job`) loses nothing final, because the
+    ///   touch that settles the job notifies on its own.
+    ///
+    /// There is no timer. A dirty running job that stays quiet mid-item is
+    /// flushed by its next touch after the interval, and a running job is
+    /// touched at least at every item checkpoint and after every
+    /// [`crate::PROGRESS_STEP`] (1 MiB) of a streaming copy. So a coalesced
+    /// change reaches the sink at the first touch landing at least
+    /// [`JOB_EVENT_INTERVAL`] after the previous notification — at worst one
+    /// progress chunk or one item checkpoint after that interval ends — or
+    /// when the job stops, whichever comes first. A consumer that must see
+    /// progress on a transfer stalled between chunks queries; the generation
+    /// it reads is always current.
+    ///
+    /// The Finalizing display phase ([`Phase::Finalizing`], set when a pack
+    /// batch's last member has been read) is *not* a state change: the touch
+    /// that raises it is an ordinary running touch and may be coalesced, so a
+    /// frontend may first learn of it at the item's checkpoint. Marking it
+    /// would notify twice per small item and defeat the throttle.
+    ///
+    /// Measured on [`Self::clock`], so a stepped test clock makes the
+    /// notification sequence of a width-one job reproducible.
     fn touch(self: &Arc<Self>, jobs: &mut BTreeMap<u64, JobRecord>, id: u64) -> Option<JobEvent> {
         let record = jobs.get_mut(&id)?;
         record.generation += 1;
         self.note_order(record);
+        let now = self.clock.now();
+        let mark = NotifyMark::of(record);
+        let due = match record.last_notified {
+            None => true,
+            Some((at, last)) => {
+                mark.state != JobState::Running
+                    || last != mark
+                    || now.saturating_duration_since(at) >= JOB_EVENT_INTERVAL
+            }
+        };
+        if !due {
+            return None;
+        }
+        record.last_notified = Some((now, mark));
         Some(JobEvent {
             job: JobId::new(id),
             generation: record.generation,
@@ -2327,6 +2689,7 @@ impl Engine {
         // already terminal before this restart.
         let mut recovered_jobs = recovered.jobs;
         recovered_jobs.sort_by_key(|job| job.id.get());
+        let mut in_flight_items = recovered.in_flight_items;
 
         let mut jobs = BTreeMap::new();
         let mut next_terminal_seq = 0u64;
@@ -2341,6 +2704,9 @@ impl Engine {
             }
             let id = job.id.get();
             let mut record = JobRecord::recovered(job);
+            if !record.needs_scan {
+                record.recovered_in_flight = in_flight_items.remove(&id).unwrap_or_default();
+            }
             if record.order_group == ActiveGroup::Terminal {
                 record.terminal_sequence = Some(next_terminal_seq);
                 next_terminal_seq += 1;
@@ -2700,13 +3066,21 @@ impl Engine {
         self.submit_inner(spec, false)
     }
 
-    /// Accept explicit copy/move intent without probing storage. Planning uses
-    /// the same bounded worker admission as execution; failures become job state.
+    /// Accept explicit copy/move/delete/trash intent without probing storage.
+    /// Planning uses the same bounded worker admission as execution; failures
+    /// become job state.
     pub fn submit_deferred(&self, spec: JobSpec) -> Result<JobId> {
-        if !matches!(&spec.request, JobRequest::Copy { sources, .. } | JobRequest::Move { sources, .. } if !sources.is_empty())
-        {
+        if !matches!(
+            &spec.request,
+            JobRequest::Copy { sources, .. }
+                | JobRequest::Move { sources, .. }
+                | JobRequest::Delete { targets: sources, .. }
+                | JobRequest::Trash { targets: sources }
+                if !sources.is_empty()
+        ) {
             return Err(OpsError::InvalidRequest {
-                message: "deferred submission requires a nonempty copy or move".into(),
+                message: "deferred submission requires a nonempty copy, move, delete or trash"
+                    .into(),
             });
         }
         self.submit_inner(spec, true)
@@ -2743,23 +3117,31 @@ impl Engine {
             items: plan.items().to_vec(),
             spec,
             cursor: 0,
+            finished_ahead: BTreeSet::new(),
+            recovered_in_flight: BTreeSet::new(),
             state: JobState::Queued,
             control: Control::default(),
             skipped: 0,
             acknowledged_issue_version: None,
+            failure_items: Vec::new(),
             parked_on: None,
+            parked_index: None,
             once: None,
             for_the_rest: None,
             generation: 1,
+            last_notified: None,
             running: false,
             awaiting_resume: false,
             undo_facts: JobUndoFacts::default(),
+            undo_effect_items: Vec::new(),
             reverse_items: None,
             order_group: ActiveGroup::Queued,
             terminal_sequence: None,
             finish_time: None,
             finalizing: false,
             current_item: None,
+            current_index: None,
+            other_in_flight: Vec::new(),
             files_total: count_file_items(plan.items()),
             files_succeeded: 0,
             files_skipped: 0,
@@ -2852,9 +3234,13 @@ impl Engine {
             if apply_to_all {
                 record.for_the_rest = Some(decision);
             } else {
-                record.once = Some(decision);
+                // Tied to the item the user was shown, not to whatever the
+                // cursor points at when the job next runs.
+                let index = record.parked_index.unwrap_or(record.cursor);
+                record.once = Some((index, decision));
             }
             record.parked_on = None;
+            record.parked_index = None;
             record.state = JobState::Queued;
             self.shared.note_order(record);
         }
@@ -3315,7 +3701,12 @@ impl Engine {
                 }
             } else {
                 let pending_index = index - settled;
-                match nth_pending_file(&record.items, record.cursor, pending_index) {
+                match nth_pending_file(
+                    &record.items,
+                    record.cursor,
+                    &record.finished_ahead,
+                    pending_index,
+                ) {
                     Some((path, total)) => FileOutcomeRow::Pending { path, total },
                     // Structural fallback: `total`/`settled` promised a
                     // file-shaped item here that the live plan no longer has.
@@ -3510,16 +3901,20 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
             return true;
         }
         if record.control.state() == ControlState::Run {
-            Some(record.spec.clone())
+            Some((record.spec.clone(), record.control.clone()))
         } else {
             None
         }
     };
-    let Some(spec) = pending else {
+    let Some((spec, control)) = pending else {
         finish(shared, id);
         return false;
     };
-    let scanned = crate::plan::scan(&*shared.provider, &spec);
+    // Pause/cancel land mid-walk: scanning a large tree takes minutes, and the
+    // partial plan a stopped scan returns is discarded below.
+    let scanned = crate::plan::scan_until(&*shared.provider, &spec, &|| {
+        control.state() != ControlState::Run
+    });
     // Cancellation wins over a scan error and cannot be lost while storage
     // was blocked. Paused/abandoned jobs retain pending intent for resumption.
     let running = lock(&shared.jobs)
@@ -3591,672 +3986,1265 @@ fn run_job(shared: Arc<Shared>, id: u64) {
     let durable_undo_provider =
         lock(&shared.journal).is_some() && validated_provider_identity(&shared).is_ok();
     loop {
-        // Take the next item and the control state together, then release the
+        // Take the next step and the control state together, then release the
         // lock: executing an item can take minutes, and holding the queue lock
         // across it would make every query wait for a copy.
         let taken = {
-            let jobs = lock(&shared.jobs);
-            let Some(record) = jobs.get(&id) else {
+            let mut jobs = lock(&shared.jobs);
+            let Some(record) = jobs.get_mut(&id) else {
                 return;
             };
             match record.control.state() {
                 ControlState::Run => {
+                    skip_finished_ahead(record);
                     let cursor = record.cursor;
-                    let end = pack_batch_end(&record.items, cursor);
+                    // A decision whose item is already complete has nothing
+                    // left to answer.
+                    if let Some((decided, _)) = record.once {
+                        if decided < cursor
+                            || decided >= record.items.len()
+                            || record.finished_ahead.contains(&decided)
+                        {
+                            record.once = None;
+                        }
+                    }
                     if cursor >= record.items.len() {
                         None
+                    } else if let Some((decided, _)) = record.once {
+                        // The item a one-shot decision answers runs alone and
+                        // first — before any lower item still unfinished (one
+                        // a pause interrupted in the batch that parked), which
+                        // must never receive another item's decision.
+                        let end = pack_batch_end(&record.items, decided);
+                        Some(Step::Serial {
+                            members: record.items[decided..end].to_vec(),
+                            policy: effective_policy(record, decided),
+                            index: decided,
+                        })
                     } else {
-                        let batch = record.items[cursor..end].to_vec();
-                        Some((batch, effective_policy(record), cursor))
+                        let policy = effective_policy(record, cursor);
+                        match parallel_batch(&shared, record, cursor) {
+                            Some((indices, width)) => {
+                                let items = indices
+                                    .iter()
+                                    .map(|&index| record.items[index].clone())
+                                    .collect();
+                                Some(Step::Batch {
+                                    indices,
+                                    items,
+                                    width,
+                                    policy,
+                                })
+                            }
+                            None => match trash_group(record, cursor) {
+                                Some(indices) => Some(Step::TrashGroup {
+                                    items: indices
+                                        .iter()
+                                        .map(|&index| record.items[index].clone())
+                                        .collect(),
+                                    indices,
+                                    policy,
+                                }),
+                                None => {
+                                    let end = pack_batch_end(&record.items, cursor);
+                                    Some(Step::Serial {
+                                        members: record.items[cursor..end].to_vec(),
+                                        policy,
+                                        index: cursor,
+                                    })
+                                }
+                            },
+                        }
                     }
                 }
                 _ => None,
             }
         };
 
-        let Some((batch, policy, cursor)) = taken else {
-            finish(&shared, id);
-            return;
-        };
-        let item = batch[0].clone();
-
-        // A guarded item — the removal half of a cross-device move — runs only
-        // if the copy phase was clean. Checked here rather than in the runner
-        // because only the queue knows what the job has done so far.
-        let guard_blocked = {
-            let jobs = lock(&shared.jobs);
-            jobs.get(&id).is_some_and(|record| {
-                item.is_guarded() && !(record.failures.is_empty() && record.skipped == 0)
-            })
-        };
-
-        // Bytes the within-item sink already reported (absolute, last sink
-        // argument). Pack announces per member; copy announces per
-        // `PROGRESS_STEP`. Done tops up with `bytes - announced` either way.
-        let mut announced_bytes = 0u64;
-        let outcome = if guard_blocked {
-            Executed::Skipped
-        } else {
-            let control = {
-                let jobs = lock(&shared.jobs);
-                match jobs.get(&id) {
-                    Some(record) => record.control.clone(),
-                    None => return,
-                }
-            };
-            // The ordering the whole recovery story rests on: the tag is
-            // durable *before* the handle that creates the staging artefact
-            // exists. Recorded afterwards, there would be a window in which
-            // the artefact is on disk and nothing names it — and that window
-            // is exactly where a crash lands.
-            let tag = staging_tag_for(id, cursor);
-            if let Some(tag) = tag.as_ref() {
-                let journaled = journal_write(&shared, |journal| {
-                    journal.starting(JobId::new(id), cursor, tag.as_str(), item.target())
-                });
-                if let Err(err) = journaled {
-                    fail_job(&shared, id, &err);
-                    return;
-                }
+        let keep_going = match taken {
+            None => {
+                finish(&shared, id);
+                return;
             }
-            // Whether this item's action has any byte stream to observe at
-            // all — copy and pack-member reads/writes do; a same-filesystem
-            // rename, trash, delete, mkdir and create-file are one syscall
-            // with nothing to chunk (`operation-engine` spec's "Rename has no
-            // invented throughput" scenario). Computed once per item, not
-            // per chunk.
-            let streams_bytes = matches!(
-                item.action(),
-                crate::ItemAction::CopyFile | crate::ItemAction::PackMember
+            Some(Step::Serial {
+                members,
+                policy,
+                index,
+            }) => serial_step(&shared, id, &members, policy, index, durable_undo_provider),
+            Some(Step::Batch {
+                indices,
+                items,
+                width,
+                policy,
+            }) => batch_step(
+                &shared,
+                id,
+                &indices,
+                &items,
+                width,
+                policy,
+                durable_undo_provider,
+            ),
+            Some(Step::TrashGroup {
+                indices,
+                items,
+                policy,
+            }) => trash_group_step(&shared, id, &indices, &items, policy),
+        };
+        if !keep_going {
+            return;
+        }
+    }
+}
+
+/// What `run_job` does next: one barrier item (or one pack batch) alone, or a
+/// run of independent small items concurrently (design D6).
+enum Step {
+    Serial {
+        /// The item at `index` — and, for a pack batch, every consecutive
+        /// member sharing its archive target.
+        members: Vec<PlanItem>,
+        policy: ConflictPolicy,
+        /// The cursor, or the item a one-shot decision answers.
+        index: usize,
+    },
+    Batch {
+        /// Plan indices, ascending, none of them finished ahead.
+        indices: Vec<usize>,
+        /// `items[n]` is the plan item at `indices[n]`.
+        items: Vec<PlanItem>,
+        width: usize,
+        policy: ConflictPolicy,
+    },
+    /// Consecutive trash items handed to the OS trash in one call (see
+    /// [`trash_group`]).
+    TrashGroup {
+        /// Plan indices, ascending, none of them finished ahead.
+        indices: Vec<usize>,
+        /// `items[n]` is the plan item at `indices[n]`.
+        items: Vec<PlanItem>,
+        policy: ConflictPolicy,
+    },
+}
+
+/// Most trash items one OS trash call takes. The OS trash costs tens of
+/// milliseconds per item on Windows, so this also bounds how long progress
+/// goes unreported: 64 items is a few seconds.
+const TRASH_GROUP_ITEMS: usize = 64;
+
+/// The run of trash items starting at `cursor` worth one grouped OS trash
+/// call: consecutive unguarded [`crate::ItemAction::Trash`] items (stepping
+/// over items finished ahead), capped at [`TRASH_GROUP_ITEMS`]. `None` when
+/// shorter than two. An item in flight at recovery ends the run: it runs
+/// alone so its own already-happened check (F25) applies.
+fn trash_group(record: &JobRecord, cursor: usize) -> Option<Vec<usize>> {
+    let mut indices = Vec::new();
+    let mut index = cursor;
+    while index < record.items.len() && indices.len() < TRASH_GROUP_ITEMS {
+        if record.finished_ahead.contains(&index) {
+            index += 1;
+            continue;
+        }
+        let item = &record.items[index];
+        if item.action() != crate::ItemAction::Trash
+            || item.is_guarded()
+            || record.recovered_in_flight.contains(&index)
+        {
+            break;
+        }
+        indices.push(index);
+        index += 1;
+    }
+    (indices.len() >= 2).then_some(indices)
+}
+
+/// Largest copy a batch runs concurrently (design D6). Anything bigger runs
+/// alone: it would hold the batch open long after its siblings drained, and
+/// its own throughput does not need company.
+const MAX_BATCH_COPY_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Most items one batch takes — the bound on how many staging records one
+/// durable write covers and on how long a batch can keep a later barrier
+/// waiting.
+const MAX_BATCH_ITEMS: usize = 64;
+
+/// Whether `item` is an independent small item (`operation-engine` spec,
+/// "Small independent items run in parallel within a job"): a file copy of at
+/// most [`MAX_BATCH_COPY_BYTES`] with no collision known at planning, or a
+/// file delete. Everything else is a barrier that runs alone once every
+/// earlier item has settled — directory creation (so nothing inside a
+/// directory starts before it exists) and directory removal (post-order, so
+/// only after its contents), moves and renames (which may expand), trash,
+/// pack members, create-file, a guarded item (which reads what the job has
+/// done so far) and a copy whose destination was occupied when planned.
+///
+/// A copy whose destination is found occupied only at publication under the
+/// `Overwrite` policy stashes a backup inside the batch: that backup is
+/// tag-scoped to its own item (`j{id}-i{index}`) and journaled through the
+/// journal lock, so it needs no barrier.
+fn batch_eligible(item: &PlanItem) -> bool {
+    if item.is_guarded() {
+        return false;
+    }
+    match item.action() {
+        crate::ItemAction::CopyFile => {
+            item.bytes() <= MAX_BATCH_COPY_BYTES && item.collision().is_none()
+        }
+        crate::ItemAction::Remove => !item.is_directory_step(),
+        _ => false,
+    }
+}
+
+/// The parallel width the provider allows for `item`: the smaller of what the
+/// mounts serving its source and its target report (a delete has only a
+/// target).
+fn item_width(provider: &dyn VfsProvider, item: &PlanItem) -> usize {
+    let target = item.target();
+    provider.parallel_items_between(item.source().unwrap_or(target), target)
+}
+
+/// The batch starting at `cursor`, if one is worth running: the maximal run of
+/// consecutive eligible items (stepping over items already finished ahead),
+/// capped at [`MAX_BATCH_ITEMS`], and the width to run it at — the smallest
+/// width any of its items allows, capped at its length; an item whose width is
+/// one ends the run like a barrier. `None` — run the cursor item serially —
+/// when the run is shorter than two items, so a provider that reports one
+/// executes exactly sequentially.
+fn parallel_batch(
+    shared: &Shared,
+    record: &JobRecord,
+    cursor: usize,
+) -> Option<(Vec<usize>, usize)> {
+    let mut indices = Vec::new();
+    let mut width = usize::MAX;
+    let mut index = cursor;
+    while index < record.items.len() && indices.len() < MAX_BATCH_ITEMS {
+        if record.finished_ahead.contains(&index) {
+            index += 1;
+            continue;
+        }
+        let item = &record.items[index];
+        if !batch_eligible(item) {
+            break;
+        }
+        let item_width = item_width(&*shared.provider, item);
+        if item_width <= 1 {
+            break;
+        }
+        width = width.min(item_width);
+        indices.push(index);
+        index += 1;
+    }
+    let width = width.min(indices.len());
+    (width >= 2).then_some((indices, width))
+}
+
+/// Run one item: journal its staging tag first when `journal_start` (a batch
+/// journals its whole batch up front instead), name it in flight, and execute
+/// it with no engine lock held. Returns the outcome and the bytes its sink
+/// already announced.
+///
+/// The one per-item preparation both steps use — context, progress sink,
+/// backup ownership, proof flag — so serial and batched items cannot drift
+/// apart.
+#[allow(clippy::too_many_arguments)]
+fn run_item(
+    shared: &Arc<Shared>,
+    id: u64,
+    index: usize,
+    members: &[PlanItem],
+    policy: ConflictPolicy,
+    control: Control,
+    durable_undo_provider: bool,
+    journal_start: bool,
+) -> Result<(Executed, u64)> {
+    let item = &members[0];
+    // The ordering the whole recovery story rests on: the tag is durable
+    // *before* the handle that creates the staging artefact exists. Recorded
+    // afterwards, there would be a window in which the artefact is on disk
+    // and nothing names it — and that window is exactly where a crash lands.
+    let tag = staging_tag_for(id, index);
+    if journal_start {
+        if let Some(tag) = tag.as_ref() {
+            journal_write(shared, |journal| {
+                journal.starting(JobId::new(id), index, tag.as_str(), item.target())
+            })?;
+        }
+    }
+    // Whether this item's action has any byte stream to observe at all — copy
+    // and pack-member reads/writes do; a same-filesystem rename, trash,
+    // delete, mkdir and create-file are one syscall with nothing to chunk
+    // (`operation-engine` spec's "Rename has no invented throughput"
+    // scenario). Computed once per item, not per chunk.
+    let streams_bytes = matches!(
+        item.action(),
+        crate::ItemAction::CopyFile | crate::ItemAction::PackMember
+    );
+    // A pack batch's sink (`helm_vfs::archive::pack`) reports one running
+    // total across every member sharing the archive target, not per member —
+    // so the truthful `total` for the track is the whole batch's summed
+    // bytes, not `item.bytes()` (which is only the first member's size).
+    // Summed once here, off the per-chunk path: `members` is already a
+    // materialised slice of this step's plan items, so this costs one bounded
+    // iteration per batch, not per chunk.
+    //
+    // For a single item the size is [`PlanItem::known_bytes`], not `bytes()`:
+    // a trash item's `0` is a sentinel for a size the scan never kept, and
+    // reporting it here would tell the details dialog a real file is empty —
+    // the same lie `FileOutcomeRow` refuses one field over.
+    let current_item_total = if item.action() == crate::ItemAction::PackMember {
+        WorkTotal::Known(
+            members
+                .iter()
+                .fold(0u64, |sum, member| sum.saturating_add(member.bytes())),
+        )
+    } else {
+        item.known_bytes()
+    };
+    let mut recovered_in_flight = false;
+    {
+        let mut jobs = lock(&shared.jobs);
+        if let Some(record) = jobs.get_mut(&id) {
+            recovered_in_flight = record.recovered_in_flight.contains(&index);
+            start_in_flight(
+                record,
+                index,
+                CurrentItem {
+                    path: item.target().display(),
+                    source: item.source().map(helm_vfs::VPath::display),
+                    total: current_item_total,
+                    transferred: if streams_bytes {
+                        WorkTotal::Known(0)
+                    } else {
+                        WorkTotal::Unknown
+                    },
+                },
+                shared.clock.now(),
+                streams_bytes,
             );
-            // A pack batch's sink (`helm_vfs::archive::pack`) reports one
-            // running total across every member sharing the archive target,
-            // not per member — so the truthful `total` for the track is the
-            // whole batch's summed bytes, not `item.bytes()` (which is only
-            // the first member's size). Summed once here, off the per-chunk
-            // path: `batch` is already a materialised `Vec` from this
-            // iteration's cursor slice, so this costs one bounded iteration
-            // per batch, not per chunk.
-            //
-            // For a single item the size is [`PlanItem::known_bytes`], not
-            // `bytes()`: a trash item's `0` is a sentinel for a size the scan
-            // never kept, and reporting it here would tell the details dialog
-            // a real file is empty — the same lie `FileOutcomeRow` refuses one
-            // field over.
-            let current_item_total = if item.action() == crate::ItemAction::PackMember {
-                WorkTotal::Known(
-                    batch
-                        .iter()
-                        .fold(0u64, |sum, member| sum.saturating_add(member.bytes())),
-                )
-            } else {
-                item.known_bytes()
+        }
+    }
+    // Whether a completed read of this track means every member's bytes have
+    // now been consumed — the read/publish boundary `Phase::Finalizing` must
+    // key off for a pack batch (see the `set_finalizing` comment below).
+    // `false` for every other action, so the extra comparison below is always
+    // skipped for the hot copy path.
+    let is_pack_member = item.action() == crate::ItemAction::PackMember;
+    let announced = Arc::new(Mutex::new(0u64));
+    let sink = {
+        let shared = Arc::clone(shared);
+        let announced = Arc::clone(&announced);
+        move |bytes: u64| {
+            let delta = {
+                let mut last = lock(&announced);
+                let delta = bytes.saturating_sub(*last);
+                *last = bytes;
+                delta
             };
-            {
+            let event = {
                 let mut jobs = lock(&shared.jobs);
                 if let Some(record) = jobs.get_mut(&id) {
-                    record.current_item = Some(CurrentItem {
-                        path: item.target().display(),
-                        source: item.source().map(helm_vfs::VPath::display),
-                        total: current_item_total,
-                        transferred: if streams_bytes {
-                            WorkTotal::Known(0)
-                        } else {
-                            WorkTotal::Unknown
-                        },
-                    });
-                    // A new item is a new sample window (task 2.6): this one
-                    // reset point covers resume (the redone item reassigns
-                    // `current_item` fresh here), item/provider transition
-                    // (every new item does) and recovery (the first item
-                    // taken after resuming assigns for the first time in this
-                    // process). Seeded with a real zero-byte sample rather
-                    // than left empty, so a rate can appear as soon as one
-                    // more qualifying sample lands, instead of always needing
-                    // two post-item-start chunk events.
-                    record.samples.clear();
-                    if streams_bytes {
-                        push_timing_sample(&mut record.samples, shared.clock.now(), 0);
-                    }
-                }
-            }
-            // Whether a completed read of this track means every member's
-            // bytes have now been consumed — the read/publish boundary
-            // `Phase::Finalizing` must key off for a pack batch (see the
-            // `set_finalizing` comment below). `false` for every other
-            // action, so the extra comparison below is always skipped for
-            // the hot copy path.
-            let is_pack_member = item.action() == crate::ItemAction::PackMember;
-            let announced = Arc::new(Mutex::new(0u64));
-            let sink = {
-                let shared = Arc::clone(&shared);
-                let announced = Arc::clone(&announced);
-                move |bytes: u64| {
-                    let delta = {
-                        let mut last = lock(&announced);
-                        let delta = bytes.saturating_sub(*last);
-                        *last = bytes;
-                        delta
-                    };
-                    let event = {
-                        let mut jobs = lock(&shared.jobs);
-                        if let Some(record) = jobs.get_mut(&id) {
-                            record.progress.bytes_done =
-                                record.progress.bytes_done.saturating_add(delta);
-                            // Same lock, same update shape as the job-total
-                            // line above — the current-file track this feeds
-                            // is the whole point of task 2.3/2.4, and it costs
-                            // no extra lock acquisition to keep in step.
-                            let mut updated_transferred = None;
-                            // A pack batch's sink fires once per member, with
-                            // the cumulative total read so far — the same
-                            // number `current.total` holds once every member
-                            // has been read (see `current_item_total` above).
-                            // Reaching it here is the real read/publish
-                            // boundary: everything after this sink call in
-                            // `pack_and_publish_with_proof` is encode and the
-                            // one destination write, never another read.
-                            let mut reads_complete = false;
-                            if let Some(current) = record.current_item.as_mut() {
-                                if let WorkTotal::Known(so_far) = current.transferred {
-                                    let so_far = so_far.saturating_add(delta);
-                                    current.transferred = WorkTotal::Known(so_far);
-                                    updated_transferred = Some(so_far);
-                                    if is_pack_member {
-                                        if let WorkTotal::Known(total) = current.total {
-                                            reads_complete = so_far >= total;
-                                        }
-                                    }
+                    record.progress.bytes_done = record.progress.bytes_done.saturating_add(delta);
+                    // Same lock, same update shape as the job-total line
+                    // above — the current-file track this feeds is the whole
+                    // point of task 2.3/2.4, and it costs no extra lock
+                    // acquisition to keep in step. Addressed by item index: in
+                    // a batch several items stream at once, and only the one
+                    // `current_item` names feeds the rate samples.
+                    let is_current = record.current_index == Some(index);
+                    let mut updated_transferred = None;
+                    // A pack batch's sink fires once per member, with the
+                    // cumulative total read so far — the same number
+                    // `current.total` holds once every member has been read
+                    // (see `current_item_total` above). Reaching it here is
+                    // the real read/publish boundary: everything after this
+                    // sink call in `pack_and_publish_with_proof` is encode and
+                    // the one destination write, never another read.
+                    let mut reads_complete = false;
+                    if let Some(current) = in_flight_entry_mut(record, index) {
+                        if let WorkTotal::Known(so_far) = current.transferred {
+                            let so_far = so_far.saturating_add(delta);
+                            current.transferred = WorkTotal::Known(so_far);
+                            updated_transferred = Some(so_far);
+                            if is_pack_member {
+                                if let WorkTotal::Known(total) = current.total {
+                                    reads_complete = so_far >= total;
                                 }
                             }
-                            if reads_complete {
-                                record.finalizing = true;
-                            }
-                            // One more fixed-size ring push per chunk — no
-                            // allocation, no lock beyond the one already held,
-                            // no lock held across provider I/O (this closure
-                            // only runs after a chunk already landed).
-                            if let Some(so_far) = updated_transferred {
-                                push_timing_sample(&mut record.samples, shared.clock.now(), so_far);
-                            }
                         }
-                        shared.touch(&mut jobs, id)
-                    };
-                    if let Some(event) = event {
-                        (shared.sink)(event);
+                    }
+                    if reads_complete {
+                        record.finalizing = true;
+                    }
+                    // One more fixed-size ring push per chunk — no
+                    // allocation, no lock beyond the one already held, no lock
+                    // held across provider I/O (this closure only runs after a
+                    // chunk already landed).
+                    if let (true, Some(so_far)) = (is_current, updated_transferred) {
+                        push_timing_sample(&mut record.samples, shared.clock.now(), so_far);
                     }
                 }
+                shared.touch(&mut jobs, id)
             };
-            let backup_ownership = if let (true, Ok(provider_identity)) = (
-                lock(&shared.journal).is_some(),
-                validated_provider_identity(&shared).cloned(),
-            ) {
-                let backup_tag = match UndoBackupTag::new(format!("j{id}-i{cursor}")) {
-                    Ok(tag) => tag,
-                    Err(err) => {
-                        fail_job(&shared, id, &OpsError::Vfs(err));
-                        return;
-                    }
+            if let Some(event) = event {
+                (shared.sink)(event);
+            }
+        }
+    };
+    let backup_ownership = if let (true, Ok(provider_identity)) = (
+        lock(&shared.journal).is_some(),
+        validated_provider_identity(shared).cloned(),
+    ) {
+        let backup_tag = UndoBackupTag::new(format!("j{id}-i{index}")).map_err(OpsError::Vfs)?;
+        Some(BackupOwnership::new(
+            JobId::new(id),
+            index,
+            EffectPath::new(provider_identity, item.target().clone()),
+            backup_tag,
+        ))
+    } else {
+        None
+    };
+    let checkpoint = |state: BackupCheckpoint,
+                      ownership: &BackupOwnership|
+     -> std::result::Result<(), VfsError> {
+        let recorded = journal_write(shared, |journal| match state {
+            BackupCheckpoint::Owned => journal.record_backup_owned(ownership),
+            BackupCheckpoint::Stashed => journal.record_backup_stashed(ownership),
+            BackupCheckpoint::Published => journal.record_backup_published(ownership),
+        });
+        if recorded.is_ok() {
+            remember_backup_checkpoint(shared, state, ownership);
+        }
+        recorded.map_err(|err| VfsError::Other {
+            message: err.to_string(),
+        })
+    };
+    let overwrite_backup = backup_ownership.map(|ownership| OverwriteBackupContext {
+        ownership,
+        checkpoint: &checkpoint,
+    });
+    let require_copy_proof = item.action() == crate::ItemAction::CopyFile
+        && item.bytes() <= UNDO_PROOF_STREAM_LIMIT_BYTES
+        && durable_undo_provider
+        && shared
+            .provider
+            .capabilities_at(item.target())
+            .is_ok_and(|capabilities| capabilities.strong_mutation_proof);
+    let ctx = ItemContext {
+        provider: &*shared.provider,
+        policy,
+        control,
+        progress: Some(&sink),
+        staging_tag: tag,
+        on_copy_path: None,
+        force_generic_copy: false,
+        require_copy_proof,
+        trash: &*shared.trash,
+        overwrite_backup,
+    };
+    let outcome = if is_pack_member {
+        // `record.finalizing` is set from inside `sink` above, the moment its
+        // cumulative total reaches every member's summed bytes — the real
+        // boundary between "still reading" and the archive encode-and-publish,
+        // the one place this crate already does real post-transfer work before
+        // a job can complete. `Phase::Finalizing` reads this flag; nothing else
+        // sets it, and it is cleared here whatever the outcome — including a
+        // batch that never reaches full reads (skip, failure, interruption),
+        // where `sink` never sets it at all.
+        let result = execute_pack_members(members, &ctx);
+        set_finalizing(shared, id, false);
+        result
+    } else {
+        execute_item(item, &ctx, recovered_in_flight)
+    };
+    let announced_bytes = *lock(&announced);
+    Ok((outcome, announced_bytes))
+}
+
+/// What one settled item hands back from its checkpoint for the work done
+/// after the jobs lock is released.
+#[derive(Default)]
+struct Settled {
+    /// `Finished` records to journal: index, outcome, bytes, undo facts.
+    finished: Vec<(usize, ItemOutcome, u64, JobUndoFacts)>,
+    /// A move that fell back to copy-then-delete: the items spliced in at
+    /// `index`, for the `Expanded` record.
+    expanded: Option<Vec<PlanItem>>,
+    /// The item parked on a collision the policy did not settle. Applied to
+    /// the record by [`apply_stop`] — at once for a serial item, after the
+    /// batch drains for a batched one.
+    parked: Option<(usize, crate::ParkedConflict)>,
+    /// The item failed under a stop-on-error policy. Applied like `parked`.
+    failed_stop: bool,
+}
+
+impl Settled {
+    /// Whether the job stops here: parked, or failed under a stop-on-error
+    /// policy.
+    fn stops(&self) -> bool {
+        self.parked.is_some() || self.failed_stop
+    }
+}
+
+/// Put the record into the state a stop leaves it in. A stop-on-error
+/// failure is terminal and wins over a park.
+///
+/// `running` clears in the same lock as a park: `wait` returns on
+/// `AwaitingDecision` without looking at the flag, and a caller that then
+/// `resolve_conflict`s races `start_ready` against the later `mark_stopped`.
+/// When that loses, the job sits at `Queued` with nobody to honour a pause
+/// that was set while parked (CI flake on
+/// `a_paused_job_that_is_unparked_is_still_started_…`).
+fn apply_stop(
+    record: &mut JobRecord,
+    parked: Option<(usize, crate::ParkedConflict)>,
+    failed_stop: bool,
+) {
+    if failed_stop {
+        record.state = JobState::Failed;
+    } else if let Some((index, parked)) = parked {
+        record.running = false;
+        record.state = JobState::AwaitingDecision;
+        record.parked_on = Some(parked);
+        record.parked_index = Some(index);
+    }
+}
+
+/// Fold one item's outcome back into the record. This is the checkpoint: the
+/// item boundary, which is where the provider's atomic publish already makes
+/// "done" a durable fact (ADR-0012).
+///
+/// `index` is the plan index of `members[0]`; `members` is the item — or, for
+/// a pack batch, every member — that ran. Everything is addressed by that
+/// index, so items of a batch can settle in any order: the cursor advances
+/// only over a contiguous finished prefix, file-outcome rows and undo facts
+/// land where their item sits in the plan.
+fn checkpoint_item(
+    shared: &Arc<Shared>,
+    record: &mut JobRecord,
+    index: usize,
+    members: &[PlanItem],
+    outcome: Executed,
+    announced_bytes: u64,
+) -> Settled {
+    let item = &members[0];
+    let batch_len = if item.action() == crate::ItemAction::PackMember {
+        members.len()
+    } else {
+        1
+    };
+    // Whether this item counts toward `FileOutcomes`: a directory-create,
+    // directory-remove or directory-move step is a plan item but never a
+    // copied, removed or moved file, and the guarded delete half of a
+    // cross-device move already had its file counted by the copy half that
+    // preceded it — counting it again would report one moved file as two
+    // (`FileOutcomes`' own docs, and the design's "Copy-then-delete move"
+    // requirement). Delegates to `is_file_item` rather than repeating its
+    // three predicates here — see that function's own docs on why "a file"
+    // cannot mean two different things in two different places.
+    let count_as_file = is_file_item(item);
+    let mut settled = Settled::default();
+    // The one-shot decision belongs to the item it was given about, whatever
+    // became of it once it ran. Leaving it set would silently answer the
+    // *next* collision with a decision the caller made about a different
+    // file; clearing it when some other item settles would lose the answer.
+    if record.once.is_some_and(|(decided, _)| decided == index) {
+        record.once = None;
+    }
+    match outcome {
+        Executed::Done { bytes, mutations } => {
+            let facts = bind_item_mutations(validated_provider_identity(shared), mutations);
+            record_undo_facts(record, index, &facts);
+            settled
+                .finished
+                .push((index, ItemOutcome::Done, bytes, facts));
+            for offset in 1..batch_len {
+                settled.finished.push((
+                    index + offset,
+                    ItemOutcome::Done,
+                    0,
+                    JobUndoFacts::default(),
+                ));
+            }
+            settle_index(record, index, batch_len);
+            record.progress.items_done =
+                record.progress.items_done.saturating_add(batch_len as u64);
+            // The within-item sink already counted what it announced. Top up
+            // only the unannounced remainder — works for copy (`PROGRESS_STEP`
+            // cadence) and pack (per-member cadence).
+            record.progress.bytes_done = record
+                .progress
+                .bytes_done
+                .saturating_add(bytes.saturating_sub(announced_bytes));
+            // Same top-up for the current-file track, but only when this item
+            // ever had bytes to report: a rename's `Done` reports
+            // `item.bytes()` too (the pre-scanned estimate), and topping that
+            // up here would be exactly the fabricated "copied bytes" the
+            // no-invented-throughput scenario forbids.
+            let is_current = record.current_index == Some(index);
+            let mut had_stream = false;
+            if let Some(current) = in_flight_entry_mut(record, index) {
+                if let WorkTotal::Known(_) = current.transferred {
+                    current.transferred = WorkTotal::Known(bytes);
+                    had_stream = true;
+                }
+            }
+            if had_stream && is_current {
+                push_timing_sample(&mut record.samples, shared.clock.now(), bytes);
+            }
+            if count_as_file {
+                // `bytes` is a *measured* amount for exactly one shape of
+                // successful item: a lone item that actually streamed. Two
+                // things disqualify it, and both are already decided above,
+                // not re-derived here.
+                //
+                // `had_stream` false — a same-filesystem rename, a delete, a
+                // trash — means `Executed::Done` handed the pre-scan
+                // `item.bytes()` straight back without reading or writing
+                // anything (`runner.rs`'s one-syscall actions). That is the
+                // same estimate the top-up above refuses for `current_item`,
+                // for the same reason; reporting it here as "transferred"
+                // would make this row contradict the current-item track about
+                // one item's work.
+                //
+                // `batch_len > 1` — a multi-member pack — means `bytes` is the
+                // sink's one aggregate across the whole batch, which is never
+                // split back out per member. Substituting `member.bytes()`
+                // would print a plan estimate in a field that means
+                // "measured", always equal to the `total` beside it. The
+                // aggregate is still reported where it is honest: the job's
+                // own `bytes_done`, updated above.
+                let transferred = if had_stream && batch_len == 1 {
+                    WorkTotal::Known(bytes)
+                } else {
+                    WorkTotal::Unknown
                 };
-                Some(BackupOwnership::new(
-                    JobId::new(id),
-                    cursor,
-                    EffectPath::new(provider_identity, item.target().clone()),
-                    backup_tag,
-                ))
-            } else {
-                None
-            };
-            let checkpoint = |state: BackupCheckpoint,
-                              ownership: &BackupOwnership|
-             -> std::result::Result<(), VfsError> {
-                let recorded = journal_write(&shared, |journal| match state {
-                    BackupCheckpoint::Owned => journal.record_backup_owned(ownership),
-                    BackupCheckpoint::Stashed => journal.record_backup_stashed(ownership),
-                    BackupCheckpoint::Published => journal.record_backup_published(ownership),
-                });
-                if recorded.is_ok() {
-                    remember_backup_checkpoint(&shared, state, ownership);
+                for (offset, member) in members.iter().enumerate() {
+                    push_file_outcome_row(
+                        shared,
+                        record,
+                        index + offset,
+                        member.target().display(),
+                        FileOutcomeResult::Succeeded,
+                        transferred,
+                        member.known_bytes(),
+                    );
                 }
-                recorded.map_err(|err| VfsError::Other {
-                    message: err.to_string(),
-                })
-            };
-            let overwrite_backup = backup_ownership.map(|ownership| OverwriteBackupContext {
-                ownership,
-                checkpoint: &checkpoint,
-            });
-            let require_copy_proof = item.action() == crate::ItemAction::CopyFile
-                && item.bytes() <= UNDO_PROOF_STREAM_LIMIT_BYTES
-                && durable_undo_provider
-                && shared
-                    .provider
-                    .capabilities_at(item.target())
-                    .is_ok_and(|capabilities| capabilities.strong_mutation_proof);
-            let ctx = ItemContext {
-                provider: &*shared.provider,
-                policy,
-                control,
-                progress: Some(&sink),
-                staging_tag: tag,
-                on_copy_path: None,
-                force_generic_copy: false,
-                require_copy_proof,
-                trash: &*shared.trash,
-                overwrite_backup,
-            };
-            let outcome = if item.action() == crate::ItemAction::PackMember {
-                // `record.finalizing` is set from inside `sink` above, the
-                // moment its cumulative total reaches every member's summed
-                // bytes — the real boundary between "still reading" and the
-                // archive encode-and-publish, the one place this crate
-                // already does real post-transfer work before a job can
-                // complete. `Phase::Finalizing` reads this flag; nothing else
-                // sets it, and it is cleared here whatever the outcome —
-                // including a batch that never reaches full reads (skip,
-                // failure, interruption), where `sink` never sets it at all.
-                let result = execute_pack_members(&batch, &ctx);
-                set_finalizing(&shared, id, false);
-                result
-            } else {
-                execute(&item, &ctx)
-            };
-            announced_bytes = *lock(&announced);
-            outcome
-        };
-
-        let batch_len = if item.action() == crate::ItemAction::PackMember {
-            batch.len()
-        } else {
-            1
-        };
-
-        // Whether this item counts toward `FileOutcomes`: a directory-create,
-        // directory-remove or directory-move step is a plan item but never a
-        // copied, removed or moved file, and the guarded delete half of a
-        // cross-device move already had its file counted by the copy half
-        // that preceded it — counting it again would report one moved file
-        // as two (`FileOutcomes`' own docs, and the design's
-        // "Copy-then-delete move" requirement). Delegates to `is_file_item`
-        // rather than repeating its three predicates here — see that
-        // function's own docs on why "a file" cannot mean two different
-        // things in two different places.
-        let count_as_file = is_file_item(&item);
-
-        // Fold the outcome back into the record. This is the checkpoint: the
-        // item boundary, which is where the provider's atomic publish already
-        // makes "done" a durable fact (ADR-0012).
-        let mut checkpoints: Vec<(usize, ItemOutcome, u64, JobUndoFacts)> = Vec::new();
-        let mut expanded: Option<Vec<PlanItem>> = None;
-        let (event, stop) = {
-            let mut jobs = lock(&shared.jobs);
-            let Some(record) = jobs.get_mut(&id) else {
-                return;
-            };
-            let mut stop = false;
-            // The one-shot decision belongs to the item that has just run,
-            // whatever became of it. Leaving it set would silently answer the
-            // *next* collision with a decision the caller made about a
-            // different file.
-            record.once = None;
-            match outcome {
-                Executed::Done { bytes, mutations } => {
-                    let facts =
-                        bind_item_mutations(validated_provider_identity(&shared), mutations);
-                    record.undo_facts.effects.extend(facts.effects.clone());
-                    record
-                        .undo_facts
-                        .unavailable_reasons
-                        .extend(facts.unavailable_reasons.clone());
-                    checkpoints.push((cursor, ItemOutcome::Done, bytes, facts));
-                    for offset in 1..batch_len {
-                        checkpoints.push((
-                            cursor + offset,
-                            ItemOutcome::Done,
-                            0,
-                            JobUndoFacts::default(),
-                        ));
-                    }
-                    record.cursor = record.cursor.saturating_add(batch_len);
-                    record.progress.items_done =
-                        record.progress.items_done.saturating_add(batch_len as u64);
-                    // The within-item sink already counted what it announced.
-                    // Top up only the unannounced remainder — works for copy
-                    // (`PROGRESS_STEP` cadence) and pack (per-member cadence).
-                    record.progress.bytes_done = record
-                        .progress
-                        .bytes_done
-                        .saturating_add(bytes.saturating_sub(announced_bytes));
-                    // Same top-up for the current-file track, but only when
-                    // this item ever had bytes to report: a rename's `Done`
-                    // reports `item.bytes()` too (the pre-scanned estimate),
-                    // and topping that up here would be exactly the
-                    // fabricated "copied bytes" the no-invented-throughput
-                    // scenario forbids.
-                    let mut had_stream = false;
-                    if let Some(current) = record.current_item.as_mut() {
-                        if let WorkTotal::Known(_) = current.transferred {
-                            current.transferred = WorkTotal::Known(bytes);
-                            had_stream = true;
-                        }
-                    }
-                    if had_stream {
-                        push_timing_sample(&mut record.samples, shared.clock.now(), bytes);
-                    }
-                    if count_as_file {
-                        let base_index = record.files_settled_total;
-                        // `bytes` is a *measured* amount for exactly one
-                        // shape of successful item: a lone item that actually
-                        // streamed. Two things disqualify it, and both are
-                        // already decided above, not re-derived here.
-                        //
-                        // `had_stream` false — a same-filesystem rename, a
-                        // delete, a trash — means `Executed::Done` handed the
-                        // pre-scan `item.bytes()` straight back without
-                        // reading or writing anything (`runner.rs`'s
-                        // one-syscall actions). That is the same estimate the
-                        // top-up above refuses for `current_item`, for the
-                        // same reason; reporting it here as "transferred"
-                        // would make this row contradict the current-item
-                        // track about one item's work.
-                        //
-                        // `batch_len > 1` — a multi-member pack — means
-                        // `bytes` is the sink's one aggregate across the whole
-                        // batch, which is never split back out per member.
-                        // Substituting `member.bytes()` would print a plan
-                        // estimate in a field that means "measured", always
-                        // equal to the `total` beside it. The aggregate is
-                        // still reported where it is honest: the job's own
-                        // `bytes_done`, updated above.
-                        let transferred = if had_stream && batch_len == 1 {
-                            WorkTotal::Known(bytes)
-                        } else {
-                            WorkTotal::Unknown
-                        };
-                        for (offset, member) in batch.iter().enumerate() {
-                            push_file_outcome_row(
-                                &shared,
-                                record,
-                                base_index + offset as u64,
-                                member.target().display(),
-                                FileOutcomeResult::Succeeded,
-                                transferred,
-                                member.known_bytes(),
-                            );
-                        }
-                        record.files_succeeded =
-                            record.files_succeeded.saturating_add(batch_len as u64);
-                        record.files_settled_total =
-                            record.files_settled_total.saturating_add(batch_len as u64);
-                    }
-                }
-                Executed::Skipped => {
-                    for offset in 0..batch_len {
-                        checkpoints.push((
-                            cursor + offset,
-                            ItemOutcome::Skipped,
-                            0,
-                            JobUndoFacts::default(),
-                        ));
-                    }
-                    record.cursor = record.cursor.saturating_add(batch_len);
-                    record.skipped = record.skipped.saturating_add(batch_len as u64);
-                    record.progress.items_done =
-                        record.progress.items_done.saturating_add(batch_len as u64);
-                    if count_as_file {
-                        let base_index = record.files_settled_total;
-                        for (offset, member) in batch.iter().enumerate() {
-                            push_file_outcome_row(
-                                &shared,
-                                record,
-                                base_index + offset as u64,
-                                member.target().display(),
-                                FileOutcomeResult::Skipped,
-                                // Never attempted — a real zero, not a guess
-                                // (see `FileOutcomeRow::Settled`'s own doc
-                                // comment).
-                                WorkTotal::Known(0),
-                                member.known_bytes(),
-                            );
-                        }
-                        record.files_skipped =
-                            record.files_skipped.saturating_add(batch_len as u64);
-                        record.files_settled_total =
-                            record.files_settled_total.saturating_add(batch_len as u64);
-                    }
-                }
-                Executed::Failed(error) => {
-                    checkpoints.push((cursor, ItemOutcome::Failed, 0, JobUndoFacts::default()));
-                    for offset in 1..batch_len {
-                        checkpoints.push((
-                            cursor + offset,
-                            ItemOutcome::Skipped,
-                            0,
-                            JobUndoFacts::default(),
-                        ));
-                    }
-                    record.cursor = record.cursor.saturating_add(batch_len);
-                    record.progress.items_done =
-                        record.progress.items_done.saturating_add(batch_len as u64);
-                    record.failures.push(ItemFailure {
-                        path: item.target().display(),
-                        error,
-                    });
-                    if count_as_file {
-                        let base_index = record.files_settled_total;
-                        push_file_outcome_row(
-                            &shared,
-                            record,
-                            base_index,
-                            item.target().display(),
-                            FileOutcomeResult::Failed,
-                            // Bytes may well have been streamed before the
-                            // fault — `announced_bytes` counted them — but a
-                            // failed publish is atomic, so none of them
-                            // landed at the destination: nothing was
-                            // transferred, and no partial figure this column
-                            // could honestly show exists. `Unknown`, never a
-                            // fabricated `0` or the planned total (see
-                            // `FileOutcomeRow::Settled`'s own doc comment).
-                            WorkTotal::Unknown,
-                            item.known_bytes(),
-                        );
-                        for (offset, member) in batch.iter().enumerate().skip(1) {
-                            push_file_outcome_row(
-                                &shared,
-                                record,
-                                base_index + offset as u64,
-                                member.target().display(),
-                                FileOutcomeResult::Skipped,
-                                WorkTotal::Known(0),
-                                member.known_bytes(),
-                            );
-                        }
-                        record.files_failed = record.files_failed.saturating_add(1);
-                        // The rest of a failed pack batch is recorded Skipped
-                        // above (never attempted), so it belongs in the
-                        // skipped tally, not the succeeded or failed one.
-                        record.files_skipped = record
-                            .files_skipped
-                            .saturating_add(batch_len.saturating_sub(1) as u64);
-                        record.files_settled_total =
-                            record.files_settled_total.saturating_add(batch_len as u64);
-                    }
-                    if record.spec.error_policy == helm_api::ErrorPolicy::Stop {
-                        record.state = JobState::Failed;
-                        stop = true;
-                    }
-                }
-                Executed::FailedWithMutations { error, mutations } => {
-                    let facts =
-                        bind_item_mutations(validated_provider_identity(&shared), mutations);
-                    record.undo_facts.effects.extend(facts.effects.clone());
-                    record
-                        .undo_facts
-                        .unavailable_reasons
-                        .extend(facts.unavailable_reasons.clone());
-                    checkpoints.push((cursor, ItemOutcome::Failed, 0, facts));
-                    for offset in 1..batch_len {
-                        checkpoints.push((
-                            cursor + offset,
-                            ItemOutcome::Skipped,
-                            0,
-                            JobUndoFacts::default(),
-                        ));
-                    }
-                    record.cursor = record.cursor.saturating_add(batch_len);
-                    record.progress.items_done =
-                        record.progress.items_done.saturating_add(batch_len as u64);
-                    record.failures.push(ItemFailure {
-                        path: item.target().display(),
-                        error,
-                    });
-                    if count_as_file {
-                        let base_index = record.files_settled_total;
-                        push_file_outcome_row(
-                            &shared,
-                            record,
-                            base_index,
-                            item.target().display(),
-                            FileOutcomeResult::Failed,
-                            // Same reasoning as the plain `Executed::Failed`
-                            // arm above: streamed bytes that never published
-                            // are not transferred bytes.
-                            WorkTotal::Unknown,
-                            item.known_bytes(),
-                        );
-                        for (offset, member) in batch.iter().enumerate().skip(1) {
-                            push_file_outcome_row(
-                                &shared,
-                                record,
-                                base_index + offset as u64,
-                                member.target().display(),
-                                FileOutcomeResult::Skipped,
-                                WorkTotal::Known(0),
-                                member.known_bytes(),
-                            );
-                        }
-                        record.files_failed = record.files_failed.saturating_add(1);
-                        record.files_skipped = record
-                            .files_skipped
-                            .saturating_add(batch_len.saturating_sub(1) as u64);
-                        record.files_settled_total =
-                            record.files_settled_total.saturating_add(batch_len as u64);
-                    }
-                    if record.spec.error_policy == helm_api::ErrorPolicy::Stop {
-                        record.state = JobState::Failed;
-                        stop = true;
-                    }
-                }
-                Executed::Parked(collision) => {
-                    // `running` clears in the same lock as the park: `wait`
-                    // returns on `AwaitingDecision` without looking at the
-                    // flag, and a caller that then `resolve_conflict`s races
-                    // `start_ready` against the later `mark_stopped`. When
-                    // that loses, the job sits at `Queued` with nobody to
-                    // honour a pause that was set while parked (CI flake on
-                    // `a_paused_job_that_is_unparked_is_still_started_…`).
-                    record.running = false;
-                    record.state = JobState::AwaitingDecision;
-                    record.parked_on = Some(crate::ParkedConflict {
-                        source: item.source().map(|path| path.display()),
-                        target: item.target().display(),
-                        collision,
-                    });
-                    stop = true;
-                }
-                Executed::Expanded(items) => {
-                    // A cross-device move's original `MoveEntry` item is
-                    // file-shaped and counted in `files_total` already; it
-                    // expands into a `CopyFile` (file-shaped) and a guarded
-                    // `Remove` (excluded — see `count_as_file`'s docs), so
-                    // the net change is "no change" for an ordinary move
-                    // expansion, and never double-counts the moved file.
-                    let expanded_files = count_file_items(&items);
-                    expanded = Some(items.clone());
-                    let at = record.cursor;
-                    let added = items.len();
-                    record.items.splice(at..=at, items);
-                    record.progress.items_total = record
-                        .progress
-                        .items_total
-                        .saturating_add(added as u64)
-                        .saturating_sub(1);
-                    record.progress.bytes_total = record
-                        .items
-                        .iter()
-                        .fold(0u64, |sum, item| sum.saturating_add(item.bytes()));
-                    record.files_total = if count_as_file {
-                        record
-                            .files_total
-                            .saturating_add(expanded_files)
-                            .saturating_sub(1)
-                    } else {
-                        record.files_total.saturating_add(expanded_files)
-                    };
-                }
-                // Neither consumed nor recorded: a resumed job redoes this
-                // item from the start, which is what an item-boundary
-                // checkpoint means. For a pack batch that means the whole
-                // archive encode runs again — never a half-published dest.
-                Executed::Interrupted => {}
-            }
-            // This item has settled (or, for `Interrupted`, will redo from
-            // scratch either way) — whatever `current_item` named is no
-            // longer an honest description of anything in flight. Cleared
-            // unconditionally, in the same lock already held for this
-            // checkpoint: no new lock acquisition, and it is what makes the
-            // next iteration's own `current_item` assignment the only source
-            // of truth, rather than leaving this settled item's numbers
-            // showing during the gap before the next one starts — including
-            // when the next item is a guarded step that skips straight to
-            // `Executed::Skipped` and never sets `current_item` for itself.
-            record.current_item = None;
-            // `record`'s borrow ends above; only `jobs` itself is touched
-            // from here, so this may reach into any job's ring, not only the
-            // one just checkpointed — exactly what engine-wide (as opposed to
-            // per-job) eviction needs. Cheap when nothing is over cap: one
-            // atomic load and an early return.
-            evict_global_outcomes(&shared, &mut jobs);
-            let event = shared.touch(&mut jobs, id);
-            (event, stop)
-        };
-
-        for (index, outcome, bytes, facts) in checkpoints {
-            if let Err(err) = journal_write(&shared, |journal| {
-                journal.finished(
-                    JobId::new(id),
-                    index,
-                    outcome,
-                    bytes,
-                    &facts.effects,
-                    &facts.unavailable_reasons,
-                )
-            }) {
-                fail_job(&shared, id, &err);
-                return;
+                record.files_succeeded = record.files_succeeded.saturating_add(batch_len as u64);
             }
         }
-        if let Some(items) = expanded {
-            if let Err(err) = journal_write(&shared, |journal| {
-                journal.expanded(JobId::new(id), cursor, &items)
-            }) {
-                fail_job(&shared, id, &err);
-                return;
+        Executed::Skipped => {
+            for offset in 0..batch_len {
+                settled.finished.push((
+                    index + offset,
+                    ItemOutcome::Skipped,
+                    0,
+                    JobUndoFacts::default(),
+                ));
+            }
+            settle_index(record, index, batch_len);
+            record.skipped = record.skipped.saturating_add(batch_len as u64);
+            record.progress.items_done =
+                record.progress.items_done.saturating_add(batch_len as u64);
+            if count_as_file {
+                for (offset, member) in members.iter().enumerate() {
+                    push_file_outcome_row(
+                        shared,
+                        record,
+                        index + offset,
+                        member.target().display(),
+                        FileOutcomeResult::Skipped,
+                        // Never attempted — a real zero, not a guess (see
+                        // `FileOutcomeRow::Settled`'s own doc comment).
+                        WorkTotal::Known(0),
+                        member.known_bytes(),
+                    );
+                }
+                record.files_skipped = record.files_skipped.saturating_add(batch_len as u64);
             }
         }
+        Executed::Failed(error) => {
+            settle_failure(
+                shared,
+                record,
+                index,
+                members,
+                batch_len,
+                count_as_file,
+                error,
+                JobUndoFacts::default(),
+                &mut settled,
+            );
+        }
+        Executed::FailedWithMutations { error, mutations } => {
+            let facts = bind_item_mutations(validated_provider_identity(shared), mutations);
+            record_undo_facts(record, index, &facts);
+            settle_failure(
+                shared,
+                record,
+                index,
+                members,
+                batch_len,
+                count_as_file,
+                error,
+                facts,
+                &mut settled,
+            );
+        }
+        // Neither consumed nor recorded: the item stays unfinished and runs
+        // again once the decision is made. The park itself is applied by
+        // `apply_stop`.
+        Executed::Parked(collision) => {
+            settled.parked = Some((
+                index,
+                crate::ParkedConflict {
+                    source: item.source().map(|path| path.display()),
+                    target: item.target().display(),
+                    collision,
+                },
+            ));
+        }
+        Executed::Expanded(items) => {
+            // A cross-device move's original `MoveEntry` item is file-shaped
+            // and counted in `files_total` already; it expands into a
+            // `CopyFile` (file-shaped) and a guarded `Remove` (excluded — see
+            // `count_as_file`'s docs), so the net change is "no change" for an
+            // ordinary move expansion, and never double-counts the moved file.
+            let expanded_files = count_file_items(&items);
+            settled.expanded = Some(items.clone());
+            let at = index;
+            let added = items.len();
+            record.items.splice(at..=at, items);
+            shift_finished_ahead(&mut record.finished_ahead, at, added);
+            // The move was in flight, not the items replacing it.
+            shift_finished_ahead(&mut record.recovered_in_flight, at, added);
+            shift_item_indices(&mut record.undo_effect_items, at, added);
+            record.progress.items_total = record
+                .progress
+                .items_total
+                .saturating_add(added as u64)
+                .saturating_sub(1);
+            record.progress.bytes_total = record
+                .items
+                .iter()
+                .fold(0u64, |sum, item| sum.saturating_add(item.bytes()));
+            record.files_total = if count_as_file {
+                record
+                    .files_total
+                    .saturating_add(expanded_files)
+                    .saturating_sub(1)
+            } else {
+                record.files_total.saturating_add(expanded_files)
+            };
+        }
+        // Neither consumed nor recorded: a resumed job redoes this item from
+        // the start, which is what an item-boundary checkpoint means. For a
+        // pack batch that means the whole archive encode runs again — never a
+        // half-published dest.
+        Executed::Interrupted => {}
+    }
+    // This item has settled (or, for `Interrupted`, will redo from scratch
+    // either way) — whatever `current_item` said about it is no longer an
+    // honest description of anything in flight. Settled in the same lock
+    // already held for this checkpoint: no new lock acquisition. Serially
+    // this clears `current_item`, which is what makes the next item's own
+    // assignment the only source of truth rather than leaving this settled
+    // item's numbers showing during the gap before the next one starts —
+    // including when the next item is a guarded step that skips straight to
+    // `Executed::Skipped` and never names itself. In a batch it hands the
+    // name to the most recently started item still running, if any.
+    settle_in_flight(record, index, shared.clock.now());
+    settled
+}
 
-        if stop {
-            mark_stopped(&shared, id);
+/// The two failure arms of [`checkpoint_item`]: the item failed; the rest of
+/// a pack batch was never attempted and is recorded skipped.
+#[allow(clippy::too_many_arguments)]
+fn settle_failure(
+    shared: &Arc<Shared>,
+    record: &mut JobRecord,
+    index: usize,
+    members: &[PlanItem],
+    batch_len: usize,
+    count_as_file: bool,
+    error: VfsError,
+    facts: JobUndoFacts,
+    settled: &mut Settled,
+) {
+    let item = &members[0];
+    settled
+        .finished
+        .push((index, ItemOutcome::Failed, 0, facts));
+    for offset in 1..batch_len {
+        settled.finished.push((
+            index + offset,
+            ItemOutcome::Skipped,
+            0,
+            JobUndoFacts::default(),
+        ));
+    }
+    settle_index(record, index, batch_len);
+    record.progress.items_done = record.progress.items_done.saturating_add(batch_len as u64);
+    record_item_failure(
+        record,
+        index,
+        ItemFailure {
+            path: item.target().display(),
+            error,
+        },
+    );
+    if count_as_file {
+        push_file_outcome_row(
+            shared,
+            record,
+            index,
+            item.target().display(),
+            FileOutcomeResult::Failed,
+            // Bytes may well have been streamed before the fault —
+            // `announced_bytes` counted them — but a failed publish is atomic,
+            // so none of them landed at the destination: nothing was
+            // transferred, and no partial figure this column could honestly
+            // show exists. `Unknown`, never a fabricated `0` or the planned
+            // total (see `FileOutcomeRow::Settled`'s own doc comment).
+            WorkTotal::Unknown,
+            item.known_bytes(),
+        );
+        for (offset, member) in members.iter().enumerate().skip(1) {
+            push_file_outcome_row(
+                shared,
+                record,
+                index + offset,
+                member.target().display(),
+                FileOutcomeResult::Skipped,
+                WorkTotal::Known(0),
+                member.known_bytes(),
+            );
+        }
+        record.files_failed = record.files_failed.saturating_add(1);
+        // The rest of a failed pack batch is recorded Skipped above (never
+        // attempted), so it belongs in the skipped tally, not the succeeded
+        // or failed one.
+        record.files_skipped = record
+            .files_skipped
+            .saturating_add(batch_len.saturating_sub(1) as u64);
+    }
+    settled.failed_stop = record.spec.error_policy == helm_api::ErrorPolicy::Stop;
+}
+
+/// Record item `index`'s failure in item order: after every failure an item
+/// at or below `index` recorded, before any above it — so failures of one
+/// batch that land out of order read as the serial run lists them. Failures
+/// no item recorded (scan errors, recovered ones) stay ahead of every item's.
+fn record_item_failure(record: &mut JobRecord, index: usize, failure: ItemFailure) {
+    if record.failure_items.len() > record.failures.len() {
+        record.failure_items.clear();
+    }
+    let base = record.failures.len() - record.failure_items.len();
+    let offset = record
+        .failure_items
+        .partition_point(|&tagged| tagged <= index);
+    record.failures.insert(base + offset, failure);
+    record.failure_items.insert(offset, index);
+}
+
+/// Journal the `Finished` records (and any `Expanded` record) a checkpoint
+/// produced. Unsynced: the next durable write covers them.
+fn journal_settled(shared: &Arc<Shared>, id: u64, index: usize, settled: &Settled) -> Result<()> {
+    for (finished, outcome, bytes, facts) in &settled.finished {
+        journal_write(shared, |journal| {
+            journal.finished(
+                JobId::new(id),
+                *finished,
+                *outcome,
+                *bytes,
+                &facts.effects,
+                &facts.unavailable_reasons,
+            )
+        })?;
+    }
+    if let Some(items) = settled.expanded.as_ref() {
+        journal_write(shared, |journal| {
+            journal.expanded(JobId::new(id), index, items)
+        })?;
+    }
+    Ok(())
+}
+
+/// Checkpoint one item under the jobs lock and return the event to emit. `None`
+/// when the job vanished. With `apply_now` a stop is applied in the same lock
+/// (a serial item); without it (a batched item) it waits for the batch to
+/// drain.
+fn checkpoint_locked(
+    shared: &Arc<Shared>,
+    id: u64,
+    index: usize,
+    members: &[PlanItem],
+    outcome: Executed,
+    announced_bytes: u64,
+    apply_now: bool,
+) -> Option<(Settled, Option<JobEvent>)> {
+    let mut jobs = lock(&shared.jobs);
+    let record = jobs.get_mut(&id)?;
+    let settled = checkpoint_item(shared, record, index, members, outcome, announced_bytes);
+    if apply_now {
+        apply_stop(record, settled.parked.clone(), settled.failed_stop);
+    }
+    // `record`'s borrow ends above; only `jobs` itself is touched from here,
+    // so this may reach into any job's ring, not only the one just
+    // checkpointed — exactly what engine-wide (as opposed to per-job) eviction
+    // needs. Cheap when nothing is over cap: one atomic load and an early
+    // return.
+    evict_global_outcomes(shared, &mut jobs);
+    let event = shared.touch(&mut jobs, id);
+    Some((settled, event))
+}
+
+/// One barrier item — or one pack batch — alone, after every earlier item
+/// settled. Returns whether the job's loop goes on.
+fn serial_step(
+    shared: &Arc<Shared>,
+    id: u64,
+    members: &[PlanItem],
+    policy: ConflictPolicy,
+    cursor: usize,
+    durable_undo_provider: bool,
+) -> bool {
+    let item = &members[0];
+    // A guarded item — the removal half of a cross-device move — runs only if
+    // the copy phase was clean. Checked here rather than in the runner
+    // because only the queue knows what the job has done so far.
+    let guard_blocked = {
+        let jobs = lock(&shared.jobs);
+        jobs.get(&id).is_some_and(|record| {
+            item.is_guarded() && !(record.failures.is_empty() && record.skipped == 0)
+        })
+    };
+
+    // Bytes the within-item sink already reported (absolute, last sink
+    // argument). Pack announces per member; copy announces per
+    // `PROGRESS_STEP`. Done tops up with `bytes - announced` either way.
+    let (outcome, announced_bytes) = if guard_blocked {
+        (Executed::Skipped, 0)
+    } else {
+        let control = {
+            let jobs = lock(&shared.jobs);
+            match jobs.get(&id) {
+                Some(record) => record.control.clone(),
+                None => return false,
+            }
+        };
+        match run_item(
+            shared,
+            id,
+            cursor,
+            members,
+            policy,
+            control,
+            durable_undo_provider,
+            true,
+        ) {
+            Ok(ran) => ran,
+            Err(err) => {
+                fail_job(shared, id, &err);
+                return false;
+            }
+        }
+    };
+
+    let Some((settled, event)) =
+        checkpoint_locked(shared, id, cursor, members, outcome, announced_bytes, true)
+    else {
+        return false;
+    };
+    if let Err(err) = journal_settled(shared, id, cursor, &settled) {
+        fail_job(shared, id, &err);
+        return false;
+    }
+    let stop = settled.stops();
+    // A terminal stop notifies its own, newer generation (see `mark_stopped`).
+    let superseded = stop && mark_stopped(shared, id);
+    if let (false, Some(event)) = (superseded, event) {
+        (shared.sink)(event);
+    }
+    shared.changed.notify_all();
+    !stop
+}
+
+/// One grouped OS trash call over `items` ([`execute_trash_group`]). Returns
+/// whether the job's loop goes on.
+///
+/// Journals the group up front as one batch — the same durable record a
+/// parallel batch writes, so recovery sees every item as possibly started —
+/// then settles each item through the same checkpoint a serial item uses. A
+/// stop-on-error failure stops the job after the group settles; the items the
+/// OS already trashed are recorded as done, because they are.
+fn trash_group_step(
+    shared: &Arc<Shared>,
+    id: u64,
+    indices: &[usize],
+    items: &[PlanItem],
+    policy: ConflictPolicy,
+) -> bool {
+    let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
+        .iter()
+        .zip(items)
+        .filter_map(|(&index, item)| {
+            staging_tag_for(id, index).map(|tag| (index, tag, item.target()))
+        })
+        .collect();
+    let started: Vec<(usize, &str, &helm_vfs::VPath)> = tags
+        .iter()
+        .map(|(index, tag, target)| (*index, tag.as_str(), *target))
+        .collect();
+    if let Err(err) = journal_write(shared, |journal| {
+        journal.starting_batch(JobId::new(id), &started)
+    }) {
+        fail_job(shared, id, &err);
+        return false;
+    }
+    let control = {
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
+            return false;
+        };
+        start_in_flight(
+            record,
+            indices[0],
+            CurrentItem {
+                path: items[0].target().display(),
+                source: None,
+                total: items[0].known_bytes(),
+                transferred: WorkTotal::Unknown,
+            },
+            shared.clock.now(),
+            false,
+        );
+        record.control.clone()
+    };
+    let ctx = ItemContext {
+        provider: &*shared.provider,
+        policy,
+        control,
+        progress: None,
+        staging_tag: None,
+        on_copy_path: None,
+        force_generic_copy: false,
+        require_copy_proof: false,
+        trash: &*shared.trash,
+        overwrite_backup: None,
+    };
+    let outcomes = execute_trash_group(items, &ctx);
+
+    let mut failed_stop = false;
+    let mut parked = None;
+    for ((&index, item), outcome) in indices.iter().zip(items).zip(outcomes) {
+        let Some((settled, event)) = checkpoint_locked(
+            shared,
+            id,
+            index,
+            std::slice::from_ref(item),
+            outcome,
+            0,
+            false,
+        ) else {
+            return false;
+        };
+        failed_stop |= settled.failed_stop;
+        if parked.is_none() {
+            parked.clone_from(&settled.parked);
+        }
+        if let Err(err) = journal_settled(shared, id, index, &settled) {
+            fail_job(shared, id, &err);
+            return false;
         }
         if let Some(event) = event {
             (shared.sink)(event);
         }
-        shared.changed.notify_all();
-        if stop {
-            return;
-        }
     }
+    shared.changed.notify_all();
+    if !failed_stop && parked.is_none() {
+        return true;
+    }
+    let event = {
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
+            return false;
+        };
+        apply_stop(record, parked, failed_stop);
+        shared.touch(&mut jobs, id)
+    };
+    // A terminal stop notifies its own, newer generation (see `mark_stopped`).
+    let superseded = mark_stopped(shared, id);
+    if let (false, Some(event)) = (superseded, event) {
+        (shared.sink)(event);
+    }
+    shared.changed.notify_all();
+    false
+}
+
+/// A run of independent small items, `width` at a time (design D6). Returns
+/// whether the job's loop goes on.
+///
+/// The whole batch's staging records are made durable by one journal write
+/// *before* any worker exists, so no write handle of the batch can precede
+/// its record. Workers then pull the next index from a shared counter, run it
+/// with no engine lock held, and checkpoint it through the same
+/// [`checkpoint_item`] a serial item uses. The step returns once every
+/// dispatched item has settled.
+///
+/// Stop rules: before taking the next index a worker checks the job's
+/// [`Control`] and the batch's `halt` flag. A pause or cancel therefore starts
+/// nothing more, while running items finish or observe the interruption
+/// within one chunk (the runner's own control checks) and stay unfinished. A
+/// park or a stop-on-error failure sets `halt`; once every running item has
+/// settled, the job parks on the **lowest-indexed** parked item — the others
+/// stay unfinished and run again after the decision, as does the item it
+/// answers, serially (see [`parallel_batch`]) — or ends `Failed` exactly as a
+/// serial stop-on-error failure does.
+fn batch_step(
+    shared: &Arc<Shared>,
+    id: u64,
+    indices: &[usize],
+    items: &[PlanItem],
+    width: usize,
+    policy: ConflictPolicy,
+    durable_undo_provider: bool,
+) -> bool {
+    let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
+        .iter()
+        .zip(items)
+        .filter_map(|(&index, item)| {
+            staging_tag_for(id, index).map(|tag| (index, tag, item.target()))
+        })
+        .collect();
+    let started: Vec<(usize, &str, &helm_vfs::VPath)> = tags
+        .iter()
+        .map(|(index, tag, target)| (*index, tag.as_str(), *target))
+        .collect();
+    if let Err(err) = journal_write(shared, |journal| {
+        journal.starting_batch(JobId::new(id), &started)
+    }) {
+        fail_job(shared, id, &err);
+        return false;
+    }
+    let control = {
+        let jobs = lock(&shared.jobs);
+        match jobs.get(&id) {
+            Some(record) => record.control.clone(),
+            None => return false,
+        }
+    };
+
+    let next = AtomicUsize::new(0);
+    // Set when the batch must dispatch nothing more: an item parked or failed
+    // under a stop-on-error policy, or a journal write failed.
+    let halt = AtomicBool::new(false);
+    let parks: Mutex<Vec<(usize, crate::ParkedConflict)>> = Mutex::new(Vec::new());
+    let failed_stop = AtomicBool::new(false);
+    let fatal: Mutex<Option<OpsError>> = Mutex::new(None);
+    let fail = |err: OpsError| {
+        halt.store(true, Ordering::SeqCst);
+        lock(&fatal).get_or_insert(err);
+    };
+
+    thread::scope(|scope| {
+        for _ in 0..width {
+            scope.spawn(|| loop {
+                if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
+                    break;
+                }
+                let position = next.fetch_add(1, Ordering::SeqCst);
+                let (Some(&index), Some(item)) = (indices.get(position), items.get(position))
+                else {
+                    break;
+                };
+                let members = std::slice::from_ref(item);
+                let (outcome, announced_bytes) = match run_item(
+                    shared,
+                    id,
+                    index,
+                    members,
+                    policy,
+                    control.clone(),
+                    durable_undo_provider,
+                    false,
+                ) {
+                    Ok(ran) => ran,
+                    Err(err) => {
+                        fail(err);
+                        break;
+                    }
+                };
+                // Only a move expands, and moves are barriers. Were one ever
+                // to expand here, splicing mid-batch would shift the indices
+                // of items still running: leave it unfinished instead, so it
+                // runs again serially once the batch drains.
+                debug_assert!(
+                    !matches!(outcome, Executed::Expanded(_)),
+                    "a move expanded inside a parallel batch"
+                );
+                let outcome = match outcome {
+                    Executed::Expanded(_) => {
+                        halt.store(true, Ordering::SeqCst);
+                        Executed::Interrupted
+                    }
+                    other => other,
+                };
+                let Some((settled, event)) =
+                    checkpoint_locked(shared, id, index, members, outcome, announced_bytes, false)
+                else {
+                    halt.store(true, Ordering::SeqCst);
+                    break;
+                };
+                // Halt first, before the journal write: the stop is already
+                // visible in the record, and the journal lock is one every
+                // sibling contends for — a sibling settling in that window must
+                // find the batch halted rather than start another item.
+                if settled.failed_stop {
+                    failed_stop.store(true, Ordering::SeqCst);
+                    halt.store(true, Ordering::SeqCst);
+                }
+                if let Some(parked) = settled.parked.clone() {
+                    lock(&parks).push(parked);
+                    halt.store(true, Ordering::SeqCst);
+                }
+                if let Err(err) = journal_settled(shared, id, index, &settled) {
+                    fail(err);
+                }
+                if let Some(event) = event {
+                    (shared.sink)(event);
+                }
+                shared.changed.notify_all();
+            });
+        }
+    });
+
+    let fatal = lock(&fatal).take();
+    if let Some(err) = fatal {
+        fail_job(shared, id, &err);
+        return false;
+    }
+    let failed_stop = failed_stop.load(Ordering::SeqCst);
+    let parked = lock(&parks).drain(..).min_by_key(|(index, _)| *index);
+    if !failed_stop && parked.is_none() {
+        return true;
+    }
+    let event = {
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
+            return false;
+        };
+        apply_stop(record, parked, failed_stop);
+        shared.touch(&mut jobs, id)
+    };
+    // A terminal stop notifies its own, newer generation (see `mark_stopped`).
+    let superseded = mark_stopped(shared, id);
+    if let (false, Some(event)) = (superseded, event) {
+        (shared.sink)(event);
+    }
+    shared.changed.notify_all();
+    false
 }
 
 fn reverse_item_path(item: &ReversePlanItem) -> String {
@@ -4370,10 +5358,9 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         if let Some(ownership) = restored_backup {
             retire_replacement_backup(&shared, ownership);
         }
-        if stop {
-            mark_stopped(&shared, id);
-        }
-        if let Some(event) = event {
+        // A terminal stop notifies its own, newer generation (see `mark_stopped`).
+        let superseded = stop && mark_stopped(&shared, id);
+        if let (false, Some(event)) = (superseded, event) {
             (shared.sink)(event);
         }
         shared.changed.notify_all();
@@ -4397,7 +5384,7 @@ fn fail_job(shared: &Arc<Shared>, id: u64, err: &OpsError) {
                 },
             });
             // Terminal: nothing is "current" any more.
-            record.current_item = None;
+            clear_in_flight(record);
         }
         shared.touch(&mut jobs, id)
     };
@@ -4408,16 +5395,19 @@ fn fail_job(shared: &Arc<Shared>, id: u64, err: &OpsError) {
     start_next(shared);
 }
 
-/// The policy this job's next item runs under.
+/// The policy item `index` runs under.
 ///
-/// A one-shot decision wins over an apply-to-all one, which wins over the
-/// policy the job was submitted with. The order matters: a caller that answers
-/// one collision individually after having said "apply to all" means the
-/// individual answer, and reading it the other way round would make the more
-/// specific instruction the one that is ignored.
-fn effective_policy(record: &JobRecord) -> ConflictPolicy {
+/// A one-shot decision about that very item wins over an apply-to-all one,
+/// which wins over the policy the job was submitted with. The order matters:
+/// a caller that answers one collision individually after having said "apply
+/// to all" means the individual answer, and reading it the other way round
+/// would make the more specific instruction the one that is ignored. A
+/// one-shot decision about a different item does not apply at all.
+fn effective_policy(record: &JobRecord, index: usize) -> ConflictPolicy {
     record
         .once
+        .filter(|(decided, _)| *decided == index)
+        .map(|(_, decision)| decision)
         .or(record.for_the_rest)
         .map_or(record.spec.conflict_policy, ConflictDecision::as_policy)
 }
@@ -4459,8 +5449,8 @@ fn finish(shared: &Arc<Shared>, id: u64) {
         } else {
             // Terminal: the job that was "current" is done or gone, and
             // resuming a paused/queued job re-sets it fresh at its own item
-            // boundary — see `run_job`'s per-item block.
-            record.current_item = None;
+            // boundary — see `run_item`.
+            clear_in_flight(record);
         }
         record.state = settled;
         shared.touch(&mut jobs, id)
@@ -4480,7 +5470,13 @@ fn finish(shared: &Arc<Shared>, id: u64) {
 
 /// The job stopped in a state the worker already set (parked, or failed under
 /// a stop-on-error policy).
-fn mark_stopped(shared: &Arc<Shared>, id: u64) {
+///
+/// Returns whether it notified the sink — a terminal stop settles the job
+/// with one more generation and always does. The caller then drops the event
+/// its own checkpoint produced: that one carries an older generation, and
+/// handing it to the sink afterwards would make the stale generation the last
+/// one a consumer heard.
+fn mark_stopped(shared: &Arc<Shared>, id: u64) -> bool {
     let terminal = {
         let jobs = lock(&shared.jobs);
         jobs.get(&id)
@@ -4495,19 +5491,21 @@ fn mark_stopped(shared: &Arc<Shared>, id: u64) {
     let event = {
         let mut jobs = lock(&shared.jobs);
         let Some(record) = jobs.get_mut(&id) else {
-            return;
+            return false;
         };
         record.running = false;
         if terminal {
-            record.current_item = None;
+            clear_in_flight(record);
         }
         terminal.then(|| shared.touch(&mut jobs, id)).flatten()
     };
+    let notified = event.is_some();
     if let Some(event) = event {
         (shared.sink)(event);
     }
     shared.changed.notify_all();
     start_next(shared);
+    notified
 }
 
 /// Whether this record is one a worker may be started for.
@@ -4951,8 +5949,10 @@ mod samples_capacity_tests {
             skipped: 0,
             for_the_rest: None,
             in_flight: Vec::new(),
+            finished_beyond_cursor: std::collections::BTreeSet::new(),
             exact: true,
             undo_effects: Vec::new(),
+            undo_effect_items: Vec::new(),
             undo_unavailable_reasons: Vec::new(),
             reverse_items: Vec::new(),
         });

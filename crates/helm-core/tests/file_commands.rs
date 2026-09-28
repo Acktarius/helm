@@ -40,7 +40,7 @@ use helm_core::{
     SettingsStore, Workspace,
 };
 use helm_platform::trash::FakeTrash;
-use helm_testkit::FakeVfs;
+use helm_testkit::{FakeVfs, FaultRule, OpKind};
 use helm_vfs::{ListOptions, LocalProvider, MountTable, VPath, VfsProvider, ZipArchiveProvider};
 use serde_json::{json, Value};
 
@@ -623,6 +623,42 @@ fn copy_sends_the_selection_to_the_other_panes_directory() {
     );
     assert_eq!(read(&panel.vfs, "/right/alpha.txt"), b"alpha");
     assert_eq!(read(&panel.vfs, "/right/beta.txt"), b"beta");
+}
+
+/// Regression: F5 on a 135k-file selection turned the window white — the
+/// handler walked the whole source tree before returning, holding the
+/// workspace every query waits on. The walk now runs on the engine's worker,
+/// so the command returns while the source cannot even be listed yet.
+#[test]
+fn copy_returns_before_the_source_tree_is_walked() {
+    let mut panel = Panel::open();
+    panel.focus(PaneSide::Left, NESTED);
+    let (rule, gate) = FaultRule::hang(OpKind::List);
+    panel.vfs.schedule(rule.on_path(&vp("/left/nested")));
+    // Frees a synchronous walk after a while, so the old behaviour fails the
+    // assertion below instead of hanging the suite.
+    let watchdog = gate.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        watchdog.release();
+    });
+
+    let started = Instant::now();
+    panel
+        .exec("file.copy", Value::Null)
+        .expect("file.copy must dispatch");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "file.copy waited for the source walk ({:?})",
+        started.elapsed()
+    );
+    assert!(
+        gate.wait_until_entered(Duration::from_secs(10)),
+        "the walk must still happen, on the worker"
+    );
+    gate.release();
+    panel.one_completed_job("copy");
+    assert!(names(&panel.vfs, RIGHT).contains(NESTED));
 }
 
 /// With nothing selected, `F5` acts on the entry under the cursor — that one,

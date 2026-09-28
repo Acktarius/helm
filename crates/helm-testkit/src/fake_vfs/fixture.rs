@@ -78,6 +78,7 @@ fn child_segments(parent: &str, name: VfsName) -> Key {
 #[derive(Debug)]
 pub struct FakeVfsBuilder {
     nodes: BTreeMap<Key, Node>,
+    parallel_items: usize,
 }
 
 impl Default for FakeVfsBuilder {
@@ -90,7 +91,10 @@ impl FakeVfsBuilder {
     pub fn new() -> Self {
         let mut nodes = BTreeMap::new();
         nodes.insert(Key::new(), Node::dir(false));
-        Self { nodes }
+        Self {
+            nodes,
+            parallel_items: 1,
+        }
     }
 
     /// Declare a directory at an absolute path.
@@ -164,13 +168,20 @@ impl FakeVfsBuilder {
         )
     }
 
+    /// Have the built fake report `width` from
+    /// [`helm_vfs::VfsProvider::parallel_items`] (default one).
+    pub fn parallel_items(mut self, width: usize) -> Self {
+        self.parallel_items = width;
+        self
+    }
+
     fn insert(mut self, key: Key, node: Node) -> Self {
         self.nodes.insert(key, node);
         self
     }
 
     pub fn build(self) -> FakeVfs {
-        FakeVfs::from_nodes(self.nodes)
+        FakeVfs::from_nodes(self.nodes).with_parallel_items(self.parallel_items)
     }
 }
 

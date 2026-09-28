@@ -382,6 +382,32 @@ pub struct WriteOptions {
     /// durably *before* the write begins — is what makes that case
     /// recoverable.
     pub staging_tag: Option<StagingTag>,
+    /// The caller will consume [`WritePublication::proof`] from
+    /// [`WriteHandle::finish_with_proof`].
+    ///
+    /// `false` — the default — lets a provider skip deriving a proof while
+    /// bytes flow (for [`LocalProvider`](crate::LocalProvider), hashing every
+    /// accepted byte), in which case the publication carries `proof: None`.
+    /// A provider may still return one. `true` asks for exactly today's
+    /// proof-producing publication; it never makes a provider claim a proof it
+    /// cannot derive. Mirrors [`FastCopyOptions::require_proof`].
+    pub require_proof: bool,
+    /// Publication must not replace an entry already at the destination.
+    ///
+    /// `false` — the default — publishes exactly as before: an existing file
+    /// at the destination is replaced atomically. `true` makes the provider
+    /// check for an occupant *at the moment of publication*, in the same step
+    /// as publishing wherever the platform allows it (a no-replace rename),
+    /// so an entry created while the bytes were flowing is never silently
+    /// replaced. When the destination is occupied the provider does not
+    /// publish, leaves the occupant untouched, removes its staged artefact
+    /// and returns [`VfsError::AlreadyExists`](crate::VfsError::AlreadyExists);
+    /// a caller that needs the occupant's kind or size reads its metadata.
+    ///
+    /// The check is deliberately **not** made when the handle is opened: the
+    /// point of the option is to replace a pre-copy existence probe, not to
+    /// add one. Mirrors [`FastCopyOptions::no_replace`].
+    pub no_replace: bool,
 }
 
 /// Options for [`VfsProvider::fast_copy`].
@@ -398,6 +424,12 @@ pub struct FastCopyOptions {
     /// Providers that cannot produce one must request generic fallback before
     /// changing `dest`.
     pub require_proof: bool,
+    /// Publication must not replace an entry already at `dest`; an occupied
+    /// destination at publish time yields
+    /// [`VfsError::AlreadyExists`](crate::VfsError::AlreadyExists) with the
+    /// occupant untouched and the staged copy removed. See
+    /// [`WriteOptions::no_replace`].
+    pub no_replace: bool,
 }
 
 /// Cumulative progress after one bounded segment of a [`VfsProvider::fast_copy`].
@@ -426,6 +458,13 @@ pub enum FastCopyMechanism {
     CloneFile,
     /// Windows `CopyFileExW`.
     CopyFileEx,
+    /// A plain read of the source and write of the staged artefact, with no
+    /// platform copy call: Windows local-drive files small enough that
+    /// `CopyFileExW`'s per-call cost outweighs moving the bytes (see
+    /// `SMALL_FILE_READ_WRITE_MAX_BYTES` in the local provider). Carries
+    /// neither the source's attributes nor its last-write time, like any
+    /// streamed copy.
+    ReadWrite,
 }
 
 /// Outcome of a successful [`VfsProvider::fast_copy`].
@@ -1434,6 +1473,34 @@ pub trait VfsProvider {
     fn lost_provider_signal(&self, path: &VPath) -> bool {
         let _ = path;
         false
+    }
+
+    /// How many independent item operations a caller may run against this
+    /// provider concurrently (`vfs-write` spec, "Providers advertise how many
+    /// items may run in parallel").
+    ///
+    /// The default is one: a provider that says nothing stays serial. A
+    /// provider reporting more than one promises that every write-side
+    /// obligation — atomic publish, no-replace, no surviving staging artefact
+    /// — holds for concurrent writes to distinct destinations, including
+    /// destinations in the same directory.
+    ///
+    /// A routing provider answers this pathless form conservatively; callers
+    /// deciding how wide to run one source/destination pair use
+    /// [`Self::parallel_items_between`].
+    fn parallel_items(&self) -> usize {
+        1
+    }
+
+    /// [`Self::parallel_items`] for work that reads under `source` and writes
+    /// under `dest`.
+    ///
+    /// Single-backend providers inherit the default, which ignores the paths.
+    /// A composite provider overrides it and reports no more than the smaller
+    /// of what the constituents serving `source` and `dest` report.
+    fn parallel_items_between(&self, source: &VPath, dest: &VPath) -> usize {
+        let _ = (source, dest);
+        self.parallel_items()
     }
 
     /// List directory entries at `path` as a stream.

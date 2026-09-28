@@ -515,6 +515,45 @@ fn list_hang_blocks_until_gate_released() {
     assert_all_fired(&vfs);
 }
 
+/// A hung call blocks only itself: a second call on the same instance runs
+/// and can hang on the same gate at the same time, so a caller that runs
+/// work concurrently is observable as several simultaneous waiters
+/// (`copy-engine-throughput` task 5.2 proves its parallel batch this way).
+#[test]
+fn a_hung_call_leaves_other_calls_free_and_concurrent_waiters_are_counted() {
+    use std::sync::Arc;
+    use std::thread;
+
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/")
+            .file("/a.txt", 1)
+            .file("/b.txt", 1)
+            .build(),
+    );
+    let (rule, gate) = FaultRule::hang(OpKind::Metadata);
+    vfs.schedule(rule);
+
+    let handles: Vec<_> = ["/a.txt", "/b.txt"]
+        .into_iter()
+        .map(|path| {
+            let vfs = Arc::clone(&vfs);
+            thread::spawn(move || vfs.metadata(&vp(path)).map(|meta| meta.size))
+        })
+        .collect();
+
+    // Released whatever the answer, so a regression fails instead of
+    // hanging the suite.
+    let both = gate.wait_until_waiting(2, Duration::from_secs(5));
+    gate.release();
+    for handle in handles {
+        assert_eq!(handle.join().expect("metadata thread").ok(), Some(1));
+    }
+    assert!(both, "both calls must be inside the hang at once");
+    assert_eq!(gate.waiting(), 0, "released waiters are no longer counted");
+    assert_all_fired(&vfs);
+}
+
 /// Task 2.5: retargets the old `hung_list_trips_slow_then_timeout_under_
 /// shared_session_clock`, which asserted the now-removed `first_batch_by`
 /// timeout (Slow then Failed with `ListingTimeout`). Matches the

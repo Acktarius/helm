@@ -211,7 +211,7 @@ impl VfsProvider for ZipArchiveProvider {
         })))
     }
 
-    fn write(&self, path: &VPath, _opts: WriteOptions) -> Result<WriteHandle> {
+    fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {
         if path.segments().is_empty() {
             return Err(VfsError::InvalidInput {
                 message: "cannot write over the archive root".to_owned(),
@@ -249,6 +249,7 @@ impl VfsProvider for ZipArchiveProvider {
             member_key: key,
             buffer: Vec::new(),
             done: false,
+            no_replace: opts.no_replace,
         })))
     }
 
@@ -411,6 +412,9 @@ struct ZipWriteSink {
     member_key: String,
     buffer: Vec<u8>,
     done: bool,
+    /// [`WriteOptions::no_replace`]: an entry at `member_key` when the
+    /// archive is rewritten refuses the publish.
+    no_replace: bool,
 }
 
 impl ZipWriteSink {
@@ -436,22 +440,33 @@ impl WriteSink for ZipWriteSink {
         self.ensure_open()?;
         self.done = true;
         let bytes = std::mem::take(&mut self.buffer);
-        // Re-check at publish: the name was free when write opened, but a
-        // concurrent mkdir may have claimed it. Replacing a directory with a
-        // file would violate the atomic-publish contract.
-        {
-            let blob = ZipArchiveProvider::load_bytes(&self.inner)?;
-            let mut archive = ZipArchiveProvider::open_archive(blob)?;
-            if dir_exists(&mut archive, &self.member_key)
-                && !file_exists(&mut archive, &self.member_key)
-            {
-                return Err(VfsError::IsADirectory {
-                    path: format!("/{}", self.member_key),
-                });
-            }
+        // Re-check at publish against the same blob the rewrite starts from,
+        // so the check and the publication see one archive state: the name
+        // was free when write opened, but a concurrent mkdir or write may have
+        // claimed it. Replacing a directory with a file would violate the
+        // atomic-publish contract; replacing anything violates no-replace.
+        // The buffered bytes are the whole staged artefact, already dropped.
+        let blob = ZipArchiveProvider::load_bytes(&self.inner)?;
+        let (is_dir, is_file) = {
+            let mut archive = ZipArchiveProvider::open_archive(blob.clone())?;
+            (
+                dir_exists(&mut archive, &self.member_key),
+                file_exists(&mut archive, &self.member_key),
+            )
+        };
+        if self.no_replace && (is_dir || is_file) {
+            return Err(VfsError::AlreadyExists {
+                path: format!("/{}", self.member_key),
+            });
         }
-        ZipArchiveProvider::rewrite(
+        if is_dir && !is_file {
+            return Err(VfsError::IsADirectory {
+                path: format!("/{}", self.member_key),
+            });
+        }
+        ZipArchiveProvider::rewrite_loaded(
             &self.inner,
+            blob,
             ZipEdit::UpsertFile {
                 key: &self.member_key,
                 bytes: &bytes,

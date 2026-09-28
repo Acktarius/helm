@@ -56,6 +56,7 @@ import {
 } from "./context-menu/contextMenuAutorun";
 import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
 import { onJobUpdated, onListingInvalidated, onLocationsChanged, onRecoveryChanged } from "./events";
+import { createJobRefreshCoalescer } from "./queue/refreshCoalescer";
 import {
   eventCount,
   panelUnderTest,
@@ -237,6 +238,7 @@ import { JobPanel } from "./queue/JobPanel";
 import { ActivityRow } from "./queue/ActivityRow.tsx";
 import { TransferDetails } from "./queue/TransferDetails.tsx";
 import { createQueueStore } from "./queue/store";
+import { preparingInto } from "./queue/routeDestination";
 import { applyDensity, applyIconSize, applyTheme } from "./theme";
 import {
   activePanePath,
@@ -493,6 +495,8 @@ function Pane(props: {
   dragFeedback: DragFeedback | null;
   /** The exact target and effect a drop would submit; the panel highlights and names it. */
   dropTarget: DropTargetFeedback | null;
+  /** Target-pane cue for a transfer into `folder` still preparing. */
+  incomingFor: (folder: string) => string | null;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
   onDragOver: (request: DropRequest) => DragFeedback | null;
   onDragLeave: (pane: PaneSide) => void;
@@ -683,6 +687,7 @@ function Pane(props: {
                 tab={fileTab().tab}
                 total={fileTab().total}
                 banner={recoveryBannerFor(fileTab().tab)}
+                incoming={props.incomingFor(fileTab().path)}
                 chromeIdentity={`${fileTab().path}\u0000${fileTab().listing_kind ?? ""}\u0000${fileTab().sort_key}\u0000${fileTab().sort_direction}`}
                 revision={props.revisionOf(fileTab().tab)}
                 capacityRevision={props.capacityRevision}
@@ -1329,6 +1334,9 @@ function App(props: AppProps) {
   const queue = createQueueStore({
     query, dispatch, onTerminalJob: () => refreshReconciledPanes(),
   });
+  // Featured jobs are the ones the band already fetches `TransferDetail` for.
+  const incomingFor = (folder: string) =>
+    preparingInto((queue.queueSummary()?.featured ?? []).map((id) => queue.transferDetail(id)()), folder);
 
   const focusedConflictJob = () => {
     const id = queue.focusedConflictId();
@@ -4979,15 +4987,22 @@ function App(props: AppProps) {
 
     // JobUpdated re-queries queue state; only an authoritative terminal result
     // asks for reconciled pane state (Copy need not emit a source listing event).
+    // Coalesced: a many-small-files copy publishes events far faster than
+    // the queue can be re-queried, and a refresh per event starved Pause.
+    const invalidateJob = createJobRefreshCoalescer((jobs) =>
+      Promise.all([
+        ...jobs.map((job) => queue.onJobUpdated(job)),
+        // The band's own authority (`QueueSummary.active_total`/`featured`) is
+        // a separate query from Jobs/Job/Undo — re-query it on the same
+        // address rather than re-deriving it from `queue.jobs()`.
+        queue.refreshQueueSummary().catch(() => {
+          // Engine may be absent in some test fixtures; band stays idle.
+        }),
+      ]),
+    );
     void onJobUpdated((job) => {
       recordEvent();
-      void queue.onJobUpdated(job);
-      // The band's own authority (`QueueSummary.active_total`/`featured`) is
-      // a separate query from Jobs/Job/Undo — re-query it on the same
-      // address rather than re-deriving it from `queue.jobs()`.
-      void queue.refreshQueueSummary().catch(() => {
-        // Engine may be absent in some test fixtures; band stays idle.
-      });
+      invalidateJob(job);
     });
 
     let disposedLocationsListener = false;
@@ -5135,6 +5150,7 @@ function App(props: AppProps) {
                   onCursorRow={noteCursorRow}
                   dragFeedback={dragFeedback()}
                   dropTarget={dropTarget()}
+                  incomingFor={incomingFor}
                   onPointerDragDown={pointerDragDown}
                   onDragOver={dragOver}
                   onDragLeave={(pane) => dragDrop.leave(pane)}
@@ -5184,6 +5200,7 @@ function App(props: AppProps) {
                   onCursorRow={noteCursorRow}
                   dragFeedback={dragFeedback()}
                   dropTarget={dropTarget()}
+                  incomingFor={incomingFor}
                   onPointerDragDown={pointerDragDown}
                   onDragOver={dragOver}
                   onDragLeave={(pane) => dragDrop.leave(pane)}
@@ -5269,6 +5286,7 @@ function App(props: AppProps) {
           <ConfirmDeletePrompt
             request={request()}
             onAccept={() => void confirmDeleteGate.accept()}
+            onAcceptPermanent={() => void confirmDeleteGate.acceptPermanent()}
             onDismiss={() => confirmDeleteGate.dismiss()}
           />
         )}
@@ -5522,6 +5540,7 @@ function App(props: AppProps) {
                   observation={queue.transferDetail(job().id)()}
                   pending={queue.pendingActions()[job().id]}
                   fileOutcomes={queue.fileOutcomeWindow(job().id)()}
+                  fileOutcomesOffset={queue.fileOutcomeOffset(job().id)()}
                   jobErrors={queue.jobErrors(job().id)()}
                   onClose={() => queue.closeDetails()}
                   onAction={(target, action) => {

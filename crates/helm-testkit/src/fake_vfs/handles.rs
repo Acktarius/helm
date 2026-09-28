@@ -12,7 +12,8 @@ use helm_vfs::{
     MutationProof, ReadSource, Result as VfsResult, VPath, VfsError, WritePublication, WriteSink,
 };
 
-use super::faults::{ChunkOutcome, FaultSchedule};
+use super::consult;
+use super::faults::{ChunkOutcome, FaultSchedule, OpKind};
 use super::model::{FileBody, StageId, Tree};
 use super::util::lock_or_recover;
 
@@ -115,6 +116,19 @@ impl StagedWriteSink {
             return Err(Self::spent());
         }
         self.live = false;
+        let no_replace = lock_or_recover(&self.tree).stage_is_no_replace(self.stage);
+        if no_replace {
+            if let Err(err) = consult(
+                &self.faults,
+                &self.tree,
+                OpKind::NoReplacePublish,
+                &self.dest,
+            ) {
+                // A refused no-replace publish removes its staged artefact.
+                lock_or_recover(&self.tree).discard(self.stage);
+                return Err(err);
+            }
+        }
         lock_or_recover(&self.tree).publish(self.stage, &self.dest)
     }
 }
