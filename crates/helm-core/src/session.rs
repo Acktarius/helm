@@ -156,6 +156,12 @@ const DEBOUNCE: Duration = Duration::from_millis(50);
 /// little.
 const WATCH_MAX_BATCH_AGE: Duration = Duration::from_millis(150);
 
+/// [`WATCH_MAX_BATCH_AGE`] once churn has already forced one flush without a
+/// quiet gap — a mass move or delete. Each flush re-renders the pane, and
+/// seven a second read as constant flicker; the first flush and the final
+/// trailing-edge one stay prompt, only the storm's middle slows down.
+const WATCH_SUSTAINED_BATCH_AGE: Duration = Duration::from_millis(500);
+
 /// Wall-clock sleep between the watch worker's `try_recv` polls. This only
 /// bounds LATENCY (how promptly an already-elapsed debounce window gets
 /// noticed) — correctness comes entirely from the injected [`Clock`]
@@ -2395,6 +2401,8 @@ fn watch_worker_loop(
     // what [`WATCH_MAX_BATCH_AGE`] is measured from. Reset alongside
     // `last_event_at` whenever the batch flushes, by either backstop.
     let mut batch_opened: Option<Instant> = None;
+    // The last flush came from the max-age backstop, not a quiet gap.
+    let mut sustained = false;
 
     loop {
         if shared.cancel.load(Ordering::SeqCst) {
@@ -2451,11 +2459,16 @@ fn watch_worker_loop(
 
         let trailing_edge_elapsed = last_event_at
             .is_some_and(|last| clock.now().saturating_duration_since(last) >= DEBOUNCE);
-        let max_age_elapsed = batch_opened.is_some_and(|opened| {
-            clock.now().saturating_duration_since(opened) >= WATCH_MAX_BATCH_AGE
-        });
+        let max_age = if sustained {
+            WATCH_SUSTAINED_BATCH_AGE
+        } else {
+            WATCH_MAX_BATCH_AGE
+        };
+        let max_age_elapsed = batch_opened
+            .is_some_and(|opened| clock.now().saturating_duration_since(opened) >= max_age);
 
         if trailing_edge_elapsed || max_age_elapsed {
+            sustained = !trailing_edge_elapsed;
             apply_watch_batch(shared, provider, watched_path, std::mem::take(&mut pending));
             last_event_at = None;
             batch_opened = None;
@@ -4776,6 +4789,53 @@ mod tests {
                 "every scripted create must eventually land once the stream settles, got {}",
                 session.len()
             );
+        }
+        /// Regression: a mass move flushed the source listing every 150 ms
+        /// for its whole run, which the pane showed as constant flicker. Once
+        /// the backstop has fired, sustained churn flushes at
+        /// [`WATCH_SUSTAINED_BATCH_AGE`] instead.
+        #[test]
+        fn sustained_churn_backs_off_after_the_first_backstop_flush() {
+            let path = VPath::parse("/docs").expect("path");
+            let names: Vec<String> = (0..40).map(|i| format!("f{i:02}.txt")).collect();
+            let initial = FakeVfs::builder().dir("/docs").build();
+            let mut current_builder = FakeVfs::builder().dir("/docs");
+            for name in &names {
+                current_builder = current_builder.file(&format!("/docs/{name}"), 1);
+            }
+            let (provider, script) = two_phase(initial, current_builder.build(), &path);
+            let clock = LocalTestClock::new();
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+
+            let step = DEBOUNCE - Duration::from_millis(10);
+            let mut flushed_at = Vec::new();
+            let mut elapsed = Duration::ZERO;
+            let mut generation = session.generation();
+            for (i, name) in names.iter().enumerate() {
+                script.emit(WatchEvent {
+                    path: VPath::parse(&format!("/docs/{name}")).expect("path"),
+                    kind: WatchEventKind::Created,
+                });
+                wait_for_watch_events(&session, i + 1);
+                clock.advance(step);
+                elapsed += step;
+                if wait_for(|| session.generation() > generation, Duration::from_millis(50)) {
+                    generation = session.generation();
+                    flushed_at.push(elapsed);
+                }
+            }
+
+            assert!(flushed_at.len() >= 2, "flushes at {flushed_at:?}");
+            assert!(flushed_at[0] <= WATCH_MAX_BATCH_AGE + step, "{flushed_at:?}");
+            for pair in flushed_at.windows(2) {
+                assert!(
+                    pair[1] - pair[0] >= WATCH_SUSTAINED_BATCH_AGE,
+                    "sustained churn must flush at most every {WATCH_SUSTAINED_BATCH_AGE:?}: {flushed_at:?}"
+                );
+            }
         }
     }
 
