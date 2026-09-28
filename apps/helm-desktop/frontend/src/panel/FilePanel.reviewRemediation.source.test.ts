@@ -17,14 +17,29 @@ describe("FilePanel reviewed exact-window and virtual-list wiring", () => {
   it("applies reveal-only cursor projection immediately and keeps refetch bounded", () => {
     expect(source).not.toContain("decision.direction");
     expect(source).toContain(`const cursorIndex = decision.revealCursorIndex;
-    if (cursorIndex == null) return;
-
-    const viewport = currentViewport();
+    if (cursorIndex == null) return;`);
+    expect(source).toContain(`    const viewport = currentViewport();
     const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal());
-    if (next !== viewport.scrollTopPx) {
+    if (sameListing && glideTargetPx != null) {
+      glideTo(next);
+    } else if (next !== viewport.scrollTopPx) {
       scroller.scrollTop = next;
       void fetchWindow();
     }`);
+  });
+
+  it("never scrolls a keyboard glide past drawn rows or back to a promised landing", () => {
+    // Held PgUp/PgDn scrolled ahead of the rendered window and flashed the
+    // pane blank; a landed cursor the preview already promised scrolled it back.
+    expect(source).toContain(
+      "const next = scrollTopWithinRows(glideTargetPx, viewport, held(), rows().length);",
+    );
+    expect(source).toContain("createEffect(on(window_, continueGlide, { defer: true }));");
+    expect(source).toContain(
+      "if (sameListing && previewAccountsFor(untrack(preview), cursorIndex)) return;",
+    );
+    // Every refetch while paging stays directional, the forced one included.
+    expect(source).toContain("async function fetchWindow(force = false, pagingDirection = activePagingDirection()) {");
   });
 
   it("ties filtered empty copy to the committed chrome filter", () => {

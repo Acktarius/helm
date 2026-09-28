@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   absolutePreview,
+  previewAccountsFor,
   previewCursorAbsolute,
   previewCursorStep,
   previewDisplayIndex,
@@ -202,5 +203,18 @@ describe("the optimistic cursor preview", () => {
     } finally {
       unregister();
     }
+  });
+});
+
+describe("landings a preview accounts for", () => {
+  const chain: CursorPreview = { start: 10, expected: [30, 50] };
+
+  it("covers the anchor and every promised step", () => {
+    expect([10, 30, 50].map((index) => previewAccountsFor(chain, index))).toEqual([true, true, true]);
+  });
+
+  it("leaves any other landing to reveal as another mover", () => {
+    expect(previewAccountsFor(chain, 40)).toBe(false);
+    expect(previewAccountsFor(null, 10)).toBe(false);
   });
 });

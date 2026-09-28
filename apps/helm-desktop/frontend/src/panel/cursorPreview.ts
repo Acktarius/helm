@@ -119,6 +119,19 @@ export function absolutePreview(
   return { start: preview.start, expected };
 }
 
+/**
+ * Is `authoritative` a landing this chain already accounts for — its anchor
+ * or one of its promised steps? Such a landing is behind (or at) the display,
+ * so revealing it would scroll the pane back under a glide still in flight.
+ */
+export function previewAccountsFor(
+  preview: CursorPreview | null,
+  authoritative: number,
+): boolean {
+  return preview != null
+    && (preview.start === authoritative || preview.expected.includes(authoritative));
+}
+
 /** Pure transition: consume one authoritative landing, oldest-first. */
 export function reconcilePreview(
   preview: CursorPreview,

@@ -17,7 +17,7 @@ import { registerFileSource } from "./fileSource";
  *   hazard ADR-0011 records for `EntryId`s.
  * - **sort or filter.** Both are commands; the panel only renders the result.
  */
-import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
 
 import { query } from "../api";
 import {
@@ -54,6 +54,7 @@ import type { FolderContextMenuIntent } from "../context-menu/folderContextMenu"
 import { registerPageRows } from "./viewports";
 import {
   absolutePreview,
+  previewAccountsFor,
   previewDisplayIndex,
   reconcilePreview,
   registerPreviewStepper,
@@ -63,7 +64,7 @@ import {
 import { rowOptionId, virtualOptionMetadata } from "./virtualListAccessibility";
 import { dropDestination, hoveredRowAt, type DropTargetResolver } from "./dropDestination";
 import { dropTargetPresentation, type DropTargetFeedback } from "./dropTargetFeedback";
-import { decideCursorReveal, type CursorRevealIdentity } from "./cursorReveal";
+import { decideCursorReveal, sameListingIdentity, type CursorRevealIdentity } from "./cursorReveal";
 import { createViewportResizeCorrection } from "./viewportResize";
 import {
   addressListingRow,
@@ -73,6 +74,7 @@ import {
   placeRows,
   rowAtListingIndex,
   scrollTopToRevealCursor,
+  scrollTopWithinRows,
   windowFor,
 } from "./window";
 import { formatModified, formatSize } from "./format";
@@ -346,6 +348,35 @@ export function FilePanel(props: FilePanelProps) {
     recordRoundtrip,
   });
 
+  // Keyboard glide: where cursor movement wants the viewport. The scroll
+  // itself only goes as far as the rows already drawn — scrolling ahead of
+  // them is what flashed the pane blank under held PgUp/PgDn — and each
+  // landed window carries it further. Window fetches aim at the target.
+  let glideTargetPx: number | null = null;
+  let glideDirection: 1 | -1 | undefined;
+  function glideViewport() {
+    const viewport = currentViewport();
+    return glideTargetPx == null ? viewport : { ...viewport, scrollTopPx: glideTargetPx };
+  }
+  function continueGlide() {
+    if (glideTargetPx == null || scroller == null) return;
+    const viewport = currentViewport();
+    const next = scrollTopWithinRows(glideTargetPx, viewport, held(), rows().length);
+    if (next !== viewport.scrollTopPx) scroller.scrollTop = next;
+    if (next === glideTargetPx) glideTargetPx = null;
+  }
+  function glideTo(targetPx: number, direction?: 1 | -1) {
+    glideTargetPx = targetPx;
+    glideDirection = direction;
+    continueGlide();
+    void fetchWindow(false, direction);
+  }
+  // While paging is under way every refetch keeps its direction. A symmetric
+  // window (post-command refresh, scroll event) sized for where the view had
+  // been used to replace the directional one and leave the next page blank.
+  const activePagingDirection = () =>
+    glideTargetPx != null || untrack(preview) != null ? glideDirection : undefined;
+
   // Single-flight with a trailing rerun. Under key auto-repeat every press
   // used to START a new bounded fetch, and the orchestrator's latest-wins
   // guard then discarded every response that landed while a newer request
@@ -357,8 +388,8 @@ export function FilePanel(props: FilePanelProps) {
   let windowFetchQueued = false;
   let windowFetchQueuedForce = false;
   let windowFetchQueuedDirection: 1 | -1 | undefined;
-  async function fetchWindow(force = false, pagingDirection?: 1 | -1) {
-    const viewport = currentViewport();
+  async function fetchWindow(force = false, pagingDirection = activePagingDirection()) {
+    const viewport = glideViewport();
     const needsWindow = pagingDirection == null
       ? needsRefetch(viewport, listingTotal(), held())
       : needsPagePrefetch(viewport, listingTotal(), held(), pagingDirection);
@@ -376,14 +407,14 @@ export function FilePanel(props: FilePanelProps) {
         windowFetchQueued = false;
         // Shadowed on purpose: the trailing rerun must see where the view
         // is NOW, not where it was when the fetch was first requested.
-        const viewport = currentViewport();
+        const viewport = glideViewport();
         const request = direction == null
           ? windowFor(viewport, listingTotal())
           : pageWindowFor(viewport, listingTotal(), direction);
         direction = undefined;
         await sortOrchestrator.fetchWindow(request);
         if (windowFetchQueued) {
-          const queuedViewport = currentViewport();
+          const queuedViewport = glideViewport();
           const queuedDirection = windowFetchQueuedDirection;
           const stillNeeded = windowFetchQueuedForce || (queuedDirection == null
             ? needsRefetch(queuedViewport, listingTotal(), held())
@@ -442,18 +473,33 @@ export function FilePanel(props: FilePanelProps) {
   let lastCursorProjection: CursorRevealIdentity | undefined;
   createEffect(() => {
     if (scroller == null) return;
+    const previous = lastCursorProjection;
     const decision = decideCursorReveal(lastCursorProjection, owningTab(), chrome(), window_());
     lastCursorProjection = decision.next;
     const cursorIndex = decision.revealCursorIndex;
     if (cursorIndex == null) return;
+    // Within one listing, a landing the keyboard preview accounts for is
+    // behind the display; revealing it scrolled the pane back mid-glide.
+    const sameListing = previous != null && decision.next != null
+      && sameListingIdentity(previous, decision.next);
+    if (sameListing && previewAccountsFor(untrack(preview), cursorIndex)) return;
 
     const viewport = currentViewport();
     const next = scrollTopToRevealCursor(cursorIndex, viewport, listingTotal());
-    if (next !== viewport.scrollTopPx) {
+    if (sameListing && glideTargetPx != null) {
+      glideTo(next);
+    } else if (next !== viewport.scrollTopPx) {
       scroller.scrollTop = next;
       void fetchWindow();
     }
   });
+  // Each landed window carries a pending glide onto its rows, in the same
+  // flush that drew them, so no frame shows the scroll ahead of the rows.
+  createEffect(on(window_, continueGlide, { defer: true }));
+  // A new tab or listing starts from its own reveal, never an old target.
+  createEffect(on([tabIdentity, chromeIdentity], () => {
+    glideTargetPx = null;
+  }, { defer: true }));
 
   const rows = () => window_()?.rows ?? [];
   // The row the shell's inline rename editor is open on. Composed here, from
@@ -824,12 +870,8 @@ export function FilePanel(props: FilePanelProps) {
           // Glide with the previewed row under the same minimum-movement
           // margins as an authoritative reveal; the overscan check keeps the
           // held window covering where we are heading.
-          const viewport = currentViewport();
-          const target = scrollTopToRevealCursor(shown, viewport, listingTotal());
-          if (target !== viewport.scrollTopPx) {
-            scroller.scrollTop = target;
-          }
-          void fetchWindow(false, paging ? (delta > 0 ? 1 : -1) : undefined);
+          const target = scrollTopToRevealCursor(shown, glideViewport(), listingTotal());
+          glideTo(target, paging ? (delta > 0 ? 1 : -1) : undefined);
         },
         absolute: (edge, discardQueued, inFlight) => {
           if (scroller == null) return;
@@ -845,12 +887,7 @@ export function FilePanel(props: FilePanelProps) {
           setPreview(next);
           const shown = previewDisplayIndex(next);
           if (shown == null) return;
-          const viewport = currentViewport();
-          const target = scrollTopToRevealCursor(shown, viewport, listingTotal());
-          if (target !== viewport.scrollTopPx) {
-            scroller.scrollTop = target;
-          }
-          void fetchWindow();
+          glideTo(scrollTopToRevealCursor(shown, glideViewport(), listingTotal()));
         },
         discard: () => setPreview(null),
       }),

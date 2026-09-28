@@ -178,6 +178,29 @@ export function needsPagePrefetch(
   return held.offset > 0 && firstVisible - held.offset < lead;
 }
 
+/**
+ * Clamp a scroll target so the viewport stays on rows the panel has drawn.
+ *
+ * Keyboard movement scrolls on the keypress, but the rows for the new place
+ * arrive a round trip and a frame or two later. Under held PgUp/PgDn that
+ * scroll outran the rendered window and the pane flashed blank. Clamped, a
+ * late window shows as a brief pause on real rows; the glide continues when
+ * the next window lands. With nothing held yet there is nothing to protect.
+ */
+export function scrollTopWithinRows(
+  targetPx: number,
+  viewport: Viewport,
+  held: WindowRequest | null,
+  renderedRows: number,
+): number {
+  if (held === null || renderedRows <= 0 || viewport.rowHeightPx <= 0) {
+    return targetPx;
+  }
+  const top = held.offset * viewport.rowHeightPx;
+  const bottom = (held.offset + renderedRows) * viewport.rowHeightPx;
+  return Math.min(Math.max(targetPx, top), Math.max(top, bottom - viewport.heightPx));
+}
+
 /** One row, positioned in the full listing rather than within the window. */
 export interface PlacedRow<T> {
   row: T;

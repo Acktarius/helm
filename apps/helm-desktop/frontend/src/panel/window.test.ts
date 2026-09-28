@@ -9,6 +9,7 @@ import {
   pageRowCount,
   placeRows,
   scrollTopToRevealCursor,
+  scrollTopWithinRows,
   visibleRowCount,
   windowFor,
 } from "./window";
@@ -309,5 +310,27 @@ describe("scroll follows the cursor", () => {
     expect(up).toBe(upCursor * ROW - effectiveMarginPx);
     expect(down + downView.heightPx - (downCursor + 1) * ROW).toBe(effectiveMarginPx);
     expect(upCursor * ROW - up).toBe(effectiveMarginPx);
+  });
+});
+
+describe("keeping a glide on drawn rows", () => {
+  const held = { offset: 100, len: 50 };
+
+  it("passes a target the drawn rows already cover", () => {
+    expect(scrollTopWithinRows(110 * ROW, viewport(10 * ROW), held, 50)).toBe(110 * ROW);
+  });
+
+  it("stops at the last drawn row instead of scrolling into blank space", () => {
+    expect(scrollTopWithinRows(200 * ROW, viewport(10 * ROW), held, 50)).toBe(140 * ROW);
+    expect(scrollTopWithinRows(20 * ROW, viewport(10 * ROW), held, 50)).toBe(100 * ROW);
+  });
+
+  it("measures by the rows that arrived, not the rows requested", () => {
+    expect(scrollTopWithinRows(200 * ROW, viewport(10 * ROW), held, 30)).toBe(120 * ROW);
+  });
+
+  it("does not hold a glide when nothing is drawn yet", () => {
+    expect(scrollTopWithinRows(500, viewport(10 * ROW), null, 0)).toBe(500);
+    expect(scrollTopWithinRows(500, viewport(10 * ROW), held, 0)).toBe(500);
   });
 });

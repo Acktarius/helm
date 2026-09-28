@@ -17,7 +17,7 @@ export interface CursorRevealDecision {
   revealCursorIndex: number | null;
 }
 
-function sameListingIdentity(left: CursorRevealIdentity, right: CursorRevealIdentity): boolean {
+export function sameListingIdentity(left: CursorRevealIdentity, right: CursorRevealIdentity): boolean {
   return left.filter === right.filter
     && left.findPattern === right.findPattern
     && left.findRoot === right.findRoot
