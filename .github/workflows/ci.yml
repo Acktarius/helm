@@ -172,7 +172,13 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Clean Clippy artifacts before tests (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo clean
+
       - name: Test
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
         run: cargo test --workspace
 
       - name: Install cargo-llvm-cov
@@ -228,6 +234,10 @@ jobs:
       # 65% is set just under the measured 68.5%: high enough that adding an
       # untested module fails, low enough that it never tempts anyone to pad.
       # If this number is ever raised, raise it against a real measurement.
+      - name: Clean accumulated artifacts before desktop coverage (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo clean
+
       - name: Coverage gate (helm-desktop ≥ 65%, see note)
         run: cargo llvm-cov -p helm-desktop --fail-under-lines 65 --summary-only
 
