@@ -2014,7 +2014,21 @@ impl VfsProvider for LocalProvider {
         // a content search. On Unix `File::open` on a directory succeeds and
         // only the first `read` fails, so the handle's own metadata names
         // it here instead of at an arbitrary later point.
-        let file = match fs::File::open(&real) {
+        //
+        // `O_NONBLOCK` because a FIFO with no writer blocks a plain open
+        // until one appears, beyond any caller's cancel. It has no effect on
+        // regular files, the only kind this hands on.
+        #[cfg(unix)]
+        let opened = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&real)
+        };
+        #[cfg(not(unix))]
+        let opened = fs::File::open(&real);
+        let file = match opened {
             Ok(file) => file,
             Err(err) => {
                 // Windows refuses to open a directory at all; only on that
@@ -2031,6 +2045,13 @@ impl VfsProvider for LocalProvider {
         if meta.is_dir() {
             return Err(VfsError::IsADirectory {
                 path: path.display(),
+            });
+        }
+        // FIFOs, sockets and devices list as `FileType::File`, but their
+        // content may never start or never end.
+        if !meta.is_file() {
+            return Err(VfsError::InvalidInput {
+                message: format!("not a regular file: {}", path.display()),
             });
         }
         Ok(ReadHandle::new(Box::new(LocalReadSource::new(

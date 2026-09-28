@@ -548,9 +548,10 @@ fn find_worker(
                 // content search to "readable non-directory files", and real
                 // trees contain unreadable candidates as a matter of course —
                 // /tmp holds unix sockets (open => ENXIO "no such device or
-                // address"), other users' files deny permission. One such
-                // entry must not taint the session's error slot, let alone
-                // the whole walk.
+                // address") and FIFOs (the local provider refuses them rather
+                // than block in open), other users' files deny permission.
+                // One such entry must not taint the session's error slot, let
+                // alone the whole walk.
                 if let Ok(mut handle) = provider.read(&child) {
                     if let Ok(true) =
                         content_contains(&mut handle, matcher, options.chunk_size, || {

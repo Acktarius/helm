@@ -1539,6 +1539,8 @@ pub trait VfsProvider {
     /// - [`VfsError::IsADirectory`] — `path` is a directory.
     /// - [`VfsError::NotADirectory`] — a parent component of `path` is not a
     ///   directory.
+    /// - [`VfsError::InvalidInput`] — `path` is not a regular file (a FIFO,
+    ///   socket or device), whose read could block or never end.
     /// - [`VfsError::Unsupported`] — `capabilities().read` is `false`.
     fn read(&self, path: &VPath) -> Result<ReadHandle> {
         let _ = path;

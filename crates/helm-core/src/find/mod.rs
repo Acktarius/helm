@@ -1157,6 +1157,31 @@ mod tests {
         assert_eq!(hit_paths(&session), vec!["/hit.txt".to_owned()]);
     }
 
+    /// A named pipe beside a matching file on the real filesystem. Opening a
+    /// FIFO with no writer blocks inside `open` itself, where no cancel can
+    /// reach the worker, so the content search must skip it, not hang.
+    #[cfg(unix)]
+    #[test]
+    fn content_search_skips_fifo_without_blocking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("hit.txt"), b"needle here!").expect("write hit");
+        let status = std::process::Command::new("mkfifo")
+            .arg(dir.path().join("pipe"))
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success(), "mkfifo failed: {status}");
+
+        let provider = Arc::new(helm_vfs::LocalProvider::new(dir.path().to_path_buf()));
+        let session = FindSession::start(
+            provider,
+            FindQuery::new(root(), "", Some("needle".to_owned())),
+        )
+        .expect("start");
+        wait_complete(&session);
+
+        assert_eq!(hit_paths(&session), vec!["/hit.txt".to_owned()]);
+    }
+
     /// The hard deadline measures STALL, never total walk duration: a walk
     /// whose scanned count keeps advancing survives arbitrarily long past
     /// listing's 30s wall clock; only a walk that stops advancing dies —
