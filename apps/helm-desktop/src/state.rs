@@ -175,10 +175,17 @@ impl ShellState {
     /// Kept crate-visible only for the deterministic desktop hydration test;
     /// production always enters through [`Self::open`] with the native cache.
     pub(crate) fn open_with_drives(root: &Path, drives: DriveCache) -> Result<Self, ShellError> {
+        // Unit tests never browse the real LAN (multicast on the developer's
+        // network, and a Windows firewall prompt per rebuilt test binary).
+        #[cfg(test)]
+        let discovery: Option<Arc<dyn DiscoveryProbe>> =
+            Some(Arc::new(helm_platform::discovery::FakeDiscovery::new()));
+        #[cfg(not(test))]
+        let discovery = None;
         Self::open_with_injections(
             root,
             drives,
-            None,
+            discovery,
             ContinuousDiscoveryOptions::default(),
             start_workspace_continuous_discovery,
         )

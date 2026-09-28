@@ -5,7 +5,7 @@ working in the Helm repository. It is the **canonical, agent-agnostic** instruct
 set.
 
 Repo layout: [`docs/monorepo.md`](docs/monorepo.md).
-Conceptual architecture: [`docs/architecture.md`](docs/architecture.md).
+Conceptual architecture: [`docs/architecture-map.md`](docs/architecture-map.md).
 Founding document (principles, budgets, keymap, reliability): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## What Helm is
@@ -37,7 +37,7 @@ Written decisions and references live under [`docs/`](docs/). **Do not bulk-read
 of `docs/`.** Use the map and pull only what the task needs:
 
 1. **Map** — [`docs/AGENT-INDEX.md`](docs/AGENT-INDEX.md) (topic → path → when to read).
-2. **Architecture** — [`docs/architecture.md`](docs/architecture.md) for structure;
+2. **Architecture** — [`docs/architecture-map.md`](docs/architecture-map.md) for structure;
    [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for founding principles, budgets,
    keymap, and reliability policy; [`docs/monorepo.md`](docs/monorepo.md) for layout
    and day-to-day commands.

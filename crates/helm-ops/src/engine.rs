@@ -4391,8 +4391,14 @@ fn run_item(
             }
         }
     };
-    let backup_ownership = if let (true, Ok(provider_identity)) = (
+    // A target that cannot hold an undo backup (e.g. a local disk off
+    // Linux) still overwrites; the runner records it as irreversible.
+    let backup_ownership = if let (true, true, Ok(provider_identity)) = (
         lock(&shared.journal).is_some(),
+        shared
+            .provider
+            .capabilities_at(item.target())
+            .is_ok_and(|caps| caps.undo_backup),
         validated_provider_identity(shared).cloned(),
     ) {
         let backup_tag = UndoBackupTag::new(format!("j{id}-i{index}")).map_err(OpsError::Vfs)?;

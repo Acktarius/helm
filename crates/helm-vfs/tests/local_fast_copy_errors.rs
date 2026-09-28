@@ -13,6 +13,18 @@ use helm_vfs::{
     VfsName, VfsProvider, WriteOptions,
 };
 
+/// The OS path `LocalProvider` hands out for `path`: the same path, `\\?\`-prefixed
+/// on Windows (not canonicalized, so an 8.3 short name survives).
+fn provider_os_path(path: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(windows) {
+        let mut verbatim = std::ffi::OsString::from(r"\\?\");
+        verbatim.push(path);
+        verbatim.into()
+    } else {
+        path.to_path_buf()
+    }
+}
+
 #[test]
 fn proof_required_fast_copy_falls_back_before_publishing_without_a_proof() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -92,7 +104,7 @@ fn local_provider_rejects_root_and_directory_copy_sources_before_staging() {
     ));
     assert_eq!(
         provider.to_os_path(&vp("/source-dir")).expect("os path"),
-        dir.path().join("source-dir")
+        provider_os_path(&dir.path().join("source-dir"))
     );
 }
 
@@ -161,7 +173,7 @@ fn mounted_provider_routes_native_copy_and_refuses_cross_mount_copy() {
         as_provider
             .to_os_path(&vp("/first/destination"))
             .expect("os path"),
-        first.path().join("destination")
+        provider_os_path(&first.path().join("destination"))
     );
 
     assert!(matches!(

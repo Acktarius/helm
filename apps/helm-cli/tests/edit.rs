@@ -247,8 +247,14 @@ fn workspace_exec_file_edit_launches_stub() {
     let stub = write_stub_editor(dir.path(), &argv_log);
 
     let canonical = notes.canonicalize().expect("canonicalize");
-    let path_json = canonical.display().to_string().replace('\\', "\\\\");
-    let script = format!("exec file.edit {{\"path\":\"{path_json}\"}}\n");
+    // `file.edit` takes a VFS path (`/C/…` on Windows).
+    let path_json = serde_json::to_string(
+        &helm_vfs::VPath::from_os_path(&canonical)
+            .expect("path maps into VFS space")
+            .display(),
+    )
+    .expect("path JSON");
+    let script = format!("exec file.edit {{\"path\":{path_json}}}\n");
     let out = run_workspace(dir.path(), &script, &stub);
     assert!(
         out.status.success(),

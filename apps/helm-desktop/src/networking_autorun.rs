@@ -116,7 +116,8 @@ pub(crate) struct NetworkingInjection {
     pub discovery: Arc<dyn DiscoveryProbe>,
     pub opener: Arc<dyn SystemOpener>,
     pub smb_network: Arc<FakeSmbNetwork>,
-    #[cfg(test)]
+    // Read only by the Unix-only fixture tests below.
+    #[cfg(all(test, unix))]
     pub release: Arc<AtomicBool>,
 }
 
@@ -485,7 +486,7 @@ pub(crate) fn prepare_scenario(
         discovery: Arc::new(discovery),
         opener: mount_opener,
         smb_network,
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         release,
     })
 }
@@ -996,6 +997,9 @@ mod tests {
     use super::*;
     use helm_platform::opener::SystemOpener;
 
+    // The fixture mirrors gvfs (`smb-share:server=…` needs `:` in a file
+    // name) and an `smb://` mount argv; neither exists on Windows.
+    #[cfg(unix)]
     #[test]
     fn fixture_keeps_reachable_and_unavailable_network_siblings() {
         let root = tempfile::tempdir().expect("temp root");
@@ -1019,6 +1023,9 @@ mod tests {
         ));
     }
 
+    // The fixture mirrors gvfs (`smb-share:server=…` needs `:` in a file
+    // name) and an `smb://` mount argv; neither exists on Windows.
+    #[cfg(unix)]
     #[test]
     fn share_controls_fixture_mounts_public_and_disconnects_only_storage() {
         use helm_platform::smb_network::{SmbMountTarget, SmbNetwork, SmbRequest};
@@ -1223,6 +1230,9 @@ mod tests {
         )
     }
 
+    // The fixture mirrors gvfs (`smb-share:server=…` needs `:` in a file
+    // name) and an `smb://` mount argv; neither exists on Windows.
+    #[cfg(unix)]
     #[test]
     fn judge_requires_each_continuous_path_boolean() {
         let fixture = fixture_facts();
@@ -1282,6 +1292,9 @@ mod tests {
         assert!(!judge_passing(&passing_result(&fixture), &fixture, &missing_domain).passed);
     }
 
+    // The fixture mirrors gvfs (`smb-share:server=…` needs `:` in a file
+    // name) and an `smb://` mount argv; neither exists on Windows.
+    #[cfg(unix)]
     #[test]
     fn fixture_stays_empty_until_release_then_publishes_on_a_later_browse() {
         let root = tempfile::tempdir().expect("temp root");
@@ -1324,6 +1337,7 @@ mod tests {
 
     /// Two browses after release: the script's first snapshot is empty, the
     /// second is the scenario's published one.
+    #[cfg(unix)]
     fn published_after_release(injection: &NetworkingInjection) -> DiscoverySnapshot {
         injection.release.store(true, Ordering::Release);
         let _first = injection.discovery.browse(Duration::ZERO);
@@ -1358,6 +1372,9 @@ mod tests {
         }
     }
 
+    // The fixture mirrors gvfs (`smb-share:server=…` needs `:` in a file
+    // name) and an `smb://` mount argv; neither exists on Windows.
+    #[cfg(unix)]
     #[test]
     fn empty_round_scenario_observes_nothing_and_fails_at_nothing() {
         let root = tempfile::tempdir().expect("temp root");
@@ -1369,6 +1386,9 @@ mod tests {
         assert!(published.errors.is_empty());
     }
 
+    // The fixture mirrors gvfs (`smb-share:server=…` needs `:` in a file
+    // name) and an `smb://` mount argv; neither exists on Windows.
+    #[cfg(unix)]
     #[test]
     fn unsupported_scenario_publishes_nfs_and_webdav_without_a_failure() {
         let root = tempfile::tempdir().expect("temp root");
@@ -1392,6 +1412,9 @@ mod tests {
         );
     }
 
+    // The fixture mirrors gvfs (`smb-share:server=…` needs `:` in a file
+    // name) and an `smb://` mount argv; neither exists on Windows.
+    #[cfg(unix)]
     #[test]
     fn two_mounts_scenario_mounts_one_share_twice_at_distinct_roots() {
         let root = tempfile::tempdir().expect("temp root");
@@ -1444,6 +1467,9 @@ mod tests {
         );
     }
 
+    // The fixture mirrors gvfs (`smb-share:server=…` needs `:` in a file
+    // name) and an `smb://` mount argv; neither exists on Windows.
+    #[cfg(unix)]
     #[test]
     fn share_error_scenario_succeeds_once_then_fails_with_shares_already_known() {
         use helm_platform::smb_network::{SmbNetwork, SmbRequest};

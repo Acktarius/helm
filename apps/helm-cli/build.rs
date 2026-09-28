@@ -26,6 +26,16 @@ fn main() {
     );
     println!("cargo:rustc-env=HELM_SOAK_GIT_COMMIT={}", git_commit());
 
+    // Windows gives the main thread a 1 MB stack (Linux: 8 MB), which the
+    // debug `helm-cli` overflows. Reserve 8 MB, matching Linux.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+            Ok("msvc") => println!("cargo:rustc-link-arg-bins=/STACK:8388608"),
+            Ok("gnu") => println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608"),
+            _ => {}
+        }
+    }
+
     // Re-run when the checked-out commit moves, so the baked-in value
     // tracks reality across builds that touch no other input this crate
     // depends on. Paths are relative to the workspace root (two levels up

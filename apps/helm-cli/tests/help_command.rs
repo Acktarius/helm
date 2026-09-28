@@ -17,13 +17,20 @@ fn isolated_cli(environment: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_helm-cli"));
     command
         .env_clear()
+        // Windows needs these to find a temp dir and load system DLLs.
+        .envs(
+            ["SystemRoot", "TEMP", "TMP"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+        )
         .env(
             "PATH",
             std::env::var_os("PATH").unwrap_or_else(|| OsString::from("")),
         )
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", config)
-        .env("XDG_DATA_HOME", data);
+        .env("XDG_DATA_HOME", &data)
+        .env("LOCALAPPDATA", data);
     command
 }
 

@@ -20,6 +20,12 @@ fn isolated_cli(environment: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_helm-cli"));
     command
         .env_clear()
+        // Windows needs these to find a temp dir and load system DLLs.
+        .envs(
+            ["SystemRoot", "TEMP", "TMP"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+        )
         .env(
             "PATH",
             std::env::var_os("PATH").unwrap_or_else(|| OsString::from("")),
@@ -96,8 +102,11 @@ fn run_script(mut command: Command, script: &str) -> Output {
     child.wait_with_output().expect("workspace completion")
 }
 
-fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).expect("fixture path must canonicalize")
+/// The VFS path the CLI reports for `path` (`/C/…` on Windows).
+fn canonical(path: &Path) -> String {
+    helm_vfs::VPath::from_os_path(&fs::canonicalize(path).expect("fixture path must canonicalize"))
+        .expect("fixture path maps into VFS space")
+        .display()
 }
 
 #[test]
@@ -123,16 +132,16 @@ fn hotlist_persists_in_order_and_navigates_across_cli_processes() {
 
     let first_path = canonical(&saved_first);
     let second_path = canonical(&saved_second);
-    let first_name = first_path
+    let first_name = saved_first
         .file_name()
         .expect("first basename")
         .to_string_lossy();
-    let second_name = second_path
+    let second_name = saved_second
         .file_name()
         .expect("second basename")
         .to_string_lossy();
-    let navigate_second = serde_json::to_string(&second_path.to_string_lossy())
-        .expect("VPath JSON for second directory");
+    let navigate_second =
+        serde_json::to_string(&second_path).expect("VPath JSON for second directory");
 
     let first = run_script(
         isolated_workspace(
@@ -170,9 +179,9 @@ fn hotlist_persists_in_order_and_navigates_across_cli_processes() {
         "hotlist: {{\"name\":\"{first_name}\",\"path\":{}}}\n\
          hotlist: {{\"name\":\"{second_name}\",\"path\":{}}}\n\
          path: {}\n",
-        serde_json::to_string(&first_path.to_string_lossy()).expect("first path JSON"),
-        serde_json::to_string(&second_path.to_string_lossy()).expect("second path JSON"),
-        first_path.display(),
+        serde_json::to_string(&first_path).expect("first path JSON"),
+        serde_json::to_string(&second_path).expect("second path JSON"),
+        first_path,
     );
     assert_eq!(String::from_utf8_lossy(&second.stdout), expected);
     assert_ne!(
@@ -224,7 +233,7 @@ fn omitted_hotlist_flag_uses_the_isolated_platform_default() {
         String::from_utf8_lossy(&second.stdout),
         format!(
             "hotlist: {{\"name\":\"saved-by-default\",\"path\":{}}}\n",
-            serde_json::to_string(&saved.to_string_lossy()).expect("saved path JSON")
+            serde_json::to_string(&saved).expect("saved path JSON")
         )
     );
 }

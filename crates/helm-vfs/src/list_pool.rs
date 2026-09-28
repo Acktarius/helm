@@ -315,9 +315,10 @@ where
         });
     }
 
-    let producer_liveness = Arc::clone(&liveness);
+    // `liveness` moves in whole: it is the producer's own token for the
+    // thread's lifetime and the source of each worker's clone. A second
+    // clone here would count the producer twice.
     thread::spawn(move || {
-        let _live = producer_liveness;
         produce(source, config.chunk, slots, &map, &liveness);
     });
 

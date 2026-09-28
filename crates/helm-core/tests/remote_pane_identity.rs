@@ -307,7 +307,8 @@ fn auto_reconnect_settles_after_restore_and_reopens_the_matching_unavailable_tab
         server.addr().port(),
         "/",
     );
-    let remote_path = remote_root.join("team");
+    // `/`-joined: `Path::join` would splice in `\` on Windows.
+    let remote_path = std::path::PathBuf::from(format!("{}/team", remote_root.display()));
     // A typed identity, exactly like the one a live remote tab's own
     // navigation would resolve and capture (`Tab::set_remote_identity` /
     // `capture_tab`) — the sweep's exact-endpoint match
@@ -532,15 +533,16 @@ fn failed_auto_reconnect_report_is_bounded_non_fatal_and_secret_free() {
         .expect("seed rejected fixture credential");
     workspace.set_credential_store(credentials);
 
-    let remote_path = sftp_mount_root(
-        FIXTURE_USER,
-        &server.addr().ip().to_string(),
-        server.addr().port(),
-        "/",
-    )
-    .join("team")
-    .to_string_lossy()
-    .into_owned();
+    let remote_path = format!(
+        "{}/team",
+        sftp_mount_root(
+            FIXTURE_USER,
+            &server.addr().ip().to_string(),
+            server.addr().port(),
+            "/",
+        )
+        .display()
+    );
     let session_directory = tempfile::tempdir().expect("session store tempdir");
     let session_store = SessionStore::at(session_directory.path().join("session.toml"));
     session_store

@@ -577,6 +577,9 @@ fn a_colliding_destination_does_not_overwrite_and_keeps_both_payloads() {
 /// the reads are **polled**. All of it is one session on purpose: the capture
 /// that follows the destination is in-memory operation state, so a second
 /// process would see only an ordinary external rename with nothing owed.
+// Following a rename needs a rename-stable object identity, which
+// `local_object_identity` only reads on Unix (inode + birth time).
+#[cfg(unix)]
 #[test]
 fn a_rename_moves_the_cursor_into_its_new_sort_position_and_up_continues() {
     let dir = fixture(&FILES);
@@ -730,6 +733,9 @@ fn a_rename_moves_the_cursor_into_its_new_sort_position_and_up_continues() {
 
 /// UNDO. The global slot restores the original name **and the original
 /// bytes** after a captured-identity rename.
+// Local undo (stash / mutation proofs) is Linux-only; see
+// `LocalProvider::strong_path_geometry`.
+#[cfg(target_os = "linux")]
 #[test]
 fn undo_after_a_captured_rename_restores_the_original_name_and_bytes() {
     let dir = fixture(&FILES);

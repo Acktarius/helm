@@ -1,7 +1,7 @@
 # Helm repository layout
 
 > Where code lives, how the Cargo workspace relates, and day-to-day commands. Companion
-> to [architecture.md](architecture.md) (conceptual architecture) and
+> to [architecture-map.md](architecture-map.md) (conceptual architecture) and
 > [ARCHITECTURE.md](ARCHITECTURE.md) (founding principles).
 >
 > Unlike some multi-package Node trees, **Helm is a real monorepo**: one git repo, one

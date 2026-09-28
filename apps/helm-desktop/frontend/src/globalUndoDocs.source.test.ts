@@ -49,7 +49,7 @@ describe("global undo documentation contract", () => {
 
   it("records the Total Commander deviation and canonical architecture boundary", () => {
     const migration = readRepoDoc("tc-migration.md");
-    const conceptual = readRepoDoc("architecture.md");
+    const conceptual = readRepoDoc("architecture-map.md");
     const founding = readRepoDoc("ARCHITECTURE.md");
 
     expect(migration).toContain("Ctrl+Z");

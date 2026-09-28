@@ -101,6 +101,12 @@ const ALLOWED: &[(&str, &str)] = &[
         "lib.rs::cli_startup_reconnects_before_restoring_a_remote_tab",
         HANDS_ON,
     ),
+    // Unit test of `FixtureCredentialStore`, the credential presence-store
+    // fixture; its `set`/`get` are the credential store's, not a provider's.
+    (
+        "lib.rs::credential_fixture_records_presence_without_ever_writing_the_secret",
+        CALLS,
+    ),
     // Names `VfsProvider` in its signature: `bench` measures the listing
     // engine's raw cost against a bare `ListingSession`, deliberately below
     // dispatch, and this is the frame that hands it over (`dev-fixtures`
@@ -256,6 +262,9 @@ const PROVIDER_HANDOFF: &[&str] = &["VfsProvider", "MountTable", "MountedProvide
 /// Both directions, as everywhere in this file: a receiver that disappears
 /// leaves an entry claiming something untrue, and that is also a failure.
 const READ_WRITE_RECEIVERS: &[&str] = &[
+    // Not a provider: `std::fs::OpenOptions` in the scripted-opener fixture,
+    // recording the mount argv it was handed to a log file.
+    "lib.rs::invoke_wait — create().write(…)",
     // Not a provider: a cached snapshot of the platform's drive list, behind
     // `helm-platform`. The clearest illustration of why `.read(` cannot be
     // banned outright. (`cache` may be native or a drives-fixture probe.)

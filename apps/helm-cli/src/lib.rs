@@ -9964,13 +9964,17 @@ mod tests {
                 auto_reconnect: true,
             })
             .expect("save connection");
-        let remote_path = helm_core::sftp_mount_root(
-            FIXTURE_USER,
-            &server.addr().ip().to_string(),
-            server.addr().port(),
-            "/",
-        )
-        .join("team");
+        // `/`-joined: `Path::join` would splice in `\` on Windows.
+        let remote_path = std::path::PathBuf::from(format!(
+            "{}/team",
+            helm_core::sftp_mount_root(
+                FIXTURE_USER,
+                &server.addr().ip().to_string(),
+                server.addr().port(),
+                "/",
+            )
+            .display()
+        ));
         let identity = helm_api::RemoteRouteIdentity::Sftp {
             host: server.addr().ip().to_string(),
             port: server.addr().port(),
@@ -11726,7 +11730,11 @@ mod tests {
         let fixture_path = dir.path().join("drives.json");
         std::fs::write(&fixture_path, b"[]").expect("empty drives fixture");
         let opener = Arc::new(FakeOpener::new());
-        opener.fail_url_with(&expected.url, "gvfs: host unreachable");
+        // The plan's mount target: the smb:// URL, or the UNC path on Windows.
+        opener.fail_url_with(
+            expected.invoke.last().expect("mount target"),
+            "gvfs: host unreachable",
+        );
         let err = run_smb_assist(
             host,
             share,

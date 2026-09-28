@@ -59,6 +59,44 @@ fn exit_code(output: &Output) -> i32 {
         .unwrap_or_else(|| panic!("process must exit with a code, not a signal"))
 }
 
+/// Generous: `soak all` at micro scale takes about a minute; this only stops
+/// a wedged run from hanging CI until its job timeout.
+const SOAK_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Run `cmd` to completion within `limit`, or kill it and fail with whatever
+/// it printed. Output goes to files, not pipes, so a lingering grandchild
+/// holding an inherited handle cannot keep the wait open either.
+fn output_within(mut cmd: Command, limit: std::time::Duration) -> Output {
+    let dir = tempfile::tempdir().expect("output tempdir");
+    let (out_path, err_path) = (dir.path().join("stdout"), dir.path().join("stderr"));
+    let mut child = cmd
+        .stdout(std::fs::File::create(&out_path).expect("stdout file"))
+        .stderr(std::fs::File::create(&err_path).expect("stderr file"))
+        .spawn()
+        .expect("helm-cli binary must spawn");
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll helm-cli") {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "helm-cli did not finish within {limit:?}\nstdout:\n{}\nstderr:\n{}",
+                std::fs::read_to_string(&out_path).unwrap_or_default(),
+                std::fs::read_to_string(&err_path).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    Output {
+        status,
+        stdout: std::fs::read(&out_path).expect("read stdout"),
+        stderr: std::fs::read(&err_path).expect("read stderr"),
+    }
+}
+
 fn base_envs() -> Vec<(&'static str, &'static str)> {
     vec![
         ("HELM_SOAK_NAV_LEAK_MICRO_ITERATIONS", MICRO_ITERATIONS),
@@ -361,9 +399,7 @@ fn nav_leak_verdict_is_context_stable_standalone_vs_inside_soak_all() {
         standalone_cmd.env(key, value);
     }
     standalone_cmd.env("HELM_SOAK_MULTIPLIER", LOOSENED_MULTIPLIER);
-    let standalone_output = standalone_cmd
-        .output()
-        .expect("helm-cli binary must spawn and run to completion");
+    let standalone_output = output_within(standalone_cmd, SOAK_RUN_LIMIT);
 
     let mut all_cmd = helm_cli();
     all_cmd.args([
@@ -396,9 +432,7 @@ fn nav_leak_verdict_is_context_stable_standalone_vs_inside_soak_all() {
     );
     all_cmd.env("HELM_SOAK_REMOTE_TRANSFER_MICRO_PAYLOAD_BYTES", "65536");
     all_cmd.env("HELM_SOAK_REMOTE_TRANSFER_MICRO_SLOT_COUNT", "1");
-    let all_output = all_cmd
-        .output()
-        .expect("helm-cli binary must spawn and run to completion");
+    let all_output = output_within(all_cmd, SOAK_RUN_LIMIT);
 
     let standalone_contents = std::fs::read_to_string(&standalone_report).unwrap_or_else(|err| {
         panic!(

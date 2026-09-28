@@ -343,6 +343,9 @@ fn find_max_depth_zero_excludes_nested_entries() {
     );
 }
 
+// `Target.txt` and `target.txt` must coexist: a case-sensitive filesystem,
+// which default NTFS and APFS are not.
+#[cfg(target_os = "linux")]
 #[test]
 fn find_match_case_distinguishes_letter_case() {
     let dir = tempfile::tempdir().expect("tempdir");

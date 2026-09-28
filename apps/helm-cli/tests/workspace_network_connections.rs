@@ -34,6 +34,18 @@ const LOCAL_MARKER: &str = "local-marker";
 const LEGACY_NICKNAME: &str = "legacy-nas";
 const RENAMED_NICKNAME: &str = "renamed-nas";
 
+/// The VFS spelling of a local path — what the CLI speaks and prints
+/// (`/C/Users/...` on Windows; the path itself on Unix).
+fn vfs(path: &Path) -> String {
+    // Canonical like the workspace root: the runner's TEMP is an 8.3
+    // short name (`RUNNER~1`) that the workspace expands.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    helm_vfs::VPath::from_os_path(&path)
+        .expect("absolute fixture path")
+        .display()
+        .to_string()
+}
+
 /// A temp tree, the fixture JSON files, and the environment isolation every
 /// spawned binary needs (so no loop can touch the developer's real stores).
 struct Fixture {
@@ -179,12 +191,19 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_helm-cli"));
         command
             .env_clear()
+            // Windows needs these to find a temp dir and load system DLLs.
+            .envs(
+                ["SystemRoot", "TEMP", "TMP"]
+                    .into_iter()
+                    .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+            )
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env(
                 "HOME",
                 self.home.parent().expect("home parent").join("home-xdg"),
             )
             .env("XDG_DATA_HOME", self.dir.path().join("data"))
+            .env("LOCALAPPDATA", self.dir.path().join("data"))
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"));
         command
     }
@@ -798,7 +817,7 @@ fn a_mount_landing_after_cancel_neither_reopens_nor_navigates() {
     );
     session.send(&format!(
         "navigate {}",
-        serde_json::to_string(&local.display().to_string()).expect("path json")
+        serde_json::to_string(&vfs(&local)).expect("path json")
     ));
     let newer_route = session.left_path();
     assert!(
@@ -863,11 +882,7 @@ fn a_mount_landing_after_cancel_neither_reopens_nor_navigates() {
         .strip_prefix("path: ")
         .expect("path prefix")
         .to_owned();
-    assert_eq!(
-        right,
-        fx.root().display().to_string(),
-        "the sibling pane must be untouched"
-    );
+    assert_eq!(right, vfs(&fx.root()), "the sibling pane must be untouched");
 
     let stderr = session.finish_ok();
     assert!(!stderr.contains("panicked"), "{stderr}");

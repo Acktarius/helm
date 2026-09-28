@@ -1561,7 +1561,8 @@ mod tests {
         let vfs = FakeVfs::builder().dir("/").dir("/home").build();
         let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
         let fake = Arc::new(FakeOpener::new());
-        fake.fail_url_with(&plan.url, reason);
+        // The plan's mount target: the smb:// URL, or the UNC path on Windows.
+        fake.fail_url_with(plan.invoke.last().expect("mount target"), reason);
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
 
         let (_dir, store) = temp_connection_store();
@@ -1977,7 +1978,8 @@ mod tests {
             .build();
         let mut ws = workspace_with_drives(vfs, "/home", "/home", DriveCache::new(Box::new(probe)));
         let fake = Arc::new(FakeOpener::new());
-        fake.fail_url_with(&plan.url, "already mounted");
+        // The plan's mount target: the smb:// URL, or the UNC path on Windows.
+        fake.fail_url_with(plan.invoke.last().expect("mount target"), "already mounted");
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
 
         let (_dir, store) = temp_connection_store();
@@ -2065,7 +2067,8 @@ mod tests {
         let vfs = FakeVfs::builder().dir("/").build();
         let mut ws = workspace_with_drives(vfs, "/", "/", DriveCache::new(Box::new(probe)));
         let fake = Arc::new(FakeOpener::new());
-        fake.fail_url_with(&plan.url, reason);
+        // The plan's mount target: the smb:// URL, or the UNC path on Windows.
+        fake.fail_url_with(plan.invoke.last().expect("mount target"), reason);
         ws.set_system_opener(Arc::clone(&fake) as Arc<dyn SystemOpener>);
 
         let (_dir, store) = temp_connection_store();

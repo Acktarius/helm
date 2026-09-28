@@ -173,6 +173,23 @@ fn open_inner(
     drop(_queue_var);
     drop(guard);
 
+    // Both panes list asynchronously; a test acting on rows or the cursor
+    // right after open races that listing on a loaded host (CI).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !shell.with_workspace(|ws, _, _| {
+        [helm_api::PaneSide::Left, helm_api::PaneSide::Right]
+            .into_iter()
+            .all(|side| {
+                ws.column(side)
+                    .active()
+                    .file()
+                    .map_or(true, |tab| tab.session().is_complete())
+            })
+    }) && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
     IsolatedApp {
         app: App::new(shell),
         _stores: stores,

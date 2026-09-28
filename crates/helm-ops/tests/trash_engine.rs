@@ -99,16 +99,18 @@ impl VfsProvider for DeleteCounter {
 /// Spec: A trash job settles after moving every target (two files, FakeTrash).
 #[test]
 fn trash_job_settles_after_moving_every_target_via_fake_trash() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).
+    let dir = tmp.path().canonicalize().expect("canonical root");
     let names = ["alpha.txt", "beta.txt"];
     let expected_os: Vec<PathBuf> = names
         .iter()
         .enumerate()
-        .map(|(i, name)| seed_file(dir.path(), name, format!("payload-{i}").as_bytes()))
+        .map(|(i, name)| seed_file(dir.as_path(), name, format!("payload-{i}").as_bytes()))
         .collect();
     let expected_count = expected_os.len() as u64;
 
-    let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+    let provider = Arc::new(LocalProvider::new(dir.clone()));
     let trash = Arc::new(FakeTrash::new());
     let engine = Engine::new(Arc::clone(&provider) as Arc<_>, |_| {})
         .with_trash(Arc::clone(&trash) as Arc<_>);
@@ -156,11 +158,13 @@ fn trash_job_settles_after_moving_every_target_via_fake_trash() {
 /// Spec: A refused target does not permanently delete.
 #[test]
 fn refused_trash_target_via_engine_records_failure_without_delete() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).
+    let dir = tmp.path().canonicalize().expect("canonical root");
     let keep_name = "keep.txt";
-    let keep_os = seed_file(dir.path(), keep_name, b"stay");
+    let keep_os = seed_file(dir.as_path(), keep_name, b"stay");
 
-    let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+    let provider = Arc::new(LocalProvider::new(dir.clone()));
     let counting = Arc::new(DeleteCounter::new(Arc::clone(&provider)));
     let trash = Arc::new(FakeTrash::new());
     trash.refuse_path(&keep_os);

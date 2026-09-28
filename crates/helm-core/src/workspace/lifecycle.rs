@@ -317,6 +317,8 @@ mod tests {
         // few milliseconds — `session.rs`'s `IDLE_POLL_TICK` is 5 ms — so
         // 500 ms stays generous headroom for those, not a tight budget.
         const POLL_TIMEOUT: Duration = Duration::from_millis(500);
+        // Only a bound on a worker thread starting; generous for loaded hosts.
+        const ENTER_TIMEOUT: Duration = Duration::from_secs(5);
 
         fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
             let deadline = Instant::now() + timeout;
@@ -401,11 +403,11 @@ mod tests {
         ws.new_tab(PaneSide::Left).expect("new tab must succeed");
 
         assert!(
-            net_gate.wait_until_entered(POLL_TIMEOUT),
+            net_gate.wait_until_entered(ENTER_TIMEOUT),
             "new_tab's duplicate session on the Network Location path must enter list()"
         );
         assert!(
-            local_gate.wait_until_entered(POLL_TIMEOUT),
+            local_gate.wait_until_entered(ENTER_TIMEOUT),
             "the right pane's plain local-path session must enter list()"
         );
 

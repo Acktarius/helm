@@ -16,6 +16,30 @@ use helm_testkit::conformance::{
     self, CaseSensitivity, Expectations, ProviderInstance, ProviderUnderTest, RenameOverExisting,
 };
 use helm_vfs::sftp_fixture::FixtureServer;
+use helm_vfs::VfsName;
+
+/// The fixture writes a new file through a plain Win32 path, and whether a
+/// DOS device name (`con`, `nul`, …) can be a file there depends on the
+/// Windows build: older ones open the device, newer ones only treat the bare
+/// name as special. So ask this host the same way the fixture will: a name is
+/// reserved if a plain create fails or no such file appears afterwards.
+fn dos_device_names_this_host_refuses() -> Vec<VfsName> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    ["con", "prn", "nul", "aux"]
+        .into_iter()
+        .filter(|name| {
+            let dir = tempfile::tempdir().expect("probe dir");
+            let created = std::fs::write(dir.path().join(name), b"probe").is_ok();
+            let listed = std::fs::read_dir(dir.path())
+                .expect("list probe dir")
+                .any(|entry| entry.is_ok_and(|entry| entry.file_name() == *name));
+            !(created && listed)
+        })
+        .map(VfsName::from)
+        .collect()
+}
 
 fn sftp_expectations() -> Expectations {
     Expectations {
@@ -26,7 +50,7 @@ fn sftp_expectations() -> Expectations {
             CaseSensitivity::Sensitive
         },
         rename_over_existing: RenameOverExisting::Refuse,
-        reserved_names: Vec::new(),
+        reserved_names: dos_device_names_this_host_refuses(),
         max_path_len: None,
     }
 }

@@ -139,6 +139,7 @@ impl Drop for SftpFixture {
 }
 
 impl SftpFixture {
+    #[cfg(unix)]
     fn pid(&self) -> u32 {
         self.child.id()
     }
@@ -147,6 +148,7 @@ impl SftpFixture {
     /// `-USR1` (disconnect accepted clients, accept loop stays up) and
     /// `-STOP`/`-CONT` (freeze/thaw the whole process, used to hold a
     /// reconnect attempt open indefinitely once it has been triggered).
+    #[cfg(unix)]
     fn signal(&self, sig: &str) {
         let status = Command::new("kill")
             .args([sig, &self.pid().to_string()])
@@ -208,6 +210,16 @@ fn sftp_field(line: &str, name: &str) -> String {
 /// constant so a regression there cannot silently rewrite the assertion).
 fn sftp_root_vpath(host: &str, port: u16, user: &str) -> String {
     format!("/remote/sftp/{host}/{port}/{user}")
+}
+
+/// The VPath a local OS path routes to (`/C/…` on Windows).
+fn vfs_path(path: &Path) -> String {
+    // Canonical like the workspace root: the runner's TEMP is an 8.3
+    // short name (`RUNNER~1`) that the workspace expands.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    helm_vfs::VPath::from_os_path(&path)
+        .expect("local path maps into VFS space")
+        .display()
 }
 
 // --------------------------------------------------------------------------
@@ -881,11 +893,7 @@ fn explicit_reconnect_rebinds_the_same_unavailable_tab_to_present_basenames() {
                 Some("remote-marker.txt"),
                 &["remote-marker.txt", "ghost-that-never-existed.txt"],
             ),
-            right: single_tab_pane(
-                PaneRoute::file(local_root.path().display().to_string()),
-                None,
-                &[],
-            ),
+            right: single_tab_pane(PaneRoute::file(vfs_path(local_root.path())), None, &[]),
         },
     );
 
@@ -1003,11 +1011,7 @@ fn recovery_snapshot_window_is_bounded_and_len_zero_reports_counts_only() {
                 active_tab: 0,
                 tabs: vec![unavailable_tab(1), unavailable_tab(2)],
             },
-            right: single_tab_pane(
-                PaneRoute::file(local_root.path().display().to_string()),
-                None,
-                &[],
-            ),
+            right: single_tab_pane(PaneRoute::file(vfs_path(local_root.path())), None, &[]),
         },
     );
 
@@ -1514,7 +1518,7 @@ fn denied_folder_settles_failed_and_reclassifies_to_access_denied() {
     // A later directive in the SAME session still works: switch to the
     // other pane, navigate it to a real local folder, and list it.
     session.exec("panel.switch", &serde_json::Value::Null);
-    let sub_path = local_root.path().join("sub").display().to_string();
+    let sub_path = vfs_path(&local_root.path().join("sub"));
     session.send(&format!(
         "navigate {}",
         serde_json::to_string(&sub_path).expect("path json")
@@ -1539,6 +1543,7 @@ fn denied_folder_settles_failed_and_reclassifies_to_access_denied() {
 /// carries the SFTP/local write sink's staging prefix
 /// (`crates/helm-vfs/src/local_write.rs::STAGING_PREFIX`, shared by both
 /// providers' staging-then-atomic-publish contract).
+#[cfg(unix)]
 fn assert_no_staging_debris(dir: &Path) {
     let entries: Vec<String> = std::fs::read_dir(dir)
         .expect("read destination dir")
@@ -1563,6 +1568,7 @@ fn assert_no_staging_debris(dir: &Path) {
 /// retry ownership from the job's own `waiting` reference — never inferred,
 /// and never more than one attempt id, which would mean a second
 /// scheduler/frontend retry raced the provider's own.
+#[cfg(unix)]
 struct RetryObservation {
     /// Every distinct non-null `waiting.attempt_id` seen while polling
     /// `Query::TransferDetail` — never more than one value here is the
@@ -1580,6 +1586,7 @@ struct RetryObservation {
 /// pane, disconnect the fixture mid-transfer (`SIGUSR1`, accept loop stays
 /// up — a real reconnect, not a held one), and poll to completion, recording
 /// every `waiting` attempt id `Query::TransferDetail` reports along the way.
+#[cfg(unix)]
 fn drive_interrupted_copy(
     session: &mut Session,
     fixture: &SftpFixture,
@@ -1648,6 +1655,8 @@ fn drive_interrupted_copy(
 /// Local → SFTP: a mid-transfer `SIGUSR1` disconnect, provider-owned
 /// reconnect, and a byte-exact completion — with exactly one retry owner and
 /// no leftover staging file at the fixture's real destination.
+// The mid-transfer disconnect is `kill -USR1`: Unix signals only.
+#[cfg(unix)]
 #[test]
 fn local_to_sftp_interrupted_copy_settles_byte_exact_with_one_retry_owner() {
     let fixture = start_sftp_fixture();
@@ -1720,6 +1729,8 @@ fn local_to_sftp_interrupted_copy_settles_byte_exact_with_one_retry_owner() {
 /// other direction, against a source file already present on the fixture's
 /// real served tree (written directly to disk — the fixture's `root=` is a
 /// real directory, so this needs no SFTP round trip to set up).
+// The mid-transfer disconnect is `kill -USR1`: Unix signals only.
+#[cfg(unix)]
 #[test]
 fn sftp_to_local_interrupted_copy_settles_byte_exact_with_one_retry_owner() {
     let fixture = start_sftp_fixture();

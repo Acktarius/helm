@@ -21,14 +21,41 @@ fn isolated_command(program: impl AsRef<std::ffi::OsStr>, environment: &Path) ->
     let mut command = Command::new(program);
     command
         .env_clear()
+        // Windows needs these to find a temp dir and load system DLLs.
+        .envs(
+            ["SystemRoot", "TEMP", "TMP"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+        )
         .env(
             "PATH",
             std::env::var_os("PATH").unwrap_or_else(|| OsString::from("")),
         )
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", config)
-        .env("XDG_DATA_HOME", data);
+        .env("XDG_DATA_HOME", &data)
+        .env("LOCALAPPDATA", data);
     command
+}
+
+/// The workspace API reports VFS paths (`/C/...` on Windows), not OS paths.
+/// A temp dir under the long-form temp root. The workspace canonicalizes its
+/// root while fixture drive roots are reported as given, so an 8.3 short
+/// `TEMP` (`RUNNER~1` on CI) would make the two disagree.
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    let temp = std::fs::canonicalize(std::env::temp_dir())?;
+    let long = temp
+        .to_str()
+        .and_then(|path| path.strip_prefix(r"\\?\"))
+        .map_or_else(|| temp.clone(), std::path::PathBuf::from);
+    tempfile::tempdir_in(long)
+}
+
+fn vfs(path: &Path) -> String {
+    helm_vfs::VPath::from_os_path(path)
+        .expect("fixture path must map to a VFS path")
+        .display()
+        .to_string()
 }
 
 fn run_workspace(
@@ -70,8 +97,8 @@ fn fresh_workspace(
     script: &str,
     configure: impl FnOnce(&mut Command, &Path),
 ) -> Output {
-    let stores = tempfile::tempdir().expect("stores");
-    let environment = tempfile::tempdir().expect("environment");
+    let stores = tempdir().expect("stores");
+    let environment = tempdir().expect("environment");
     run_workspace(root, stores.path(), environment.path(), script, configure)
 }
 
@@ -132,7 +159,7 @@ impl Drop for FixtureChild {
 fn start_sftp_fixture() -> (FixtureChild, String, u16, String, String) {
     let log = tempfile::NamedTempFile::new().expect("fixture log");
     let log_writer = log.reopen().expect("log writer");
-    let environment = tempfile::tempdir().expect("fixture environment");
+    let environment = tempdir().expect("fixture environment");
     let mut command = isolated_command(env!("CARGO_BIN_EXE_helm-cli"), environment.path());
     let child = command
         .arg("sftp-fixture")
@@ -166,7 +193,7 @@ fn start_sftp_fixture() -> (FixtureChild, String, u16, String, String) {
 
 #[test]
 fn workspace_long_help_documents_the_usable_stdin_grammar() {
-    let environment = tempfile::tempdir().expect("environment");
+    let environment = tempdir().expect("environment");
     let output = isolated_command(env!("CARGO_BIN_EXE_helm-cli"), environment.path())
         .args(["workspace", "--help"])
         .output()
@@ -187,7 +214,7 @@ fn workspace_long_help_documents_the_usable_stdin_grammar() {
 
 #[test]
 fn structured_records_escape_free_form_text_and_parse_as_json() {
-    let parent = tempfile::tempdir().expect("parent");
+    let parent = tempdir().expect("parent");
     let root = parent.path().join("root with spaces");
     fs::create_dir(&root).expect("root");
     fs::write(root.join("ordinary row.txt"), b"x").expect("row");
@@ -220,7 +247,7 @@ fn structured_records_escape_free_form_text_and_parse_as_json() {
         "{out}"
     );
     let chrome = &json_records(&out, "pane-chrome: ")[0];
-    assert_eq!(chrome["path"], root.to_string_lossy().as_ref());
+    assert_eq!(chrome["path"], vfs(&root));
     assert_eq!(chrome["filter"], "line\tfilter");
     assert!(chrome["breadcrumbs"].is_array());
     assert_eq!(json_records(&out, "window: ")[0]["total"], 0);
@@ -229,7 +256,7 @@ fn structured_records_escape_free_form_text_and_parse_as_json() {
             .iter()
             .find(|location| location["label"] == "label with spaces\tand control")
             .expect("control-character label")["root"],
-        root.to_string_lossy().as_ref()
+        vfs(&root)
     );
     assert!(json_records(&out, "connection: ").is_empty());
     assert!(
@@ -240,7 +267,7 @@ fn structured_records_escape_free_form_text_and_parse_as_json() {
 
 #[test]
 fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
-    let root = tempfile::tempdir().expect("root");
+    let root = tempdir().expect("root");
     fs::write(root.path().join("small.txt"), b"x").expect("small fixture");
     fs::write(root.path().join("large.bin"), b"123456789").expect("large fixture");
     fs::write(root.path().join("middle.log"), b"1234").expect("middle fixture");
@@ -278,7 +305,7 @@ fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
             ],
         );
         assert_eq!(record["pane"], "left");
-        assert_eq!(record["path"], root.path().to_string_lossy().as_ref());
+        assert_eq!(record["path"], vfs(root.path()));
         assert_eq!(record["provider_kind"], "Local");
         assert_eq!(record["provider_label"], "Local");
         assert!(record["breadcrumbs"]
@@ -326,7 +353,7 @@ fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
 
 #[test]
 fn fake_workspace_reports_fixture_provider_and_logical_path() {
-    let ignored_root = tempfile::tempdir().expect("root");
+    let ignored_root = tempdir().expect("root");
     let output = fresh_workspace(
         ignored_root.path(),
         "query pane-chrome right\n",
@@ -350,7 +377,7 @@ fn fake_workspace_reports_fixture_provider_and_logical_path() {
 
 #[test]
 fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
-    let root = tempfile::tempdir().expect("root");
+    let root = tempdir().expect("root");
     let nested = root.path().join("nested mount");
     let pane_path = nested.join("pane directory");
     fs::create_dir_all(&pane_path).expect("pane path");
@@ -377,11 +404,11 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
     let expected_rooted_breadcrumbs = serde_json::json!([
         {
             "label": fixture[1]["label"],
-            "target": fixture[1]["root"]
+            "target": vfs(&nested)
         },
         {
             "label": pane_path.file_name().expect("pane directory name").to_string_lossy(),
-            "target": pane_path
+            "target": vfs(&pane_path)
         }
     ]);
 
@@ -436,7 +463,7 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
         ],
     );
     for record in &chrome {
-        assert_eq!(record["path"], pane_path.to_string_lossy().as_ref());
+        assert_eq!(record["path"], vfs(&pane_path));
     }
     assert_eq!(chrome[1]["provider_kind"], "Network");
     assert_eq!(chrome[1]["provider_label"], fixture[1]["label"]);
@@ -446,14 +473,14 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
 
 #[test]
 fn persistent_binary_session_navigates_with_exact_typed_breadcrumb_target() {
-    let parent = tempfile::tempdir().expect("parent");
+    let parent = tempdir().expect("parent");
     let root = parent.path().join("root with spaces");
     let nested = root.join("nested folder");
     fs::create_dir_all(&nested).expect("nested");
     fs::write(root.join("domain row.txt"), b"domain").expect("root row");
     fs::write(nested.join("nested.txt"), b"nested").expect("nested row");
-    let stores = tempfile::tempdir().expect("persistent stores");
-    let environment = tempfile::tempdir().expect("persistent environment");
+    let stores = tempdir().expect("persistent stores");
+    let environment = tempdir().expect("persistent environment");
 
     let first = run_workspace(
         &root,
@@ -469,12 +496,12 @@ fn persistent_binary_session_navigates_with_exact_typed_breadcrumb_target() {
     );
     let first_out = String::from_utf8(first.stdout).expect("UTF-8 output");
     let chrome = &json_records(&first_out, "pane-chrome: ")[0];
-    assert_eq!(chrome["path"], nested.to_string_lossy().as_ref());
+    assert_eq!(chrome["path"], vfs(&nested));
     let target = chrome["breadcrumbs"]
         .as_array()
         .expect("breadcrumb array")
         .iter()
-        .find(|crumb| crumb["target"] == root.to_string_lossy().as_ref())
+        .find(|crumb| crumb["target"] == vfs(&root))
         .expect("typed root breadcrumb")["target"]
         .as_str()
         .expect("VPathRepr string")
@@ -506,7 +533,7 @@ fn persistent_binary_session_navigates_with_exact_typed_breadcrumb_target() {
 
 #[test]
 fn locations_and_disconnected_connections_report_exact_safe_dtos() {
-    let root = tempfile::tempdir().expect("root");
+    let root = tempdir().expect("root");
     let local = root.path().join("local");
     let network = root.path().join("network");
     fs::create_dir(&local).expect("local fixture root");
@@ -554,10 +581,10 @@ fn locations_and_disconnected_connections_report_exact_safe_dtos() {
             .find(|value| value["label"] == label)
             .unwrap_or_else(|| panic!("missing {label:?}: {out}"));
         assert_exact_keys(location, &["id", "label", "kind", "root", "availability"]);
-        assert_eq!(location["id"], format!("loc:{}", path.display()));
+        assert_eq!(location["id"], format!("loc:{}", vfs(path)));
         assert_eq!(location["label"], label);
         assert_eq!(location["kind"], kind);
-        assert_eq!(location["root"], path.to_string_lossy().as_ref());
+        assert_eq!(location["root"], vfs(path));
         assert_eq!(location["availability"], availability);
     }
 
@@ -565,6 +592,7 @@ fn locations_and_disconnected_connections_report_exact_safe_dtos() {
     assert_exact_keys(
         connection,
         &[
+            "id",
             "nickname",
             "kind",
             "host",
@@ -578,6 +606,8 @@ fn locations_and_disconnected_connections_report_exact_safe_dtos() {
             "credential_present",
         ],
     );
+    // Opaque saved-record id (distinct from the endpoint-derived location_id).
+    assert!(connection["id"].as_str().is_some_and(|id| !id.is_empty()));
     assert_eq!(connection["nickname"], "lab connection");
     assert_eq!(connection["kind"], "sftp");
     assert_eq!(connection["host"], "127.0.0.1");
@@ -599,7 +629,7 @@ fn locations_and_disconnected_connections_report_exact_safe_dtos() {
 #[test]
 fn connected_connection_and_mounted_location_share_identity_without_secret() {
     let (_fixture, host, port, user, password) = start_sftp_fixture();
-    let root = tempfile::tempdir().expect("root");
+    let root = tempdir().expect("root");
     let output = fresh_workspace(
         root.path(),
         "exec connections.connect {\"nickname\":\"lab\"}\nquery connections\nquery locations\n",
@@ -628,6 +658,7 @@ fn connected_connection_and_mounted_location_share_identity_without_secret() {
     assert_exact_keys(
         connection,
         &[
+            "id",
             "nickname",
             "kind",
             "host",
@@ -642,6 +673,7 @@ fn connected_connection_and_mounted_location_share_identity_without_secret() {
         ],
     );
     let expected_id = format!("loc:sftp:{user}@{host}:{port}/");
+    assert!(connection["id"].as_str().is_some_and(|id| !id.is_empty()));
     assert_eq!(connection["nickname"], "lab");
     assert_eq!(connection["kind"], "sftp");
     assert_eq!(connection["host"], host);

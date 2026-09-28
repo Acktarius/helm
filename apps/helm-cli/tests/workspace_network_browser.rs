@@ -7,12 +7,21 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 const HOST: &str = "atheneum.local";
 /// share name -> the one file that exists only inside that share.
 const SHARES: [(&str, &str); 2] = [("Storage", "storage-marker"), ("Public", "public-marker")];
+
+/// The VFS spelling of a local path — what the CLI speaks and prints
+/// (`/C/Users/...` on Windows; the path itself on Unix).
+fn vfs(path: &Path) -> String {
+    helm_vfs::VPath::from_os_path(path)
+        .expect("absolute fixture path")
+        .display()
+        .to_string()
+}
 
 /// A temp tree plus the three fixture files the binary is pointed at.
 struct Fixture {
@@ -668,7 +677,7 @@ fn copy_from_a_network_route_is_refused_and_queues_no_job() {
     control.send("exec panel.switch");
     control.send(&format!(
         "navigate {}",
-        serde_json::to_string(&control_fx.dest().display().to_string()).expect("path json")
+        serde_json::to_string(&vfs(&control_fx.dest())).expect("path json")
     ));
     control.send("exec panel.switch");
     control.send("exec cursor.first");
@@ -700,7 +709,7 @@ fn two_mounts_of_one_share_require_an_explicit_location_id() {
         .as_array()
         .expect("locations")
         .iter()
-        .find(|location| location["root"].as_str() == Some(&chosen.display().to_string()))
+        .find(|location| location["root"].as_str() == Some(&vfs(&chosen)))
         .and_then(|location| location["id"].as_str())
         .expect("the second mount's location id")
         .to_owned();
@@ -712,7 +721,7 @@ fn two_mounts_of_one_share_require_an_explicit_location_id() {
     session.send("query path left");
     let path = session.line_with("path: ");
     assert!(
-        path.contains(&chosen.display().to_string()),
+        path.contains(&vfs(&chosen)),
         "an explicit location id opens exactly that mount, got {path}"
     );
 
@@ -728,7 +737,7 @@ fn two_mounts_of_one_share_require_an_explicit_location_id() {
     for suffix in ["-one", "-two"] {
         let root = fx.mount_root("Storage", suffix);
         assert!(
-            stderr.contains(&root.display().to_string()),
+            stderr.contains(&vfs(&root)),
             "both candidate mounts must be named, got {stderr}"
         );
     }

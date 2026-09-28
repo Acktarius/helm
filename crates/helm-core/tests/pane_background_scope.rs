@@ -26,6 +26,18 @@ use helm_testkit::FakeVfs;
 use helm_vfs::{MountTable, VPath};
 use serde_json::{json, Value};
 
+/// The OS path `LocalProvider` hands out for `path`: the same path, `\\?\`-prefixed
+/// on Windows (not canonicalized, so an 8.3 short name survives).
+fn provider_os_path(path: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(windows) {
+        let mut verbatim = std::ffi::OsString::from(r"\\?\");
+        verbatim.push(path);
+        verbatim.into()
+    } else {
+        path.to_path_buf()
+    }
+}
+
 fn path(value: &str) -> VPath {
     VPath::parse(value).expect("valid fixture path")
 }
@@ -489,7 +501,7 @@ fn folder_properties_target_the_captured_folder_while_marks_remain() {
 
     let scope = prepare_folder(&mut ws, &registry);
     let folder = scope["folder"].clone();
-    let expected_os_path = root.path().to_str().unwrap().to_owned();
+    let expected_os_path = provider_os_path(root.path()).to_str().unwrap().to_owned();
 
     let route = query_json(
         &mut ws,

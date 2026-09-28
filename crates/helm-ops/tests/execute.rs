@@ -246,13 +246,15 @@ fn a_destination_that_appears_after_the_scan_is_still_caught() {
 /// the original path being gone — not by `VfsProvider::delete`.
 #[test]
 fn trash_execute_moves_via_platform_port_without_vfs_delete() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).
+    let dir = tmp.path().canonicalize().expect("canonical root");
     let payload = b"trash-me-via-port";
     let file_name = "victim.txt";
-    std::fs::write(dir.path().join(file_name), payload).expect("seed file");
-    let expected_os = dir.path().join(file_name);
+    std::fs::write(dir.join(file_name), payload).expect("seed file");
+    let expected_os = dir.join(file_name);
 
-    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let provider = LocalProvider::new(dir.clone());
     let trash = FakeTrash::new();
     let target = vp(&format!("/{file_name}"));
 
@@ -305,12 +307,14 @@ fn trash_execute_moves_via_platform_port_without_vfs_delete() {
 /// permanent delete.
 #[test]
 fn refused_trash_leaves_the_path_and_never_calls_delete() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // LocalProvider speaks canonical OS paths (`\\?\C:\...` on Windows).
+    let dir = tmp.path().canonicalize().expect("canonical root");
     let file_name = "keep.txt";
-    std::fs::write(dir.path().join(file_name), b"stay").expect("seed file");
-    let expected_os = dir.path().join(file_name);
+    std::fs::write(dir.join(file_name), b"stay").expect("seed file");
+    let expected_os = dir.join(file_name);
 
-    let provider = LocalProvider::new(dir.path().to_path_buf());
+    let provider = LocalProvider::new(dir.clone());
     let trash = FakeTrash::new();
     trash.refuse_path(&expected_os);
     let counting = DeleteCounter::new(Arc::new(provider));

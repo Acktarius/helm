@@ -865,8 +865,14 @@ fn an_attempt_read_publishes_only_when_it_applies_a_completion() {
     )
     .expect("begin must be wired");
     wait_for_pending_invokes(&opener, 1);
-    // The begin's own invalidation is not what this test measures.
-    let _ = attempt_events(&events);
+    // The begin's own invalidation is not what this test measures; wait for
+    // it to cross the bus's fan-out thread so it cannot land later and look
+    // like a republish.
+    let begun = Instant::now() + Duration::from_secs(5);
+    while attempt_events(&events).is_empty() {
+        assert!(Instant::now() < begun, "fixture: begin never published");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     // A read of an unchanged registry applies nothing and publishes nothing.
     let _ = attempt_page(&mut ws, helm_api::ConnectionAttemptWindow::default());
@@ -897,6 +903,14 @@ fn an_attempt_read_publishes_only_when_it_applies_a_completion() {
         );
         std::thread::yield_now();
     }
+    // Events reach subscribers through the bus's fan-out thread, so the one
+    // this read published may still be in flight: wait for it, then give a
+    // duplicate the same chance to show up before counting.
+    while published == 0 && Instant::now() < deadline + Duration::from_secs(5) {
+        published += attempt_events(&events).len();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
     published += attempt_events(&events).len();
     assert_eq!(
         published, 1,

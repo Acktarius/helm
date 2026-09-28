@@ -1281,6 +1281,25 @@ fn wait_mid_transfer(engine: &helm_ops::Engine, id: helm_api::JobId, deadline: I
     }
 }
 
+/// `Engine::wait`, bounded: a job that never settles fails the test with its
+/// last observation instead of hanging CI until the job-level timeout.
+fn wait_settled(engine: &helm_ops::Engine, id: helm_api::JobId) -> Option<JobState> {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let state = engine.job(id).map(|job| job.state);
+        if state.is_none_or(|state| state.is_terminal()) {
+            return state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "job {} never settled: state {state:?}, observation {:?}",
+            id.get(),
+            engine.observation(id)
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// G1 (group-4 review): the affected-job disclosure, proven with a REAL
 /// engine attached — not the fake provider `helm-ops/tests/retry_recovery.rs`
 /// already uses to test `Engine::jobs_waiting_on` in isolation, and not the
@@ -1496,7 +1515,7 @@ fn stop_recovery_attempt_discloses_only_the_job_genuinely_waiting_on_its_own_con
     );
 
     // The stopped job must end truthfully — never a fabricated success.
-    let state_a = engine.wait(job_a);
+    let state_a = wait_settled(&engine, job_a);
     assert!(
         matches!(
             state_a,
@@ -1508,7 +1527,7 @@ fn stop_recovery_attempt_discloses_only_the_job_genuinely_waiting_on_its_own_con
     // Connection B's own retry was never touched by the Stop above; let it
     // exhaust on its own (its endpoint is gone too) so the test does not
     // leave a background retry loop running past its own scope.
-    let state_b = engine.wait(job_b);
+    let state_b = wait_settled(&engine, job_b);
     assert!(
         matches!(
             state_b,
@@ -1834,13 +1853,18 @@ fn deliberate_disconnect_from_a_local_tab_captures_no_names() {
             errors: Vec::new(),
         }))))),
     );
+    let session = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .session();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.is_complete() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
     assert!(
-        ws.column(PaneSide::Left)
-            .active()
-            .file()
-            .expect("file fixture")
-            .session()
-            .is_complete(),
+        session.is_complete(),
         "fixture: the local listing must settle before a cursor or selection is placed"
     );
     let registry = build_registry().expect("registry");
