@@ -787,7 +787,8 @@ pub enum Commands {
     ///
     /// Name pattern uses the same quick-filter semantics as panel filter
     /// (substring or `*`/`?` glob). Empty `--name` with `--content` scans
-    /// all regular files for the UTF-8 substring.
+    /// all regular files for the UTF-8 substring; binary files (a NUL byte
+    /// in the first 8 KiB) never match content.
     Find {
         /// Walk root (OS path). Defaults to `.`.
         #[arg(long, default_value = ".")]

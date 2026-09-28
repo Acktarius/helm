@@ -1255,7 +1255,9 @@ overlay; TUI chrome remains deferred.
 
 **Name pattern:** same quick-filter semantics as panel filter — case-insensitive
 substring, or `*`/`?` glob when wildcards are present. Empty `--name` with
-`--content` scans all regular files for the substring.
+`--content` scans all regular files for the substring. Binary files — a NUL
+byte in the first 8 KiB, git's rule — are never content hits and are not
+read further.
 
 **CLI one-shot** (opens a workspace, runs `find.start`, waits for completion,
 prints a hit window; `--offset` / `--len` as on `ls`):

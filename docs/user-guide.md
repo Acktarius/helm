@@ -391,8 +391,8 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
 
 ## Find, view, and rename
 
-- **Alt+F7** — find files by name (optional content search); jump to a hit or
-  feed matches into the panel.
+- **Alt+F7** — find files by name (optional content search, which skips
+  binary files); jump to a hit or feed matches into the panel.
 - **F3** — internal viewer (text / hex / image metadata); does not load huge
   files into memory all at once. In text mode, **Ctrl+F** opens literal,
   single-line search, **Enter** finds next, **Shift+Enter** finds previous,

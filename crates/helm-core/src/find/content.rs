@@ -36,15 +36,22 @@ impl ContentMatcher {
     }
 }
 
+/// Leading stream bytes checked for a NUL byte to tell binary from text —
+/// git's rule and size. A NUL there makes the file binary: never a content
+/// hit, and reading stops at once instead of scanning object code or media
+/// for a text needle.
+pub(crate) const BINARY_PROBE: usize = 8 * 1024;
+
 /// Scan `handle` for the matcher's needle using reads of at most
 /// `chunk_size` bytes, retaining an overlap so a match that straddles two
 /// chunks is still found.
 ///
 /// Matching is a byte search for the needle (equivalent to a UTF-8
 /// substring search on valid text, and safe across chunk boundaries that
-/// bisect multi-byte codepoints), refined by [`ContentMatchOptions`]. An
-/// empty needle matches immediately (caller should treat empty content
-/// pattern as "no content filter" before calling).
+/// bisect multi-byte codepoints), refined by [`ContentMatchOptions`]. A
+/// binary file (see [`BINARY_PROBE`]) never matches. An empty needle
+/// matches immediately (caller should treat empty content pattern as "no
+/// content filter" before calling).
 ///
 /// `is_cancelled` is polled before each read so a find cancel mid-file can
 /// abort without draining the rest of the stream. Cancel returns `Ok(false)`.
@@ -72,6 +79,10 @@ pub(crate) fn content_contains(
     // — the left word-boundary context for a match at the carry's first byte.
     let mut context: Option<u8> = None;
     let mut buf = vec![0u8; chunk_size];
+    // Leading bytes proven NUL-free so far. A match found before the probe
+    // completes waits for it, so the verdict never depends on chunk size.
+    let mut probed = 0usize;
+    let mut matched = false;
 
     loop {
         if is_cancelled() {
@@ -82,27 +93,39 @@ pub(crate) fn content_contains(
             // Stream end: the carry's right edge is a word boundary. Deferred
             // whole-word matches (needle flush against the last window's end)
             // sit at the carry's start and are decided here.
-            return Ok(window_match(&carry, matcher, context, true));
+            return Ok(matched || window_match(&carry, matcher, context, true));
         }
-        // Search window = overlap carry + this chunk (bytes; no UTF-8 slice).
-        let mut window = Vec::with_capacity(carry.len().saturating_add(n));
-        window.extend_from_slice(&carry);
-        window.extend_from_slice(&buf[..n]);
-        if window_match(&window, matcher, context, false) {
-            return Ok(true);
-        }
-        // Keep a suffix long enough for the next chunk to complete a match,
-        // and remember the byte just before it for left-boundary checks.
-        if window.len() > overlap {
-            if overlap > 0 {
-                context = Some(window[window.len() - overlap - 1]);
+        if probed < BINARY_PROBE {
+            let probe = &buf[..n.min(BINARY_PROBE - probed)];
+            if probe.contains(&0) {
+                return Ok(false);
             }
-            carry.clear();
-            carry.extend_from_slice(&window[window.len() - overlap..]);
-        } else {
-            // Carry grows (window not yet longer than overlap); the byte
-            // before it is unchanged.
-            carry = window;
+            probed += probe.len();
+        }
+        if !matched {
+            // Search window = overlap carry + this chunk (bytes; no UTF-8 slice).
+            let mut window = Vec::with_capacity(carry.len().saturating_add(n));
+            window.extend_from_slice(&carry);
+            window.extend_from_slice(&buf[..n]);
+            // On a miss, keep a suffix long enough for the next chunk to
+            // complete a match, and remember the byte just before it for
+            // left-boundary checks.
+            if window_match(&window, matcher, context, false) {
+                matched = true;
+            } else if window.len() > overlap {
+                if overlap > 0 {
+                    context = Some(window[window.len() - overlap - 1]);
+                }
+                carry.clear();
+                carry.extend_from_slice(&window[window.len() - overlap..]);
+            } else {
+                // Carry grows (window not yet longer than overlap); the byte
+                // before it is unchanged.
+                carry = window;
+            }
+        }
+        if matched && probed >= BINARY_PROBE {
+            return Ok(true);
         }
     }
 }
@@ -244,6 +267,8 @@ fn is_word_byte(b: u8) -> bool {
 mod tests {
     use super::*;
     use helm_vfs::ReadSource;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     struct SliceSource {
         data: Vec<u8>,
@@ -332,6 +357,61 @@ mod tests {
         let empty = LiteralFinder::new(b"", true);
         assert_eq!(empty.find_at(b"ab", 1), Some(1));
         assert_eq!(empty.find_at(b"ab", 3), None);
+    }
+
+    /// git's rule: a NUL byte in the first 8 KiB makes the file binary —
+    /// never a hit, wherever the needle sits and whatever the chunk size.
+    #[test]
+    fn a_nul_byte_in_the_first_8_kib_makes_the_file_binary() {
+        let needle_then_nul = b"needle \0".to_vec();
+        let nul_then_needle = b"\0 needle".to_vec();
+        let mut nul_ending_the_probe = vec![b' '; BINARY_PROBE - 1];
+        nul_ending_the_probe.push(0);
+        nul_ending_the_probe.extend_from_slice(b"needle");
+        let mut nul_past_the_probe = b"needle".to_vec();
+        nul_past_the_probe.resize(BINARY_PROBE, b' ');
+        nul_past_the_probe.push(0);
+        for chunk in [1, 3, 64, 64 * 1024] {
+            for binary in [&needle_then_nul, &nul_then_needle, &nul_ending_the_probe] {
+                assert!(
+                    !scan(&mut handle(binary, chunk), "needle", chunk),
+                    "binary file matched at chunk size {chunk}"
+                );
+            }
+            assert!(
+                scan(&mut handle(&nul_past_the_probe, chunk), "needle", chunk),
+                "a NUL past the probe leaves the file text (chunk size {chunk})"
+            );
+        }
+    }
+
+    /// Skipping is the point: a binary file costs one chunk, not a full read.
+    #[test]
+    fn a_binary_file_is_not_read_past_its_first_chunk() {
+        struct Counting {
+            data: Vec<u8>,
+            pos: usize,
+            read: Arc<AtomicUsize>,
+        }
+        impl ReadSource for Counting {
+            fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+                let take = buf.len().min(self.data.len() - self.pos);
+                buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+                self.pos += take;
+                self.read.fetch_add(take, Ordering::SeqCst);
+                Ok(take)
+            }
+        }
+        let mut data = vec![0u8];
+        data.resize(1 << 20, b'a');
+        let read = Arc::new(AtomicUsize::new(0));
+        let mut h = ReadHandle::new(Box::new(Counting {
+            data,
+            pos: 0,
+            read: Arc::clone(&read),
+        }));
+        assert!(!scan(&mut h, "needle", 4096));
+        assert_eq!(read.load(Ordering::SeqCst), 4096);
     }
 
     #[test]

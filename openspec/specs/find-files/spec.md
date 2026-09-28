@@ -42,7 +42,11 @@ Name matching SHALL default to case-insensitive substring match when the pattern
 - **THEN** `find.start` returns a typed invalid-arguments error naming the pattern and no session replaces a running one
 
 ### Requirement: Optional content search is chunked
-When a content pattern is provided, FindEngine SHALL open matching candidate files via `VfsProvider::read` and scan with incremental `ReadHandle::read` chunks, using overlap sufficient to detect matches that span chunk boundaries. The find path MUST NOT load an entire file into memory via `read_to_end` (or equivalent). Content matching is a byte-substring search, case-insensitive (ASCII folding) by default; `find.start` SHALL accept `match_case` (exact bytes) and `whole_words` (matched bytes must not be flanked by ASCII alphanumeric or `_`; stream edges count as boundaries) flags for content.
+When a content pattern is provided, FindEngine SHALL open matching candidate files via `VfsProvider::read` and scan with incremental `ReadHandle::read` chunks, using overlap sufficient to detect matches that span chunk boundaries. The find path MUST NOT load an entire file into memory via `read_to_end` (or equivalent). Content matching is a byte-substring search, case-insensitive (ASCII folding) by default; `find.start` SHALL accept `match_case` (exact bytes) and `whole_words` (matched bytes must not be flanked by ASCII alphanumeric or `_`; stream edges count as boundaries) flags for content. A file with a NUL byte in its first 8 KiB is binary: it SHALL NOT be a content hit, and scanning SHALL stop once that NUL is read. Name-only matches are unaffected.
+
+#### Scenario: Binary file skipped
+- **WHEN** content search runs and a file holding the needle has a NUL byte in its first 8 KiB
+- **THEN** that file is not a content hit and is not read past the chunk holding the NUL
 
 #### Scenario: Content hit
 - **WHEN** a file's contents contain the needle and name/content filters select it

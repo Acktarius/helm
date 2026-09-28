@@ -157,6 +157,32 @@ mod tests {
         assert_eq!(paths, vec!["/docs/a.txt".to_owned()]);
     }
 
+    /// Content search reads text: a file with a NUL byte in its first 8 KiB
+    /// is binary and never a content hit, even when it holds the needle.
+    /// Name-only search still finds it.
+    #[test]
+    fn content_search_skips_binary_files() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/notes.txt", "a needle here")
+            .file_with_content("/tool.exe", b"MZ\x90\0\0needle".to_vec())
+            .build();
+        let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(vfs);
+
+        let content = FindSession::start(
+            Arc::clone(&provider),
+            FindQuery::new(root(), "", Some("needle".into())),
+        )
+        .expect("start");
+        wait_complete(&content);
+        assert_eq!(hit_paths(&content), vec!["/notes.txt".to_owned()]);
+
+        let name =
+            FindSession::start(provider, FindQuery::new(root(), "tool", None)).expect("start");
+        wait_complete(&name);
+        assert_eq!(hit_paths(&name), vec!["/tool.exe".to_owned()]);
+    }
+
     #[test]
     fn content_match_across_chunk_boundary() {
         // Needle straddles two 4-byte chunks: "xxNE" | "EDLEyy"
