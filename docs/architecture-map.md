@@ -191,6 +191,54 @@ and `Query::FindSkipped` (paged skip reasons, ≤ 200 per page, ≤ 10 000
 retained). See the `helm-api` crate doc "Find criteria and coverage
 (workspace-find-redesign)".
 
+**API compatibility note (2026-09-29, workspace-find-redesign — saved
+searches):** additive — registry commands `find.saved.save` / `rename` /
+`delete` and `Query::SavedSearches` / `Query::SavedSearch` over a new core-owned,
+versioned `saved-searches.json` (`<data_dir>`; `helm_core::SavedSearchStore`,
+schema on its module doc, example `crates/helm-core/saved-searches.json.example`;
+`helm-cli workspace --saved-searches-store`, `HELM_SAVED_SEARCHES_FILE` in the
+TUI). ≤ 100 entries, names ≤ 120 UTF-8 bytes (trimmed, unique
+case-insensitively); criteria are a `find.start` argument object validated as
+`find.start` validates it, stored in the canonical `FindCriteriaDraft` form, with
+custom remote roots as `RemoteRouteIdentity` (never a credential). Loading returns
+a draft and never touches the find session. Writes are atomic (temp sibling +
+rename); a failed write, a malformed file or a file of another schema version is a
+typed refusal that leaves the file unchanged — a newer file is never overwritten.
+
+**API compatibility note (2026-09-29, workspace-find-redesign — recent
+criteria):** additive — a typed setting `[find] record_recent_searches`
+(`settings.toml`, default `false`; `Command::UpdateSettings.record_recent_searches`,
+`SettingsSnapshot.find`), `Query::RecentSearches` / `Query::RecentSearch`, the
+registry command `find.recent.clear` and `ApiErrorKind::UnknownRecentSearch`.
+While on, `Workspace::start_find` records each successful submission (never a
+refused one) in a history of ≤ 10 canonical `FindCriteriaDraft`s, newest first,
+deduplicated (a resubmission moves to the front); pane scopes stay scopes,
+custom roots carry the remote identity they resolved to (never a credential).
+The history is its own versioned file beside the saved searches
+(`saved-searches.recent.json`, `SavedSearchStore::recent_path`, example
+`crates/helm-core/saved-searches.recent.json.example`), so `saved-searches.json`
+stays v1 and recording never rewrites explicit saves. Turning the setting off
+clears the history before saving the setting; a failed recording never fails the
+search and is reported by `RecentSearchList.record_error`.
+
+**API compatibility note (2026-09-29, workspace-find-redesign — hit identity and
+result refinement):** additive — every collected hit has a stable id within its
+session (its discovery number, equal to its legacy `Query::Find` index), paired
+with the session id. New `Query::FindResults` → `FindResultsPage` (bounded pages
+of the complete collected set filtered/sorted in core: `FindResultSort`
+discovery/name/size/modified, ties by hit id; `filtered` vs `collected` counts;
+`view_generation`; result cursor by hit id), registry commands `find.refine` and
+`find.set_cursor`, `find.jump` `hit`/`session`, and `ApiErrorKind::StaleFindView`.
+Refinement lives in `helm_core::find::results` on the `FindSession`; it never
+touches a provider. Legacy index semantics are kept: `find.jump {index}`,
+`Query::Find` and `FindResult.find_cursor` address the unfiltered session in
+discovery order. The result cursor moved from a workspace-wide index (reset by
+every feed — reconciliation C7) into the session, by hit id; a fed tab's cursor
+still moves it, and feeding no longer resets it. Deliberate change: unknown
+`find.jump` keys are refused. `find.feed_to_listbox` feeds the collected
+session, never the refined view. See the `helm-api` crate doc "Find criteria
+and coverage (workspace-find-redesign)", "Hit identity and result refinement".
+
 **Topologies:** in-process today; **remote core over SSH stdio** (`helm serve --stdio`)
 is a committed post-MVP topology ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md))
 — distinct from remote VFS providers, which mount a remote filesystem into a *local*

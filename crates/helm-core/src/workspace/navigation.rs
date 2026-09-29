@@ -491,10 +491,9 @@ impl Workspace {
                     self.queue_first_row_landing(side, index);
                     return Ok(());
                 }
-                Some(_) => {
-                    self.find_cursor = cursor;
-                    return self.jump_find(None);
-                }
+                // The fed row number is the hit id (a fed pane shows the
+                // collected session in discovery order).
+                Some(_) => return self.jump_to_find_hit(cursor as u64),
             }
         }
         if let Some(target) = cursor_target(self.column(side).active()) {

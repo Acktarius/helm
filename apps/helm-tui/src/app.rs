@@ -32,7 +32,8 @@ use crate::queue::{
     QueueKind, QueueSummary,
 };
 use crate::search::{
-    project_search, SearchDrafts, SearchFocus, SearchProjectionState, SearchSelection,
+    next_sort, project_search, sort_label, SearchDrafts, SearchFocus, SearchProjectionState,
+    SearchSelection, SearchView,
 };
 use crate::state::ShellState;
 use crate::theme::TuiTheme;
@@ -146,7 +147,7 @@ struct SearchState {
     focus: SearchFocus,
     selection: SearchSelection,
     window_offset: u64,
-    last_good: Option<helm_api::FindResult>,
+    last_good: Option<SearchView>,
     last_good_offset: u64,
     last_good_len: u32,
     stale_error: Option<ApiError>,
@@ -154,12 +155,17 @@ struct SearchState {
     applied_generation: u64,
 }
 
+/// Apply one observation. The highlight follows core's result cursor — a
+/// hit id — whenever core reports its position, so a re-sort or a hit sorted
+/// in ahead of it moves the highlight with its hit, never onto another one;
+/// when that position is outside the loaded rows the window moves to it (the
+/// next refresh fetches it).
 fn apply_search_answer(
     search: &mut SearchState,
     generation: u64,
     offset: u64,
     len: u32,
-    answer: Result<helm_api::FindResult, ApiError>,
+    answer: Result<SearchView, ApiError>,
 ) -> bool {
     if generation < search.applied_generation {
         return false;
@@ -167,8 +173,21 @@ fn apply_search_answer(
     search.applied_generation = generation;
     match answer {
         Ok(result) => {
-            search.selection.reconcile(result.window.total);
+            if let Some(position) = result.page.cursor.and_then(|cursor| cursor.position) {
+                search.selection.place(position);
+            }
+            search.selection.reconcile(result.page.filtered);
             search.window_offset = offset;
+            let rows = u64::from(len);
+            match search.selection.highlighted() {
+                Some(highlighted) if rows != 0 && highlighted < offset => {
+                    search.window_offset = highlighted;
+                }
+                Some(highlighted) if rows != 0 && highlighted >= offset.saturating_add(rows) => {
+                    search.window_offset = highlighted.saturating_add(1).saturating_sub(rows);
+                }
+                _ => {}
+            }
             search.last_good = Some(result);
             search.last_good_offset = offset;
             search.last_good_len = len;
@@ -177,6 +196,13 @@ fn apply_search_answer(
         Err(error) => search.stale_error = Some(error),
     }
     true
+}
+
+/// Hit id of the row at view position `position` in `view`'s page, loaded
+/// from view position `offset`; `None` when that row is not loaded.
+fn hit_at(view: &SearchView, offset: u64, position: u64) -> Option<u64> {
+    let row = usize::try_from(position.checked_sub(offset)?).ok()?;
+    view.page.hits.get(row).map(|hit| hit.hit)
 }
 
 /// The TUI application shell: owns [`ShellState`], mode, and viewport scroll.
@@ -455,7 +481,7 @@ impl App {
             search.lifecycle == SearchLifecycle::Live
                 && search.last_good.as_ref().is_none_or(|result| {
                     matches!(
-                        result.window.enumeration_phase,
+                        result.status.enumeration_phase,
                         EnumerationPhase::Streaming
                             | EnumerationPhase::Slow
                             | EnumerationPhase::Stalled
@@ -801,6 +827,7 @@ impl App {
             Err(error) if error.kind == helm_api::ApiErrorKind::NoFindSession => {
                 search.lifecycle = SearchLifecycle::Draft;
                 search.focus = SearchFocus::Name;
+                search.drafts.filter.clear();
                 search.selection = SearchSelection::default();
                 search.window_offset = 0;
                 search.last_good = None;
@@ -1866,6 +1893,32 @@ impl App {
             {
                 return self.execute_search_action(SearchAction::FeedToListbox);
             }
+            KeyCode::Char('s')
+                if event.modifiers.is_empty() && search.focus == SearchFocus::Results =>
+            {
+                return self.resort_search(false);
+            }
+            KeyCode::Char('S')
+                if (event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT)
+                    && search.focus == SearchFocus::Results =>
+            {
+                return self.resort_search(true);
+            }
+            KeyCode::Enter if event.modifiers.is_empty() && search.focus == SearchFocus::Filter => {
+                search.focus = SearchFocus::Results;
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Backspace
+                if event.modifiers.is_empty() && search.focus == SearchFocus::Filter =>
+            {
+                return self.edit_search_filter(None);
+            }
+            KeyCode::Char(character)
+                if (event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT)
+                    && search.focus == SearchFocus::Filter =>
+            {
+                return self.edit_search_filter(Some(character));
+            }
             KeyCode::Tab if event.modifiers.is_empty() => {
                 search.focus = search.focus.next();
                 return FeedOutcome::Ignored;
@@ -1898,6 +1951,8 @@ impl App {
             Ok(()) => {
                 if let Some(search) = self.search.as_mut() {
                     search.lifecycle = SearchLifecycle::Live;
+                    // A new session's view starts unrefined.
+                    search.drafts.filter.clear();
                     search.selection = SearchSelection::default();
                     search.window_offset = 0;
                     search.last_good = None;
@@ -1944,7 +1999,7 @@ impl App {
         if search.lifecycle != SearchLifecycle::Live || search.focus != SearchFocus::Results {
             return FeedOutcome::Ignored;
         }
-        let Some(total) = search.last_good.as_ref().map(|result| result.window.total) else {
+        let Some(total) = search.last_good.as_ref().map(|result| result.page.filtered) else {
             return FeedOutcome::Ignored;
         };
         let Some(page_rows) = std::num::NonZeroU16::new(u16::try_from(len).unwrap_or(u16::MAX))
@@ -1974,29 +2029,212 @@ impl App {
         }
         .min(total.saturating_sub(len));
         if next_offset == search.last_good_offset && query_len == search.last_good_len {
-            search.selection = proposed_selection;
+            // The row is loaded: its hit becomes core's result cursor.
+            let Some((session, hit)) = search.last_good.as_ref().and_then(|view| {
+                hit_at(view, search.last_good_offset, highlighted)
+                    .map(|hit| (view.page.session, hit))
+            }) else {
+                return FeedOutcome::Ignored;
+            };
+            if let Err(error) = self.set_search_cursor(session, hit) {
+                return self.search_refused(error);
+            }
+            if let Some(search) = self.search.as_mut() {
+                search.selection = proposed_selection;
+                if let Some(view) = search.last_good.as_mut() {
+                    view.page.cursor = Some(helm_api::FindResultCursor {
+                        hit,
+                        position: Some(highlighted),
+                    });
+                }
+            }
             return FeedOutcome::Ignored;
         }
         search.next_generation = search.next_generation.saturating_add(1);
         let generation = search.next_generation;
 
         let answer = self.query_find(next_offset, query_len);
-        let Some(search) = self.search.as_mut() else {
-            return FeedOutcome::Ignored;
-        };
         match answer {
-            Ok(result) => {
-                let loaded_end = next_offset.saturating_add(result.window.rows.len() as u64);
-                if highlighted >= next_offset && highlighted < loaded_end {
+            Ok(mut result) => {
+                // Only a move onto a row that loaded, and whose hit core
+                // accepted as the result cursor, is committed.
+                let Some(hit) = hit_at(&result, next_offset, highlighted) else {
+                    return FeedOutcome::Ignored;
+                };
+                if let Err(error) = self.set_search_cursor(result.page.session, hit) {
+                    return self.search_refused(error);
+                }
+                result.page.cursor = Some(helm_api::FindResultCursor {
+                    hit,
+                    position: Some(highlighted),
+                });
+                if let Some(search) = self.search.as_mut() {
                     search.selection = proposed_selection;
                     apply_search_answer(search, generation, next_offset, query_len, Ok(result));
                 }
             }
             Err(error) => {
-                apply_search_answer(search, generation, next_offset, query_len, Err(error));
+                if let Some(search) = self.search.as_mut() {
+                    apply_search_answer(search, generation, next_offset, query_len, Err(error));
+                }
             }
         }
         FeedOutcome::Ignored
+    }
+
+    /// `find.set_cursor`: make `hit` of `session` core's result cursor, the
+    /// TUI's selected hit held by identity.
+    fn set_search_cursor(&mut self, session: u64, hit: u64) -> Result<(), ApiError> {
+        self.dispatch_execute(
+            "find.set_cursor",
+            serde_json::json!({ "session": session, "hit": hit }),
+        )
+    }
+
+    /// Keep a refused search command visible on the results (stale) and in
+    /// the outcome.
+    fn search_refused(&mut self, error: ApiError) -> FeedOutcome {
+        if let Some(search) = self.search.as_mut() {
+            search.stale_error = Some(error.clone());
+        }
+        self.record_outcome(FeedOutcome::Failed {
+            message: format_typed_api_error(&error),
+        })
+    }
+
+    /// `s` (next sort key) / `S` (reverse direction) in Results, through
+    /// core's `find.refine`; the filter stays as core holds it.
+    fn resort_search(&mut self, reverse: bool) -> FeedOutcome {
+        let Some(page) = self
+            .search
+            .as_ref()
+            .and_then(|search| search.last_good.as_ref())
+            .map(|view| &view.page)
+        else {
+            return FeedOutcome::Ignored;
+        };
+        let (sort, descending) = if reverse {
+            (page.sort, !page.descending)
+        } else {
+            (next_sort(page.sort), page.descending)
+        };
+        let filter = page.filter.clone();
+        self.refine_search(filter, sort, descending)
+    }
+
+    /// Typing in the Filter field: edit the refinement text and refine live
+    /// (core matches it against every collected hit's name and path).
+    fn edit_search_filter(&mut self, character: Option<char>) -> FeedOutcome {
+        let Some(search) = self.search.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        if search.lifecycle != SearchLifecycle::Live {
+            return FeedOutcome::Ignored;
+        }
+        let Some((sort, descending)) = search
+            .last_good
+            .as_ref()
+            .map(|view| (view.page.sort, view.page.descending))
+        else {
+            return FeedOutcome::Ignored;
+        };
+        match character {
+            Some(character) => search.drafts.filter.push(character),
+            None => {
+                search.drafts.filter.pop();
+            }
+        }
+        let filter = search.drafts.filter.clone();
+        self.refine_search(filter, sort, descending)
+    }
+
+    /// Replace core's refined view (`find.refine`) and re-read it. When core
+    /// has no result cursor yet, the highlighted hit becomes it first, so a
+    /// re-sort keeps the highlight on its hit.
+    fn refine_search(
+        &mut self,
+        filter: String,
+        sort: helm_api::FindResultSort,
+        descending: bool,
+    ) -> FeedOutcome {
+        let Some(search) = self.search.as_ref() else {
+            return FeedOutcome::Ignored;
+        };
+        if search.lifecycle != SearchLifecycle::Live {
+            return FeedOutcome::Ignored;
+        }
+        let Some(view) = search.last_good.as_ref() else {
+            return FeedOutcome::Ignored;
+        };
+        let session = view.page.session;
+        let unset_hit = if view.page.cursor.is_none() {
+            search
+                .selection
+                .highlighted()
+                .and_then(|highlighted| hit_at(view, search.last_good_offset, highlighted))
+        } else {
+            None
+        };
+        if let Some(hit) = unset_hit {
+            if let Err(error) = self.set_search_cursor(session, hit) {
+                return self.search_refused(error);
+            }
+        }
+        let args = serde_json::json!({
+            "session": session,
+            "filter": filter,
+            "sort": sort,
+            "descending": descending,
+        });
+        if let Err(error) = self.dispatch_execute("find.refine", args) {
+            return self.search_refused(error);
+        }
+        self.reload_search_view();
+        self.record_outcome(FeedOutcome::Executed {
+            id: "find.refine".to_string(),
+        })
+    }
+
+    /// Re-read the refined view after `find.refine`: from the top, then at
+    /// most once more at the window [`apply_search_answer`] moved to so the
+    /// cursor's hit is on screen. A filter that hides the cursor's hit
+    /// starts the highlight at the top. Without a viewport, the first
+    /// visible refresh fetches it.
+    fn reload_search_view(&mut self) {
+        let len = self.search_rows.get();
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
+        search.window_offset = 0;
+        if len == 0 {
+            // No page of the refined view has been fetched yet.
+            search.last_good_len = 0;
+            return;
+        }
+        for _ in 0..2 {
+            let Some(search) = self.search.as_mut() else {
+                return;
+            };
+            let offset = search.window_offset;
+            search.next_generation = search.next_generation.saturating_add(1);
+            let generation = search.next_generation;
+            let answer = self.query_find(offset, len);
+            let Some(search) = self.search.as_mut() else {
+                return;
+            };
+            let cursor_hidden = answer.as_ref().is_ok_and(|view| {
+                view.page
+                    .cursor
+                    .is_none_or(|cursor| cursor.position.is_none())
+            });
+            if cursor_hidden {
+                search.selection = SearchSelection::default();
+            }
+            apply_search_answer(search, generation, offset, len, answer);
+            if search.window_offset == offset {
+                return;
+            }
+        }
     }
 
     fn execute_search_action(&mut self, action: SearchAction) -> FeedOutcome {
@@ -2008,19 +2246,17 @@ impl App {
         }
         let (id, args) = match action {
             SearchAction::Jump => {
-                let Some(index) = search.selection.highlighted() else {
+                // The highlighted row's stable hit id, never its position.
+                let Some((session, hit)) = search.selection.highlighted().and_then(|index| {
+                    let view = search.last_good.as_ref()?;
+                    hit_at(view, search.last_good_offset, index).map(|hit| (view.page.session, hit))
+                }) else {
                     return FeedOutcome::Ignored;
                 };
-                let loaded_end = search.last_good_offset.saturating_add(
-                    search
-                        .last_good
-                        .as_ref()
-                        .map_or(0, |result| result.window.rows.len() as u64),
-                );
-                if index < search.last_good_offset || index >= loaded_end {
-                    return FeedOutcome::Ignored;
-                }
-                ("find.jump", serde_json::json!({ "index": index }))
+                (
+                    "find.jump",
+                    serde_json::json!({ "session": session, "hit": hit }),
+                )
             }
             SearchAction::FeedToListbox => ("find.feed_to_listbox", serde_json::Value::Null),
         };
@@ -3055,14 +3291,29 @@ impl App {
         ];
         frame.render_widget(Paragraph::new(form_lines), form);
 
+        // Core's sort of the refined view, and the Filter field (its own
+        // focus stop after Results) on the bottom border.
+        let marker = |focus| {
+            if search.focus == focus {
+                "[>]"
+            } else {
+                "[ ]"
+            }
+        };
+        let sort = search
+            .last_good
+            .as_ref()
+            .map(|view| format!(" · {}", sort_label(view.page.sort, view.page.descending)))
+            .unwrap_or_default();
         let result_block = Block::default()
             .borders(Borders::ALL)
             .border_style(theme.border)
-            .title(if search.focus == SearchFocus::Results {
-                " [>] Results "
-            } else {
-                " [ ] Results "
-            });
+            .title(format!(" {} Results{sort} ", marker(SearchFocus::Results)))
+            .title_bottom(format!(
+                " {} Filter: {} ",
+                marker(SearchFocus::Filter),
+                search.drafts.filter
+            ));
         let result_inner = result_block.inner(results);
         frame.render_widget(result_block, results);
         let progress_style = match (search.lifecycle, &search.last_good, &search.stale_error) {
@@ -3071,17 +3322,19 @@ impl App {
             (_, Some(_), Some(_)) => theme.warning,
             (_, None, Some(_)) => theme.failure,
             (_, Some(result), None)
-                if result.window.enumeration_phase == EnumerationPhase::Failed
-                    || result.outcome == helm_api::FindOutcome::Failed =>
+                if result.status.enumeration_phase == EnumerationPhase::Failed
+                    || result.status.outcome == helm_api::FindOutcome::Failed =>
             {
                 theme.failure
             }
             // How the walk ended is core's typed outcome: a stop also settles
             // on the Complete phase but is partial, not a success.
-            (_, Some(result), None) if result.outcome == helm_api::FindOutcome::Exhausted => {
+            (_, Some(result), None)
+                if result.status.outcome == helm_api::FindOutcome::Exhausted =>
+            {
                 theme.success
             }
-            (_, Some(result), None) if result.outcome == helm_api::FindOutcome::Stopped => {
+            (_, Some(result), None) if result.status.outcome == helm_api::FindOutcome::Stopped => {
                 theme.warning
             }
             _ => theme.progress,
@@ -3130,7 +3383,8 @@ impl App {
         );
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "Tab fields/results  Enter start  Alt+F7 hide  Esc cancel",
+                "Tab fields/results/filter  Enter start/jump  s sort  S reverse  f feed  \
+                 Alt+F7 hide  Esc cancel",
                 theme.muted,
             )),
             layout.status,
@@ -4535,7 +4789,11 @@ impl App {
         })
     }
 
-    fn query_find(&self, offset: u64, len: u32) -> Result<helm_api::FindResult, ApiError> {
+    /// One bounded observation of the search: `Query::FindStatus` for the
+    /// walk's phase / outcome / failure, then one `Query::FindResults` page
+    /// of core's refined view of that same session (read second, so a
+    /// settled status always comes with a page that absorbed every hit).
+    fn query_find(&self, offset: u64, len: u32) -> Result<SearchView, ApiError> {
         debug_assert_ne!(len, 0, "find queries must be viewport bounded and non-zero");
         #[cfg(test)]
         self.bump_query_count(|counts| {
@@ -4543,9 +4801,20 @@ impl App {
             counts.last_find_len = Some(len);
         });
         self.shell.with_workspace(|ws, reg, km| {
-            match handle_query(Some(ws), reg, km, Query::Find { offset, len })? {
-                QueryResult::Find(result) => Ok(result),
-                other => Err(api_internal(format!("expected Find, got {other:?}"))),
+            let status = match handle_query(Some(ws), reg, km, Query::FindStatus { session: None })?
+            {
+                QueryResult::FindStatus(status) => status,
+                other => return Err(api_internal(format!("expected FindStatus, got {other:?}"))),
+            };
+            let query = Query::FindResults {
+                session: Some(status.session),
+                view: None,
+                offset,
+                len: Some(len),
+            };
+            match handle_query(Some(ws), reg, km, query)? {
+                QueryResult::FindResults(page) => Ok(SearchView { status, page }),
+                other => Err(api_internal(format!("expected FindResults, got {other:?}"))),
             }
         })
     }
@@ -8180,7 +8449,7 @@ id = "c{id:016x}"
                 .search
                 .as_ref()
                 .and_then(|search| search.last_good.as_ref())
-                .is_some_and(|result| result.window.complete && result.window.total == total)
+                .is_some_and(|result| result.page.complete && result.page.filtered == total)
             {
                 return;
             }
@@ -8351,15 +8620,15 @@ id = "c{id:016x}"
             .as_ref()
             .and_then(|search| search.last_good.as_ref())
             .expect("completed find")
-            .window
-            .rows
+            .page
+            .hits
             .clone();
         assert_eq!(
             rows.len(),
             1,
             "name and content drafts both filter the fixture"
         );
-        assert!(rows[0].name.ends_with("/nested/wanted.rs"));
+        assert!(rows[0].path.ends_with("/nested/wanted.rs"));
     }
 
     #[test]
@@ -8445,9 +8714,9 @@ id = "c{id:016x}"
              override, so the phase check is the only remaining refresh trigger"
         );
         let result = search.last_good.as_mut().expect("completed find result");
-        result.window.enumeration_phase = EnumerationPhase::Stalled;
-        result.window.complete = false;
-        result.window.listing_error = None;
+        result.status.enumeration_phase = EnumerationPhase::Stalled;
+        result.status.complete = false;
+        result.status.failure = None;
 
         app.reset_query_counts();
         app.handle_events(std::iter::empty());
@@ -8511,7 +8780,7 @@ id = "c{id:016x}"
             .last_good
             .as_mut()
             .expect("last good")
-            .window
+            .status
             .enumeration_phase = EnumerationPhase::Streaming;
 
         app.handle_events(std::iter::empty());
@@ -8526,9 +8795,9 @@ id = "c{id:016x}"
                 .last_good
                 .as_ref()
                 .expect("preserved")
-                .window
-                .rows,
-            last_good.window.rows
+                .page
+                .hits,
+            last_good.page.hits
         );
 
         let failed_error = ApiError {
@@ -8537,25 +8806,11 @@ id = "c{id:016x}"
             reason: "walk denied".to_string(),
             action: Some("check access".to_string()),
         };
-        app.search.as_mut().expect("search").last_good = Some(helm_api::FindResult {
-            window: WindowResult {
-                source_id: 0,
-                rows: Vec::new(),
-                total: 0,
-                generation: last_good.window.generation.saturating_add(1),
-                cursor_index: None,
-                complete: true,
-                enumeration_phase: EnumerationPhase::Failed,
-                listing_error: Some(failed_error),
-            },
-            find_cursor: 0,
-            scanned: 0,
-            current_dir: None,
-            // Fixture predates the outcome/query fields: legacy = unknown.
-            outcome: helm_api::FindOutcome::Unknown,
-            query: None,
-            coverage: Default::default(),
-        });
+        // Fixture predates the outcome/query fields: legacy = unknown.
+        app.search.as_mut().expect("search").last_good = Some(test_with_outcome(
+            test_find_result(Vec::new(), 0, EnumerationPhase::Failed, Some(failed_error)),
+            helm_api::FindOutcome::Unknown,
+        ));
         app.search.as_mut().expect("search").stale_error = None;
         let failed = buffer_text(&render_buffer(&mut app, 100, 24));
         assert!(failed.contains("Failed"));
@@ -8732,9 +8987,11 @@ id = "c{id:016x}"
             .as_mut()
             .expect("search before streaming refresh");
         let result = search.last_good.as_mut().expect("last-good result");
-        result.window.total = second_highlight + 1;
-        result.window.complete = false;
-        result.window.enumeration_phase = EnumerationPhase::Streaming;
+        result.page.filtered = second_highlight + 1;
+        result.page.collected = second_highlight + 1;
+        result.page.complete = false;
+        result.status.complete = false;
+        result.status.enumeration_phase = EnumerationPhase::Streaming;
         app.reset_query_counts();
         app.handle_events(std::iter::empty());
         assert_eq!(app.query_counts().find, 1);
@@ -8791,9 +9048,9 @@ id = "c{id:016x}"
             .search
             .as_ref()
             .and_then(|search| search.last_good.as_ref())
-            .and_then(|result| result.window.rows.get(1))
+            .and_then(|result| result.page.hits.get(1))
             .expect("second result")
-            .name
+            .path
             .clone();
 
         assert_eq!(
@@ -8987,10 +9244,10 @@ theme = \"dark\"
         let total = hits.len() as u64;
         let search = app.search.as_mut().expect("search");
         search.lifecycle = SearchLifecycle::Live;
-        search.last_good = Some(helm_api::FindResult {
-            outcome: helm_api::FindOutcome::Stopped,
-            ..test_find_result(hits.clone(), total, EnumerationPhase::Complete, None)
-        });
+        search.last_good = Some(test_with_outcome(
+            test_find_result(hits.clone(), total, EnumerationPhase::Complete, None),
+            helm_api::FindOutcome::Stopped,
+        ));
 
         let stopped = render_buffer(&mut app, 100, 20);
         let text = buffer_text(&stopped);
@@ -9002,10 +9259,10 @@ theme = \"dark\"
             "stopped partial results",
         );
 
-        app.search.as_mut().expect("search").last_good = Some(helm_api::FindResult {
-            outcome: helm_api::FindOutcome::Unknown,
-            ..test_find_result(hits, total, EnumerationPhase::Complete, None)
-        });
+        app.search.as_mut().expect("search").last_good = Some(test_with_outcome(
+            test_find_result(hits, total, EnumerationPhase::Complete, None),
+            helm_api::FindOutcome::Unknown,
+        ));
         let unknown = render_buffer(&mut app, 100, 20);
         assert!(!buffer_text(&unknown).contains("Complete"));
         assert_cell_style(
@@ -9126,6 +9383,204 @@ theme = \"dark\"
             panic!("Query::Find answers Find, got {find:?}");
         };
         assert_eq!(find.window.total, txt_files as u64);
+    }
+
+    // ------------------------------------------ workspace-find-redesign 7.5 ---
+    //
+    // The TUI result list is a consumer of core's refined view: filter text,
+    // sort cycling and the selected hit go through `find.refine`,
+    // `find.set_cursor` and `find.jump {session, hit}`, and the rows come
+    // from `Query::FindResults`. Every expectation is read back from core.
+
+    fn find_7_5_key(app: &mut App, code: crossterm::event::KeyCode) -> FeedOutcome {
+        app.handle_key(crossterm::event::KeyEvent::from(code))
+    }
+
+    /// Core's refined view as it stands (`Query::FindResults`).
+    fn find_7_5_core_page(app: &App) -> helm_api::FindResultsPage {
+        app.shell.with_workspace(|ws, reg, km| {
+            match handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::FindResults {
+                    session: None,
+                    view: None,
+                    offset: 0,
+                    len: Some(helm_api::FIND_RESULTS_WINDOW_MAX),
+                },
+            ) {
+                Ok(QueryResult::FindResults(page)) => page,
+                other => panic!("FindResults answered {other:?}"),
+            }
+        })
+    }
+
+    /// Open the search, start `name`, wait for `total` hits and focus Results.
+    fn find_7_5_start(app: &mut App, name: &str, total: u64) {
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let _ = render_buffer(app, 100, 20);
+        app.search.as_mut().expect("search").drafts.name = name.to_string();
+        find_7_5_key(app, crossterm::event::KeyCode::Enter);
+        for _ in 0..3 {
+            find_7_5_key(app, crossterm::event::KeyCode::Tab);
+        }
+        wait_for_search_total(app, total);
+    }
+
+    /// Two root files and two files one folder down: the walk finds the root
+    /// files first, so name order and discovery order disagree.
+    fn find_7_5_sort_fixture() -> TempDir {
+        let dir = tempfile::tempdir().expect("fixture");
+        std::fs::write(dir.path().join("m.txt"), b"m").expect("write");
+        std::fs::write(dir.path().join("n.txt"), b"n").expect("write");
+        std::fs::create_dir(dir.path().join("a")).expect("mkdir");
+        std::fs::write(dir.path().join("a").join("b.txt"), b"b").expect("write");
+        std::fs::write(dir.path().join("a").join("c.txt"), b"c").expect("write");
+        dir
+    }
+
+    #[test]
+    fn find_redesign_7_5_filter_text_reaches_a_hit_beyond_the_first_window() {
+        use crossterm::event::KeyCode;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        for index in 0..30 {
+            std::fs::write(fixture.path().join(format!("file-{index:02}.txt")), b"x")
+                .expect("write");
+        }
+        std::fs::create_dir(fixture.path().join("deep")).expect("mkdir");
+        std::fs::write(fixture.path().join("deep").join("needle.txt"), b"x").expect("write");
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 31);
+        let rows = app.search_rows.get();
+        let discovery = find_7_5_core_page(&app);
+        let needle = discovery
+            .hits
+            .iter()
+            .find(|hit| hit.name == "needle.txt")
+            .expect("needle hit")
+            .clone();
+        assert!(
+            needle.hit >= u64::from(rows),
+            "fixture: the needle ({}) is found after the first window of {rows}",
+            needle.hit
+        );
+
+        find_7_5_key(&mut app, KeyCode::Tab);
+        for character in "needle".chars() {
+            find_7_5_key(&mut app, KeyCode::Char(character));
+        }
+
+        let page = find_7_5_core_page(&app);
+        assert_eq!(page.filter, "needle", "the filter is core's find.refine");
+        assert_eq!(page.filtered, 1);
+        assert_eq!(page.collected, discovery.collected);
+        assert_eq!(
+            app.search.as_ref().expect("search").selection.highlighted(),
+            Some(0)
+        );
+        let text = buffer_text(&render_buffer(&mut app, 100, 20));
+        assert!(
+            text.contains(&format!("> {}", needle.path)),
+            "the list shows core's refined page, highlighted: {text}"
+        );
+        assert!(!text.contains("file-00.txt"), "{text}");
+        assert!(
+            text.contains(&format!("1 of {} hits", discovery.collected)),
+            "status counts filtered of collected: {text}"
+        );
+
+        for _ in 0.."needle".len() {
+            find_7_5_key(&mut app, KeyCode::Backspace);
+        }
+        let cleared = find_7_5_core_page(&app);
+        assert_eq!(cleared.filter, "");
+        assert_eq!(cleared.filtered, discovery.collected);
+    }
+
+    #[test]
+    fn find_redesign_7_5_sort_cycling_keeps_the_selected_hit() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        find_7_5_key(&mut app, KeyCode::Down);
+        let target = find_7_5_core_page(&app).hits[1].clone();
+
+        let mut positions = Vec::new();
+        for (key, sort, descending) in [
+            (
+                KeyEvent::from(KeyCode::Char('s')),
+                helm_api::FindResultSort::Name,
+                false,
+            ),
+            (
+                KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT),
+                helm_api::FindResultSort::Name,
+                true,
+            ),
+        ] {
+            app.handle_key(key);
+            let page = find_7_5_core_page(&app);
+            assert_eq!((page.sort, page.descending), (sort, descending));
+            let position = page
+                .hits
+                .iter()
+                .position(|hit| hit.hit == target.hit)
+                .expect("target in view") as u64;
+            assert_eq!(
+                page.cursor.map(|cursor| cursor.hit),
+                Some(target.hit),
+                "the TUI selection is core's result cursor"
+            );
+            let search = app.search.as_ref().expect("search");
+            assert_eq!(
+                search.selection.highlighted(),
+                Some(position),
+                "the highlight follows its hit"
+            );
+            let text = buffer_text(&render_buffer(&mut app, 100, 20));
+            assert!(text.contains(&format!("> {}", target.path)), "{text}");
+            positions.push(position);
+        }
+        assert_ne!(
+            positions[0], 1,
+            "fixture: sorting by name moves the selected hit"
+        );
+    }
+
+    #[test]
+    fn find_redesign_7_5_enter_jumps_the_selected_hit_id_in_a_sorted_view() {
+        use crossterm::event::KeyCode;
+
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        let discovery = find_7_5_core_page(&app);
+        find_7_5_key(&mut app, KeyCode::Char('s'));
+        find_7_5_key(&mut app, KeyCode::Home);
+        let sorted = find_7_5_core_page(&app);
+        let target = sorted.hits[0].clone();
+        assert_ne!(
+            target.hit, discovery.hits[0].hit,
+            "fixture: a legacy index 0 would land on another hit"
+        );
+
+        assert_eq!(
+            find_7_5_key(&mut app, KeyCode::Enter),
+            FeedOutcome::Executed {
+                id: "find.jump".to_string()
+            }
+        );
+        let cursor = app.shell.with_workspace(|ws, reg, km| {
+            handle_query(Some(ws), reg, km, Query::CursorPath).expect("cursor after jump")
+        });
+        assert_eq!(
+            cursor,
+            QueryResult::CursorPath(Some(target.path.clone().into()))
+        );
     }
 
     #[test]
@@ -9425,50 +9880,68 @@ theme = \"dark\"
         names: Vec<&str>,
         total: u64,
         phase: EnumerationPhase,
-        listing_error: Option<ApiError>,
-    ) -> helm_api::FindResult {
-        helm_api::FindResult {
-            window: WindowResult {
-                source_id: 0,
-                rows: names
-                    .into_iter()
-                    .map(|name| Row {
-                        name: name.into(),
-                        size: 0,
-                        is_dir: false,
-                        is_symlink: false,
-                        is_hidden: false,
-                        mtime: None,
-                        selected: false,
-                        pending_cut: false,
-                        entry_token: None,
-                    })
-                    .collect(),
-                total,
+        failure: Option<ApiError>,
+    ) -> SearchView {
+        let complete = matches!(phase, EnumerationPhase::Complete | EnumerationPhase::Failed);
+        // What core reports alongside each phase; stop/unknown outcomes are
+        // set explicitly by the tests that need them.
+        let outcome = match phase {
+            EnumerationPhase::Streaming | EnumerationPhase::Slow => helm_api::FindOutcome::Running,
+            EnumerationPhase::Complete => helm_api::FindOutcome::Exhausted,
+            EnumerationPhase::Failed => helm_api::FindOutcome::Failed,
+            EnumerationPhase::Stalled | EnumerationPhase::Cancelled => {
+                helm_api::FindOutcome::Unknown
+            }
+        };
+        let hits = names
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| helm_api::FindResultHit {
+                hit: index as u64,
+                path: name.into(),
+                name: name.rsplit('/').next().unwrap_or(name).into(),
+                size: 0,
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                mtime: None,
+            })
+            .collect();
+        SearchView {
+            status: helm_api::FindStatus {
+                session: 1,
                 generation: 1,
-                cursor_index: None,
-                complete: matches!(phase, EnumerationPhase::Complete | EnumerationPhase::Failed),
+                total,
+                scanned: 0,
+                complete,
                 enumeration_phase: phase,
-                listing_error,
+                outcome,
+                failure,
+                current_dir: None,
+                query: None,
+                coverage: Default::default(),
             },
-            find_cursor: 0,
-            scanned: 0,
-            current_dir: None,
-            // What core reports alongside each phase; stop/unknown outcomes
-            // are set explicitly by the tests that need them.
-            outcome: match phase {
-                EnumerationPhase::Streaming | EnumerationPhase::Slow => {
-                    helm_api::FindOutcome::Running
-                }
-                EnumerationPhase::Complete => helm_api::FindOutcome::Exhausted,
-                EnumerationPhase::Failed => helm_api::FindOutcome::Failed,
-                EnumerationPhase::Stalled | EnumerationPhase::Cancelled => {
-                    helm_api::FindOutcome::Unknown
-                }
+            page: helm_api::FindResultsPage {
+                session: 1,
+                view_generation: 1,
+                filter: String::new(),
+                sort: helm_api::FindResultSort::Discovery,
+                descending: false,
+                collected: total,
+                filtered: total,
+                offset: 0,
+                hits,
+                cursor: None,
+                complete,
+                outcome,
             },
-            query: None,
-            coverage: Default::default(),
         }
+    }
+
+    fn test_with_outcome(mut view: SearchView, outcome: helm_api::FindOutcome) -> SearchView {
+        view.status.outcome = outcome;
+        view.page.outcome = outcome;
+        view
     }
 
     #[test]
@@ -9504,7 +9977,7 @@ theme = \"dark\"
                 .search
                 .as_ref()
                 .and_then(|search| search.last_good.as_ref())
-                .is_some_and(|result| result.window.complete && result.window.total == 1)
+                .is_some_and(|result| result.page.complete && result.page.filtered == 1)
             {
                 ready = true;
                 break;

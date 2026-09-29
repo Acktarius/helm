@@ -1013,6 +1013,7 @@ mod tests {
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                record_recent_searches: None,
             },
         )
         .expect("settings update must succeed");

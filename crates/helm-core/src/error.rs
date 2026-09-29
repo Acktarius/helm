@@ -157,6 +157,19 @@ pub enum CoreError {
         /// I/O or missing-store detail.
         reason: String,
     },
+    /// A saved-search operation was refused or failed — see
+    /// [`crate::SavedSearchError`] for each case. Nothing was written.
+    #[error(transparent)]
+    SavedSearch(#[from] crate::SavedSearchError),
+    /// `Query::RecentSearch` named an index past the end of the
+    /// recent-searches history (`len` entries).
+    #[error("no recent search at index {index} (the history holds {len})")]
+    UnknownRecentSearch {
+        /// The index as given.
+        index: u32,
+        /// Entries the history holds.
+        len: usize,
+    },
     /// `locations.open` named an id that is not in the current locations
     /// registry (drive cache mapping). The pane path is left unchanged.
     #[error("no location is registered under id `{0}`")]
@@ -425,6 +438,15 @@ pub enum CoreError {
         /// Session the caller named.
         expected: u64,
         /// Session active when core answered.
+        actual: u64,
+    },
+    /// `Query::FindResults` pinned a result-view generation that a
+    /// `find.refine` or a live read has since moved past.
+    #[error("find result view {expected} was replaced by view {actual}")]
+    StaleFindView {
+        /// View generation the caller named.
+        expected: u64,
+        /// The view's generation when core answered.
         actual: u64,
     },
     /// `find.jump` named a hit index outside the current results.
@@ -1056,6 +1078,69 @@ fn system_open_reason_is_gvfs_mount(reason: &str) -> bool {
 /// every [`CoreError`] variant maps to its own [`helm_api::ApiErrorKind`],
 /// per the group-7 brief's "map them faithfully, do not collapse everything
 /// into one stringly variant".
+/// [`classify`] for [`crate::SavedSearchError`]: one kind per case, the name
+/// or file as the target, and what a user can do about it.
+fn saved_search_classification(
+    err: &crate::SavedSearchError,
+) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
+    use crate::SavedSearchError as E;
+    use helm_api::ApiErrorKind as Kind;
+    match err {
+        E::InvalidName { name, problem } => (
+            Kind::SavedSearchNameInvalid {
+                problem: problem.clone(),
+            },
+            Some(name.clone()),
+            Some(match problem {
+                helm_api::SavedSearchNameProblem::TooLong { .. } => "choose a shorter name",
+                helm_api::SavedSearchNameProblem::Empty => "enter a name",
+                helm_api::SavedSearchNameProblem::ControlCharacter => {
+                    "remove tabs and line breaks from the name"
+                }
+            }),
+        ),
+        E::NameTaken { name } => (
+            Kind::SavedSearchNameTaken,
+            Some(name.clone()),
+            Some("choose another name, or save again with overwrite to replace it"),
+        ),
+        E::NotFound { name } => (
+            Kind::UnknownSavedSearch,
+            Some(name.clone()),
+            Some("re-read Query::SavedSearches for the current names"),
+        ),
+        E::LimitReached { max } => (
+            Kind::SavedSearchLimitReached {
+                max: u32::try_from(*max).unwrap_or(u32::MAX),
+            },
+            None,
+            Some("delete a saved search you no longer need, or replace one"),
+        ),
+        E::Syntax { path, .. } => (
+            Kind::SavedSearchSyntax,
+            Some(path.clone()),
+            Some("fix or remove the saved-searches file; it was left unchanged"),
+        ),
+        E::UnsupportedVersion {
+            path,
+            found,
+            supported,
+        } => (
+            Kind::SavedSearchUnsupportedVersion {
+                found: *found,
+                supported: *supported,
+            },
+            Some(path.clone()),
+            Some("use the Helm version that wrote this file; it was left unchanged"),
+        ),
+        E::Io { path, .. } => (
+            Kind::SavedSearchIo,
+            Some(path.clone()),
+            Some("check the saved-searches file path and permissions, then retry"),
+        ),
+    }
+}
+
 fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
     use helm_api::ApiErrorKind as Kind;
     match err {
@@ -1191,6 +1276,12 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::HotlistIo,
             Some(path.clone()),
             Some("check the hotlist file path and permissions, and ensure a store is attached"),
+        ),
+        CoreError::SavedSearch(inner) => saved_search_classification(inner),
+        CoreError::UnknownRecentSearch { index, .. } => (
+            Kind::UnknownRecentSearch,
+            Some(index.to_string()),
+            Some("re-read Query::RecentSearches for the current history"),
         ),
         CoreError::UnknownLocation(id) => (
             Kind::UnknownLocation,
@@ -1369,6 +1460,14 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             },
             Some(expected.to_string()),
             Some("re-read the current find session and track its id instead"),
+        ),
+        CoreError::StaleFindView { expected, actual } => (
+            Kind::StaleFindView {
+                expected: *expected,
+                actual: *actual,
+            },
+            Some(expected.to_string()),
+            Some("re-read the live result view and page from its view_generation"),
         ),
         CoreError::FindHitOutOfRange { index, .. } => (
             Kind::FindHitOutOfRange,
@@ -1912,6 +2011,7 @@ mod tests {
                 reason: "denied".into(),
             },
             CoreError::UnknownLocation("x".into()),
+            CoreError::UnknownRecentSearch { index: 3, len: 1 },
             CoreError::CursorIndexOutOfRange { index: 1, total: 1 },
             CoreError::CursorGenerationMismatch {
                 expected: 1,

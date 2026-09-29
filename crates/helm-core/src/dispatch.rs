@@ -455,6 +455,7 @@ fn handle_command_core(
             confirm_trash,
             density,
             icon_size,
+            record_recent_searches,
         } => {
             workspace.update_settings(
                 theme,
@@ -474,6 +475,7 @@ fn handle_command_core(
                 density,
                 icon_size,
                 confirm_trash,
+                record_recent_searches,
             )?;
             Ok(None)
         }
@@ -1231,11 +1233,48 @@ fn handle_query_core(
             }
             Ok(QueryResult::FindSkipped(session.skipped_page(offset, len)))
         }
+        // workspace-find-redesign 7.4: the refined result view — the whole
+        // collected set filtered and sorted in core, no provider access.
+        Query::FindResults {
+            session,
+            view,
+            offset,
+            len,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::FindResults(
+                workspace.find_results_page(session, view, offset, len)?,
+            ))
+        }
         // The versioned table `find.start` `extension_groups` names — no
         // workspace needed.
         Query::FindExtensionGroups => Ok(QueryResult::FindExtensionGroups(
             crate::find::extension_group_table()?.clone(),
         )),
+        // Saved searches read the attached store only — never the find
+        // session (workspace-find-redesign 7.1).
+        Query::SavedSearches => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::SavedSearches(workspace.saved_searches()?))
+        }
+        Query::SavedSearch { name } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::SavedSearch(
+                workspace.load_saved_search(&name)?,
+            ))
+        }
+        // The recent-searches history (7.2): reads only, like saved
+        // searches — never the find session.
+        Query::RecentSearches => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::RecentSearches(workspace.recent_searches()?))
+        }
+        Query::RecentSearch { index } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::RecentSearch(
+                workspace.load_recent_search(index)?,
+            ))
+        }
         Query::MultiRenamePreview => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::MultiRenamePreview(
@@ -1644,6 +1683,9 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         safety: helm_api::SafetySettingsSnapshot {
             confirm_permanent_delete: settings.safety.confirm_permanent_delete,
             confirm_trash: settings.safety.confirm_trash,
+        },
+        find: helm_api::FindSettingsSnapshot {
+            record_recent_searches: settings.find.record_recent_searches,
         },
     }
 }
@@ -6923,6 +6965,7 @@ mod dispatch_tests {
             confirm_trash: None,
             density: None,
             icon_size: None,
+            record_recent_searches: None,
         }
     }
 
@@ -7001,6 +7044,7 @@ mod dispatch_tests {
                 confirm_permanent_delete,
                 confirm_trash,
             },
+            find: helm_api::FindSettingsSnapshot::default(),
         }
     }
 
@@ -7150,6 +7194,7 @@ mod dispatch_tests {
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                record_recent_searches: None,
             },
         )
         .expect("valid pane split must update");
@@ -7242,6 +7287,7 @@ mod dispatch_tests {
                 confirm_trash: Some(false),
                 density: None,
                 icon_size: None,
+                record_recent_searches: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -7327,6 +7373,7 @@ mod dispatch_tests {
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                record_recent_searches: None,
             },
         )
         .expect("update quick-view wrap only");
@@ -7363,6 +7410,7 @@ mod dispatch_tests {
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                record_recent_searches: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -7421,6 +7469,7 @@ mod dispatch_tests {
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                record_recent_searches: None,
             },
         )
         .expect("update maximized_f3 only");
@@ -7460,6 +7509,7 @@ mod dispatch_tests {
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                record_recent_searches: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -7520,6 +7570,7 @@ mod dispatch_tests {
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                record_recent_searches: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -7565,6 +7616,7 @@ mod dispatch_tests {
                     confirm_trash: None,
                     density: None,
                     icon_size: None,
+                    record_recent_searches: None,
                 },
                 "keymap.preset",
             ),
@@ -7587,6 +7639,7 @@ mod dispatch_tests {
                     confirm_trash: None,
                     density: None,
                     icon_size: None,
+                    record_recent_searches: None,
                 },
                 "viewer.default_mode",
             ),
@@ -7609,6 +7662,7 @@ mod dispatch_tests {
                     confirm_trash: None,
                     density: None,
                     icon_size: None,
+                    record_recent_searches: None,
                 },
                 "panel.sort_key",
             ),
@@ -7631,6 +7685,7 @@ mod dispatch_tests {
                     confirm_trash: None,
                     density: None,
                     icon_size: None,
+                    record_recent_searches: None,
                 },
                 "panel.sort_direction",
             ),

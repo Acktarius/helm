@@ -81,6 +81,7 @@ mod open_system;
 mod pane;
 mod quick_view;
 mod reconcile;
+mod saved_searches;
 mod selection;
 mod selection_summary;
 mod session_persist;
@@ -294,6 +295,15 @@ pub struct Workspace {
     /// focused workspaces, but `hotlist.add` refuses rather than claiming an
     /// in-memory-only favorite was saved.
     hotlist_store: Option<crate::HotlistStore>,
+    /// Durable saved-search store (`saved-searches.json`). `None` refuses
+    /// every saved-search operation with a typed I/O error rather than
+    /// keeping searches in memory only.
+    saved_search_store: Option<crate::SavedSearchStore>,
+    /// Why the last recent-search recording failed (workspace-find-redesign
+    /// 7.2); `None` after one succeeds or the history is cleared. Reported
+    /// by `Query::RecentSearches` — a failed recording never fails the
+    /// search it followed.
+    recent_record_error: Option<String>,
     bus: EventBus,
     /// The operation queue, once a frontend has attached one.
     ///
@@ -408,10 +418,10 @@ pub struct Workspace {
     /// Soft-fail reason when the session store could not be loaded at open
     /// (corrupt / unsupported version). Missing file is not an error.
     session_load_error: Option<String>,
-    /// Active recursive find session (`find.*`), if any.
+    /// Active recursive find session (`find.*`), if any. It owns the result
+    /// cursor (by hit id) `find.jump` falls back to, so the cursor goes with
+    /// its search (workspace-find-redesign 7.4, reconciliation C7).
     find_session: Option<FindSession>,
-    /// Cursor index into find results for `find.jump` when index is omitted.
-    find_cursor: usize,
     /// Wall clock and local zone `find.start` resolves date criteria with
     /// ([`Self::set_find_time`]).
     find_time: find::FindTime,
@@ -738,6 +748,8 @@ impl Workspace {
             active_side: PaneSide::Left,
             hotlist: Hotlist::new(),
             hotlist_store: None,
+            saved_search_store: None,
+            recent_record_error: None,
             mounts,
             bus,
             engine: None,
@@ -772,7 +784,6 @@ impl Workspace {
             session_dirty: false,
             session_load_error: None,
             find_session: None,
-            find_cursor: 0,
             find_time: find::FindTime::system(),
             viewer_session: None,
             viewer_offset: 0,

@@ -20,6 +20,7 @@ mod mode;
 mod palette;
 mod queue;
 pub mod queue_dir;
+pub mod saved_searches_file;
 // Pure search pieces are wired into the input/draw loop in later work groups.
 #[cfg(test)]
 mod pane_item_activation_failure;

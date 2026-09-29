@@ -33,3 +33,9 @@ sort_direction = "asc"
 [safety]
 confirm_permanent_delete = true
 confirm_trash = true
+
+[find]
+# Record successfully submitted find criteria (at most 10, newest first) in
+# the recent-searches history beside saved-searches.json. Off by default:
+# criteria can hold private content text. Turning it off clears the history.
+record_recent_searches = false

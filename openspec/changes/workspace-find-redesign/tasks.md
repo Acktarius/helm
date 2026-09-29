@@ -49,11 +49,11 @@
 
 ## 7. Reusable criteria and useful result inspection (before section 5)
 
-- [ ] 7.1 Define saved-searches.json schema/config root/example and typed persistence errors; core supports list/save/load/rename/delete (100 entries, 120-byte names), atomic writes and unknown-version preservation.
-- [ ] 7.2 Add bounded recent criteria (10), opt-in recording, clear/disable, duplicate-name handling and scope-on-load semantics; saved connection IDs resolve unavailable roots without leaking credentials.
+- [x] 7.1 Define saved-searches.json schema/config root/example and typed persistence errors; core supports list/save/load/rename/delete (100 entries, 120-byte names), atomic writes and unknown-version preservation.
+- [x] 7.2 Add bounded recent criteria (10), opt-in recording, clear/disable, duplicate-name handling and scope-on-load semantics; saved connection IDs resolve unavailable roots without leaking credentials.
 - [ ] 7.3 Prove saved round-trip and failure retention through CLI; wire desktop Saved/Recent, Reset criteria and truthful save feedback. Load only changes the draft; it never starts a search.
-- [ ] 7.4 Introduce stable hit identity/session generations and bounded core result refinement/sort/counts; test more than one window, equal-key ties, incoming hits, cursor retention, stale jumps and no additional traversal.
-- [ ] 7.5 Add CLI refine/sort/page/jump product loop and update legacy index compatibility; expose the same shared commands to TUI. Keep fed-pane sort/selection restrictions explicit.
+- [x] 7.4 Introduce stable hit identity/session generations and bounded core result refinement/sort/counts; test more than one window, equal-key ties, incoming hits, cursor retention, stale jumps and no additional traversal.
+- [x] 7.5 Add CLI refine/sort/page/jump product loop and update legacy index compatibility; expose the same shared commands to TUI. Keep fed-pane sort/selection restrictions explicit.
 - [ ] 7.6 Wire desktop result toolbar and F3 text context using bounded viewer reads; test late responses, changed files, unsupported previews, nested Escape and focus restoration.
 - [ ] 7.7 Build upgraded everyday fields and full-width Advanced/Saved tabs, active-option counts, retained page/result state and summaries and multi-root controls with full submitted-versus-draft separation; document Show in pane feeds all collected matches, not only filtered rows.
 - [ ] 7.8 Extend native acceptance to F11–F15 plus invalid dates/regex, saved conflicts/failures, no-result refinement, narrow/text-enlarged layouts and scoped preview; record real e2e evidence before section 5 completion/archive.

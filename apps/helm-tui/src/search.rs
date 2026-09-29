@@ -1,14 +1,19 @@
 use std::num::NonZeroU16;
 
-use helm_api::{ApiError, EnumerationPhase, FindOutcome, FindResult};
+use helm_api::{
+    ApiError, EnumerationPhase, FindOutcome, FindResultSort, FindResultsPage, FindStatus,
+};
 use ratatui::{style::Style, text::Line};
 
+/// Where typing goes. `Filter` (after `Results`) edits the refinement text
+/// of a live search; the other text fields are `find.start` drafts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SearchFocus {
     Name,
     Content,
     Root,
     Results,
+    Filter,
 }
 
 impl SearchFocus {
@@ -17,16 +22,18 @@ impl SearchFocus {
             Self::Name => Self::Content,
             Self::Content => Self::Root,
             Self::Root => Self::Results,
-            Self::Results => Self::Name,
+            Self::Results => Self::Filter,
+            Self::Filter => Self::Name,
         }
     }
 
     pub(crate) fn previous(self) -> Self {
         match self {
-            Self::Name => Self::Results,
+            Self::Name => Self::Filter,
             Self::Content => Self::Name,
             Self::Root => Self::Content,
             Self::Results => Self::Root,
+            Self::Filter => Self::Results,
         }
     }
 }
@@ -36,6 +43,8 @@ pub(crate) struct SearchDrafts {
     pub(crate) name: String,
     pub(crate) content: String,
     pub(crate) root: String,
+    /// Refinement text sent with `find.refine` (not a `find.start` field).
+    pub(crate) filter: String,
 }
 
 impl SearchDrafts {
@@ -56,9 +65,40 @@ impl SearchDrafts {
             SearchFocus::Name => Some(&mut self.name),
             SearchFocus::Content => Some(&mut self.content),
             SearchFocus::Root => Some(&mut self.root),
+            SearchFocus::Filter => Some(&mut self.filter),
             SearchFocus::Results => None,
         }
     }
+}
+
+/// The next sort key `s` selects in the result list. Only picks the key to
+/// send with `find.refine`; core does the sorting.
+pub(crate) fn next_sort(sort: FindResultSort) -> FindResultSort {
+    match sort {
+        FindResultSort::Discovery => FindResultSort::Name,
+        FindResultSort::Name => FindResultSort::Size,
+        FindResultSort::Size => FindResultSort::Modified,
+        FindResultSort::Modified => FindResultSort::Discovery,
+    }
+}
+
+/// Short label of a sort key and direction for the result list title.
+pub(crate) fn sort_label(sort: FindResultSort, descending: bool) -> String {
+    let key = match sort {
+        FindResultSort::Discovery => "found",
+        FindResultSort::Name => "name",
+        FindResultSort::Size => "size",
+        FindResultSort::Modified => "modified",
+    };
+    format!("{key} {}", if descending { "desc" } else { "asc" })
+}
+
+/// One observation of the active search: its status (phase, outcome,
+/// failure) and one page of core's refined result view, read together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SearchView {
+    pub(crate) status: FindStatus,
+    pub(crate) page: FindResultsPage,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -75,6 +115,12 @@ impl SearchSelection {
 
     pub(crate) fn highlighted(self) -> Option<u64> {
         self.highlighted
+    }
+
+    /// Put the highlight on view position `position` (core's result cursor
+    /// position, so the highlight follows its hit through re-sorts).
+    pub(crate) fn place(&mut self, position: u64) {
+        self.highlighted = Some(position);
     }
 
     pub(crate) fn reconcile(&mut self, total: u64) {
@@ -125,9 +171,9 @@ impl SearchSelection {
 pub(crate) enum SearchProjectionState<'a> {
     Ready,
     Starting,
-    Fresh(&'a FindResult),
+    Fresh(&'a SearchView),
     Stale {
-        last_good: &'a FindResult,
+        last_good: &'a SearchView,
         error: &'a ApiError,
     },
     Error(&'a ApiError),
@@ -162,9 +208,9 @@ pub(crate) fn project_search(
     };
     let mut rows = result
         .into_iter()
-        .flat_map(|result| result.window.rows.iter())
+        .flat_map(|result| result.page.hits.iter())
         .take(usize::from(height))
-        .map(|row| display_columns(&row.name, u64::from(width)))
+        .map(|hit| display_columns(&hit.path, u64::from(width)))
         .collect::<Vec<_>>();
     rows.truncate(usize::from(height));
 
@@ -177,18 +223,24 @@ pub(crate) fn project_search(
 /// Status line for a fresh observation. How a settled walk ended comes from
 /// core's typed [`FindOutcome`], never from the phase: a stopped walk also
 /// settles on [`EnumerationPhase::Complete`], and an observation without an
-/// outcome is not proof that the walk finished.
-fn fresh_status(result: &FindResult) -> String {
-    let total = result.window.total;
-    match (result.outcome, result.window.enumeration_phase) {
-        (FindOutcome::Failed, _) | (_, EnumerationPhase::Failed) => {
-            match result.window.listing_error.as_ref() {
-                Some(error) => format!("Failed · {}", typed_error(error)),
-                None => "Failed".into(),
-            }
-        }
+/// outcome is not proof that the walk finished. With a refinement filter
+/// the count reads "`filtered` of `collected`"; "No matches" means the
+/// search itself found nothing.
+fn fresh_status(result: &SearchView) -> String {
+    let page = &result.page;
+    let total = if page.filter.is_empty() {
+        page.collected.to_string()
+    } else {
+        format!("{} of {}", page.filtered, page.collected)
+    };
+    let status = &result.status;
+    match (status.outcome, status.enumeration_phase) {
+        (FindOutcome::Failed, _) | (_, EnumerationPhase::Failed) => match status.failure.as_ref() {
+            Some(error) => format!("Failed · {}", typed_error(error)),
+            None => "Failed".into(),
+        },
         (FindOutcome::Stopped, _) => format!("Stopped · {total} hits (partial)"),
-        (FindOutcome::Exhausted, _) if total == 0 => "Complete · No matches".into(),
+        (FindOutcome::Exhausted, _) if page.collected == 0 => "Complete · No matches".into(),
         (FindOutcome::Exhausted, _) => format!("Complete · {total} hits"),
         (_, EnumerationPhase::Streaming) => format!("Searching · {total} hits"),
         (_, EnumerationPhase::Slow) => format!("Slow · {total} hits"),
@@ -229,12 +281,14 @@ mod tests {
     use std::num::NonZeroU16;
 
     use helm_api::{
-        ApiError, ApiErrorKind, EnumerationPhase, FindOutcome, FindResult, Row, WindowResult,
+        ApiError, ApiErrorKind, EnumerationPhase, FindOutcome, FindResultHit, FindResultSort,
+        FindResultsPage, FindStatus,
     };
     use ratatui::text::Line;
 
     use super::{
         project_search, SearchDrafts, SearchFocus, SearchProjectionState, SearchSelection,
+        SearchView,
     };
 
     #[test]
@@ -244,6 +298,7 @@ mod tests {
             SearchFocus::Content,
             SearchFocus::Root,
             SearchFocus::Results,
+            SearchFocus::Filter,
         ];
         let mut focus = order[0];
 
@@ -263,6 +318,7 @@ mod tests {
             name: "*.rs".into(),
             content: "needle".into(),
             root: "/work".into(),
+            filter: "ne".into(),
         };
 
         drafts.push(SearchFocus::Name, '🦀');
@@ -274,6 +330,38 @@ mod tests {
         assert_eq!(drafts.name, "*.rs🦀");
         assert_eq!(drafts.content, "needl");
         assert_eq!(drafts.root, "/work窗");
+        assert_eq!(
+            drafts.filter, "ne",
+            "only the Filter focus edits the filter"
+        );
+        drafts.push(SearchFocus::Filter, 'é');
+        drafts.backspace(SearchFocus::Filter);
+        drafts.push(SearchFocus::Filter, 'x');
+        assert_eq!(drafts.filter, "nex");
+        assert_eq!(drafts.name, "*.rs🦀");
+    }
+
+    /// workspace-find-redesign 7.5: `s` walks every core sort key once and
+    /// comes back to discovery order.
+    #[test]
+    fn sort_cycling_visits_every_core_sort_key_once() {
+        use super::next_sort;
+
+        let mut sort = FindResultSort::Discovery;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            sort = next_sort(sort);
+            seen.push(sort);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                FindResultSort::Name,
+                FindResultSort::Size,
+                FindResultSort::Modified,
+                FindResultSort::Discovery,
+            ]
+        );
     }
 
     #[test]
@@ -309,51 +397,69 @@ mod tests {
         assert_eq!(selection.highlighted(), None);
     }
 
-    fn row(name: &str) -> Row {
-        Row {
-            name: name.into(),
+    fn row(name: &str) -> FindResultHit {
+        FindResultHit {
+            hit: 0,
+            path: name.into(),
+            name: name.rsplit('/').next().unwrap_or(name).into(),
             size: 0,
             is_dir: false,
             is_symlink: false,
             is_hidden: false,
             mtime: None,
-            selected: false,
-            pending_cut: false,
-            entry_token: None,
         }
     }
 
     fn find_result(
-        rows: Vec<Row>,
+        rows: Vec<FindResultHit>,
         total: u64,
         phase: EnumerationPhase,
         error: Option<ApiError>,
-    ) -> FindResult {
-        FindResult {
-            window: WindowResult {
-                source_id: 0,
-                rows,
-                total,
+    ) -> SearchView {
+        let complete = matches!(phase, EnumerationPhase::Complete | EnumerationPhase::Failed);
+        // What core reports alongside each phase; the stop/unknown cases are
+        // built explicitly where a test needs them.
+        let outcome = match phase {
+            EnumerationPhase::Streaming | EnumerationPhase::Slow => FindOutcome::Running,
+            EnumerationPhase::Complete => FindOutcome::Exhausted,
+            EnumerationPhase::Failed => FindOutcome::Failed,
+            EnumerationPhase::Stalled | EnumerationPhase::Cancelled => FindOutcome::Unknown,
+        };
+        SearchView {
+            status: FindStatus {
+                session: 1,
                 generation: 1,
-                cursor_index: None,
-                complete: matches!(phase, EnumerationPhase::Complete | EnumerationPhase::Failed),
+                total,
+                scanned: 0,
+                complete,
                 enumeration_phase: phase,
-                listing_error: error,
+                outcome,
+                failure: error,
+                current_dir: None,
+                query: None,
+                coverage: Default::default(),
             },
-            find_cursor: 0,
-            scanned: 0,
-            current_dir: None,
-            // What core reports alongside each phase; the stop/unknown
-            // cases are built explicitly where a test needs them.
-            outcome: match phase {
-                EnumerationPhase::Streaming | EnumerationPhase::Slow => FindOutcome::Running,
-                EnumerationPhase::Complete => FindOutcome::Exhausted,
-                EnumerationPhase::Failed => FindOutcome::Failed,
-                EnumerationPhase::Stalled | EnumerationPhase::Cancelled => FindOutcome::Unknown,
+            page: FindResultsPage {
+                session: 1,
+                view_generation: 1,
+                filter: String::new(),
+                sort: FindResultSort::Discovery,
+                descending: false,
+                collected: total,
+                filtered: total,
+                offset: 0,
+                hits: rows,
+                cursor: None,
+                complete,
+                outcome,
             },
-            query: None,
-            coverage: Default::default(),
         }
+    }
+
+    fn with_outcome(mut view: SearchView, outcome: FindOutcome) -> SearchView {
+        view.status.outcome = outcome;
+        view.page.outcome = outcome;
+        view
     }
 
     /// workspace-find-redesign 2.4: a stopped walk settles on the legacy
@@ -364,11 +470,13 @@ mod tests {
     fn find_redesign_2_4_status_reads_the_typed_outcome_not_the_complete_phase() {
         let rows = vec![row("/tmp/alpha.rs"), row("/tmp/beta.rs")];
         let total = rows.len() as u64;
-        let settled = |outcome: FindOutcome| FindResult {
-            outcome,
-            ..find_result(rows.clone(), total, EnumerationPhase::Complete, None)
+        let settled = |outcome: FindOutcome| {
+            with_outcome(
+                find_result(rows.clone(), total, EnumerationPhase::Complete, None),
+                outcome,
+            )
         };
-        let status = |result: &FindResult| {
+        let status = |result: &SearchView| {
             project_search(SearchProjectionState::Fresh(result), 80, 4).status
         };
 
@@ -390,10 +498,10 @@ mod tests {
             );
         }
 
-        let stopped_empty = status(&FindResult {
-            outcome: FindOutcome::Stopped,
-            ..find_result(Vec::new(), 0, EnumerationPhase::Complete, None)
-        });
+        let stopped_empty = status(&with_outcome(
+            find_result(Vec::new(), 0, EnumerationPhase::Complete, None),
+            FindOutcome::Stopped,
+        ));
         assert!(stopped_empty.contains("Stopped"), "{stopped_empty:?}");
         assert!(
             !stopped_empty.contains("No matches"),

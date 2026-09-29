@@ -100,7 +100,8 @@ use helm_core::{
     build_registry, candidates_from_services, default_keymap_with_user_overrides, handle_command,
     handle_query, locations_from_snapshot, normalize_discovered_result, to_api_event,
     AutoReconnectOptions, ConnectionKind, ConnectionStore, DiscoverServicesResult, DiscoveredKind,
-    EventSubscription, HotlistStore, Keymap, LocationKind, Registry, SavedConnection, Workspace,
+    EventSubscription, HotlistStore, Keymap, LocationKind, Registry, SavedConnection,
+    SavedSearchStore, Workspace,
 };
 use helm_platform::credentials::{
     sftp_account, CredentialError, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
@@ -408,6 +409,10 @@ pub struct WorkspaceConnectionsOptions {
     /// Override hotlist TOML path (`--hotlist-store`). When `None`, workspace
     /// opens [`HotlistStore::open_default`] (`data_dir()/hotlist.toml`).
     pub hotlist_store: Option<PathBuf>,
+    /// Override the saved-searches JSON path (`--saved-searches-store`).
+    /// When `None`, workspace opens [`SavedSearchStore::open_default`]
+    /// (`data_dir()/saved-searches.json`).
+    pub saved_searches_store: Option<PathBuf>,
     /// Skip auto-reconnect on workspace open (`--no-auto-reconnect`).
     pub no_auto_reconnect: bool,
     /// Use in-memory [`FakeCredentialStore`] (fixture / CI; no OS keychain).
@@ -1202,8 +1207,13 @@ Stdin grammar:
   query connection-attempts [--offset N] [--len N] [--generation G]
   query connection-attempt-subscribe <attempt>
   query hotlist|find|view|quick-view|tab-history|session
+  query saved-searches            # saved find searches (name, scope)
+  query saved-search <JSON name>  # load one as a draft; starts nothing
+  query recent-searches           # recent find criteria history (newest first)
+  query recent-search <index>     # load one recent entry as a draft; starts nothing
   query find-status [--session N]   # find counts/outcome/criteria, no hit rows
   query find-skipped [--session N] [--offset N] [--len N]   # skipped entries + reasons
+  query find-results [--session N] [--view G] [--offset N] [--len N]   # refined hits (find.refine)
   query-api <JSON-encoded Query>   # any Query variant, e.g. RecoverySnapshot/RestoreSnapshot
   command <JSON-encoded Command>   # any Command variant, e.g. StopRecoveryAttempt
 
@@ -1278,6 +1288,10 @@ Pane directives require the literal side `left` or `right`."
         /// Hotlist TOML path (default: `data_dir()/hotlist.toml`).
         #[arg(long, value_name = "PATH")]
         hotlist_store: Option<PathBuf>,
+        /// Saved find searches JSON path (default:
+        /// `data_dir()/saved-searches.json`).
+        #[arg(long, value_name = "PATH")]
+        saved_searches_store: Option<PathBuf>,
         /// Skip auto-reconnect of saved connections on workspace open.
         #[arg(long, default_value_t = false)]
         no_auto_reconnect: bool,
@@ -1301,6 +1315,11 @@ Pane directives require the literal side `left` or `right`."
         /// Settings TOML path (default: `data_dir()/settings.toml`).
         #[arg(long, value_name = "PATH")]
         store: Option<PathBuf>,
+        /// Saved find searches JSON path whose recent-searches history
+        /// `set find.record_recent_searches false` clears (default:
+        /// `data_dir()/saved-searches.json`).
+        #[arg(long, value_name = "PATH")]
+        saved_searches_store: Option<PathBuf>,
         #[command(subcommand)]
         action: Option<SettingsAction>,
     },
@@ -1709,7 +1728,9 @@ pub enum SettingsAction {
         /// Field name — one of `ui.theme`, `ui.first_run_seen`,
         /// `ui.pane_split_percent`, `keymap.preset`, `tools.editor`,
         /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
-        /// `panel.sort_direction`, `safety.confirm_permanent_delete`.
+        /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
+        /// `find.record_recent_searches` (turning it off clears the
+        /// recent-searches history).
         field: String,
         /// New value: for the enumerated fields (`ui.theme`,
         /// `keymap.preset`, `viewer.default_mode`, `panel.sort_key`,
@@ -1950,6 +1971,7 @@ fn run_main_inner() -> Result<(), CliError> {
             settings_store,
             session_store,
             hotlist_store,
+            saved_searches_store,
             no_auto_reconnect,
             fake_credentials,
         } => {
@@ -1970,6 +1992,7 @@ fn run_main_inner() -> Result<(), CliError> {
                 settings_store,
                 session_store,
                 hotlist_store,
+                saved_searches_store,
                 no_auto_reconnect,
                 fake_credentials,
             };
@@ -1985,7 +2008,11 @@ fn run_main_inner() -> Result<(), CliError> {
             )
         }
         Commands::Connections { action } => run_connections(action),
-        Commands::Settings { store, action } => run_settings(store, action),
+        Commands::Settings {
+            store,
+            saved_searches_store,
+            action,
+        } => run_settings(store, saved_searches_store, action),
         Commands::SftpFixture => run_sftp_fixture(),
         Commands::Keymap { action } => match action {
             KeymapAction::Resolve {
@@ -4316,6 +4343,20 @@ enum Directive {
     /// `query hotlist`: print one exact JSON name/path record per persisted
     /// entry, in stored order, via [`Query::Hotlist`].
     QueryHotlist,
+    /// `query saved-searches`: one `saved-searches: {"name":…,"scope":…}`
+    /// record per saved search, in saved order, via [`Query::SavedSearches`].
+    QuerySavedSearches,
+    /// `query saved-search <JSON name>`: load one saved search as a draft
+    /// (`saved-search: {"name":…,"criteria":…,"roots":…}`) via
+    /// [`Query::SavedSearch`]. Nothing is started.
+    QuerySavedSearch { name: String },
+    /// `query recent-searches`: one `recent-searches: {"recording":…,
+    /// "entries":[…],"record_error":…}` record via [`Query::RecentSearches`].
+    QueryRecentSearches,
+    /// `query recent-search <index>`: load one recent entry as a draft
+    /// (`recent-search: {"index":…,"criteria":…,"roots":…}`) via
+    /// [`Query::RecentSearch`]. Nothing is started.
+    QueryRecentSearch { index: u32 },
     /// `query find`: print active find-session hits (full VPath per line), or
     /// fail when no session is attached.
     QueryFind,
@@ -4330,6 +4371,16 @@ enum Directive {
         session: Option<u64>,
         offset: u64,
         len: u32,
+    },
+    /// `query find-results [--session N] [--view G] [--offset N] [--len N]`:
+    /// print one page of the find session's refined result view (filtered
+    /// and sorted in core by `exec find.refine`, stable hit ids, filtered
+    /// and collected counts, result cursor) via [`Query::FindResults`].
+    QueryFindResults {
+        session: Option<u64>,
+        view: Option<u64>,
+        offset: u64,
+        len: Option<u32>,
     },
     /// `query view`: print the active viewer window (text / hex / image meta)
     /// at the current `view.goto` offset, or fail when no session is attached.
@@ -4486,6 +4537,52 @@ fn parse_find_skipped(rest: &str) -> Result<Directive, CliError> {
     })
 }
 
+/// `[--session N] [--view G] [--offset N] [--len N]` — a page of the find
+/// session's refined result view; `--len` defaults to (and is clamped by
+/// core at) [`helm_api::FIND_RESULTS_WINDOW_DEFAULT`] /
+/// [`helm_api::FIND_RESULTS_WINDOW_MAX`], and `--view` pins a view
+/// generation (a stale one is refused by core with `StaleFindView`).
+fn parse_find_results(rest: &str) -> Result<Directive, CliError> {
+    let mut tokens = rest.split_whitespace();
+    let (mut session, mut view, mut offset, mut len) = (None, None, 0, None);
+    while let Some(flag) = tokens.next() {
+        let value = tokens
+            .next()
+            .ok_or_else(|| CliError::Msg(format!("query find-results: `{flag}` needs a value")))?;
+        let number = || {
+            value.parse::<u64>().map_err(|_| {
+                CliError::Msg(format!(
+                    "query find-results: `{flag}` needs a number (got `{value}`)"
+                ))
+            })
+        };
+        match flag {
+            "--session" => session = Some(number()?),
+            "--view" => view = Some(number()?),
+            "--offset" => offset = number()?,
+            "--len" => {
+                len = Some(value.parse::<u32>().map_err(|_| {
+                    CliError::Msg(format!(
+                        "query find-results: `--len` needs a 32-bit number (got `{value}`)"
+                    ))
+                })?);
+            }
+            other => {
+                return Err(CliError::Msg(format!(
+                    "query find-results: unknown flag `{other}` (expected `--session`, \
+                     `--view`, `--offset` or `--len`)"
+                )))
+            }
+        }
+    }
+    Ok(Directive::QueryFindResults {
+        session,
+        view,
+        offset,
+        len,
+    })
+}
+
 /// `[--session N]` — the find session (`FindStatus::session` / the find
 /// window's `source_id`) the caller is tracking.
 fn parse_find_status(rest: &str) -> Result<Directive, CliError> {
@@ -4530,6 +4627,32 @@ fn parse_connection_record(rest: &str) -> Result<Directive, CliError> {
         )));
     }
     Ok(Directive::QueryConnectionRecord { id: id.to_owned() })
+}
+
+/// `<JSON name>` — the name as a JSON string, so names with spaces and
+/// quotes stay exact (`query saved-search "Rust sources"`).
+fn parse_saved_search(rest: &str) -> Result<Directive, CliError> {
+    if rest.is_empty() {
+        return Err(CliError::Msg(
+            "query saved-search needs the name as a JSON string, e.g. \"My search\"".into(),
+        ));
+    }
+    let name = serde_json::from_str::<String>(rest).map_err(|error| {
+        CliError::Msg(format!(
+            "query saved-search: the name must be a JSON string: {error} (got `{rest}`)"
+        ))
+    })?;
+    Ok(Directive::QuerySavedSearch { name })
+}
+
+/// `<index>` — a history position, `0` = newest.
+fn parse_recent_search(rest: &str) -> Result<Directive, CliError> {
+    let index = rest.parse::<u32>().map_err(|_| {
+        CliError::Msg(format!(
+            "query recent-search needs the history index (0 = newest), got `{rest}`"
+        ))
+    })?;
+    Ok(Directive::QueryRecentSearch { index })
 }
 
 /// `<attempt> [--generation G]`.
@@ -4708,7 +4831,8 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             let mut it = rest.splitn(2, char::is_whitespace);
             let sub = it.next().unwrap_or("");
             match sub {
-                "locations" | "network-shares" | "discovered-locations" | "connections" | "hotlist" => {
+                "locations" | "network-shares" | "discovered-locations" | "connections" | "hotlist"
+                | "saved-searches" | "recent-searches" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
                         return Err(CliError::Msg(format!(
                             "query {sub} takes no pane (got trailing tokens)"
@@ -4720,11 +4844,15 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         "network-shares" => Directive::QueryNetworkShares,
                         "connections" => Directive::QueryConnections,
                         "hotlist" => Directive::QueryHotlist,
+                        "saved-searches" => Directive::QuerySavedSearches,
+                        "recent-searches" => Directive::QueryRecentSearches,
                         _ => unreachable!("matched a no-pane query"),
                     })
                 }
                 "network-catalogue" => parse_network_catalogue(it.next().unwrap_or("").trim()),
                 "connection-record" => parse_connection_record(it.next().unwrap_or("").trim()),
+                "saved-search" => parse_saved_search(it.next().unwrap_or("").trim()),
+                "recent-search" => parse_recent_search(it.next().unwrap_or("").trim()),
                 "connection-attempt" => parse_connection_attempt(it.next().unwrap_or("").trim()),
                 "connection-attempts" => parse_connection_attempts(it.next().unwrap_or("").trim()),
                 "connection-attempt-subscribe" => {
@@ -4735,6 +4863,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                 }
                 "find-status" => parse_find_status(it.next().unwrap_or("").trim()),
                 "find-skipped" => parse_find_skipped(it.next().unwrap_or("").trim()),
+                "find-results" => parse_find_results(it.next().unwrap_or("").trim()),
                 "find" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
                         return Err(CliError::Msg(
@@ -4805,7 +4934,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `find`, `find-status`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -5507,6 +5636,14 @@ fn format_location_line(loc: &helm_core::Location) -> String {
 ///   with typed reasons (unreadable, invalid encoding, binary, over limit,
 ///   unknown metadata, listing failed, root failed), paged (≤ 200 per page,
 ///   ≤ 10 000 retained) via [`Query::FindSkipped`].
+/// - `query find-results [--session N] [--view G] [--offset N] [--len N]` —
+///   one `find-results: <json>` [`helm_api::FindResultsPage`]: a page of the
+///   session's refined view (`exec find.refine {"filter":…,"sort":…,
+///   "descending":…}`), each hit with its stable id, plus filtered and
+///   collected counts, the view generation and the result cursor, via
+///   [`Query::FindResults`] (default 50 rows, at most 500). Nothing is
+///   walked again. `exec find.set_cursor {"session":S,"hit":H}` and
+///   `exec find.jump {"session":S,"hit":H}` act on a hit by id.
 /// - `query view` — text / hex / image meta from the active viewer session via
 ///   [`Query::View`] (uses the offset last set by `exec view.goto`, default 0;
 ///   window length 50)
@@ -5719,6 +5856,9 @@ pub fn run_workspace_with_queue(
     let hotlist_store = hotlist_store_from_flag(connections.hotlist_store.clone())?;
     ws.attach_hotlist_store(hotlist_store)
         .map_err(hotlist_cli_error)?;
+    ws.attach_saved_search_store(saved_searches_store_from_flag(
+        connections.saved_searches_store.clone(),
+    )?);
     let engine = open_engine(queue_dir, &ws, None)?;
     ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&mut ws, &ctx)?;
@@ -6107,6 +6247,60 @@ pub fn run_workspace_with_queue(
             Directive::QueryHotlist => {
                 print!("{}", format_hotlist(&mut ws, &ctx)?);
             }
+            Directive::QuerySavedSearches => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::SavedSearches,
+                )
+                .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                let QueryResult::SavedSearches(entries) = result else {
+                    unreachable!("Query::SavedSearches answers SavedSearches")
+                };
+                for entry in &entries {
+                    print!("{}", json_record("saved-searches", entry)?);
+                }
+            }
+            Directive::QuerySavedSearch { name } => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::SavedSearch { name },
+                )
+                .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                let QueryResult::SavedSearch(draft) = result else {
+                    unreachable!("Query::SavedSearch answers SavedSearch")
+                };
+                print!("{}", json_record("saved-search", &draft)?);
+            }
+            Directive::QueryRecentSearches => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::RecentSearches,
+                )
+                .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                let QueryResult::RecentSearches(list) = result else {
+                    unreachable!("Query::RecentSearches answers RecentSearches")
+                };
+                print!("{}", json_record("recent-searches", &list)?);
+            }
+            Directive::QueryRecentSearch { index } => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::RecentSearch { index },
+                )
+                .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                let QueryResult::RecentSearch(draft) = result else {
+                    unreachable!("Query::RecentSearch answers RecentSearch")
+                };
+                print!("{}", json_record("recent-search", &draft)?);
+            }
             Directive::QueryFind => {
                 let result = handle_query(
                     Some(&mut ws),
@@ -6193,6 +6387,38 @@ pub fn run_workspace_with_queue(
                     unreachable!("Query::FindSkipped answers FindSkipped")
                 };
                 print!("{}", json_record("find-skipped", &page)?);
+            }
+            Directive::QueryFindResults {
+                session,
+                view,
+                offset,
+                len,
+            } => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::FindResults {
+                        session,
+                        view,
+                        offset,
+                        len,
+                    },
+                )
+                .map_err(|e| {
+                    if matches!(e.kind, ApiErrorKind::NoFindSession) {
+                        CliError::Msg(
+                            "query find-results: no active find session (start one with exec find.start)"
+                                .into(),
+                        )
+                    } else {
+                        CliError::Msg(describe_api_error(&e))
+                    }
+                })?;
+                let QueryResult::FindResults(page) = result else {
+                    unreachable!("Query::FindResults answers FindResults")
+                };
+                print!("{}", json_record("find-results", &page)?);
             }
             Directive::QueryView => {
                 let offset = ws.viewer_offset();
@@ -6349,6 +6575,17 @@ fn hotlist_store_from_flag(store: Option<PathBuf>) -> Result<HotlistStore, CliEr
     }
 }
 
+fn saved_searches_store_from_flag(store: Option<PathBuf>) -> Result<SavedSearchStore, CliError> {
+    match store {
+        Some(path) => Ok(SavedSearchStore::at(path)),
+        None => SavedSearchStore::open_default().map_err(|error| {
+            CliError::Msg(describe_api_error(&ApiError::from(
+                helm_core::CoreError::from(error),
+            )))
+        }),
+    }
+}
+
 fn hotlist_cli_error(error: helm_core::CoreError) -> CliError {
     CliError::Msg(describe_api_error(&ApiError::from(error)))
 }
@@ -6487,11 +6724,14 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
 /// task 3.1).
 pub fn run_settings(
     store: Option<PathBuf>,
+    saved_searches_store: Option<PathBuf>,
     action: Option<SettingsAction>,
 ) -> Result<(), CliError> {
     let out = match action {
         None => run_settings_show(store)?,
-        Some(SettingsAction::Set { field, value }) => run_settings_set(&field, &value, store)?,
+        Some(SettingsAction::Set { field, value }) => {
+            run_settings_set_with(&field, &value, store, saved_searches_store)?
+        }
     };
     print!("{out}");
     Ok(())
@@ -6520,7 +6760,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
-         panel.sort_direction={} safety.confirm_permanent_delete={}\n",
+         panel.sort_direction={} safety.confirm_permanent_delete={} \
+         find.record_recent_searches={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -6537,6 +6778,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         sort_key_str(snapshot.panel.sort_key),
         sort_direction_str(snapshot.panel.sort_direction),
         snapshot.safety.confirm_permanent_delete,
+        snapshot.find.record_recent_searches,
     ))
 }
 
@@ -6547,7 +6789,8 @@ const SETTINGS_FIELD_NAMES: &str =
      ui.icon_size, \
      keymap.preset, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
-     panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete";
+     panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
+     find.record_recent_searches";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -6578,6 +6821,19 @@ pub fn run_settings_set(
     value: &str,
     store: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    run_settings_set_with(field, value, store, None)
+}
+
+/// [`run_settings_set`] with the saved-searches store the workspace attaches
+/// (`--saved-searches-store`; default `data_dir()/saved-searches.json`):
+/// `find.record_recent_searches false` clears that store's recent-searches
+/// history before the setting is saved, and says so.
+pub fn run_settings_set_with(
+    field: &str,
+    value: &str,
+    store: Option<PathBuf>,
+    saved_searches_store: Option<PathBuf>,
+) -> Result<String, CliError> {
     let mut theme = None;
     let mut first_run_seen = None;
     let mut pane_split_percent = None;
@@ -6595,6 +6851,7 @@ pub fn run_settings_set(
     let confirm_trash = None;
     let mut density = None;
     let mut icon_size = None;
+    let mut record_recent_searches = None;
 
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
@@ -6621,6 +6878,9 @@ pub fn run_settings_set(
         "safety.confirm_permanent_delete" => {
             confirm_permanent_delete = Some(parse_settings_bool(field, value)?)
         }
+        "find.record_recent_searches" => {
+            record_recent_searches = Some(parse_settings_bool(field, value)?)
+        }
         other => {
             return Err(CliError::Msg(format!(
                 "unknown settings field `{other}` (valid fields: {SETTINGS_FIELD_NAMES})"
@@ -6629,6 +6889,13 @@ pub fn run_settings_set(
     };
 
     let (mut ws, ctx, _root) = open_settings_workspace(store)?;
+    // Only the recent-searches history is ever written through this store
+    // here (turning recording off clears it); attaching reads nothing.
+    if let Some(saved_searches) = saved_searches_store {
+        ws.attach_saved_search_store(SavedSearchStore::at(saved_searches));
+    } else if let Ok(saved_searches) = SavedSearchStore::open_default() {
+        ws.attach_saved_search_store(saved_searches);
+    }
     handle_command(
         &mut ws,
         &ctx.registry,
@@ -6654,10 +6921,15 @@ pub fn run_settings_set(
             confirm_trash,
             density,
             icon_size,
+            record_recent_searches,
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
-    Ok(format!("set: {field}={value}\n"))
+    let mut out = format!("set: {field}={value}\n");
+    if record_recent_searches == Some(false) {
+        out.push_str("note: recent searches cleared\n");
+    }
+    Ok(out)
 }
 
 /// A short-lived workspace on a temp root with the connections store attached
@@ -9960,6 +10232,7 @@ mod tests {
             settings_store: None,
             session_store: None,
             hotlist_store: None,
+            saved_searches_store: None,
             no_auto_reconnect: true,
             fake_credentials: false,
         }
@@ -9986,6 +10259,7 @@ mod tests {
                 settings_store: None,
                 session_store: None,
                 hotlist_store: None,
+                saved_searches_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -10017,6 +10291,7 @@ mod tests {
                 settings_store: None,
                 session_store: None,
                 hotlist_store: None,
+                saved_searches_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -10050,6 +10325,7 @@ mod tests {
                 settings_store: None,
                 session_store: None,
                 hotlist_store: None,
+                saved_searches_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -10081,6 +10357,7 @@ mod tests {
                 settings_store: Some(custom.clone()),
                 session_store: None,
                 hotlist_store: None,
+                saved_searches_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -10171,6 +10448,7 @@ mod tests {
                 settings_store: Some(settings_path.clone()),
                 session_store: None,
                 hotlist_store: None,
+                saved_searches_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },
@@ -10209,6 +10487,7 @@ mod tests {
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                record_recent_searches: None,
             },
         )
         .expect("settings update must succeed");
@@ -10466,6 +10745,7 @@ mod tests {
             settings_store: Some(stores.path().join("settings.toml")),
             session_store: Some(session_store.path().to_path_buf()),
             hotlist_store: Some(stores.path().join("hotlist.toml")),
+            saved_searches_store: None,
             no_auto_reconnect: false,
             fake_credentials: true,
         };
@@ -10559,6 +10839,7 @@ mod tests {
                 settings_store: None,
                 session_store: Some(session_path),
                 hotlist_store: Some(store_dir.path().join("hotlist.toml")),
+                saved_searches_store: None,
                 no_auto_reconnect: true,
                 fake_credentials: false,
             },

@@ -15,6 +15,7 @@ mod locations;
 mod multi_rename;
 mod name_filter;
 mod provider_identity;
+mod saved_search_store;
 mod selection;
 mod session;
 mod session_store;
@@ -75,6 +76,11 @@ pub use multi_rename::{
     preview as multi_rename_preview, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
 };
 pub use provider_identity::{provider_identity, ProviderIdentity};
+pub use saved_search_store::{
+    default_path as saved_searches_default_path, SavedSearch, SavedSearchError, SavedSearchStore,
+    RECENT_SCHEMA_VERSION as RECENT_SEARCHES_SCHEMA_VERSION,
+    SCHEMA_VERSION as SAVED_SEARCHES_SCHEMA_VERSION,
+};
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
 // F77 diagnosis (group 1): dev/test-only session-level size accessor — see
 // `ListingSession::diag_sizes`'s doc comment.
@@ -85,9 +91,9 @@ pub use session_store::{
     TabSession, DEFAULT_TAB_PATH, SCHEMA_VERSION as SESSION_SCHEMA_VERSION,
 };
 pub use settings::{
-    default_path as settings_default_path, KeymapPreset, KeymapSettings, PanelSettings,
-    SafetySettings, Settings, SettingsError, SettingsStore, ThemeChoice, ToolsSettings, UiSettings,
-    ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
+    default_path as settings_default_path, FindSettings, KeymapPreset, KeymapSettings,
+    PanelSettings, SafetySettings, Settings, SettingsError, SettingsStore, ThemeChoice,
+    ToolsSettings, UiSettings, ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
 };
 pub use viewer::{
     DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, MatchSpan, NavigationState,

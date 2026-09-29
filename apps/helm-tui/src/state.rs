@@ -13,6 +13,7 @@ use crate::connections_file::resolve_connections_store;
 use crate::error::ShellError;
 use crate::hotlist_file::resolve_hotlist_store;
 use crate::queue_dir::prepare_queue_dir;
+use crate::saved_searches_file::resolve_saved_searches_store;
 use crate::settings_file::resolve_settings_store;
 
 /// Everything the TUI owns, behind one lock.
@@ -107,6 +108,13 @@ impl ShellState {
             Ok(store) => workspace.attach_hotlist_store(store).err(),
             Err(error) => Some(error.into()),
         };
+        // Attaching reads nothing: a malformed or newer saved-searches file
+        // is reported by the operation that uses it. Without a resolvable
+        // data dir no store is attached and every saved-search operation is
+        // refused (typed `SavedSearchIo`), never kept in memory only.
+        if let Ok(store) = resolve_saved_searches_store() {
+            workspace.attach_saved_search_store(store);
+        }
 
         let known_hosts_path = std::env::var_os("HELM_SFTP_KNOWN_HOSTS")
             .filter(|value| !value.is_empty())

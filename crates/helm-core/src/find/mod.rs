@@ -23,12 +23,13 @@ mod matching_tests;
 mod negative_content_tests;
 #[cfg(test)]
 mod outcome_tests;
+mod results;
 #[cfg(test)]
 mod roots_tests;
 #[cfg(test)]
 mod skip_details_tests;
 
-pub(crate) use content::LiteralFinder;
+pub(crate) use content::{ContentMatchOptions, ContentMatcher, LiteralFinder};
 
 pub(crate) use dates::calendar_day;
 pub use dates::{

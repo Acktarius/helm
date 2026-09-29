@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use helm_api::{
     ApiError, EnumerationPhase as ApiEnumerationPhase, FindCoverage, FindCriteriaProblem,
-    FindOutcome, FindQueryInfo, FindQueryText, FindRootState, FindRootStatus, FindSkipReason,
-    FindSkippedEntry, FindSkippedPage, FindStatus, Row, WindowResult,
+    FindOutcome, FindQueryInfo, FindQueryText, FindResultsPage, FindRootState, FindRootStatus,
+    FindSkipReason, FindSkippedEntry, FindSkippedPage, FindStatus, Row, WindowResult,
     FIND_CONTENT_SCAN_LIMIT_BYTES, FIND_SKIPPED_PAGE_MAX, FIND_SKIPPED_RETAINED_MAX,
 };
 use helm_vfs::{DirEntry, FileType, ListOptions, TargetKind, VPath, VfsName, VfsProvider};
@@ -20,6 +20,7 @@ use crate::listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
 use crate::name_filter::{BasenameExclusions, FindNameMatcher};
 
 use super::extension_groups::has_extension;
+use super::results::ResultView;
 
 use super::content::{content_scan, ContentMatchOptions, ContentMatcher, ContentScan};
 
@@ -666,6 +667,9 @@ pub struct FindSession {
     /// [`Self::with_submitted`]); `None` for a session started directly
     /// from a [`FindQuery`].
     submitted: Option<FindQueryInfo>,
+    /// The refined result view and the result cursor (by hit id) — see
+    /// [`super::results`]. Owned by the session, so both go with it.
+    view: ResultView,
 }
 
 impl std::fmt::Debug for FindSession {
@@ -829,6 +833,7 @@ impl FindSession {
             shared,
             summary,
             submitted: None,
+            view: ResultView::new(),
         })
     }
 
@@ -990,8 +995,93 @@ impl FindSession {
     }
 
     /// Stable hit at view index (for jump / feed-to-listbox).
+    ///
+    /// Hits are appended in discovery order and never reordered, so this
+    /// index is also the hit's stable id ([`helm_api::FindResultHit::hit`]).
     pub fn hit_at(&self, index: usize) -> Option<FindHit> {
         lock_or_recover(&self.shared.hits).get(index).cloned()
+    }
+
+    /// Hits collected so far.
+    pub fn hit_count(&self) -> u64 {
+        lock_or_recover(&self.shared.hits).len() as u64
+    }
+
+    /// The result cursor's hit id, when one is set.
+    pub fn cursor_hit(&self) -> Option<u64> {
+        self.view.cursor().map(|hit| hit as u64)
+    }
+
+    /// Put the result cursor on hit `hit`. Refuses an id past the collected
+    /// hits ([`CoreError::FindHitOutOfRange`]) rather than keep a cursor on
+    /// nothing.
+    pub fn set_cursor_hit(&mut self, hit: u64) -> Result<()> {
+        let total = self.hit_count();
+        let id = usize::try_from(hit)
+            .ok()
+            .filter(|_| hit < total)
+            .ok_or(CoreError::FindHitOutOfRange { index: hit, total })?;
+        self.view.set_cursor(id);
+        Ok(())
+    }
+
+    /// Replace the refined view's filter and sort (`find.refine`) and
+    /// rebuild it over every hit collected so far — no provider access.
+    pub fn refine(
+        &mut self,
+        filter: String,
+        sort: helm_api::FindResultSort,
+        descending: bool,
+    ) -> Result<()> {
+        let hits = lock_or_recover(&self.shared.hits);
+        self.view.refine(&hits, filter, sort, descending)
+    }
+
+    /// One page of the refined view (`Query::FindResults`). `view` pins a
+    /// view generation: answered from the view as it stands while that is
+    /// still its generation, refused with [`CoreError::StaleFindView`] once
+    /// it has moved on. Unpinned, the view first absorbs every hit found
+    /// since the last read. `len` defaults to
+    /// [`helm_api::FIND_RESULTS_WINDOW_DEFAULT`], clamped to
+    /// [`helm_api::FIND_RESULTS_WINDOW_MAX`].
+    pub fn results_page(
+        &mut self,
+        view: Option<u64>,
+        offset: u64,
+        len: Option<u32>,
+    ) -> Result<FindResultsPage> {
+        let hits = lock_or_recover(&self.shared.hits);
+        match view {
+            Some(expected) if expected != self.view.generation() => {
+                return Err(CoreError::StaleFindView {
+                    expected,
+                    actual: self.view.generation(),
+                });
+            }
+            Some(_) => {}
+            None => self.view.absorb(&hits),
+        }
+        let len = len
+            .unwrap_or(helm_api::FIND_RESULTS_WINDOW_DEFAULT)
+            .min(helm_api::FIND_RESULTS_WINDOW_MAX) as usize;
+        let (offset, rows) = self.view.page(&hits, offset, len);
+        // Read under the hit lock: the walk publishes its last hits before
+        // it settles, so a settled walk's hits are all in `hits` now.
+        let complete = self.is_complete() && self.view.absorbed() == hits.len();
+        Ok(FindResultsPage {
+            session: self.shared.source_id,
+            view_generation: self.view.generation(),
+            filter: self.view.filter_text().to_owned(),
+            sort: self.view.sort(),
+            descending: self.view.descending(),
+            collected: self.view.absorbed() as u64,
+            filtered: self.view.filtered() as u64,
+            offset,
+            hits: rows,
+            cursor: self.view.cursor_info(),
+            complete,
+            outcome: self.outcome(),
+        })
     }
 
     /// Resolve a rendered hit without ever using its lossy display label.

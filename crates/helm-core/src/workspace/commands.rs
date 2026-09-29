@@ -838,7 +838,21 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         .attach_handler::<NoArgs, _>(CommandId::new("find.stop"), |ws, NoArgs| ws.stop_find())?;
     registry.attach_handler::<FindJumpArgs, _>(
         CommandId::new("find.jump"),
-        |ws, args: FindJumpArgs| ws.jump_find(args.index),
+        |ws, args: FindJumpArgs| ws.jump_find(args),
+    )?;
+    // workspace-find-redesign 7.4: refined result view and result cursor by
+    // hit id. Callers: `helm-cli workspace exec find.refine` /
+    // `exec find.set_cursor` (read back with `query find-results`), and
+    // every frontend's `Command::Execute` gateway.
+    registry.attach_handler::<crate::command::FindRefineArgs, _>(
+        CommandId::new("find.refine"),
+        |ws, args: crate::command::FindRefineArgs| ws.refine_find_results(args),
+    )?;
+    registry.attach_handler::<crate::command::FindSetCursorArgs, _>(
+        CommandId::new("find.set_cursor"),
+        |ws, args: crate::command::FindSetCursorArgs| {
+            ws.set_find_result_cursor(args.session, args.hit)
+        },
     )?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("find.feed_to_listbox"), |ws, NoArgs| {
@@ -852,6 +866,31 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("find.close_results"),
         |ws, args: FindCloseResultsArgs| ws.close_find_results(args.tab.map(helm_api::TabId::new)),
     )?;
+    // workspace-find-redesign 7.1: the saved-search store. Callers:
+    // `helm-cli workspace exec find.saved.*`, and every frontend's
+    // `Command::Execute` gateway. None of them touches the find session.
+    registry.attach_handler::<crate::command::FindSavedSaveArgs, _>(
+        CommandId::new("find.saved.save"),
+        |ws, args: crate::command::FindSavedSaveArgs| {
+            ws.save_search(&args.name, &args.criteria, args.overwrite)
+        },
+    )?;
+    registry.attach_handler::<crate::command::FindSavedRenameArgs, _>(
+        CommandId::new("find.saved.rename"),
+        |ws, args: crate::command::FindSavedRenameArgs| {
+            ws.rename_saved_search(&args.name, &args.new_name)
+        },
+    )?;
+    registry.attach_handler::<crate::command::FindSavedDeleteArgs, _>(
+        CommandId::new("find.saved.delete"),
+        |ws, args: crate::command::FindSavedDeleteArgs| ws.delete_saved_search(&args.name),
+    )?;
+    // workspace-find-redesign 7.2: callers are `helm-cli workspace exec
+    // find.recent.clear` and every frontend's `Command::Execute` gateway.
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("find.recent.clear"), |ws, _: NoArgs| {
+            ws.clear_recent_searches()
+        })?;
 
     registry.attach_handler::<ViewOpenArgs, _>(
         CommandId::new("view.open"),
@@ -1450,6 +1489,7 @@ impl Workspace {
         density: Option<String>,
         icon_size: Option<String>,
         confirm_trash: Option<bool>,
+        record_recent_searches: Option<bool>,
     ) -> Result<()> {
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
@@ -1514,6 +1554,16 @@ impl Workspace {
         if let Some(confirm_trash) = confirm_trash {
             settings.safety.confirm_trash = confirm_trash;
         }
+        if let Some(record_recent_searches) = record_recent_searches {
+            // Turning history off clears it FIRST: a history that cannot be
+            // cleared (newer or malformed file, failed write) refuses the
+            // whole update, so recording is never reported off while the
+            // recorded criteria are still on disk.
+            if !record_recent_searches {
+                self.clear_recent_for_disable()?;
+            }
+            settings.find.record_recent_searches = record_recent_searches;
+        }
         store.save(&settings).map_err(CoreError::from)
     }
 
@@ -1530,6 +1580,7 @@ impl Workspace {
             .theme;
         self.update_settings(
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,
@@ -1572,7 +1623,10 @@ mod tests {
         assert_eq!(confirmation_target(&many), "22671 items in /S/Test");
         let mut mixed = many;
         mixed.push(vp("/S/Other/x"));
-        assert_eq!(confirmation_target(&mixed), "22672 items in several folders");
+        assert_eq!(
+            confirmation_target(&mixed),
+            "22672 items in several folders"
+        );
     }
 
     #[test]

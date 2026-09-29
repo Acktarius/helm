@@ -106,7 +106,7 @@ use helm_api::{
     FindNameTarget, FindQueryInfo, FindQueryRoot, FindQueryTarget, FindQueryText, FindRoot,
     FindScope, RemoteRouteIdentity, FIND_AGE_MAX_AMOUNT, FIND_EXCLUDE_PATTERN_MAX_BYTES,
     FIND_EXTENSION_GROUP_ID_MAX_BYTES, FIND_MAX_EXCLUDE_PATTERNS, FIND_MAX_EXTENSION_GROUPS,
-    FIND_MAX_ROOTS, FIND_ROOT_PATH_MAX_BYTES, FIND_TIMEZONE_MAX_BYTES,
+    FIND_MAX_ROOTS, FIND_QUERY_TEXT_MAX_BYTES, FIND_ROOT_PATH_MAX_BYTES, FIND_TIMEZONE_MAX_BYTES,
 };
 use helm_vfs::VPath;
 
@@ -482,7 +482,92 @@ fn check_modified(modified: &FindModified) -> Result<()> {
     Ok(())
 }
 
+impl FindStartArgs {
+    /// [`Self::criteria`] plus what a saved search must also hold: the
+    /// `name` and `content` texts at most [`FIND_QUERY_TEXT_MAX_BYTES`]
+    /// each (a saved record is bounded — never cut, since a cut pattern is a
+    /// different search), and name / content regular expressions that
+    /// compile, so a saved search can never fail on submission for a
+    /// reason that was already knowable. The one validation both saving
+    /// (`find.saved.save`) and reading `saved-searches.json` use.
+    pub fn saved_criteria(&self) -> Result<FindCriteria> {
+        let criteria = self.criteria()?;
+        if criteria.legacy_root {
+            // Saved as `roots`, so held to the `roots` rules now rather
+            // than refused by `find.start` when the draft is submitted.
+            check_roots(&criteria.roots)?;
+        }
+        if criteria.name.len() > FIND_QUERY_TEXT_MAX_BYTES {
+            return Err(too_long("name", FIND_QUERY_TEXT_MAX_BYTES));
+        }
+        if criteria
+            .content
+            .as_ref()
+            .is_some_and(|content| content.len() > FIND_QUERY_TEXT_MAX_BYTES)
+        {
+            return Err(too_long("content", FIND_QUERY_TEXT_MAX_BYTES));
+        }
+        crate::name_filter::FindNameMatcher::with_mode(
+            &criteria.name,
+            criteria.name_match_case,
+            criteria.name_mode,
+        )?;
+        if let (Some(content), FindContentMode::Regex) = (&criteria.content, criteria.content_mode)
+        {
+            crate::find::ContentMatcher::regex(
+                content,
+                crate::find::ContentMatchOptions {
+                    case_sensitive: criteria.content_match_case,
+                    whole_words: criteria.content_whole_word,
+                },
+            )?;
+        }
+        Ok(criteria)
+    }
+}
+
 impl FindCriteria {
+    /// These criteria in canonical form ([`helm_api::FindCriteriaDraft`]):
+    /// every value explicit, a legacy `root` as `scope: custom` with that
+    /// root, `roots` only for a custom scope, and — with no content text —
+    /// the content options reset (`contains`, both flags off), since a
+    /// legacy `match_case` / `whole_words` sets them without meaning
+    /// anything for content and `find.start` refuses content options sent
+    /// without content. Resubmitting the draft to `find.start` resolves to
+    /// criteria that search exactly like these.
+    pub fn draft(&self) -> helm_api::FindCriteriaDraft {
+        let has_content = self.content.is_some();
+        helm_api::FindCriteriaDraft {
+            scope: self.scope,
+            roots: if self.scope == FindScope::Custom {
+                self.roots.clone()
+            } else {
+                Vec::new()
+            },
+            name: self.name.clone(),
+            name_mode: self.name_mode,
+            name_target: self.name_target,
+            name_match_case: self.name_match_case,
+            content: self.content.clone(),
+            content_mode: if has_content {
+                self.content_mode
+            } else {
+                FindContentMode::Contains
+            },
+            content_match_case: has_content && self.content_match_case,
+            content_whole_word: has_content && self.content_whole_word,
+            target: self.target,
+            extension_groups: self.extension_groups.clone(),
+            size_min: self.size_min,
+            size_max: self.size_max,
+            modified: self.modified.clone(),
+            hidden: self.hidden,
+            max_depth: self.max_depth,
+            exclude_files: self.exclude_files.clone(),
+            exclude_folders: self.exclude_folders.clone(),
+        }
+    }
+
     /// Bounded summary of these criteria as the walk uses them, with the
     /// folders the scope resolved to at submission (path + remote identity).
     /// Kept next to the model so a new criterion extends both together.

@@ -455,6 +455,7 @@ executable path/name and is not shell-parsed,
 | `panel.sort_direction` | `asc` \| `desc` | `asc` | Initial sort direction for a newly created tab |
 | `safety.confirm_permanent_delete` | `true` \| `false` | `true` | Whether `file.delete_permanent` (`Shift+Delete`) requires confirmation before it proceeds (§2's "`delete` requires `--yes`" note; §4's `file.delete_permanent` row) |
 | `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). **Not yet exposed by `helm-cli settings set`/`settings`** — set it through the desktop Config UI's General section, or by editing `settings.toml` directly |
+| `find.record_recent_searches` | `true` \| `false` | `false` | Record each successful `find.start` in the recent-searches history (≤ 10, newest first — "Recent searches" under Find files). Off by default because criteria can hold private content text; setting it to `false` clears the history first (pass `settings --saved-searches-store PATH` when the saved searches are not at the default path) |
 
 ```bash
 helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63
@@ -466,6 +467,7 @@ helm-cli settings --store /tmp/demo-settings.toml
 #   tools.editor="/usr/bin/vim" viewer.default_mode=auto viewer.wrap_f3=false
 #   viewer.wrap_quick_view=false viewer.maximized_f3=false panel.show_hidden=true
 #   panel.sort_key=size panel.sort_direction=asc safety.confirm_permanent_delete=true
+#   find.record_recent_searches=false
 ```
 
 The desktop reads `ui.pane_split_percent` through the typed settings query before rendering the
@@ -616,8 +618,13 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query connection-attempts [--offset N] [--len N] [--generation G]` | Print `connection-attempts: <json>` — a bounded `ConnectionAttemptsResult` window (default 64 terminal outcomes, max 128, `--len 0` count-only) or a `ReAnchor` on a stale `--generation` |
 | `query connection-attempt-subscribe <attempt>` | Print `connection-attempt-subscribers: <json>` (`attempt`, `subscribers`) after joining one more anonymous observer; the 33rd subscriber is refused |
 | `query hotlist` | Print one exact `hotlist: <json>` name/path record per saved entry, in stored order |
+| `query saved-searches` | Print one `saved-searches: <json>` `SavedSearchInfo` (`name`, `scope`) per saved find search, in saved order (nothing when there are none); a malformed / newer / unreadable file fails typed (`SavedSearchSyntax` / `SavedSearchUnsupportedVersion` / `SavedSearchIo`) |
+| `query recent-searches` | Print one `recent-searches: <json>` `RecentSearchList` — `recording` (the `find.record_recent_searches` setting), `entries` (at most 10 complete `find.start` argument objects, newest first) and `record_error` (why the last recording failed, while recording); a malformed / newer / unreadable history file fails typed (`SavedSearchSyntax` / `SavedSearchUnsupportedVersion` / `SavedSearchIo`) |
+| `query recent-search <index>` | Load one recent entry (`0` = newest) as a draft: print one `recent-search: <json>` `RecentSearchDraft` — `index`, `criteria` and one `available`/`unavailable` state per custom root. Starts nothing, reorders nothing; an index past the end fails `UnknownRecentSearch` |
+| `query saved-search <JSON name>` | Load one saved search (name as a JSON string, e.g. `"My search"`; trimmed, case-insensitive): print one `saved-search: <json>` `SavedSearchDraft` — `name`, `criteria` (a complete `find.start` argument object) and one `available`/`unavailable` state per custom root. Starts nothing and leaves the active search and its results alone; an unknown name fails `UnknownSavedSearch` |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
 | `query find-skipped [--session N] [--offset N] [--len N]` | Print one `find-skipped: <json>` `FindSkippedPage` — the active find session's skipped entries in walk order, each with its typed `reason` (and provider `failure`), plus `total` / `retained` / `more_not_retained`; ≤ 200 per page, ≤ 10 000 retained |
+| `query find-results [--session N] [--view G] [--offset N] [--len N]` | Print one `find-results: <json>` `FindResultsPage` — a page (default 50, at most 500 rows) of the find session's refined view: every collected hit filtered and sorted in core by `exec find.refine`, each with its stable `hit` id (its discovery number), plus `filtered` / `collected` counts, `view_generation`, the result `cursor` (`hit` + `position`) and `complete`. Nothing is walked or read again. `--view` pins a view generation: answered from that snapshot until a refine or a live read moves the view on, then refused with `StaleFindView`; `--session` refuses a replaced search with `StaleFindSession` |
 | `query find-status [--session N]` | Print one `find-status: <json>` `FindStatus` — session id, hit/scanned counts, phase, typed `outcome` (`running`/`stopped`/`exhausted`/`failed`), failure and the submitted criteria; never hit rows. `--session` names the session you are tracking: a replaced one fails with `StaleFindSession`; no session fails like `query find` |
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; text windows end with a `indexed_lines=… exhausted=… first_byte=…` meta line; errors if no session |
 | `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
@@ -776,6 +783,10 @@ See the checked [hotlist.toml.example](../crates/helm-core/hotlist.toml.example)
 for a complete editable example. Unknown fields, duplicate names, invalid
 paths, malformed TOML, and unsupported versions are rejected with an
 actionable error.
+
+Optional `--saved-searches-store <PATH>` injects the saved find searches JSON
+path (default: `data_dir()/saved-searches.json`). Nothing is read at open; a
+missing file is an empty store. See "Saved searches" under Find files.
 
 Optional `--drives-fixture <FILE>` injects a JSON array of
 `{root,label,kind,total_bytes?,available_bytes?,smb_identity?}` drive entries (`kind` is `system` |
@@ -1439,9 +1450,97 @@ exec find.jump {"index":0}          # navigate active pane to hit parent + curso
 exec find.feed_to_listbox           # select hits whose parent = active pane path
 query find-status                   # counts/outcome/criteria, no rows
 query find-skipped --len 50         # skipped entries + typed reasons, paged
+exec find.refine {"filter":"todo","sort":"size","descending":true}   # dialog view only
+query find-results --len 50         # refined page: hit ids, filtered/collected, cursor
+exec find.set_cursor {"session":S,"hit":H}   # result cursor by hit id
+exec find.jump {"session":S,"hit":H}         # jump by hit id; a replaced S is refused
 exec find.close_results             # or {"tab":N}: back to the folder; search stays
 exec find.cancel
 ```
+
+**Refining results.** `find.refine` filters and sorts every collected hit in
+core (never one page of them) and walks nothing again; `query find-results`
+pages that view (default 50, at most 500 rows) with `filtered` (what the filter
+keeps) and `collected` (everything found) counts. A filter matching only hits
+found late still lands them on the first page. Sorts are `discovery`, `name`
+(natural, case-insensitive), `size` and `modified`, ascending or descending;
+equal keys always stay in discovery order, in both directions. Name a hit by
+its `hit` id (its discovery number, stable under every filter and sort) with
+the `session` it came from: `find.set_cursor` keeps the result cursor on that
+hit through re-sorts, `find.jump` opens its folder with the pane cursor on
+it, and a session replaced by a newer `find.start` is refused with
+`StaleFindSession`. Product loop: `apps/helm-cli/tests/find_results.rs`.
+
+**Legacy index compatibility.** `find.jump {"index":N}` and `query find` keep
+their old meaning while a refinement is active: `N` is the Nth hit in
+discovery order of the unfiltered session (the same number as its hit id),
+not the Nth row of the refined view. The jump moves the result cursor to that
+hit. Clients that page `query find-results` should jump with
+`{"session":S,"hit":H}` instead.
+
+**Fed panes are not refined.** `find.feed_to_listbox` feeds every collected hit
+in discovery order, whatever filter or sort the refined view has, and a later
+`find.refine` does not reorder the fed pane. Its restrictions are unchanged:
+`view.sort`, the quick filter and the `select.*` commands are accepted there
+and do nothing (the folder listing underneath keeps its own sort and
+selection), and file operations target the hit under the pane cursor.
+
+**Saved searches** (`--saved-searches-store <PATH>`, default
+`data_dir()/saved-searches.json`) store named criteria without running them;
+none of these directives touches the active search or its results:
+
+```bash
+exec find.saved.save {"name":"Rust TODOs","criteria":{"name":"*.rs","content":"TODO","roots":[{"path":"/vpath/src"}]}}
+exec find.saved.save {"name":"rust todos","criteria":{"name":"*.rs"},"overwrite":true}   # replace in place
+query saved-searches                # saved-searches: {"name":"rust todos","scope":"current_pane"}
+query saved-search "Rust TODOs"     # saved-search: {"name":…,"criteria":{…},"roots":[…]}
+exec find.saved.rename {"name":"rust todos","new_name":"Rust sources"}
+exec find.saved.delete {"name":"Rust sources"}
+```
+
+`criteria` is exactly what `exec find.start` takes and is validated the same
+way (plus: `name` / `content` at most 4096 bytes, regexes must compile); a
+loaded `criteria` can be passed to `exec find.start` unchanged. Pane scopes are
+stored as scopes (`current_pane` = the current folder when the draft is
+submitted); custom roots keep their path and remote identity, never a
+credential — a remote root whose location is not connected loads as
+`unavailable`. Names are trimmed, 1–120 UTF-8 bytes, no control characters,
+unique ignoring case; at most 100 entries. Saving an existing name fails
+`SavedSearchNameTaken` unless `"overwrite":true`. Writes are atomic (temporary
+sibling + rename): a failed write fails `SavedSearchIo` and keeps the previous
+file; a file from a newer Helm fails `SavedSearchUnsupportedVersion` and is never
+overwritten. Schema: `helm_core`'s `saved_search_store` module doc; example:
+[saved-searches.json.example](../crates/helm-core/saved-searches.json.example).
+
+**Recent searches** are off by default — criteria can hold private content
+text. Turn recording on with the settings command, in a workspace or outside
+one (`--settings-store` / `settings --store` pick the settings file):
+
+```bash
+command {"UpdateSettings":{"record_recent_searches":true}}   # in `helm-cli workspace`
+helm-cli settings set find.record_recent_searches true      # or from the shell
+exec find.start {"roots":[{"path":"/vpath/logs"}],"name":"*.log"}
+query recent-searches               # recent-searches: {"recording":true,"entries":[{…}],"record_error":null}
+query recent-search 0               # recent-search: {"index":0,"criteria":{…},"roots":["available"]}
+exec find.recent.clear              # forget the history; recording stays on
+helm-cli settings --saved-searches-store PATH set find.record_recent_searches false   # clears it too
+```
+
+Every successful `exec find.start` is recorded as its complete criteria, newest
+first, at most 10 (the 11th drops the oldest); submitting the same criteria
+again moves that entry to the front. A refused or invalid start is not
+recorded. `current_pane` / `both_panes` / `selected_folders` are recorded as the
+scope, so a loaded recent entry searches the folders the panes show when it is
+submitted again; custom roots stay explicit, with the saved connection's
+identity for a remote folder (never a password) — once that connection is gone
+the root loads `unavailable` and `find.start` refuses it. To keep one, save its
+draft: `exec find.saved.save {"name":…,"criteria":<recent criteria>}` (same name
+rules; `SavedSearchNameTaken` without `"overwrite":true`). The history is
+`saved-searches.recent.json` beside the saved-searches file (versioned, atomic
+writes, a newer file is never overwritten); a failed recording never fails the
+search and shows up as `record_error`. Turning recording off clears the history
+first (`settings set … false` prints `note: recent searches cleared`). Example:
+[saved-searches.recent.json.example](../crates/helm-core/saved-searches.recent.json.example).
 
 MVP `feed_to_listbox` selects **same-directory** hits only; other hits remain
 listed for `find.jump`. Product loop:
@@ -2104,8 +2203,14 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op in core; `helm-tui` executes it and opens the full-screen bounded job panel |
 | `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` plus the typed criteria fields (`scope`, `roots`, `name_mode`, `name_target`, `name_match_case`, `content_mode`, `content_match_case`, `content_whole_word`, `extension_groups`, `modified`, `hidden`, `exclude_files`, `exclude_folders` — see "Typed criteria") — recursive find; results via `query find`; a refused criterion fails `InvalidFindCriteria` naming the field |
 | `find.cancel` | — | Cancel the active find session |
-| `find.jump` | — | `{"index":N}?` — open hit parent in active pane and place cursor |
+| `find.jump` | — | `{"session":S,"hit":H}` (stable hit id from `query find-results`; a replaced session is `StaleFindSession`, an unknown id `FindHitOutOfRange`) or legacy `{"index":N}` (discovery order of the unfiltered session — the same number as the hit id — whatever `find.refine` shows); omitted → the active fed tab's hit, else the result cursor. Opens the hit's parent in the active pane and places the cursor; moves the result cursor to the hit |
+| `find.refine` | — | `{"session":S?,"filter":"…"?,"sort":"discovery\|name\|size\|modified"?,"descending":false?}` — replace the Find dialog's result view: case-insensitive text matched against each hit's name and full path (`;` alternatives, `*`/`?` wildcards), sort with ties by hit id. Filters/sorts every collected hit, never one window, without another walk; omitted fields reset. Show in pane (`find.feed_to_listbox`) still feeds every collected hit |
+| `find.set_cursor` | — | `{"session":S,"hit":H}` — move the result cursor to a hit by id (it stays on that hit through sorts, filters and incoming hits) |
 | `find.feed_to_listbox` | — | Select same-directory hits in the active pane (MVP) |
+| `find.saved.save` | — | `{"name":"…","criteria":{…find.start args…},"overwrite":false?}` — store criteria under a name without running them (see "Saved searches"); `SavedSearchNameTaken` / `SavedSearchNameInvalid` / `SavedSearchLimitReached` / `InvalidFindCriteria` refuse before anything is written |
+| `find.saved.rename` | — | `{"name":"…","new_name":"…"}` — rename a saved search (`SavedSearchNameTaken` when another entry has the new name) |
+| `find.saved.delete` | — | `{"name":"…"}` — delete a saved search; a running search keeps running |
+| `find.recent.clear` | — | Empty the recent-searches history (see "Recent searches"); recording stays as set and the running search is untouched |
 | `find.close_results` | — | `{"tab":N}?` — return that tab (either column, active or not; omitted = the active tab) from find results to its own folder listing, keeping cursor/selection/filter/sort/history and the search. Does nothing on a tab not showing find results; an unknown tab id is refused (`UnknownTab`). Commands palette only — no default chord |
 | `view.open` | `F3` | `{"path":"…"?,"mode":"text\|hex\|image\|auto"?}` — open viewer (cursor file if path omitted); results via `query view` |
 | `view.close` | — | Drop the active viewer session |
@@ -2521,6 +2626,12 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 `HELM_HOTLIST_FILE` to a full file path. The TUI loads the shared hotlist for
 core commands, but does not yet provide a hotlist picker.
 
+**Saved find searches:** `data_dir()/saved-searches.json` by default, or set
+`HELM_SAVED_SEARCHES_FILE` to a full file path. The TUI attaches the store for
+the shared `find.saved.*` commands and saved-search queries; it has no saved-search
+picker yet. The recent-searches history is `saved-searches.recent.json` beside that
+file, recorded only when `[find] record_recent_searches = true` in `settings.toml`.
+
 ### What works
 
 - Two panes over real directories with bounded rows, cursor, and selection. At 80 columns and
@@ -2565,9 +2676,13 @@ core commands, but does not yet provide a hotlist picker.
 - `Alt+F7` opens the full-screen search workspace with editable Name, Content, and Root fields;
   Root starts at the active pane. Tab/Shift+Tab move between fields and Results, and Enter starts
   or restarts the bounded core search. In Results, Up/Down, PgUp/PgDn, Home, and End move the hit
-  highlight; Enter jumps through core and `f` feeds compatible same-directory hits into the
-  active list. `Alt+F7` hides a live search without cancelling it and resumes it later; Esc
-  cancels the core session and returns to the panes.
+  highlight (core's result cursor, held by hit id); Enter jumps to that hit through core and `f`
+  feeds the hits into the active list. `s` cycles the sort (found order, name, size, modified)
+  and `S` reverses it; the highlight stays on its hit. Tab from Results reaches the Filter field
+  (bottom of the results box): typing refines the list live over every collected hit, and Enter
+  returns to Results. Rows, counts ("N of M hits" while filtered), sorting and filtering all come
+  from core (`find.refine`, `Query::FindResults`). `Alt+F7` hides a live search without cancelling
+  it and resumes it later; Esc cancels the core session and returns to the panes.
 - `Ctrl+P` opens the full-screen command palette. Type to filter the live command catalog;
   Up/Down, PgUp/PgDn, Home, and End move the selection; Enter runs it through the same route
   as its key binding; Esc closes. Choose **Open Connection Manager** for saved SFTP remotes.

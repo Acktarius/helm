@@ -35,6 +35,7 @@ use crate::app::App;
 use crate::connections_file::CONNECTIONS_FILE_ENV;
 use crate::hotlist_file::HOTLIST_FILE_ENV;
 use crate::queue_dir::QUEUE_DIR_ENV;
+use crate::saved_searches_file::SAVED_SEARCHES_FILE_ENV;
 use crate::settings_file::SETTINGS_FILE_ENV;
 use crate::ShellState;
 
@@ -138,6 +139,7 @@ fn open_inner(
     let settings = stores.path().join("settings.toml");
     let connections = stores.path().join("connections.toml");
     let hotlist = stores.path().join("hotlist.toml");
+    let saved_searches = stores.path().join("saved-searches.json");
     let known_hosts = stores.path().join("known_hosts");
     std::fs::write(&known_hosts, "").expect("write isolated known_hosts fixture");
     if let Some(source) = settings_source {
@@ -158,6 +160,7 @@ fn open_inner(
     let _settings_var = scoped_var(SETTINGS_FILE_ENV, Some(settings.as_os_str()));
     let _connections_var = scoped_var(CONNECTIONS_FILE_ENV, Some(connections.as_os_str()));
     let _hotlist_var = scoped_var(HOTLIST_FILE_ENV, Some(hotlist.as_os_str()));
+    let _saved_searches_var = scoped_var(SAVED_SEARCHES_FILE_ENV, Some(saved_searches.as_os_str()));
     let _known_hosts_var = scoped_var("HELM_SFTP_KNOWN_HOSTS", Some(known_hosts.as_os_str()));
     let _credentials_var = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
     let shell = match connections_error {
@@ -167,6 +170,7 @@ fn open_inner(
     .expect("open");
     drop(_credentials_var);
     drop(_known_hosts_var);
+    drop(_saved_searches_var);
     drop(_hotlist_var);
     drop(_connections_var);
     drop(_settings_var);

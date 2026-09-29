@@ -2044,7 +2044,7 @@ fn extension_casefolded(name: &[u8]) -> &[u8] {
 /// digit run can never land inside a multi-byte character. The
 /// `natural_cmp_matches_char_wise_reference` property test pins that
 /// equivalence against a straightforward char-by-char implementation.
-fn natural_cmp(a: &str, b: &str) -> Ordering {
+pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
     natural_cmp_bytes(a.as_bytes(), b.as_bytes())
 }
 

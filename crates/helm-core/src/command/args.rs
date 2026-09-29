@@ -1420,13 +1420,58 @@ pub enum FindTargetArg {
 
 /// Jump from a find hit into the active pane (`find.jump`).
 ///
-/// Omitted `index` uses the workspace find-results cursor (defaults to 0
-/// when a session starts).
+/// `hit` names a hit by its stable id and needs `session` (the find session
+/// it came from), so a replaced search is refused instead of acted on.
+/// Legacy `index` is an index into the unfiltered session in discovery
+/// order — whatever the refined view shows — which is the same number as
+/// the hit id. Both omitted → the active tab's cursor hit when that tab
+/// shows find results, else the session's result cursor (hit `0` before
+/// one is set). `session`, when given, must name the active session.
+/// `index` together with `hit`, `hit` without `session`, and unknown keys
+/// are refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FindJumpArgs {
-    /// Hit index in the find results window. Omitted → results cursor.
+    /// Legacy: hit index in discovery order of the unfiltered session.
     #[serde(default)]
     pub index: Option<u64>,
+    /// Stable hit id ([`helm_api::FindResultHit::hit`]); needs `session`.
+    #[serde(default)]
+    pub hit: Option<u64>,
+    /// The find session the caller is acting on
+    /// ([`helm_api::FindResultsPage::session`]).
+    #[serde(default)]
+    pub session: Option<u64>,
+}
+
+/// Replace the find session's refined result view (`find.refine`): the whole
+/// view spec at once — omitted fields reset to no filter, discovery order,
+/// ascending. `filter` is case-insensitive text matched against each hit's
+/// name and full path (`;` alternatives; a part with `*`/`?` is a wildcard),
+/// at most [`helm_api::FIND_QUERY_TEXT_MAX_BYTES`]. `session`, when given,
+/// must name the active session.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindRefineArgs {
+    #[serde(default)]
+    pub session: Option<u64>,
+    #[serde(default)]
+    pub filter: String,
+    #[serde(default)]
+    pub sort: helm_api::FindResultSort,
+    #[serde(default)]
+    pub descending: bool,
+}
+
+/// Put the find session's result cursor on one hit (`find.set_cursor`),
+/// named by its stable id within `session`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindSetCursorArgs {
+    /// The find session the hit belongs to.
+    pub session: u64,
+    /// Stable hit id ([`helm_api::FindResultHit::hit`]).
+    pub hit: u64,
 }
 
 /// `find.close_results`' optional argument: which tab leaves its
@@ -1466,6 +1511,47 @@ impl<'de> Deserialize<'de> for FindCloseResultsArgs {
             Some(r) => Self { tab: r.tab },
         })
     }
+}
+
+/// Save find criteria under a name (`find.saved.save`) without running them.
+///
+/// `criteria` is a `find.start` argument object — the same draft a
+/// frontend would submit — validated the way `find.start` validates it plus
+/// the saved-search bounds (`crate::FindStartArgs::saved_criteria`); a
+/// refusal is `InvalidFindCriteria` naming the `find.start` field. `name` is
+/// trimmed and compared case-insensitively (see `crate::SavedSearchStore`).
+/// A name already saved is refused unless `overwrite` is `true`, which
+/// replaces that entry in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindSavedSaveArgs {
+    /// Name to save under, at most [`helm_api::SAVED_SEARCH_NAME_MAX_BYTES`]
+    /// UTF-8 bytes after trimming.
+    pub name: String,
+    /// The criteria, as `find.start` takes them.
+    pub criteria: FindStartArgs,
+    /// Replace an entry that already has this name (default `false`).
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// Rename a saved search (`find.saved.rename`); a name another entry has is
+/// refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindSavedRenameArgs {
+    /// Current name (trimmed, case-insensitive).
+    pub name: String,
+    /// New name, under the same rules as saving.
+    pub new_name: String,
+}
+
+/// Delete a saved search (`find.saved.delete`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindSavedDeleteArgs {
+    /// Name of the saved search (trimmed, case-insensitive).
+    pub name: String,
 }
 
 /// Viewer display mode for `view.open` / `view.set_mode` (wire string).

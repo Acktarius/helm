@@ -35,6 +35,8 @@
 //! [safety]
 //! confirm_permanent_delete = true
 //! confirm_trash = true
+//! [find]
+//! record_recent_searches = false  # opt-in recent find criteria history
 //! ```
 //!
 //! Default path: [`default_path`] (`data_dir()/settings.toml` — the same
@@ -510,6 +512,17 @@ impl Default for SafetySettings {
     }
 }
 
+/// `[find]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FindSettings {
+    /// Record each successfully submitted `find.start` in the
+    /// recent-searches history beside the saved-search store; default
+    /// `false` — criteria can hold private content text, so history is
+    /// opt-in. Turning it off through `Command::UpdateSettings` clears the
+    /// history.
+    pub record_recent_searches: bool,
+}
+
 /// Typed user settings (schema v1). `version` is a schema constant
 /// ([`SCHEMA_VERSION`]), not runtime state: saving always writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -526,6 +539,8 @@ pub struct Settings {
     pub panel: PanelSettings,
     /// `[safety]` section.
     pub safety: SafetySettings,
+    /// `[find]` section.
+    pub find: FindSettings,
 }
 
 /// Durable TOML store for [`Settings`].
@@ -623,6 +638,9 @@ impl SettingsStore {
                 confirm_permanent_delete: settings.safety.confirm_permanent_delete,
                 confirm_trash: settings.safety.confirm_trash,
             },
+            find: RawFindSettingsOut {
+                record_recent_searches: settings.find.record_recent_searches,
+            },
         };
         let body = toml::to_string_pretty(&doc).map_err(|e| SettingsError::Syntax {
             path: self.path.display().to_string(),
@@ -668,6 +686,8 @@ struct RawSettingsDoc {
     panel: RawPanelSettings,
     #[serde(default)]
     safety: RawSafetySettings,
+    #[serde(default)]
+    find: RawFindSettings,
 }
 
 fn default_version() -> u64 {
@@ -732,6 +752,12 @@ struct RawSafetySettings {
     confirm_trash: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct RawFindSettings {
+    #[serde(default)]
+    record_recent_searches: Option<bool>,
+}
+
 /// Serialization writes every field — the file is meant to be hand-edited,
 /// so defaults are spelled out, never omitted.
 #[derive(Debug, Serialize)]
@@ -743,6 +769,7 @@ struct RawSettingsDocOut<'a> {
     viewer: RawViewerSettingsOut<'a>,
     panel: RawPanelSettingsOut<'a>,
     safety: RawSafetySettingsOut,
+    find: RawFindSettingsOut,
 }
 
 #[derive(Debug, Serialize)]
@@ -784,6 +811,11 @@ struct RawPanelSettingsOut<'a> {
 struct RawSafetySettingsOut {
     confirm_permanent_delete: bool,
     confirm_trash: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct RawFindSettingsOut {
+    record_recent_searches: bool,
 }
 
 pub(crate) fn validate_pane_split_percent(value: i64) -> Result<u8, SettingsError> {
@@ -881,6 +913,9 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         safety: SafetySettings {
             confirm_permanent_delete: doc.safety.confirm_permanent_delete.unwrap_or(true),
             confirm_trash: doc.safety.confirm_trash.unwrap_or(true),
+        },
+        find: FindSettings {
+            record_recent_searches: doc.find.record_recent_searches.unwrap_or(false),
         },
     })
 }

@@ -43,7 +43,11 @@ expression: rendered
     "query_result_pane_chrome",
     "query_result_queue_summary",
     "query_result_queue_window",
+    "query_result_recent_search",
+    "query_result_recent_searches",
     "query_result_rename_target",
+    "query_result_saved_search",
+    "query_result_saved_searches",
     "query_result_selection_summary",
     "query_result_session",
     "query_result_settings",
@@ -166,7 +170,19 @@ expression: rendered
     "query_result_queue_window": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_recent_search": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_recent_searches": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_rename_target": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_saved_search": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_saved_searches": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_selection_summary": {
@@ -764,6 +780,37 @@ expression: rendered
           ]
         },
         {
+          "description": "[`Query::FindResults`] pinned a view generation the find session's result view has moved past (a `find.refine`, or newly found hits absorbed by a live read) — the page would come from another order. Re-read the live view and page from its generation instead.",
+          "type": "object",
+          "required": [
+            "StaleFindView"
+          ],
+          "properties": {
+            "StaleFindView": {
+              "type": "object",
+              "required": [
+                "actual",
+                "expected"
+              ],
+              "properties": {
+                "actual": {
+                  "description": "The view's generation when core answered.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "expected": {
+                  "description": "View generation the caller named.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "`find.start` refused one criterion; nothing was started and a running search was left alone. `field` names the argument (`name_mode`, `roots[2].path`, `modified.timezone`, …) so a frontend can show the error where that criterion is edited.",
           "type": "object",
           "required": [
@@ -793,6 +840,122 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "A saved-search name was refused (`find.saved.save` / `find.saved.rename`); nothing was written.",
+          "type": "object",
+          "required": [
+            "SavedSearchNameInvalid"
+          ],
+          "properties": {
+            "SavedSearchNameInvalid": {
+              "type": "object",
+              "required": [
+                "problem"
+              ],
+              "properties": {
+                "problem": {
+                  "description": "What is wrong with the name.",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/SavedSearchNameProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Another saved search already has this name (names compare trimmed and case-insensitively); nothing was written. `find.saved.save` replaces it only with `overwrite: true`.",
+          "type": "string",
+          "enum": [
+            "SavedSearchNameTaken"
+          ]
+        },
+        {
+          "description": "No saved search has this name.",
+          "type": "string",
+          "enum": [
+            "UnknownSavedSearch"
+          ]
+        },
+        {
+          "description": "The store already holds `max` saved searches; nothing was written.",
+          "type": "object",
+          "required": [
+            "SavedSearchLimitReached"
+          ],
+          "properties": {
+            "SavedSearchLimitReached": {
+              "type": "object",
+              "required": [
+                "max"
+              ],
+              "properties": {
+                "max": {
+                  "description": "Most saved searches a store holds ([`SAVED_SEARCHES_MAX`]).",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The saved-searches file is not valid JSON or fails its schema (including criteria `find.start` would refuse). The file is left as it is and no mutation is applied until it is fixed. Also reported for its recent-searches sibling (the error target names which file).",
+          "type": "string",
+          "enum": [
+            "SavedSearchSyntax"
+          ]
+        },
+        {
+          "description": "The saved-searches file declares a schema version this build cannot read (e.g. written by a newer Helm). The file is preserved: every mutation is refused rather than overwriting it. Also reported for its recent-searches sibling, which has its own version.",
+          "type": "object",
+          "required": [
+            "SavedSearchUnsupportedVersion"
+          ],
+          "properties": {
+            "SavedSearchUnsupportedVersion": {
+              "type": "object",
+              "required": [
+                "found",
+                "supported"
+              ],
+              "properties": {
+                "found": {
+                  "description": "Version the file declares.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "supported": {
+                  "description": "Version this build reads and writes.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Reading or atomically writing the saved-searches file failed, or no store is attached. A failed write leaves the previous file intact. Also reported for its recent-searches sibling.",
+          "type": "string",
+          "enum": [
+            "SavedSearchIo"
+          ]
+        },
+        {
+          "description": "[`Query::RecentSearch`] named an index past the end of the recent-searches history.",
+          "type": "string",
+          "enum": [
+            "UnknownRecentSearch"
+          ]
         },
         {
           "description": "A viewer command or query ran with no active viewer session.",
@@ -2196,6 +2359,14 @@ expression: rendered
                   "default": null,
                   "type": [
                     "string",
+                    "null"
+                  ]
+                },
+                "record_recent_searches": {
+                  "description": "`[find] record_recent_searches` — record successful `find.start` submissions in the recent-searches history. `false` also clears the history (before the setting is saved; a history that cannot be cleared refuses the whole update with its typed error).",
+                  "default": null,
+                  "type": [
+                    "boolean",
                     "null"
                   ]
                 },
@@ -4452,6 +4623,170 @@ expression: rendered
         }
       }
     },
+    "FindCriteriaDraft": {
+      "description": "Complete find criteria in their canonical form — what a saved search holds and what loading one returns as the draft.\n\nEvery criterion is explicit (no legacy argument, nothing left to a default), and the field names are `find.start`'s own: the object is a `find.start` argument object as it stands, so a frontend submits a loaded draft verbatim. `roots` is present only for `scope: custom`. Content options are reset (`contains`, both flags `false`) when there is no `content`, since they mean nothing without it. A pane scope (`current_pane`, `both_panes`, `selected_folders`) resolves to folders when the draft is submitted, never when it is saved or loaded.",
+      "type": "object",
+      "required": [
+        "content_match_case",
+        "content_mode",
+        "content_whole_word",
+        "hidden",
+        "name",
+        "name_match_case",
+        "name_mode",
+        "name_target",
+        "scope",
+        "target"
+      ],
+      "properties": {
+        "content": {
+          "description": "Content text; `None` = no content criterion.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content_match_case": {
+          "description": "Case-sensitive content matching.",
+          "type": "boolean"
+        },
+        "content_mode": {
+          "description": "How the content text matches.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindContentMode"
+            }
+          ]
+        },
+        "content_whole_word": {
+          "description": "Whole-word content matching.",
+          "type": "boolean"
+        },
+        "exclude_files": {
+          "description": "File basename exclusion patterns.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exclude_folders": {
+          "description": "Folder basename exclusion patterns.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "extension_groups": {
+          "description": "Extension group ids.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hidden": {
+          "description": "Hidden-entry handling.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindHidden"
+            }
+          ]
+        },
+        "max_depth": {
+          "description": "Walk depth cap (`0` = root entries only, `None` = unlimited).",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "modified": {
+          "description": "Modified-date criterion (a relative age stays relative).",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindModified"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "Name pattern text.",
+          "type": "string"
+        },
+        "name_match_case": {
+          "description": "Case-sensitive name matching.",
+          "type": "boolean"
+        },
+        "name_mode": {
+          "description": "How name parts match.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindNameMode"
+            }
+          ]
+        },
+        "name_target": {
+          "description": "What the name pattern matches.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindNameTarget"
+            }
+          ]
+        },
+        "roots": {
+          "description": "`custom` folders (path + remote identity; never a credential).",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FindRoot"
+          }
+        },
+        "scope": {
+          "description": "Where to search.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindScope"
+            }
+          ]
+        },
+        "size_max": {
+          "description": "Inclusive maximum size in bytes.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "size_min": {
+          "description": "Inclusive minimum size in bytes.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "target": {
+          "description": "Entry kind.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindQueryTarget"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "FindCriteriaProblem": {
       "description": "What is wrong with one `find.start` criterion — the `problem` of [`ApiErrorKind::InvalidFindCriteria`], whose `field` names the argument (`name_mode`, `roots[2].path`, `modified.timezone`, …).",
       "oneOf": [
@@ -5184,6 +5519,115 @@ expression: rendered
         }
       }
     },
+    "FindResultCursor": {
+      "description": "The find session's result cursor ([`FindResultsPage::cursor`]): held by hit id, so sorting, filtering and incoming hits move its position, never its hit.",
+      "type": "object",
+      "required": [
+        "hit"
+      ],
+      "properties": {
+        "hit": {
+          "description": "The hit the cursor is on.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "position": {
+          "description": "Its index in the refined view; `None` while the filter hides it.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FindResultHit": {
+      "description": "One hit of a [`FindResultsPage`].",
+      "type": "object",
+      "required": [
+        "hit",
+        "is_dir",
+        "is_hidden",
+        "is_symlink",
+        "name",
+        "path",
+        "size"
+      ],
+      "properties": {
+        "hit": {
+          "description": "Stable hit id within its session: the hit's discovery number (`0` for the first hit found). It never changes when the view is sorted, filtered or receives new hits, and it equals the hit's index in the legacy discovery-order window ([`Query::Find`]). Only meaningful together with [`FindResultsPage::session`].",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "is_dir": {
+          "type": "boolean"
+        },
+        "is_hidden": {
+          "type": "boolean"
+        },
+        "is_symlink": {
+          "type": "boolean"
+        },
+        "mtime": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "name": {
+          "description": "Basename (display string).",
+          "type": "string"
+        },
+        "path": {
+          "description": "Full path (display string).",
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FindResultSort": {
+      "description": "Sort key of a find session's refined result view (`find.refine`). Every key breaks ties by ascending hit id — discovery order — in both directions, so equal keys never swap places between pages or refreshes.",
+      "oneOf": [
+        {
+          "description": "The order the walk found the hits in (the hit id). The default.",
+          "type": "string",
+          "enum": [
+            "discovery"
+          ]
+        },
+        {
+          "description": "Basename, natural and case-insensitive (`file2` before `file10`).",
+          "type": "string",
+          "enum": [
+            "name"
+          ]
+        },
+        {
+          "description": "Size in bytes.",
+          "type": "string",
+          "enum": [
+            "size"
+          ]
+        },
+        {
+          "description": "Modified time; a hit without one sorts before every dated hit ascending (after them descending).",
+          "type": "string",
+          "enum": [
+            "modified"
+          ]
+        }
+      ]
+    },
     "FindResultsInfo": {
       "description": "Find-query summary for a pane in [`ListingKind::FindResults`] mode — what a frontend needs to render a \"find results\" badge.",
       "type": "object",
@@ -5208,6 +5652,121 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "FindResultsPage": {
+      "description": "Answer of [`Query::FindResults`]: one bounded page of the active find session's refined view — the complete collected hit set filtered and sorted in core (`find.refine`), never one window of it.",
+      "type": "object",
+      "required": [
+        "collected",
+        "complete",
+        "descending",
+        "filter",
+        "filtered",
+        "hits",
+        "offset",
+        "session",
+        "sort",
+        "view_generation"
+      ],
+      "properties": {
+        "collected": {
+          "description": "Hits collected by the search and absorbed by this view.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "complete": {
+          "description": "`true` once the walk has settled and this view has absorbed every hit it found — a snapshot page never claims completion early.",
+          "type": "boolean"
+        },
+        "cursor": {
+          "description": "The result cursor; `None` until one is set (`find.set_cursor`, `find.jump`, a fed pane's cursor).",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindResultCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "descending": {
+          "type": "boolean"
+        },
+        "filter": {
+          "description": "The active name/path filter (empty = every collected hit).",
+          "type": "string"
+        },
+        "filtered": {
+          "description": "Of those, hits the filter keeps — the length of the refined view.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "hits": {
+          "description": "At most [`FIND_RESULTS_WINDOW_MAX`] hits.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FindResultHit"
+          }
+        },
+        "offset": {
+          "description": "Index of `hits[0]` in the refined view (clamped to `filtered`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "outcome": {
+          "description": "How the walk ended so far — see [`FindOutcome`].",
+          "default": "unknown",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindOutcome"
+            }
+          ]
+        },
+        "session": {
+          "description": "The session these hits belong to (same as [`FindStatus::session`]).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "sort": {
+          "$ref": "#/definitions/FindResultSort"
+        },
+        "view_generation": {
+          "description": "Identity of the view this page was cut from. It changes whenever `find.refine` runs and whenever the view absorbs newly found hits; name it in [`Query::FindResults`] `view` to page a stable snapshot.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FindRoot": {
+      "description": "One folder a find searches, as `find.start` takes it: the path plus, for a remote folder, the remote identity it was captured with — the same pair a [`PaneRoute::File`] carries, so a root read back from [`FindQueryInfo::roots`] reopens the same place. A `remote` that no longer matches what `path` names is refused, never searched as if it did.",
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "description": "Folder path (display form, as tab routes carry it), at most [`FIND_ROOT_PATH_MAX_BYTES`], absolute, without `.` / `..` segments.",
+          "type": "string"
+        },
+        "remote": {
+          "description": "Remote identity of the folder, when it is remote.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RemoteRouteIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "FindRootState": {
       "description": "State of one submitted root ([`FindRootStatus`]).",
@@ -5332,6 +5891,19 @@ expression: rendered
           ]
         }
       ]
+    },
+    "FindSettingsSnapshot": {
+      "description": "The `[find]` settings section, on the wire — part of [`SettingsSnapshot`].",
+      "type": "object",
+      "required": [
+        "record_recent_searches"
+      ],
+      "properties": {
+        "record_recent_searches": {
+          "description": "Record successfully submitted find criteria in the recent-searches history ([`Query::RecentSearches`]). Default `false`: criteria can hold private content text, so history is opt-in. Turning it off through [`Command::UpdateSettings`] also clears the history.",
+          "type": "boolean"
+        }
+      }
     },
     "FindSkipReason": {
       "description": "Why an entry a find could not judge was skipped ([`FindSkippedEntry::reason`]). Every reason is incomplete coverage — intentional exclusions are never listed as skips.",
@@ -7684,6 +8256,112 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "One page of the active find session's refined result view ([`FindResultsPage`]): the complete collected hit set, filtered and sorted by `find.refine`, with stable hit ids, filtered and collected counts and the result cursor. No filesystem access.\n\n`len` defaults to [`FIND_RESULTS_WINDOW_DEFAULT`] and is clamped to [`FIND_RESULTS_WINDOW_MAX`]. `session` works as for [`Self::FindStatus`]. `view` pins a [`FindResultsPage::view_generation`]: while the view is unchanged the page is cut from that snapshot (hits found since are not absorbed); once a refine or an unpinned read has moved the view on, the request is refused with [`ApiErrorKind::StaleFindView`]. Omitted → the live view, absorbing every hit found so far. Refused with [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`] like [`Self::Find`].",
+          "type": "object",
+          "required": [
+            "FindResults"
+          ],
+          "properties": {
+            "FindResults": {
+              "type": "object",
+              "properties": {
+                "len": {
+                  "default": null,
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "default": 0,
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "session": {
+                  "default": null,
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "view": {
+                  "default": null,
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Every saved search, in saved order (at most [`SAVED_SEARCHES_MAX`]), read from the attached store at the time of the query. Refused with [`ApiErrorKind::NoWorkspace`] without a workspace, and with the store's typed error ([`ApiErrorKind::SavedSearchSyntax`], [`ApiErrorKind::SavedSearchUnsupportedVersion`], [`ApiErrorKind::SavedSearchIo`]) when the file cannot be read as this build's schema — never as an empty list.",
+          "type": "string",
+          "enum": [
+            "SavedSearches"
+          ]
+        },
+        {
+          "description": "Load one saved search as a draft ([`SavedSearchDraft`]): names compare the way saving does (trimmed, case-insensitive). Loading only reads — it never starts, stops or replaces a find session or its results. An unknown name is refused with [`ApiErrorKind::UnknownSavedSearch`].",
+          "type": "object",
+          "required": [
+            "SavedSearch"
+          ],
+          "properties": {
+            "SavedSearch": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The recent-searches history ([`RecentSearchList`]): the last [`RECENT_SEARCHES_MAX`] successfully submitted criteria, newest first, and whether recording is on. Read from the history file at the time of the query; a file this build cannot read is refused with the saved-search file kinds ([`ApiErrorKind::SavedSearchSyntax`], [`ApiErrorKind::SavedSearchUnsupportedVersion`], [`ApiErrorKind::SavedSearchIo`]) — never answered as empty.",
+          "type": "string",
+          "enum": [
+            "RecentSearches"
+          ]
+        },
+        {
+          "description": "Load one recent entry as a draft ([`RecentSearchDraft`]); `index` counts from the newest (`0`). Loading only reads — it never starts, stops or replaces a find session and never reorders the history. An index past the end is refused with [`ApiErrorKind::UnknownRecentSearch`].",
+          "type": "object",
+          "required": [
+            "RecentSearch"
+          ],
+          "properties": {
+            "RecentSearch": {
+              "type": "object",
+              "required": [
+                "index"
+              ],
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Last computed multi-rename preview rows plus undo availability.\n\nUnarmed (no preview / no undo slot) answers with empty rows and `undo_slot_armed: false` / `apply_job_completed: false` — absence is data, not an error. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
           "type": "string",
           "enum": [
@@ -8481,6 +9159,74 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Answers [`Query::FindResults`] — one page of the refined view.",
+          "type": "object",
+          "required": [
+            "FindResults"
+          ],
+          "properties": {
+            "FindResults": {
+              "$ref": "#/definitions/FindResultsPage"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::SavedSearches`] — saved searches in saved order.",
+          "type": "object",
+          "required": [
+            "SavedSearches"
+          ],
+          "properties": {
+            "SavedSearches": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SavedSearchInfo"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::SavedSearch`] — one saved search as a draft.",
+          "type": "object",
+          "required": [
+            "SavedSearch"
+          ],
+          "properties": {
+            "SavedSearch": {
+              "$ref": "#/definitions/SavedSearchDraft"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::RecentSearches`] — the history, newest first.",
+          "type": "object",
+          "required": [
+            "RecentSearches"
+          ],
+          "properties": {
+            "RecentSearches": {
+              "$ref": "#/definitions/RecentSearchList"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::RecentSearch`] — one recent entry as a draft.",
+          "type": "object",
+          "required": [
+            "RecentSearch"
+          ],
+          "properties": {
+            "RecentSearch": {
+              "$ref": "#/definitions/RecentSearchDraft"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Answers [`Query::MultiRenamePreview`] — preview rows plus undo flags.",
           "type": "object",
           "required": [
@@ -8788,6 +9534,66 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        }
+      }
+    },
+    "RecentSearchDraft": {
+      "description": "One recent entry loaded as a draft ([`Query::RecentSearch`]) — nothing started.",
+      "type": "object",
+      "required": [
+        "criteria",
+        "index",
+        "roots"
+      ],
+      "properties": {
+        "criteria": {
+          "description": "The complete criteria, ready to submit to `find.start` (a pane scope resolves against the panes as they are at that submission).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindCriteriaDraft"
+            }
+          ]
+        },
+        "index": {
+          "description": "Position in the history (`0` = newest) when it was loaded.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "roots": {
+          "description": "One state per `criteria.roots` entry, in order (empty for a pane scope) — see [`SavedSearchRootState`].",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SavedSearchRootState"
+          }
+        }
+      }
+    },
+    "RecentSearchList": {
+      "description": "The recent-searches history — answers [`Query::RecentSearches`].",
+      "type": "object",
+      "required": [
+        "entries",
+        "recording"
+      ],
+      "properties": {
+        "entries": {
+          "description": "At most [`RECENT_SEARCHES_MAX`] criteria in canonical form, newest first, each as it was submitted: a pane scope is kept as the scope, and `custom` roots carry the remote identity they resolved to (never a credential). Resubmitting identical criteria moves that entry to the front rather than adding a second one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FindCriteriaDraft"
+          }
+        },
+        "record_error": {
+          "description": "Why the most recent recording in this workspace failed (a history write that failed, or a history file this build cannot read or write); `None` once a later recording or a clear succeeds. A failed recording never fails or undoes the search it followed, and leaves the history as it was.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recording": {
+          "description": "Whether successful `find.start` submissions are being recorded (`[find] record_recent_searches`; off by default).",
+          "type": "boolean"
         }
       }
     },
@@ -9444,6 +10250,134 @@ expression: rendered
         }
       ]
     },
+    "SavedSearchDraft": {
+      "description": "A loaded saved search ([`Query::SavedSearch`]) — the draft, nothing started.",
+      "type": "object",
+      "required": [
+        "criteria",
+        "name",
+        "roots"
+      ],
+      "properties": {
+        "criteria": {
+          "description": "The complete criteria, ready to submit to `find.start`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindCriteriaDraft"
+            }
+          ]
+        },
+        "name": {
+          "description": "The name, as saved.",
+          "type": "string"
+        },
+        "roots": {
+          "description": "One state per `criteria.roots` entry, in order (empty for a pane scope).",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SavedSearchRootState"
+          }
+        }
+      }
+    },
+    "SavedSearchInfo": {
+      "description": "One saved search as [`Query::SavedSearches`] lists it.",
+      "type": "object",
+      "required": [
+        "name",
+        "scope"
+      ],
+      "properties": {
+        "name": {
+          "description": "The name, as saved (trimmed; at most [`SAVED_SEARCH_NAME_MAX_BYTES`]).",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Where the saved criteria search.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindScope"
+            }
+          ]
+        }
+      }
+    },
+    "SavedSearchNameProblem": {
+      "description": "Why a saved-search name was refused ([`ApiErrorKind::SavedSearchNameInvalid`]).",
+      "oneOf": [
+        {
+          "description": "Nothing but whitespace.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "empty"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Longer than `max_bytes` UTF-8 bytes after trimming.",
+          "type": "object",
+          "required": [
+            "kind",
+            "max_bytes"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "too_long"
+              ]
+            },
+            "max_bytes": {
+              "description": "Largest accepted length in bytes.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "description": "Contains a control character (tab, line break, …).",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "control_character"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "SavedSearchRootState": {
+      "description": "Whether a saved `custom` root can be searched as it was saved.",
+      "oneOf": [
+        {
+          "description": "Local, or remote with its saved identity currently connected.",
+          "type": "string",
+          "enum": [
+            "available"
+          ]
+        },
+        {
+          "description": "Remote, and no connected location has the saved identity at that path any more: `find.start` would refuse this root (`InvalidFindCriteria { field: \"roots[i].remote\" }`) until the location is connected again. The saved identity is returned as it was saved — core never substitutes another location or path.",
+          "type": "string",
+          "enum": [
+            "unavailable"
+          ]
+        }
+      ]
+    },
     "SelectionSummary": {
       "description": "Bounded whole-selection aggregates for one opaque tab.\n\nThis is the footer/status contract: exact selected and hidden-selected counts, known bytes, and how many selected items still lack a size. It never carries names, ids, or listing rows.",
       "type": "object",
@@ -9584,6 +10518,17 @@ expression: rendered
         "viewer"
       ],
       "properties": {
+        "find": {
+          "description": "`[find]` section. Defaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries it.",
+          "default": {
+            "record_recent_searches": false
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindSettingsSnapshot"
+            }
+          ]
+        },
         "keymap": {
           "$ref": "#/definitions/KeymapSettingsSnapshot"
         },

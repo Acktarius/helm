@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "recent": [
+    {
+      "scope": "current_pane",
+      "name": "*.rs",
+      "name_mode": "wildcard",
+      "name_target": "name",
+      "name_match_case": false,
+      "content": "TODO",
+      "content_mode": "contains",
+      "content_match_case": false,
+      "content_whole_word": true,
+      "target": "files",
+      "extension_groups": [],
+      "size_min": null,
+      "size_max": null,
+      "modified": { "kind": "within", "amount": 7, "unit": "days" },
+      "hidden": "exclude",
+      "max_depth": null,
+      "exclude_files": [],
+      "exclude_folders": ["target"]
+    },
+    {
+      "scope": "custom",
+      "roots": [
+        {
+          "path": "/remote/sftp/files.example/22/me/reports",
+          "remote": {
+            "protocol": "sftp",
+            "host": "files.example",
+            "port": 22,
+            "username": "me",
+            "root": "/",
+            "relative_path": "reports"
+          }
+        }
+      ],
+      "name": "*.pdf",
+      "name_mode": "wildcard",
+      "name_target": "name",
+      "name_match_case": false,
+      "content": null,
+      "content_mode": "contains",
+      "content_match_case": false,
+      "content_whole_word": false,
+      "target": "files",
+      "extension_groups": [],
+      "size_min": null,
+      "size_max": null,
+      "modified": null,
+      "hidden": "include",
+      "max_depth": null,
+      "exclude_files": [],
+      "exclude_folders": []
+    }
+  ]
+}

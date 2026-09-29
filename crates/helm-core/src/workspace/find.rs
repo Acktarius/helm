@@ -15,6 +15,19 @@
 //! `find.close_results` ([`Workspace::close_find_results`]) is the one exit
 //! that does not navigate: it drops a single tab's overlay and nothing else.
 //! `find.cancel` drops every tab's overlay together with the session.
+//!
+//! # Hit identity, refined view and the result cursor
+//!
+//! A hit's stable id is its discovery number — its index in the session's
+//! append-only hit list — so a fed pane's row number (the collected session
+//! in discovery order) and a legacy `find.jump` `index` are both hit ids.
+//! The Find dialog's refined view (`find.refine`, `Query::FindResults`) and
+//! the result cursor live in the [`FindSession`], by hit id: they go with
+//! their search, and no sort, filter or incoming hit can move the cursor
+//! onto another hit (reconciliation C7 — this replaced a workspace-wide
+//! cursor INDEX that every feed reset). Each fed tab keeps its own row
+//! cursor; moving it moves the result cursor to that hit, and a bare
+//! `find.jump` from a fed tab jumps to the tab's own hit.
 
 use std::sync::Arc;
 
@@ -24,7 +37,7 @@ use helm_vfs::VPath;
 use helm_api::FindScope;
 
 use crate::clock::{SystemWallClock, WallClock};
-use crate::command::{FindCriteria, FindStartArgs};
+use crate::command::{FindCriteria, FindJumpArgs, FindRefineArgs, FindStartArgs};
 use crate::error::{CoreError, Result};
 use crate::find::{
     resolve_modified, FindFilters, FindHit, FindQuery, FindSession, FindTarget, OsLocalZone,
@@ -135,14 +148,18 @@ impl Workspace {
     }
 
     /// Land the active tab's find-results cursor on `index` (callers clamp
-    /// against the hit count), keeping the workspace find cursor in sync so
-    /// a later `find.jump` without an index targets the hit the user sees.
+    /// against the hit count), moving the session's result cursor to that
+    /// hit — a fed row number is the hit id — so the Find dialog and a later
+    /// `find.jump` without an index target the hit the user sees.
     pub(super) fn land_find_cursor(&mut self, index: usize) {
         let Ok(file) = self.active_tab_mut().file_mut() else {
             return;
         };
         file.set_find_view_cursor(index);
-        self.find_cursor = index;
+        if let Some(session) = self.find_session.as_mut() {
+            // Clamped by every caller, so the hit exists.
+            let _ = session.set_cursor_hit(index as u64);
+        }
         // Quick view resolves through `cursor_path`, which is find-mode
         // aware — a moved find cursor previews its hit.
         self.sync_quick_view();
@@ -238,14 +255,62 @@ impl Workspace {
         Ok(window)
     }
 
-    /// Results-cursor index used when `find.jump` omits `index`.
+    /// The session's result cursor as a legacy index (the hit id; `0`
+    /// without a session or before a cursor is set) — `Query::Find`'s
+    /// `find_cursor`.
     pub fn find_cursor(&self) -> usize {
-        self.find_cursor
+        self.find_session
+            .as_ref()
+            .and_then(FindSession::cursor_hit)
+            .map_or(0, |hit| hit as usize)
     }
 
-    /// Set the find-results cursor (clamped by callers / jump).
+    /// Put the session's result cursor on hit `index` (a legacy index is
+    /// the hit id). No session, or no such hit: nothing changes.
     pub fn set_find_cursor(&mut self, index: usize) {
-        self.find_cursor = index;
+        if let Some(session) = self.find_session.as_mut() {
+            let _ = session.set_cursor_hit(index as u64);
+        }
+    }
+
+    /// The active find session, checked against the one the caller names:
+    /// [`CoreError::NoFindSession`] without one, and
+    /// [`CoreError::StaleFindSession`] when `expected` was replaced.
+    fn checked_find_session(&mut self, expected: Option<u64>) -> Result<&mut FindSession> {
+        let session = self.find_session.as_mut().ok_or(CoreError::NoFindSession)?;
+        if let Some(expected) = expected {
+            let actual = session.source_id();
+            if expected != actual {
+                return Err(CoreError::StaleFindSession { expected, actual });
+            }
+        }
+        Ok(session)
+    }
+
+    /// `find.refine`: replace the session's refined result view. Rebuilds
+    /// over every collected hit; nothing is listed, stat'ed or read.
+    pub fn refine_find_results(&mut self, args: FindRefineArgs) -> Result<()> {
+        self.checked_find_session(args.session)?
+            .refine(args.filter, args.sort, args.descending)
+    }
+
+    /// `find.set_cursor`: put the result cursor on `hit` of `session`.
+    pub fn set_find_result_cursor(&mut self, session: u64, hit: u64) -> Result<()> {
+        self.checked_find_session(Some(session))?
+            .set_cursor_hit(hit)
+    }
+
+    /// `Query::FindResults`: one page of the refined view (see
+    /// [`FindSession::results_page`]).
+    pub fn find_results_page(
+        &mut self,
+        session: Option<u64>,
+        view: Option<u64>,
+        offset: u64,
+        len: Option<u32>,
+    ) -> Result<helm_api::FindResultsPage> {
+        self.checked_find_session(session)?
+            .results_page(view, offset, len)
     }
 
     /// `find.start`: start a new walk, replacing any prior session.
@@ -257,6 +322,11 @@ impl Workspace {
     /// Every refusal — including an invalid regex name pattern — happens
     /// BEFORE the prior session is touched, so a rejected start never
     /// destroys running results.
+    ///
+    /// With `[find] record_recent_searches` on, the started search's
+    /// criteria are recorded in the recent-searches history once the new
+    /// session is in place (see `workspace::saved_searches`); a refused start
+    /// records nothing, and a failed recording does not fail the start.
     pub fn start_find(&mut self, args: FindStartArgs) -> Result<()> {
         let mut criteria = args.criteria()?;
         // Relative ages and calendar days resolve once, now, against the
@@ -277,6 +347,8 @@ impl Workspace {
             criteria.modified = Some(dates.recorded.clone());
         }
         let roots = self.resolve_find_roots(&criteria)?;
+        let resolved_remotes: Vec<_> = roots.iter().map(|(_, remote)| remote.clone()).collect();
+        let recordable = self.recordable_criteria(&args, &resolved_remotes);
         let Some((root, _)) = roots.first().cloned() else {
             return Err(CoreError::InvalidFindCriteria {
                 field: "roots".to_owned(),
@@ -323,7 +395,9 @@ impl Workspace {
             prev.cancel();
         }
         self.find_session = Some(session);
-        self.find_cursor = 0;
+        if let Some(recorded) = recordable {
+            self.record_recent_search(&recorded);
+        }
         Ok(())
     }
 
@@ -517,21 +591,51 @@ impl Workspace {
         Ok(())
     }
 
-    /// `find.jump`: navigate the active pane to the hit's parent and place
-    /// the cursor on the file when it appears in the listing.
-    pub fn jump_find(&mut self, index: Option<u64>) -> Result<()> {
-        let (parent, leaf, idx) = {
-            let session = self.find_session.as_ref().ok_or(CoreError::NoFindSession)?;
-            let idx = index.map(|i| i as usize).unwrap_or(self.find_cursor);
-            let total = session.query_window(0, 0).total;
-            let hit = session.hit_at(idx).ok_or(CoreError::FindHitOutOfRange {
-                index: idx as u64,
-                total,
-            })?;
-            let parent = parent_of(&hit.path).unwrap_or_else(|| VPath::from_segments(Vec::new()));
-            (parent, hit.display_name.clone(), idx)
+    /// `find.jump`: navigate the active pane to a hit's parent and place the
+    /// cursor on the file when it appears in the listing — see
+    /// [`FindJumpArgs`] for how the hit is named. Every refusal (ambiguous
+    /// arguments, a replaced session, an unknown hit) happens before
+    /// anything moves.
+    pub fn jump_find(&mut self, args: FindJumpArgs) -> Result<()> {
+        let refuse = |message: &str| CoreError::InvalidArguments {
+            id: "find.jump".into(),
+            message: message.to_owned(),
         };
-        self.find_cursor = idx;
+        if args.index.is_some() && args.hit.is_some() {
+            return Err(refuse(
+                "name the hit by `hit` or by legacy `index`, not both",
+            ));
+        }
+        if args.hit.is_some() && args.session.is_none() {
+            return Err(refuse("a `hit` id needs the `session` it belongs to"));
+        }
+        let fed_cursor = self.active_find_view().map(|(cursor, _)| cursor as u64);
+        let session = self.checked_find_session(args.session)?;
+        let hit = args
+            .hit
+            .or(args.index)
+            .or(fed_cursor)
+            .or_else(|| session.cursor_hit())
+            .unwrap_or(0);
+        self.jump_to_find_hit(hit)
+    }
+
+    /// Jump to hit `hit` of the active session (see [`Self::jump_find`]) and
+    /// put the result cursor on it.
+    pub(super) fn jump_to_find_hit(&mut self, hit: u64) -> Result<()> {
+        let (parent, leaf) = {
+            let session = self.find_session.as_mut().ok_or(CoreError::NoFindSession)?;
+            session.set_cursor_hit(hit)?;
+            let found = usize::try_from(hit)
+                .ok()
+                .and_then(|index| session.hit_at(index))
+                .ok_or(CoreError::FindHitOutOfRange {
+                    index: hit,
+                    total: session.hit_count(),
+                })?;
+            let parent = parent_of(&found.path).unwrap_or_else(|| VPath::from_segments(Vec::new()));
+            (parent, found.display_name.clone())
+        };
 
         let side = self.active_side;
         let tab_index = self.column(side).active_index();
@@ -577,10 +681,14 @@ impl Workspace {
     /// a view overlay showing the workspace find session's hits flat (see
     /// module docs). Requires a live find session; the tab's directory
     /// listing stays alive underneath and any navigation exits the overlay.
+    ///
+    /// The feed is the whole collected session in discovery order — never
+    /// the Find dialog's refined view — and it leaves the session's result
+    /// cursor alone: feeding a second tab must not reset the cursor another
+    /// fed tab or the dialog placed (reconciliation C7).
     pub fn feed_find_to_listbox(&mut self) -> Result<()> {
         let _session = self.find_session.as_ref().ok_or(CoreError::NoFindSession)?;
         self.active_tab_mut().file_mut()?.enter_find_view();
-        self.find_cursor = 0;
         Ok(())
     }
 }

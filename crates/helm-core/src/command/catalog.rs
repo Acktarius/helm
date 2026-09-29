@@ -51,6 +51,7 @@ use super::args::{
     ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs,
     ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs,
     FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs,
+    FindRefineArgs, FindSavedDeleteArgs, FindSavedRenameArgs, FindSavedSaveArgs, FindSetCursorArgs,
     FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
     LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
@@ -835,6 +836,26 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Navigation,
             None,
         ),
+        // workspace-find-redesign 7.4: the Find dialog's result refinement
+        // and cursor, by stable hit id. No default bindings.
+        CommandMeta::new::<FindRefineArgs>(
+            CommandId::new("find.refine"),
+            "Refine Find Results",
+            Category::Navigation,
+            None,
+        )
+        .with_description(
+            "Filters and sorts every collected find hit (name/path text; discovery,              name, size or modified order) without searching again. Applies to the              Find dialog's results; Show in pane still shows every collected hit.",
+        ),
+        CommandMeta::new::<FindSetCursorArgs>(
+            CommandId::new("find.set_cursor"),
+            "Set Find Result Cursor",
+            Category::Navigation,
+            None,
+        )
+        .with_description(
+            "Moves the find result cursor to one hit, named by its id within its              search; a replaced search or unknown hit is refused.",
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("find.feed_to_listbox"),
             "Feed Find Hits to Listbox",
@@ -855,6 +876,45 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
              its cursor, selection, filter, sort and history; the search stays \
              available. Available when the tab shows find results; otherwise \
              does nothing. Omitting the tab addresses the active tab.",
+        ),
+        // workspace-find-redesign 7.1: named criteria in the saved-search
+        // store. No bindings — the Find dialog's Saved page (and scripts)
+        // invoke them with arguments; none of them touches the running
+        // search.
+        CommandMeta::new::<FindSavedSaveArgs>(
+            CommandId::new("find.saved.save"),
+            "Save Find Criteria",
+            Category::Navigation,
+            None,
+        )
+        .with_description(
+            "Stores find criteria under a name without running them; the current              search and its results stay as they are.",
+        ),
+        CommandMeta::new::<FindSavedRenameArgs>(
+            CommandId::new("find.saved.rename"),
+            "Rename Saved Search",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<FindSavedDeleteArgs>(
+            CommandId::new("find.saved.delete"),
+            "Delete Saved Search",
+            Category::Navigation,
+            None,
+        )
+        .with_description(
+            "Removes a saved search; a search that is running keeps running.",
+        ),
+        // workspace-find-redesign 7.2: empty the recent-searches history.
+        // Recording itself is the `[find] record_recent_searches` setting.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("find.recent.clear"),
+            "Clear Recent Searches",
+            Category::Navigation,
+            None,
+        )
+        .with_description(
+            "Forgets the recently submitted find criteria; recording stays as set and the              current search and its results stay as they are.",
         ),
         // --- Internal viewer (Phase 6) ---------------------------------
         CommandMeta::new::<ViewOpenArgs>(

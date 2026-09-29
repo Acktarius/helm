@@ -202,6 +202,96 @@
 //!   skipped entries in walk order with a typed [`FindSkipReason`], at most
 //!   [`FIND_SKIPPED_PAGE_MAX`] per page and [`FIND_SKIPPED_RETAINED_MAX`]
 //!   retained (counts go on past that, flagged `more_not_retained`).
+//! - **Saved searches (additions only).** Registry commands
+//!   `find.saved.save` (`{name, criteria, overwrite?}` — `criteria` is a
+//!   `find.start` argument object), `find.saved.rename` (`{name, new_name}`)
+//!   and `find.saved.delete` (`{name}`), and queries
+//!   [`Query::SavedSearches`] → [`QueryResult::SavedSearches`]
+//!   ([`SavedSearchInfo`]) and [`Query::SavedSearch`] →
+//!   [`QueryResult::SavedSearch`] ([`SavedSearchDraft`]: the name, a
+//!   [`FindCriteriaDraft`] — complete criteria in canonical form that
+//!   `find.start` accepts verbatim — and one [`SavedSearchRootState`] per
+//!   custom root). None of them starts, stops or replaces a find session.
+//!   At most [`SAVED_SEARCHES_MAX`] entries; names at most
+//!   [`SAVED_SEARCH_NAME_MAX_BYTES`] UTF-8 bytes, trimmed, unique
+//!   case-insensitively; a saved `name` / `content` text at most
+//!   [`FIND_QUERY_TEXT_MAX_BYTES`] (refused, never cut). New refusal kinds:
+//!   [`ApiErrorKind::SavedSearchNameInvalid`] ([`SavedSearchNameProblem`]),
+//!   [`ApiErrorKind::SavedSearchNameTaken`],
+//!   [`ApiErrorKind::UnknownSavedSearch`],
+//!   [`ApiErrorKind::SavedSearchLimitReached`],
+//!   [`ApiErrorKind::SavedSearchSyntax`],
+//!   [`ApiErrorKind::SavedSearchUnsupportedVersion`] and
+//!   [`ApiErrorKind::SavedSearchIo`]; invalid criteria are the existing
+//!   [`ApiErrorKind::InvalidFindCriteria`] naming the `find.start` field.
+//!   **Persisted schema:** `saved-searches.json` is versioned (v1, schema on
+//!   `helm_core`'s saved-search store). A file declaring another version is
+//!   reported and never overwritten — an older core refuses every mutation of
+//!   a newer file rather than downgrading it. An older core refuses the new
+//!   queries as unknown variants and the new command ids as unknown commands.
+//! - **Recent criteria (additions only).** A typed setting
+//!   `[find] record_recent_searches` (default `false`: criteria can hold
+//!   private content text) — [`Command::UpdateSettings`] gains the optional
+//!   `record_recent_searches` field and [`SettingsSnapshot`] the `find`
+//!   section ([`FindSettingsSnapshot`], `#[serde(default)]`, so an older
+//!   snapshot still parses). While it is on, every successful `find.start`
+//!   records its criteria in canonical form ([`FindCriteriaDraft`]; a pane
+//!   scope kept as the scope, `custom` roots with the remote identity they
+//!   resolved to, never a credential) at the front of a history of at most
+//!   [`RECENT_SEARCHES_MAX`], a resubmission moving to the front instead of
+//!   repeating; refused or invalid starts are never recorded, and a failed
+//!   recording never fails the search ([`RecentSearchList::record_error`]
+//!   reports it). Setting it to `false` clears the history first. New:
+//!   [`Query::RecentSearches`] → [`QueryResult::RecentSearches`]
+//!   ([`RecentSearchList`]), [`Query::RecentSearch`] →
+//!   [`QueryResult::RecentSearch`] ([`RecentSearchDraft`] — loading starts
+//!   nothing), the registry command `find.recent.clear`, and the refusal
+//!   [`ApiErrorKind::UnknownRecentSearch`]. Promoting a recent entry is
+//!   `find.saved.save` with its draft, under the saved-search name rules.
+//!   **Persisted schema:** the history is its own versioned file beside
+//!   `saved-searches.json` (`saved-searches.recent.json`, v1), so the
+//!   saved-searches schema stays v1 and recording never rewrites explicit
+//!   saves; its read errors reuse the saved-search file kinds with the
+//!   history file as the target, and a newer history file is preserved. An
+//!   older core ignores the unknown settings key (and drops it on its next
+//!   settings save, which leaves recording off), refuses the new queries as
+//!   unknown variants and the new command id as an unknown command.
+//! - **Hit identity and result refinement (additions only).** Every collected
+//!   hit has a stable id within its session — its discovery number, the same
+//!   number as its index in the legacy [`Query::Find`] window — and ids pair
+//!   with the session identity ([`FindStatus::session`]). New:
+//!   [`Query::FindResults`] → [`QueryResult::FindResults`]
+//!   ([`FindResultsPage`]: bounded pages of the complete collected set,
+//!   filtered and sorted in core — [`FindResultSort`], deterministic
+//!   tie-break by hit id — with `filtered` and `collected` counts, a
+//!   `view_generation` and the result cursor by hit id); registry commands
+//!   `find.refine` (`{session?, filter?, sort?, descending?}` — replaces the
+//!   whole view spec; the filter is case-insensitive text matched against
+//!   each hit's name and full path, `;` alternatives and `*`/`?` wildcards
+//!   as in `find.start`'s `text` name mode, at most
+//!   [`FIND_QUERY_TEXT_MAX_BYTES`]) and `find.set_cursor`
+//!   (`{session, hit}`); `find.jump` gains `hit` and `session`. None of
+//!   them lists, stats or reads anything, and none starts a walk. New
+//!   refusal kind [`ApiErrorKind::StaleFindView`] (a page pinned to a view
+//!   generation that a refine or a live read has moved past). A named
+//!   replaced session is [`ApiErrorKind::StaleFindSession`]; a hit id past
+//!   the session's hits is [`ApiErrorKind::FindHitOutOfRange`] — never
+//!   another hit.
+//! - **Legacy index semantics are kept, not versioned away.** `find.jump`
+//!   `{index}`, [`Query::Find`] and [`FindResult::find_cursor`] keep
+//!   addressing the unfiltered session in discovery order, whatever the
+//!   refined view shows (an index is therefore the hit id). `find.jump` with
+//!   both `index` and `hit`, or `hit` without `session`, is refused with
+//!   [`ApiErrorKind::InvalidArguments`]. The result cursor now lives in the
+//!   find session (by hit id) instead of a workspace-wide index, so it goes
+//!   with its session; a fed pane's cursor still moves it (a fed pane shows
+//!   the collected session in discovery order, so its row number is the hit
+//!   id). `find.feed_to_listbox` feeds the collected session, never the
+//!   refined view. **Changed:** unknown `find.jump` keys, ignored before,
+//!   are refused, so a misspelled hit id cannot read as "jump to the
+//!   cursor". An older core refuses the new query as an unknown variant,
+//!   the new command ids as unknown commands, and ignores `find.jump`'s new
+//!   keys (a newer frontend must not send them to one).
 
 mod catalogue;
 mod routes;
@@ -640,6 +730,12 @@ pub enum Command {
         /// `density`: naming one never changes the other.
         #[serde(default)]
         icon_size: Option<String>,
+        /// `[find] record_recent_searches` — record successful `find.start`
+        /// submissions in the recent-searches history. `false` also clears
+        /// the history (before the setting is saved; a history that cannot
+        /// be cleared refuses the whole update with its typed error).
+        #[serde(default)]
+        record_recent_searches: Option<bool>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -1193,6 +1289,59 @@ pub enum Query {
         offset: u64,
         len: u32,
     },
+    /// One page of the active find session's refined result view
+    /// ([`FindResultsPage`]): the complete collected hit set, filtered and
+    /// sorted by `find.refine`, with stable hit ids, filtered and collected
+    /// counts and the result cursor. No filesystem access.
+    ///
+    /// `len` defaults to [`FIND_RESULTS_WINDOW_DEFAULT`] and is clamped to
+    /// [`FIND_RESULTS_WINDOW_MAX`]. `session` works as for
+    /// [`Self::FindStatus`]. `view` pins a
+    /// [`FindResultsPage::view_generation`]: while the view is unchanged the
+    /// page is cut from that snapshot (hits found since are not absorbed);
+    /// once a refine or an unpinned read has moved the view on, the request
+    /// is refused with [`ApiErrorKind::StaleFindView`]. Omitted → the live
+    /// view, absorbing every hit found so far. Refused with
+    /// [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`] like
+    /// [`Self::Find`].
+    FindResults {
+        #[serde(default)]
+        session: Option<u64>,
+        #[serde(default)]
+        view: Option<u64>,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default)]
+        len: Option<u32>,
+    },
+    /// Every saved search, in saved order (at most [`SAVED_SEARCHES_MAX`]),
+    /// read from the attached store at the time of the query. Refused with
+    /// [`ApiErrorKind::NoWorkspace`] without a workspace, and with the
+    /// store's typed error ([`ApiErrorKind::SavedSearchSyntax`],
+    /// [`ApiErrorKind::SavedSearchUnsupportedVersion`],
+    /// [`ApiErrorKind::SavedSearchIo`]) when the file cannot be read as
+    /// this build's schema — never as an empty list.
+    SavedSearches,
+    /// Load one saved search as a draft ([`SavedSearchDraft`]): names
+    /// compare the way saving does (trimmed, case-insensitive). Loading
+    /// only reads — it never starts, stops or replaces a find session or its
+    /// results. An unknown name is refused with
+    /// [`ApiErrorKind::UnknownSavedSearch`].
+    SavedSearch { name: String },
+    /// The recent-searches history ([`RecentSearchList`]): the last
+    /// [`RECENT_SEARCHES_MAX`] successfully submitted criteria, newest
+    /// first, and whether recording is on. Read from the history file at the
+    /// time of the query; a file this build cannot read is refused with the
+    /// saved-search file kinds ([`ApiErrorKind::SavedSearchSyntax`],
+    /// [`ApiErrorKind::SavedSearchUnsupportedVersion`],
+    /// [`ApiErrorKind::SavedSearchIo`]) — never answered as empty.
+    RecentSearches,
+    /// Load one recent entry as a draft ([`RecentSearchDraft`]); `index`
+    /// counts from the newest (`0`). Loading only reads — it never starts,
+    /// stops or replaces a find session and never reorders the history. An
+    /// index past the end is refused with
+    /// [`ApiErrorKind::UnknownRecentSearch`].
+    RecentSearch { index: u32 },
     /// Last computed multi-rename preview rows plus undo availability.
     ///
     /// Unarmed (no preview / no undo slot) answers with empty rows and
@@ -1503,6 +1652,16 @@ pub enum QueryResult {
     FindExtensionGroups(FindExtensionGroupTable),
     /// Answers [`Query::FindSkipped`] — one page of skipped entries.
     FindSkipped(FindSkippedPage),
+    /// Answers [`Query::FindResults`] — one page of the refined view.
+    FindResults(FindResultsPage),
+    /// Answers [`Query::SavedSearches`] — saved searches in saved order.
+    SavedSearches(Vec<SavedSearchInfo>),
+    /// Answers [`Query::SavedSearch`] — one saved search as a draft.
+    SavedSearch(SavedSearchDraft),
+    /// Answers [`Query::RecentSearches`] — the history, newest first.
+    RecentSearches(RecentSearchList),
+    /// Answers [`Query::RecentSearch`] — one recent entry as a draft.
+    RecentSearch(RecentSearchDraft),
     /// Answers [`Query::MultiRenamePreview`] — preview rows plus undo flags.
     MultiRenamePreview(MultiRenamePreviewResult),
     /// Answers [`Query::Connections`] — saved connections with status flags.
@@ -2982,6 +3141,256 @@ pub struct FindStatus {
     /// Per-root status (aligned with `query.roots`) — see [`FindCoverage`].
     #[serde(default)]
     pub coverage: FindCoverage,
+}
+
+/// Rows one [`Query::FindResults`] page returns when `len` is omitted.
+pub const FIND_RESULTS_WINDOW_DEFAULT: u32 = 50;
+/// Most rows one [`Query::FindResults`] page returns; a larger `len` is
+/// clamped to this.
+pub const FIND_RESULTS_WINDOW_MAX: u32 = 500;
+
+/// Sort key of a find session's refined result view (`find.refine`).
+/// Every key breaks ties by ascending hit id — discovery order — in both
+/// directions, so equal keys never swap places between pages or refreshes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindResultSort {
+    /// The order the walk found the hits in (the hit id). The default.
+    #[default]
+    Discovery,
+    /// Basename, natural and case-insensitive (`file2` before `file10`).
+    Name,
+    /// Size in bytes.
+    Size,
+    /// Modified time; a hit without one sorts before every dated hit
+    /// ascending (after them descending).
+    Modified,
+}
+
+/// One hit of a [`FindResultsPage`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindResultHit {
+    /// Stable hit id within its session: the hit's discovery number (`0` for
+    /// the first hit found). It never changes when the view is sorted,
+    /// filtered or receives new hits, and it equals the hit's index in the
+    /// legacy discovery-order window ([`Query::Find`]). Only meaningful
+    /// together with [`FindResultsPage::session`].
+    pub hit: u64,
+    /// Full path (display string).
+    pub path: String,
+    /// Basename (display string).
+    pub name: String,
+    pub size: u64,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub is_hidden: bool,
+    #[serde(default)]
+    pub mtime: Option<i64>,
+}
+
+/// The find session's result cursor ([`FindResultsPage::cursor`]): held by
+/// hit id, so sorting, filtering and incoming hits move its position, never
+/// its hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindResultCursor {
+    /// The hit the cursor is on.
+    pub hit: u64,
+    /// Its index in the refined view; `None` while the filter hides it.
+    #[serde(default)]
+    pub position: Option<u64>,
+}
+
+/// Answer of [`Query::FindResults`]: one bounded page of the active find
+/// session's refined view — the complete collected hit set filtered and
+/// sorted in core (`find.refine`), never one window of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindResultsPage {
+    /// The session these hits belong to (same as [`FindStatus::session`]).
+    pub session: u64,
+    /// Identity of the view this page was cut from. It changes whenever
+    /// `find.refine` runs and whenever the view absorbs newly found hits;
+    /// name it in [`Query::FindResults`] `view` to page a stable snapshot.
+    pub view_generation: u64,
+    /// The active name/path filter (empty = every collected hit).
+    pub filter: String,
+    pub sort: FindResultSort,
+    pub descending: bool,
+    /// Hits collected by the search and absorbed by this view.
+    pub collected: u64,
+    /// Of those, hits the filter keeps — the length of the refined view.
+    pub filtered: u64,
+    /// Index of `hits[0]` in the refined view (clamped to `filtered`).
+    pub offset: u64,
+    /// At most [`FIND_RESULTS_WINDOW_MAX`] hits.
+    pub hits: Vec<FindResultHit>,
+    /// The result cursor; `None` until one is set (`find.set_cursor`,
+    /// `find.jump`, a fed pane's cursor).
+    #[serde(default)]
+    pub cursor: Option<FindResultCursor>,
+    /// `true` once the walk has settled and this view has absorbed every
+    /// hit it found — a snapshot page never claims completion early.
+    pub complete: bool,
+    /// How the walk ended so far — see [`FindOutcome`].
+    #[serde(default)]
+    pub outcome: FindOutcome,
+}
+
+/// Most saved searches one store holds (`find.saved.save`).
+pub const SAVED_SEARCHES_MAX: usize = 100;
+/// Longest saved-search name, in UTF-8 bytes, after trimming.
+pub const SAVED_SEARCH_NAME_MAX_BYTES: usize = 120;
+
+/// Complete find criteria in their canonical form — what a saved search
+/// holds and what loading one returns as the draft.
+///
+/// Every criterion is explicit (no legacy argument, nothing left to a
+/// default), and the field names are `find.start`'s own: the object is a
+/// `find.start` argument object as it stands, so a frontend submits a loaded
+/// draft verbatim. `roots` is present only for `scope: custom`. Content
+/// options are reset (`contains`, both flags `false`) when there is no
+/// `content`, since they mean nothing without it. A pane scope
+/// (`current_pane`, `both_panes`, `selected_folders`) resolves to folders
+/// when the draft is submitted, never when it is saved or loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindCriteriaDraft {
+    /// Where to search.
+    pub scope: FindScope,
+    /// `custom` folders (path + remote identity; never a credential).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<FindRoot>,
+    /// Name pattern text.
+    pub name: String,
+    /// How name parts match.
+    pub name_mode: FindNameMode,
+    /// What the name pattern matches.
+    pub name_target: FindNameTarget,
+    /// Case-sensitive name matching.
+    pub name_match_case: bool,
+    /// Content text; `None` = no content criterion.
+    #[serde(default)]
+    pub content: Option<String>,
+    /// How the content text matches.
+    pub content_mode: FindContentMode,
+    /// Case-sensitive content matching.
+    pub content_match_case: bool,
+    /// Whole-word content matching.
+    pub content_whole_word: bool,
+    /// Entry kind.
+    pub target: FindQueryTarget,
+    /// Extension group ids.
+    #[serde(default)]
+    pub extension_groups: Vec<String>,
+    /// Inclusive minimum size in bytes.
+    #[serde(default)]
+    pub size_min: Option<u64>,
+    /// Inclusive maximum size in bytes.
+    #[serde(default)]
+    pub size_max: Option<u64>,
+    /// Modified-date criterion (a relative age stays relative).
+    #[serde(default)]
+    pub modified: Option<FindModified>,
+    /// Hidden-entry handling.
+    pub hidden: FindHidden,
+    /// Walk depth cap (`0` = root entries only, `None` = unlimited).
+    #[serde(default)]
+    pub max_depth: Option<u32>,
+    /// File basename exclusion patterns.
+    #[serde(default)]
+    pub exclude_files: Vec<String>,
+    /// Folder basename exclusion patterns.
+    #[serde(default)]
+    pub exclude_folders: Vec<String>,
+}
+
+/// One saved search as [`Query::SavedSearches`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SavedSearchInfo {
+    /// The name, as saved (trimmed; at most [`SAVED_SEARCH_NAME_MAX_BYTES`]).
+    pub name: String,
+    /// Where the saved criteria search.
+    pub scope: FindScope,
+}
+
+/// Whether a saved `custom` root can be searched as it was saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedSearchRootState {
+    /// Local, or remote with its saved identity currently connected.
+    Available,
+    /// Remote, and no connected location has the saved identity at that
+    /// path any more: `find.start` would refuse this root
+    /// (`InvalidFindCriteria { field: "roots[i].remote" }`) until the
+    /// location is connected again. The saved identity is returned as it
+    /// was saved — core never substitutes another location or path.
+    Unavailable,
+}
+
+/// A loaded saved search ([`Query::SavedSearch`]) — the draft, nothing
+/// started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SavedSearchDraft {
+    /// The name, as saved.
+    pub name: String,
+    /// The complete criteria, ready to submit to `find.start`.
+    pub criteria: FindCriteriaDraft,
+    /// One state per `criteria.roots` entry, in order (empty for a pane
+    /// scope).
+    pub roots: Vec<SavedSearchRootState>,
+}
+
+/// Why a saved-search name was refused
+/// ([`ApiErrorKind::SavedSearchNameInvalid`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SavedSearchNameProblem {
+    /// Nothing but whitespace.
+    Empty,
+    /// Longer than `max_bytes` UTF-8 bytes after trimming.
+    TooLong {
+        /// Largest accepted length in bytes.
+        max_bytes: u32,
+    },
+    /// Contains a control character (tab, line break, …).
+    ControlCharacter,
+}
+
+/// Most entries the recent-searches history keeps; recording one more drops
+/// the oldest.
+pub const RECENT_SEARCHES_MAX: usize = 10;
+
+/// The recent-searches history — answers [`Query::RecentSearches`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecentSearchList {
+    /// Whether successful `find.start` submissions are being recorded
+    /// (`[find] record_recent_searches`; off by default).
+    pub recording: bool,
+    /// At most [`RECENT_SEARCHES_MAX`] criteria in canonical form, newest
+    /// first, each as it was submitted: a pane scope is kept as the scope,
+    /// and `custom` roots carry the remote identity they resolved to
+    /// (never a credential). Resubmitting identical criteria moves that
+    /// entry to the front rather than adding a second one.
+    pub entries: Vec<FindCriteriaDraft>,
+    /// Why the most recent recording in this workspace failed (a history
+    /// write that failed, or a history file this build cannot read or
+    /// write); `None` once a later recording or a clear succeeds. A failed
+    /// recording never fails or undoes the search it followed, and leaves
+    /// the history as it was.
+    pub record_error: Option<String>,
+}
+
+/// One recent entry loaded as a draft ([`Query::RecentSearch`]) — nothing
+/// started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecentSearchDraft {
+    /// Position in the history (`0` = newest) when it was loaded.
+    pub index: u32,
+    /// The complete criteria, ready to submit to `find.start` (a pane scope
+    /// resolves against the panes as they are at that submission).
+    pub criteria: FindCriteriaDraft,
+    /// One state per `criteria.roots` entry, in order (empty for a pane
+    /// scope) — see [`SavedSearchRootState`].
+    pub roots: Vec<SavedSearchRootState>,
 }
 
 /// Wire answer for [`Query::View`] / [`Query::QuickView`].
@@ -4704,6 +5113,21 @@ pub struct SettingsSnapshot {
     pub viewer: ViewerSettingsSnapshot,
     pub panel: PanelSettingsSnapshot,
     pub safety: SafetySettingsSnapshot,
+    /// `[find]` section. Defaulting this additive field keeps older
+    /// serialized snapshots valid input while every newly produced snapshot
+    /// still carries it.
+    #[serde(default)]
+    pub find: FindSettingsSnapshot,
+}
+
+/// The `[find]` settings section, on the wire — part of [`SettingsSnapshot`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindSettingsSnapshot {
+    /// Record successfully submitted find criteria in the recent-searches
+    /// history ([`Query::RecentSearches`]). Default `false`: criteria can
+    /// hold private content text, so history is opt-in. Turning it off
+    /// through [`Command::UpdateSettings`] also clears the history.
+    pub record_recent_searches: bool,
 }
 
 // --------------------------------------------------------------- session ---
@@ -4963,6 +5387,16 @@ pub enum ApiErrorKind {
     },
     /// `find.jump` named a hit index outside the current results.
     FindHitOutOfRange,
+    /// [`Query::FindResults`] pinned a view generation the find session's
+    /// result view has moved past (a `find.refine`, or newly found hits
+    /// absorbed by a live read) — the page would come from another order.
+    /// Re-read the live view and page from its generation instead.
+    StaleFindView {
+        /// View generation the caller named.
+        expected: u64,
+        /// The view's generation when core answered.
+        actual: u64,
+    },
     /// `find.start` refused one criterion; nothing was started and a running
     /// search was left alone. `field` names the argument (`name_mode`,
     /// `roots[2].path`, `modified.timezone`, …) so a frontend can show the
@@ -4973,6 +5407,45 @@ pub enum ApiErrorKind {
         /// What is wrong with it.
         problem: FindCriteriaProblem,
     },
+    /// A saved-search name was refused (`find.saved.save` /
+    /// `find.saved.rename`); nothing was written.
+    SavedSearchNameInvalid {
+        /// What is wrong with the name.
+        problem: SavedSearchNameProblem,
+    },
+    /// Another saved search already has this name (names compare trimmed and
+    /// case-insensitively); nothing was written. `find.saved.save` replaces
+    /// it only with `overwrite: true`.
+    SavedSearchNameTaken,
+    /// No saved search has this name.
+    UnknownSavedSearch,
+    /// The store already holds `max` saved searches; nothing was written.
+    SavedSearchLimitReached {
+        /// Most saved searches a store holds ([`SAVED_SEARCHES_MAX`]).
+        max: u32,
+    },
+    /// The saved-searches file is not valid JSON or fails its schema
+    /// (including criteria `find.start` would refuse). The file is left as
+    /// it is and no mutation is applied until it is fixed. Also reported for
+    /// its recent-searches sibling (the error target names which file).
+    SavedSearchSyntax,
+    /// The saved-searches file declares a schema version this build cannot
+    /// read (e.g. written by a newer Helm). The file is preserved: every
+    /// mutation is refused rather than overwriting it. Also reported for
+    /// its recent-searches sibling, which has its own version.
+    SavedSearchUnsupportedVersion {
+        /// Version the file declares.
+        found: u64,
+        /// Version this build reads and writes.
+        supported: u32,
+    },
+    /// Reading or atomically writing the saved-searches file failed, or no
+    /// store is attached. A failed write leaves the previous file intact.
+    /// Also reported for its recent-searches sibling.
+    SavedSearchIo,
+    /// [`Query::RecentSearch`] named an index past the end of the
+    /// recent-searches history.
+    UnknownRecentSearch,
     /// A viewer command or query ran with no active viewer session.
     NoViewerSession,
     /// `Query::QuickView` (or a quick-view command) ran while quick-view
@@ -5173,6 +5646,10 @@ pub struct PublicApiSurface {
     pub query_result_find_status: QueryResult,
     pub query_result_find_extension_groups: QueryResult,
     pub query_result_find_skipped: QueryResult,
+    pub query_result_saved_searches: QueryResult,
+    pub query_result_saved_search: QueryResult,
+    pub query_result_recent_searches: QueryResult,
+    pub query_result_recent_search: QueryResult,
     pub query_result_multi_rename_preview: QueryResult,
     pub query_result_connections: QueryResult,
     pub query_result_connection_record: QueryResult,
@@ -6005,6 +6482,36 @@ mod tests {
     /// asserting mere trait presence would not.
     #[test]
     fn public_api_surface_round_trips_through_json() {
+        let recent_draft = FindCriteriaDraft {
+            scope: FindScope::Custom,
+            roots: vec![FindRoot {
+                path: "/remote/sftp/files.example/22/me/reports".to_owned(),
+                remote: Some(RemoteRouteIdentity::Sftp {
+                    host: "files.example".to_owned(),
+                    port: 22,
+                    username: "me".to_owned(),
+                    root: "/".to_owned(),
+                    relative_path: "reports".to_owned(),
+                }),
+            }],
+            name: "*.log".to_owned(),
+            name_mode: FindNameMode::Wildcard,
+            name_target: FindNameTarget::Name,
+            name_match_case: false,
+            content: None,
+            content_mode: FindContentMode::Contains,
+            content_match_case: false,
+            content_whole_word: false,
+            target: FindQueryTarget::All,
+            extension_groups: Vec::new(),
+            size_min: None,
+            size_max: None,
+            modified: None,
+            hidden: FindHidden::Include,
+            max_depth: None,
+            exclude_files: Vec::new(),
+            exclude_folders: Vec::new(),
+        };
         let surface = PublicApiSurface {
             command: Command::Execute {
                 id: "select.pattern".into(),
@@ -6352,6 +6859,9 @@ mod tests {
                     confirm_permanent_delete: false,
                     confirm_trash: true,
                 },
+                find: FindSettingsSnapshot {
+                    record_recent_searches: true,
+                },
             }),
             query_result_session: QueryResult::Session(SessionSnapshot {
                 active_side: PaneSide::Right,
@@ -6536,6 +7046,51 @@ mod tests {
                     }],
                 },
             ),
+            query_result_saved_searches: QueryResult::SavedSearches(vec![SavedSearchInfo {
+                name: "Rust sources".to_owned(),
+                scope: FindScope::Custom,
+            }]),
+            query_result_saved_search: QueryResult::SavedSearch(SavedSearchDraft {
+                name: "Rust sources".to_owned(),
+                criteria: FindCriteriaDraft {
+                    scope: FindScope::Custom,
+                    roots: vec![FindRoot {
+                        path: "/work".to_owned(),
+                        remote: None,
+                    }],
+                    name: "*.rs".to_owned(),
+                    name_mode: FindNameMode::Wildcard,
+                    name_target: FindNameTarget::Name,
+                    name_match_case: false,
+                    content: Some("TODO".to_owned()),
+                    content_mode: FindContentMode::Contains,
+                    content_match_case: true,
+                    content_whole_word: false,
+                    target: FindQueryTarget::Files,
+                    extension_groups: vec!["code".to_owned()],
+                    size_min: Some(1),
+                    size_max: None,
+                    modified: Some(FindModified::Within {
+                        amount: 7,
+                        unit: FindAgeUnit::Days,
+                    }),
+                    hidden: FindHidden::Exclude,
+                    max_depth: Some(3),
+                    exclude_files: vec!["*.min.js".to_owned()],
+                    exclude_folders: vec!["target".to_owned()],
+                },
+                roots: vec![SavedSearchRootState::Available],
+            }),
+            query_result_recent_searches: QueryResult::RecentSearches(RecentSearchList {
+                recording: true,
+                entries: vec![recent_draft.clone()],
+                record_error: Some("history write failed".to_owned()),
+            }),
+            query_result_recent_search: QueryResult::RecentSearch(RecentSearchDraft {
+                index: 0,
+                criteria: recent_draft,
+                roots: vec![SavedSearchRootState::Unavailable],
+            }),
             query_result_multi_rename_preview: QueryResult::MultiRenamePreview(
                 MultiRenamePreviewResult {
                     rows: vec![MultiRenamePreviewRow {
@@ -7122,6 +7677,7 @@ mod tests {
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                record_recent_searches: None,
             }
         );
 
@@ -7143,6 +7699,7 @@ mod tests {
             confirm_trash: None,
             density: None,
             icon_size: None,
+            record_recent_searches: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -7211,6 +7768,7 @@ mod tests {
             confirm_trash: Some(false),
             density: None,
             icon_size: None,
+            record_recent_searches: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -7318,6 +7876,7 @@ mod tests {
             confirm_trash: None,
             density: None,
             icon_size: None,
+            record_recent_searches: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(
@@ -7391,6 +7950,7 @@ mod tests {
                 confirm_permanent_delete: true,
                 confirm_trash: true,
             },
+            find: FindSettingsSnapshot::default(),
         });
         let value = serde_json::to_value(&result).expect("serialize");
         assert_eq!(
@@ -7444,6 +8004,9 @@ mod tests {
                 confirm_permanent_delete: false,
                 confirm_trash: true,
             },
+            find: FindSettingsSnapshot {
+                record_recent_searches: true,
+            },
         };
         let value = serde_json::to_value(&snapshot).expect("serialize");
         assert_eq!(value.pointer("/keymap/preset"), Some(&json!("vanilla-tc")));
@@ -7457,6 +8020,10 @@ mod tests {
             Some(&json!(false))
         );
         assert_eq!(value.pointer("/safety/confirm_trash"), Some(&json!(true)));
+        assert_eq!(
+            value.pointer("/find/record_recent_searches"),
+            Some(&json!(true))
+        );
         let round_tripped: SettingsSnapshot = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, snapshot);
     }
