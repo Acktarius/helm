@@ -617,6 +617,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query connection-attempt-subscribe <attempt>` | Print `connection-attempt-subscribers: <json>` (`attempt`, `subscribers`) after joining one more anonymous observer; the 33rd subscriber is refused |
 | `query hotlist` | Print one exact `hotlist: <json>` name/path record per saved entry, in stored order |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
+| `query find-skipped [--session N] [--offset N] [--len N]` | Print one `find-skipped: <json>` `FindSkippedPage` — the active find session's skipped entries in walk order, each with its typed `reason` (and provider `failure`), plus `total` / `retained` / `more_not_retained`; ≤ 200 per page, ≤ 10 000 retained |
 | `query find-status [--session N]` | Print one `find-status: <json>` `FindStatus` — session id, hit/scanned counts, phase, typed `outcome` (`running`/`stopped`/`exhausted`/`failed`), failure and the submitted criteria; never hit rows. `--session` names the session you are tracking: a replaced one fails with `StaleFindSession`; no session fails like `query find` |
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; text windows end with a `indexed_lines=… exhausted=… first_byte=…` meta line; errors if no session |
 | `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
@@ -1262,13 +1263,168 @@ read further.
 
 **CLI one-shot** (opens a workspace, runs `find.start`, waits for completion,
 prints a hit window; `--offset` / `--len` as on `ls`). After the hit rows come
-`total:` and `scanned:`, then `outcome: <running|stopped|exhausted|failed|unknown>`
-and `query: <json>` (the submitted criteria core captured, or `query: (none)`):
+`total:` and `scanned:`, then `outcome: <running|stopped|exhausted|failed|unknown>`,
+`query: <json>` (the submitted criteria core captured, or `query: (none)`) and
+`roots: <json>` (one status per submitted root — see "Roots and coverage" below)
+`coverage: <json>` (the whole `FindCoverage`: exclusion and per-reason skip
+counters, `content_reads`, `complete` — see "Negative content and truthful
+content coverage" below) and `skipped: <json>` (the first page of skipped
+entries with their reasons — see "Skip details and truthful coverage"):
 
 ```bash
 helm-cli find --root /path/to/tree --name target.txt
 helm-cli find --root /path/to/tree --name '' --content FIND_NEEDLE
 helm-cli keymap resolve 'Alt+F7'   # → find.start
+```
+
+**Typed criteria (workspace-find-redesign 6.1).** `find.start` takes one typed
+criteria model; the original arguments keep their meaning and the new ones are
+optional. One-shot flags and their `find.start` fields:
+
+| Flag | `find.start` field | Values |
+| --- | --- | --- |
+| `--root PATH` (repeatable, ≤ 16) | `roots` when repeated | the first also opens the workspace |
+| `--name-mode MODE` | `name_mode` | `text` (default: substring, or `*`/`?` wildcard), `wildcard`, `exact`, `regex` |
+| `--name-target T` | `name_target` | `name` (default), `relative-path` |
+| `--name-match-case` / `--content-match-case` | `name_match_case` / `content_match_case` | independent case rules (`--match-case` sets both) |
+| `--content-mode MODE` | `content_mode` | `contains` (default), `not-contains`, `regex` |
+| `--content-whole-word` | `content_whole_word` | same as `--whole-words` |
+| `--extension-group ID` (repeatable, ≤ 32) | `extension_groups` | a group id of the extension-group table (below); any of them |
+| `--modified-within AGE` / `--modified-older-than AGE` | `modified` `within` / `older_than` | AGE = `<n>h\|d\|w\|mo\|y`, n = 1 … 100000 |
+| `--modified-from DAY` `--modified-to DAY` [`--timezone ZONE`] | `modified` `range` | inclusive local `YYYY-MM-DD` days; ZONE = `local` (default) or this machine's zone id |
+| `--hidden include\|exclude` | `hidden` | `include` is today's behavior |
+| `--exclude-file PAT` / `--exclude-folder PAT` (repeatable, ≤ 64 each) | `exclude_files` / `exclude_folders` | one basename wildcard each, ≤ 255 bytes, no `/`, `\` or `;` |
+| `--exclude-common-project` | adds `.git`, `node_modules`, `target` to `exclude_folders` | opt-in preset (`helm_api::FIND_COMMON_PROJECT_EXCLUDED_FOLDERS`); the submitted query lists them |
+
+Workspace-only: `scope` (`current_pane` default, `both_panes`,
+`selected_folders`, `custom` with `roots: [{"path": …, "remote"?: …}]`). Scope
+resolves to folders when `find.start` is submitted; `query find-status` reports
+them as `query.roots` (path + remote identity), which resubmitted with
+`scope: custom` reopen the same places. Legacy mapping: `root` = `custom` with
+that root, `match_case` = both case flags, `regex` = `name_mode: regex`,
+`whole_words` = `content_whole_word`, `modified_within_days: n` =
+`modified: {kind: within, amount: n, unit: days}`. A legacy flag set together
+with a new one that disagrees fails naming the field (`InvalidFindCriteria
+{field: "name_mode", problem: Contradicts {with: "regex"}}`); so do limits and
+malformed values, and a name regex that does not compile (`field: "name"`).
+Unknown `find.start` keys are refused.
+
+Every criterion is applied; a criterion is refused only for its value
+(malformed, over a limit, contradicting another argument), never ignored.
+
+**Negative content and truthful content coverage (6.6).** `content_mode:
+not_contains` (`--content-mode not-contains`) negates the literal content text
+(same case / whole-word rules as `contains`; a regex is never negated). A file
+is a hit only after a **complete read of valid UTF-8 text without a match**.
+Every content mode skips — never a hit, not even a negative one — and counts
+by reason in `coverage`: `skipped_unreadable` (open or read failed, e.g.
+permission denied), `skipped_invalid_encoding` (not valid UTF-8 and no match
+found; the whole file is validated as it streams, no lossy decoding),
+`skipped_binary` (a NUL in the first 8 KiB) and `skipped_over_limit` (longer
+than the 1 GiB content scan limit, `helm_api::FIND_CONTENT_SCAN_LIMIT_BYTES`,
+without a match in that first 1 GiB; under `not_contains` a file listed larger
+than the limit is not opened at all). A `contains` match counts wherever it is
+found in the first 1 GiB, whatever the encoding. A cancel stops a long read at
+the next chunk (64 KiB). Name/metadata-only searches read no file content, so
+binary or unreadable files are ordinary hits there. The one-shot `find` output
+ends with a `coverage: <json>` line (the whole `FindCoverage`).
+
+**Skip details and truthful coverage (6.7).** `coverage.complete` says whether
+everything the criteria allow was searched: `outcome: exhausted`, every root
+`complete` (or `duplicate`) and no `skipped_*` counter above 0. A multi-root
+search where a root `failed` or is `partial` still ends `exhausted` (the
+outcome contract is unchanged, single-root searches included) — `complete:
+false` is what says it is incomplete. `coverage.skipped_listing_failures`
+counts folders that could not be listed (or only in part);
+`coverage.content_reads` counts files opened for content (`0` for a
+name/metadata-only search). Intentional exclusions (`excluded_folders`,
+`excluded_files`, hidden) are counted apart and never make coverage incomplete.
+`Query::FindSkipped {session?, offset?, len}` / workspace `query find-skipped
+[--session N] [--offset N] [--len N]` pages the skipped entries in walk order,
+each `{path, reason, failure?}` with `reason` one of `unknown_metadata`,
+`unreadable`, `invalid_encoding`, `binary`, `over_limit`, `listing_failed`,
+`root_failed` (`failure` = the provider error, for `unreadable`,
+`listing_failed` and `root_failed`). At most 200 entries a
+page (`helm_api::FIND_SKIPPED_PAGE_MAX`; a larger `--len` is clamped) and
+10 000 retained per search (`FIND_SKIPPED_RETAINED_MAX`); past that `total`
+and the counters go on and `more_not_retained` is `true`. A replaced
+`--session` fails `StaleFindSession`. The one-shot `find` prints the first page
+as its last line, `skipped: <json>`.
+
+**Matching modes (6.4).** Every `;` part of `name` is read per `name_mode`:
+`text` (substring, or a whole-name wildcard when it has `*`/`?`), `wildcard`
+(always whole-name: `*` any run, `?` exactly one character), `exact` (the whole
+name, `*`/`?` literal) or `regex` (Rust `regex` syntax, anywhere unless
+anchored). `name_target: relative_path` matches the path below the root each
+hit was found under — names joined by `/` on every platform (`src/main.rs`),
+where `*`/`?` also match `/`. `name_match_case` and `content_match_case` are
+independent (`--match-case` still sets both). Unicode: case-insensitive
+`text`/`wildcard`/`exact` compare lowercase mappings (`ẞ` = `ß`, never `ss`; no
+Turkic rule — `İ` lowercases to two characters, so one `?` does not cover it);
+`regex` uses Unicode simple case folding. `content_mode: regex` matches line by
+line (never across `\n`; `^`/`$` per line; a trailing `\r` is ignored), lines
+over 1 MiB in 1 MiB pieces (a match across a piece edge is missed), with
+Unicode simple case folding — literal `contains` still folds ASCII only.
+Content whole word means ASCII word boundaries around the match. A content
+regex that does not compile fails `InvalidFindCriteria {field: "content",
+problem: InvalidRegex}`.
+
+**Types, dates and sizes (6.5).** `extension_groups` names groups of a
+versioned table shipped in core (`crates/helm-core/src/find/extension_groups.toml`,
+schema version 1): `images`, `documents`, `spreadsheets`, `presentations`,
+`archives`, `audio`, `video`, `code`. A file belongs to a group when its name
+ends in `.` + one of the group's extensions (any case, with a name before the
+dot — `photo.JPG` yes, `.png` no); folders never do. List the table with
+workspace `query-api "FindExtensionGroups"`. An unknown id fails naming
+`extension_groups[i]`. Ages (`--modified-within` / `--modified-older-than`)
+resolve once at submission: `h`/`d`/`w` are fixed lengths (a day = 86 400 s),
+`mo`/`y` step the calendar date back (31 Mar − 1 mo = 28/29 Feb); `within`
+keeps entries at or after the cut-off, `older_than` those before it. Date
+ranges use this machine's local time zone (through the OS; other zones are
+refused on `modified.timezone`): a day runs from its local midnight to the
+next one, so DST days are 23 or 25 hours, and `--modified-to` includes that
+whole day. The submitted query records the zone's id (`query.modified.timezone`,
+never `local`). Size bounds are inclusive at both ends. Under a date criterion
+an entry whose provider reports no modified time is skipped and counted in
+`coverage.skipped_unknown_metadata` — never a hit.
+
+**Roots and coverage (6.2).** `both_panes` searches the active pane's folder,
+then the other pane's; `selected_folders` the folders selected in the active
+pane (by name; files in the selection are ignored, and none selected fails
+`InvalidFindCriteria {field: "scope", problem: Missing}`); `roots` up to 16.
+The folders are fixed at submission — a later selection change does not reach
+a running search. A custom root must be absolute without `.`/`..` segments
+(refused on `roots[i].path`). Every entry is visited once: a repeated root is
+not searched again, and a root inside another root is searched as its own root,
+never also from the enclosing one (identity = provider-qualified path, name by
+name, ignoring case where the provider does — the local provider on Windows —
+and exactly elsewhere; symlink/junction aliases of one folder are not detected
+and are searched as separate roots). Hits
+come in root order, then walk order. `query find-status` / `Query::Find` carry
+`coverage.roots`, one `{state, failure?, duplicate_of?}` per `query.roots`
+entry: `pending`, `searching`, `complete`, `partial` (something under it could
+not be listed), `failed` (the root itself; `failure` says why — the other roots
+still run, and only all roots failing fails the search), `duplicate`, `stopped`.
+
+**Exclusions and hidden (6.3).** Each `exclude_files` / `exclude_folders`
+pattern is one wildcard over the whole basename (`*`, `?`, else literal — no
+substring), with `name_match_case`'s case rule. Folder patterns apply to
+folders (and links to folders), which are pruned before they are listed; file
+patterns to everything else. `hidden: exclude` leaves out what listings mark
+hidden (Windows hidden attribute; leading dot on Unix/SFTP), hidden folders
+unlisted. Roots are always searched. Nothing is excluded by default.
+`coverage.excluded_folders` / `coverage.excluded_files` count what was left
+out on purpose, apart from failed or partial roots.
+
+```bash
+helm-cli find --root . --name '^main' --name-mode regex --name-match-case \
+  --content fn --content-whole-word --modified-within 30d
+exec find.start {"name":"*.rs","scope":"custom","roots":[{"path":"/home/me/src"}],"content":"todo","content_whole_word":true}
+helm-cli find --root ~/src --root ~/src/app --name '*.js' --exclude-common-project --hidden exclude
+helm-cli find --root ~/a --root ~/b --name src/main.rs --name-mode exact --name-target relative-path
+helm-cli find --root ~/Pictures --extension-group images --modified-from 2026-01-14 --modified-to 2026-01-16
+helm-cli find --root ~/logs --content '^ERROR .*timeout' --content-mode regex --modified-older-than 6mo
+exec find.start {"name":"*.js","scope":"both_panes","exclude_folders":["node_modules"],"hidden":"exclude"}
 ```
 
 **Workspace session** (`find.start` returns while the walk may still run;
@@ -1282,6 +1438,7 @@ query find
 exec find.jump {"index":0}          # navigate active pane to hit parent + cursor
 exec find.feed_to_listbox           # select hits whose parent = active pane path
 query find-status                   # counts/outcome/criteria, no rows
+query find-skipped --len 50         # skipped entries + typed reasons, paged
 exec find.close_results             # or {"tab":N}: back to the folder; search stays
 exec find.cancel
 ```
@@ -1945,7 +2102,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Stored immediately in `data_dir()/hotlist.toml`. Desktop: `Ctrl+D` or the toolbar's **Favorites** opens the picker (add current / go by name); entries survive restart |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
 | `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op in core; `helm-tui` executes it and opens the full-screen bounded job panel |
-| `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` — recursive find; results via `query find` |
+| `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` plus the typed criteria fields (`scope`, `roots`, `name_mode`, `name_target`, `name_match_case`, `content_mode`, `content_match_case`, `content_whole_word`, `extension_groups`, `modified`, `hidden`, `exclude_files`, `exclude_folders` — see "Typed criteria") — recursive find; results via `query find`; a refused criterion fails `InvalidFindCriteria` naming the field |
 | `find.cancel` | — | Cancel the active find session |
 | `find.jump` | — | `{"index":N}?` — open hit parent in active pane and place cursor |
 | `find.feed_to_listbox` | — | Select same-directory hits in the active pane (MVP) |

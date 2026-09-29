@@ -7,17 +7,21 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use helm_api::{
-    ApiError, EnumerationPhase as ApiEnumerationPhase, FindOutcome, FindQueryInfo, FindStatus, Row,
-    WindowResult,
+    ApiError, EnumerationPhase as ApiEnumerationPhase, FindCoverage, FindCriteriaProblem,
+    FindOutcome, FindQueryInfo, FindQueryText, FindRootState, FindRootStatus, FindSkipReason,
+    FindSkippedEntry, FindSkippedPage, FindStatus, Row, WindowResult,
+    FIND_CONTENT_SCAN_LIMIT_BYTES, FIND_SKIPPED_PAGE_MAX, FIND_SKIPPED_RETAINED_MAX,
 };
-use helm_vfs::{DirEntry, FileType, ListOptions, VPath, VfsName, VfsProvider};
+use helm_vfs::{DirEntry, FileType, ListOptions, TargetKind, VPath, VfsName, VfsProvider};
 
 use crate::clock::{Clock, SystemClock};
 use crate::error::{CoreError, Result};
 use crate::listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
-use crate::name_filter::FindNameMatcher;
+use crate::name_filter::{BasenameExclusions, FindNameMatcher};
 
-use super::content::{content_contains, ContentMatchOptions, ContentMatcher};
+use super::extension_groups::has_extension;
+
+use super::content::{content_scan, ContentMatchOptions, ContentMatcher, ContentScan};
 
 fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -40,12 +44,32 @@ pub enum FindTarget {
 /// restriction.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FindFilters {
-    /// Case-sensitive name and content matching (default: insensitive).
+    /// Case-sensitive name matching (default: insensitive) — and content
+    /// matching too, unless [`Self::content_case_sensitive`] says otherwise.
     pub case_sensitive: bool,
-    /// Treat every `;`-separated name pattern part as a regular expression.
+    /// Treat every `;`-separated name pattern part as a regular expression
+    /// — the legacy spelling of `name_mode: Regex`, which it overrides.
     pub regex: bool,
+    /// How every `;`-separated name part matches (see
+    /// [`crate::name_filter`]'s `FindNameMatcher` for the Unicode rules).
+    pub name_mode: helm_api::FindNameMode,
+    /// What the name pattern is matched against: the entry's name, or its
+    /// path relative to the root it was found under — the names below that
+    /// root joined with `/` on every platform (a root's own entries: just
+    /// the name). In a relative path `*` and `?` match `/` like any char.
+    pub name_target: helm_api::FindNameTarget,
+    /// Case-sensitive content matching; `None` = [`Self::case_sensitive`].
+    pub content_case_sensitive: Option<bool>,
+    /// The content text is a regular expression matched line by line (see
+    /// [`super::content::ContentMatcher::regex`]) instead of a literal.
+    pub content_regex: bool,
     /// Content matches must be whole words (ASCII word bytes).
     pub whole_words: bool,
+    /// `not_contains`: a content candidate is a hit only when it was read
+    /// completely as valid UTF-8 text without a match; one that could not
+    /// be judged (unreadable, invalid UTF-8, binary, past the scan limit)
+    /// is skipped and counted, never a hit.
+    pub content_negated: bool,
     /// Entry-kind restriction.
     pub target: FindTarget,
     /// Minimum entry size in bytes. Setting a size filter restricts results
@@ -53,21 +77,42 @@ pub struct FindFilters {
     pub size_min: Option<u64>,
     /// Maximum entry size in bytes.
     pub size_max: Option<u64>,
+    /// Lowercase extensions (`png`, `tar.gz`) of the chosen extension
+    /// groups: when non-empty only non-folders whose name has one of them
+    /// match (see [`super::extension_groups`]). Empty = no type filter.
+    pub extensions: Vec<String>,
     /// Only entries modified at or after this unix-second timestamp. Entries
-    /// with no mtime are excluded whenever a date filter is set.
+    /// with no mtime are never matched by a date filter: they are skipped
+    /// and counted ([`FindCoverage::skipped_unknown_metadata`]).
     pub modified_after: Option<i64>,
     /// Only entries modified at or before this unix-second timestamp.
     pub modified_before: Option<i64>,
     /// Walk depth cap: root's own entries are depth 0 — `Some(0)` matches
     /// root entries only, `Some(1)` one level down, `None` unlimited.
     pub max_depth: Option<u32>,
+    /// Skip entries the provider marks hidden ([`helm_vfs::Metadata::is_hidden`],
+    /// the listing engine's own rule); a hidden folder is never listed.
+    pub exclude_hidden: bool,
+    /// Basename wildcards (see [`crate::name_filter::BasenameExclusions`],
+    /// case per `case_sensitive`): a matching non-folder entry is never a
+    /// hit or content-scanned.
+    pub exclude_files: Vec<String>,
+    /// Basename wildcards: a matching folder (or link to one) is neither a
+    /// hit nor listed. Roots themselves are always searched.
+    pub exclude_folders: Vec<String>,
 }
 
 /// Name (+ optional content) find parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindQuery {
-    /// Directory to start the recursive walk from.
-    pub root: VPath,
+    /// Directories to walk, in order (at least one; the first is the
+    /// summary's root). A repeated directory is walked once; a directory
+    /// that is itself a root is walked as that root, never descended into
+    /// from an enclosing one — so every entry is visited once. Paths are
+    /// compared name by name as the provider resolves names (ignoring case
+    /// where [`VfsProvider::case_insensitive_names`] says so). Hits publish
+    /// in root order, then walk order.
+    pub roots: Vec<VPath>,
     /// Quick-filter name pattern. Empty means every entry name matches
     /// (combined with a content pattern: all regular files are
     /// content-scanned). `;` separates OR'ed alternatives.
@@ -83,11 +128,17 @@ impl FindQuery {
     /// Build a query. Empty `content` is treated as no content filter.
     pub fn new(root: VPath, name_pattern: impl Into<String>, content: Option<String>) -> Self {
         Self {
-            root,
+            roots: vec![root],
             name_pattern: name_pattern.into(),
             content_pattern: content.filter(|s| !s.is_empty()),
             filters: FindFilters::default(),
         }
+    }
+
+    /// Walk these directories instead (see [`Self::roots`]).
+    pub fn with_roots(mut self, roots: Vec<VPath>) -> Self {
+        self.roots = roots;
+        self
     }
 
     /// Attach power-search filters.
@@ -118,11 +169,16 @@ pub struct FindOptions {
     /// when queued work finds no idle one, so a small search stays on one.
     /// `0` is treated as `1`.
     pub workers: usize,
+    /// Most bytes of one file a content criterion inspects
+    /// ([`helm_api::FIND_CONTENT_SCAN_LIMIT_BYTES`] by default): a longer
+    /// file without a match in them is skipped, never a negative hit.
+    pub content_scan_limit: u64,
 }
 
 impl Default for FindOptions {
     fn default() -> Self {
         Self {
+            content_scan_limit: FIND_CONTENT_SCAN_LIMIT_BYTES,
             chunk_size: 64 * 1024,
             workers: thread::available_parallelism()
                 .map_or(1, |n| n.get())
@@ -186,6 +242,28 @@ struct Shared {
     phase: AtomicU8,
     /// Entries visited by the walk (hits or not) — progress feedback.
     scanned: AtomicU64,
+    /// Folders / other entries left out on purpose (exclusion pattern or
+    /// hidden) — [`FindCoverage`]'s counters.
+    excluded_folders: AtomicU64,
+    excluded_files: AtomicU64,
+    /// Entries kept by every other criterion but lacking metadata one needs
+    /// (no mtime under a date criterion) — skipped, not judged.
+    skipped_unknown_metadata: AtomicU64,
+    /// Content candidates that could not be judged, by reason — see
+    /// [`FindCoverage`]. Like `skipped_unknown_metadata`, counted when their
+    /// directory publishes, in walk order.
+    skipped_unreadable: AtomicU64,
+    skipped_invalid_encoding: AtomicU64,
+    skipped_binary: AtomicU64,
+    skipped_over_limit: AtomicU64,
+    skipped_listing_failures: AtomicU64,
+    /// Files opened to read content — `0` for a name/metadata-only walk.
+    content_reads: AtomicU64,
+    /// Skipped entries retained for [`FindSession::skipped_page`].
+    skip_log: Mutex<SkipLog>,
+    /// Set once `skip_log` holds [`FIND_SKIPPED_RETAINED_MAX`] entries: later
+    /// skips are counted without building their path.
+    skip_log_full: AtomicBool,
     /// Directory the walk is currently listing (display string) — progress
     /// feedback. `None` once the walk settles (complete, failed, cancelled).
     current_dir: Mutex<Option<String>>,
@@ -198,8 +276,10 @@ struct Shared {
     /// query builds none.
     #[cfg(test)]
     rows_served: AtomicU64,
+    /// One slot per submitted root, in submission order.
+    roots: Mutex<Vec<RootSlot>>,
     /// Walk scheduling (see [`Walk`]). Lock order: `walk` before `hits`,
-    /// `current_dir` and `first_error`.
+    /// `current_dir`, `first_error` and `roots`.
     walk: Mutex<Walk>,
     /// Signalled when claimable work appears or the walk settles.
     work: Condvar,
@@ -249,6 +329,47 @@ impl Shared {
         }
     }
 
+    /// Something under root `root` could not be listed or read: it is
+    /// searched only partially.
+    fn mark_partial(&self, root: usize) {
+        if let Some(slot) = lock_or_recover(&self.roots).get_mut(root) {
+            slot.partial = true;
+        }
+    }
+
+    fn set_root_state(&self, root: usize, state: FindRootState, failure: Option<CoreError>) {
+        if let Some(slot) = lock_or_recover(&self.roots).get_mut(root) {
+            slot.state = state;
+            if failure.is_some() {
+                slot.failure = failure;
+            }
+        }
+    }
+
+    /// A root whose walk finished: complete, or partial when something
+    /// under it could not be listed. A failed root keeps its failure.
+    fn finish_root(&self, root: usize) {
+        if let Some(slot) = lock_or_recover(&self.roots).get_mut(root) {
+            if slot.state == FindRootState::Searching {
+                slot.state = if slot.partial {
+                    FindRootState::Partial
+                } else {
+                    FindRootState::Complete
+                };
+            }
+        }
+    }
+
+    /// The walk settled early (stop, cancel, failure): a root still being
+    /// searched is `Stopped`; pending roots stay pending (never searched).
+    fn settle_roots(&self) {
+        for slot in lock_or_recover(&self.roots).iter_mut() {
+            if slot.state == FindRootState::Searching {
+                slot.state = FindRootState::Stopped;
+            }
+        }
+    }
+
     fn outcome(&self) -> FindOutcome {
         outcome_from_u8(self.outcome.load(Ordering::SeqCst))
     }
@@ -269,6 +390,7 @@ impl Shared {
     /// ended it first. Both keep the legacy `Complete` phase.
     fn finish_ok(&self, outcome: FindOutcome) {
         *lock_or_recover(&self.current_dir) = None;
+        self.settle_roots();
         if self.phase() == EnumerationPhase::Failed {
             self.complete.store(true, Ordering::SeqCst);
             return;
@@ -285,6 +407,7 @@ impl Shared {
         // a permission-denied subtree), and reporting THAT as the reason
         // the walk died sends the user chasing the wrong problem.
         *lock_or_recover(&self.first_error) = Some(err);
+        self.settle_roots();
         self.settle_outcome(FindOutcome::Failed);
         self.set_phase(EnumerationPhase::Failed);
         self.complete.store(true, Ordering::SeqCst);
@@ -294,6 +417,214 @@ impl Shared {
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Count one published directory's skipped entries and retain them, in
+    /// listing order, up to [`FIND_SKIPPED_RETAINED_MAX`].
+    fn record_skips(&self, mut skips: Vec<Skip>) {
+        if skips.is_empty() {
+            return;
+        }
+        skips.sort_by_key(|skip| skip.order);
+        let mut log = lock_or_recover(&self.skip_log);
+        for skip in skips {
+            let counter = match skip.reason {
+                FindSkipReason::UnknownMetadata => Some(&self.skipped_unknown_metadata),
+                FindSkipReason::Unreadable => Some(&self.skipped_unreadable),
+                FindSkipReason::InvalidEncoding => Some(&self.skipped_invalid_encoding),
+                FindSkipReason::Binary => Some(&self.skipped_binary),
+                FindSkipReason::OverLimit => Some(&self.skipped_over_limit),
+                FindSkipReason::ListingFailed => Some(&self.skipped_listing_failures),
+                // Counted by its root's `failed` status.
+                FindSkipReason::RootFailed => None,
+            };
+            if let Some(counter) = counter {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            log.total += 1;
+            match skip.path {
+                Some(path) if log.entries.len() < FIND_SKIPPED_RETAINED_MAX => {
+                    log.entries.push(FindSkippedEntry {
+                        path: FindQueryText::bounded(&path.display()),
+                        reason: skip.reason,
+                        failure: skip.failure.map(ApiError::from),
+                    });
+                    if log.entries.len() == FIND_SKIPPED_RETAINED_MAX {
+                        self.skip_log_full.store(true, Ordering::SeqCst);
+                    }
+                }
+                _ => log.more_not_retained = true,
+            }
+        }
+    }
+
+    /// Whether a new skip's path is still worth building.
+    fn keeps_skip_paths(&self) -> bool {
+        !self.skip_log_full.load(Ordering::SeqCst)
+    }
+}
+
+/// One entry skipped instead of judged, waiting for its directory to
+/// publish.
+struct Skip {
+    /// Listing order within the directory: `(slot, 0)` for an entry skipped
+    /// while listing just before hit slot `slot`, `(slot, 1)` for the
+    /// content candidate in hit slot `slot`.
+    order: (usize, u8),
+    /// `None` once the retained details are full (counted only).
+    path: Option<VPath>,
+    reason: FindSkipReason,
+    failure: Option<CoreError>,
+}
+
+impl Skip {
+    fn new(
+        shared: &Shared,
+        order: (usize, u8),
+        path: impl FnOnce() -> VPath,
+        reason: FindSkipReason,
+        failure: Option<CoreError>,
+    ) -> Self {
+        Self {
+            order,
+            path: shared.keeps_skip_paths().then(path),
+            reason,
+            failure,
+        }
+    }
+}
+
+/// The retained skipped entries of one walk.
+#[derive(Default)]
+struct SkipLog {
+    entries: Vec<FindSkippedEntry>,
+    /// Every skip recorded, retained or not.
+    total: u64,
+    more_not_retained: bool,
+}
+
+/// One submitted root's progress ([`FindRootStatus`] once observed).
+#[derive(Debug, Clone)]
+struct RootSlot {
+    state: FindRootState,
+    failure: Option<CoreError>,
+    duplicate_of: Option<u32>,
+    /// Something under the root could not be listed or read.
+    partial: bool,
+}
+
+impl RootSlot {
+    fn to_status(&self) -> FindRootStatus {
+        FindRootStatus {
+            state: self.state,
+            failure: self.failure.clone().map(ApiError::from),
+            duplicate_of: self.duplicate_of,
+        }
+    }
+}
+
+/// The walk plan for a find's roots (see [`plan_roots`]).
+struct RootPlan {
+    /// Roots that are walked: submission index + path, in order.
+    walked: Vec<(usize, VPath)>,
+    /// The slot of every submitted root.
+    slots: Vec<RootSlot>,
+    /// Per submission index: the other walked roots strictly inside it,
+    /// which its walk must not descend into (each is walked as its own root).
+    nested: Vec<Vec<VPath>>,
+    /// Per submission index: whether the provider serving that root resolves
+    /// names case-insensitively ([`VfsProvider::case_insensitive_names`]).
+    folds: Vec<bool>,
+}
+
+/// Plan the walk over `roots`. Identity is the provider-qualified [`VPath`],
+/// compared name by name the way the provider resolves names — exactly, or
+/// ignoring case where the provider serving both roots does
+/// ([`same_path`]) — never a display string: a repeated root is a duplicate
+/// of its first occurrence. Custom roots never hold `.` / `..` (refused at
+/// validation). Aliases names cannot reveal (symlinks, junctions, bind
+/// mounts) are not resolved; find never follows directory links itself.
+fn plan_roots(roots: &[VPath], provider: &dyn VfsProvider) -> RootPlan {
+    let folds: Vec<bool> = roots
+        .iter()
+        .map(|root| provider.case_insensitive_names(root))
+        .collect();
+    let mut walked: Vec<(usize, VPath)> = Vec::new();
+    let mut slots = Vec::with_capacity(roots.len());
+    for (index, root) in roots.iter().enumerate() {
+        let duplicate_of = walked
+            .iter()
+            .find(|(earlier_index, earlier)| {
+                same_path(
+                    earlier.segments(),
+                    root.segments(),
+                    folds[*earlier_index] && folds[index],
+                )
+            })
+            .map(|(first, _)| u32::try_from(*first).unwrap_or(u32::MAX));
+        if duplicate_of.is_none() {
+            walked.push((index, root.clone()));
+        }
+        slots.push(RootSlot {
+            state: if duplicate_of.is_some() {
+                FindRootState::Duplicate
+            } else {
+                FindRootState::Pending
+            },
+            failure: None,
+            duplicate_of,
+            partial: false,
+        });
+    }
+    let mut nested = vec![Vec::new(); roots.len()];
+    for (index, root) in &walked {
+        let outer = root.segments();
+        nested[*index] = walked
+            .iter()
+            .filter(|(inner_index, inner)| {
+                let inner = inner.segments();
+                inner.len() > outer.len()
+                    && same_path(
+                        &inner[..outer.len()],
+                        outer,
+                        folds[*index] && folds[*inner_index],
+                    )
+            })
+            .map(|(_, inner)| inner.clone())
+            .collect();
+    }
+    RootPlan {
+        walked,
+        slots,
+        nested,
+        folds,
+    }
+}
+
+/// Whether two segment lists name the same place: name by name, exactly, or
+/// with `fold` after a simple one-to-one uppercase mapping of each
+/// character — close to how Windows file systems compare names (`ß` never
+/// matches `SS`). A name that is not valid Unicode only matches exactly.
+fn same_path(a: &[VfsName], b: &[VfsName], fold: bool) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a == b
+                || (fold
+                    && match (a.as_os_str().to_str(), b.as_os_str().to_str()) {
+                        (Some(a), Some(b)) => {
+                            a.chars().map(simple_upper).eq(b.chars().map(simple_upper))
+                        }
+                        _ => false,
+                    })
+        })
+}
+
+/// `c`'s uppercase when that is a single character, else `c` itself.
+fn simple_upper(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(single), None) => single,
+        _ => c,
     }
 }
 
@@ -389,11 +720,49 @@ impl FindSession {
     ) -> Result<Self> {
         // Compile the name matcher BEFORE spawning: an invalid regex pattern
         // fails `start` instead of running a walk that can never match.
-        let name_matcher = FindNameMatcher::new(
+        let name_matcher = FindNameMatcher::with_mode(
             &query.name_pattern,
             query.filters.case_sensitive,
-            query.filters.regex,
+            if query.filters.regex {
+                helm_api::FindNameMode::Regex
+            } else {
+                query.filters.name_mode
+            },
         )?;
+        // Compiled once for the whole walk, not per file — and before
+        // spawning, so a content regex that does not compile fails `start`.
+        let content_options = ContentMatchOptions {
+            case_sensitive: query
+                .filters
+                .content_case_sensitive
+                .unwrap_or(query.filters.case_sensitive),
+            whole_words: query.filters.whole_words,
+        };
+        let content_matcher = match query.content_pattern.as_deref() {
+            None => None,
+            Some(pattern) if query.filters.content_regex => {
+                Some(ContentMatcher::regex(pattern, content_options)?)
+            }
+            Some(needle) => Some(ContentMatcher::new(needle, content_options)),
+        };
+        let RootPlan {
+            walked,
+            mut slots,
+            nested: nested_roots,
+            folds: root_folds,
+        } = plan_roots(&query.roots, provider.as_ref());
+        let mut walked = VecDeque::from(walked);
+        let Some(first) = walked.pop_front() else {
+            return Err(CoreError::InvalidFindCriteria {
+                field: "roots".to_owned(),
+                problem: FindCriteriaProblem::Missing,
+                reason: "a find needs at least one folder".to_owned(),
+            });
+        };
+        if let Some(slot) = slots.get_mut(first.0) {
+            slot.state = FindRootState::Searching;
+        }
+        let walked_roots = walked.len() + 1;
         let started = clock.now();
         let shared = Arc::new(Shared {
             source_id: crate::session::next_source_id(),
@@ -403,35 +772,52 @@ impl FindSession {
             complete: AtomicBool::new(false),
             phase: AtomicU8::new(EnumerationPhase::Streaming as u8),
             scanned: AtomicU64::new(0),
+            excluded_folders: AtomicU64::new(0),
+            excluded_files: AtomicU64::new(0),
+            skipped_unknown_metadata: AtomicU64::new(0),
+            skipped_unreadable: AtomicU64::new(0),
+            skipped_invalid_encoding: AtomicU64::new(0),
+            skipped_binary: AtomicU64::new(0),
+            skipped_over_limit: AtomicU64::new(0),
+            skipped_listing_failures: AtomicU64::new(0),
+            content_reads: AtomicU64::new(0),
+            skip_log: Mutex::new(SkipLog::default()),
+            skip_log_full: AtomicBool::new(false),
             current_dir: Mutex::new(None),
             first_error: Mutex::new(None),
             outcome: AtomicU8::new(outcome_to_u8(FindOutcome::Running)),
             #[cfg(test)]
             rows_served: AtomicU64::new(0),
-            walk: Mutex::new(Walk::new(query.root.clone(), started)),
+            roots: Mutex::new(slots),
+            walk: Mutex::new(Walk::new(first.clone(), walked, walked_roots, started)),
             work: Condvar::new(),
         });
         let summary = FindSummary {
-            root: query.root.display(),
+            root: first.1.display(),
             pattern: query.name_pattern.clone(),
         };
-        // Compiled once for the whole walk, not per file.
-        let content_matcher = query.content_pattern.as_deref().map(|needle| {
-            ContentMatcher::new(
-                needle,
-                ContentMatchOptions {
-                    case_sensitive: query.filters.case_sensitive,
-                    whole_words: query.filters.whole_words,
-                },
-            )
-        });
+        let matchers = Matchers {
+            name: name_matcher,
+            exclude_files: BasenameExclusions::new(
+                &query.filters.exclude_files,
+                query.filters.case_sensitive,
+            ),
+            exclude_folders: BasenameExclusions::new(
+                &query.filters.exclude_folders,
+                query.filters.case_sensitive,
+            ),
+        };
         let context = Arc::new(WalkContext {
             shared: Arc::clone(&shared),
             provider,
             filters: query.filters,
-            name_matcher,
+            root_paths: query.roots,
+            nested_roots,
+            root_folds,
+            matchers,
             content_matcher,
             chunk_size: options.chunk_size,
+            content_scan_limit: options.content_scan_limit,
             max_workers: options.workers.max(1),
             clock,
             policy,
@@ -488,6 +874,67 @@ impl FindSession {
             failure: window.listing_error,
             current_dir: self.current_dir(),
             query: self.submitted.clone(),
+            coverage: self.coverage(),
+        }
+    }
+
+    /// Per-root status, in submission order, and the coverage counters.
+    /// `complete` = the walk is exhausted, every root is complete (or a
+    /// duplicate) and nothing was skipped.
+    pub fn coverage(&self) -> FindCoverage {
+        let shared = &self.shared;
+        let roots: Vec<FindRootStatus> = lock_or_recover(&shared.roots)
+            .iter()
+            .map(RootSlot::to_status)
+            .collect();
+        let skipped = [
+            &shared.skipped_unknown_metadata,
+            &shared.skipped_unreadable,
+            &shared.skipped_invalid_encoding,
+            &shared.skipped_binary,
+            &shared.skipped_over_limit,
+            &shared.skipped_listing_failures,
+        ]
+        .iter()
+        .any(|counter| counter.load(Ordering::SeqCst) > 0);
+        let complete = self.outcome() == FindOutcome::Exhausted
+            && !skipped
+            && roots.iter().all(|root| {
+                matches!(
+                    root.state,
+                    FindRootState::Complete | FindRootState::Duplicate
+                )
+            });
+        FindCoverage {
+            roots,
+            excluded_folders: self.shared.excluded_folders.load(Ordering::SeqCst),
+            excluded_files: self.shared.excluded_files.load(Ordering::SeqCst),
+            skipped_unknown_metadata: self.shared.skipped_unknown_metadata.load(Ordering::SeqCst),
+            skipped_unreadable: self.shared.skipped_unreadable.load(Ordering::SeqCst),
+            skipped_invalid_encoding: self.shared.skipped_invalid_encoding.load(Ordering::SeqCst),
+            skipped_binary: self.shared.skipped_binary.load(Ordering::SeqCst),
+            skipped_over_limit: self.shared.skipped_over_limit.load(Ordering::SeqCst),
+            skipped_listing_failures: shared.skipped_listing_failures.load(Ordering::SeqCst),
+            content_reads: shared.content_reads.load(Ordering::SeqCst),
+            complete,
+        }
+    }
+
+    /// One page of the retained skipped entries (`len` clamped to
+    /// [`FIND_SKIPPED_PAGE_MAX`]) — `Query::FindSkipped`.
+    pub fn skipped_page(&self, offset: u64, len: u32) -> FindSkippedPage {
+        let log = lock_or_recover(&self.shared.skip_log);
+        let retained = log.entries.len();
+        let start = usize::try_from(offset).map_or(retained, |offset| offset.min(retained));
+        let len = len.min(FIND_SKIPPED_PAGE_MAX) as usize;
+        let end = start.saturating_add(len).min(retained);
+        FindSkippedPage {
+            session: self.shared.source_id,
+            total: log.total,
+            retained: retained as u64,
+            more_not_retained: log.more_not_retained,
+            offset: start as u64,
+            entries: log.entries[start..end].to_vec(),
         }
     }
 
@@ -627,6 +1074,8 @@ struct DirTask {
     seq: u64,
     dir: VPath,
     depth: u32,
+    /// Submission index of the root this directory belongs to.
+    root: usize,
 }
 
 /// One listed directory, waiting for its turn to publish.
@@ -639,6 +1088,8 @@ struct DirOutcome {
     subdirs: Vec<(VPath, u32)>,
     /// Content scans of `hits` still outstanding.
     pending_scans: usize,
+    /// Entries skipped instead of judged (counted when this publishes).
+    skips: Vec<Skip>,
 }
 
 enum Task {
@@ -675,15 +1126,31 @@ struct Walk {
     /// Set once the walk has settled — completed, failed or cancelled. No
     /// worker claims or publishes anything after.
     finished: bool,
+    /// Roots are walked one after another: the one being walked (submission
+    /// index), and the ones still to come, in order. The next root's
+    /// directory is numbered once every directory before it has published,
+    /// so walk order is root order, then breadth-first order.
+    current_root: usize,
+    pending_roots: VecDeque<(usize, VPath)>,
+    /// How many roots are walked, and the first failure of each one that
+    /// could not be listed.
+    walked_roots: usize,
+    root_failures: Vec<CoreError>,
 }
 
 impl Walk {
-    fn new(root: VPath, started: Instant) -> Self {
+    fn new(
+        (root_index, root): (usize, VPath),
+        pending_roots: VecDeque<(usize, VPath)>,
+        walked_roots: usize,
+        started: Instant,
+    ) -> Self {
         Self {
             dirs: VecDeque::from([DirTask {
                 seq: 0,
                 dir: root,
                 depth: 0,
+                root: root_index,
             }]),
             scans: BTreeMap::new(),
             outcomes: BTreeMap::new(),
@@ -693,6 +1160,10 @@ impl Walk {
             workers: 1,
             idle: 0,
             finished: false,
+            current_root: root_index,
+            pending_roots,
+            walked_roots,
+            root_failures: Vec::new(),
         }
     }
 
@@ -732,20 +1203,46 @@ impl Walk {
                 break;
             }
             let outcome = next.remove();
+            shared.record_skips(outcome.skips);
             shared.push_hits(outcome.hits.into_iter().flatten());
             for (dir, depth) in outcome.subdirs {
                 self.dirs.push_back(DirTask {
                     seq: self.next_seq,
                     dir,
                     depth,
+                    root: self.current_root,
                 });
                 self.next_seq += 1;
             }
             self.next_publish += 1;
             published = true;
+            if self.next_publish == self.next_seq {
+                // The current root is exhausted: on to the next one.
+                shared.finish_root(self.current_root);
+                if let Some((index, dir)) = self.pending_roots.pop_front() {
+                    shared.set_root_state(index, FindRootState::Searching, None);
+                    self.current_root = index;
+                    self.dirs.push_back(DirTask {
+                        seq: self.next_seq,
+                        dir,
+                        depth: 0,
+                        root: index,
+                    });
+                    self.next_seq += 1;
+                }
+            }
         }
         if self.next_publish == self.next_seq {
-            self.finish(shared, Settle::Complete);
+            let settle = if self.root_failures.len() == self.walked_roots {
+                // Every root failed: the search failed, with the first cause.
+                match self.root_failures.first().cloned() {
+                    Some(err) => Settle::Failed(err),
+                    None => Settle::Complete,
+                }
+            } else {
+                Settle::Complete
+            };
+            self.finish(shared, settle);
         }
         published
     }
@@ -772,15 +1269,33 @@ enum Settle {
     Failed(CoreError),
 }
 
+/// Name and exclusion matchers, cloned per worker: matching reuses
+/// per-matcher scratch buffers.
+#[derive(Clone)]
+struct Matchers {
+    name: FindNameMatcher,
+    exclude_files: BasenameExclusions,
+    exclude_folders: BasenameExclusions,
+}
+
 /// Everything the walk's workers read, shared by all of them.
 struct WalkContext {
     shared: Arc<Shared>,
     provider: Arc<dyn VfsProvider + Send + Sync>,
     filters: FindFilters,
-    /// Cloned per worker: matching reuses a per-matcher scratch buffer.
-    name_matcher: FindNameMatcher,
+    /// Every submitted root, by submission index — the base a
+    /// `relative_path` name target is taken from.
+    root_paths: Vec<VPath>,
+    /// Per submission index: the walked roots strictly inside that root,
+    /// which its walk never descends into (see [`plan_roots`]).
+    nested_roots: Vec<Vec<VPath>>,
+    /// Per submission index: names under that root compare ignoring case.
+    root_folds: Vec<bool>,
+    /// Cloned per worker (see [`Matchers`]).
+    matchers: Matchers,
     content_matcher: Option<ContentMatcher>,
     chunk_size: usize,
+    content_scan_limit: u64,
     max_workers: usize,
     clock: Arc<dyn Clock>,
     policy: ListingDeadlinePolicy,
@@ -792,7 +1307,7 @@ struct WalkContext {
 /// settles.
 fn walk_worker(context: &Arc<WalkContext>) {
     let shared = &context.shared;
-    let mut name_matcher = context.name_matcher.clone();
+    let mut matchers = context.matchers.clone();
     loop {
         let (task, start_another, spare) = {
             let mut walk = lock_or_recover(&shared.walk);
@@ -851,7 +1366,7 @@ fn walk_worker(context: &Arc<WalkContext>) {
 
         match task {
             Task::List(list) => {
-                let listed = list_dir(context, &mut name_matcher, &list, spare);
+                let listed = list_dir(context, &mut matchers, &list, spare);
                 let mut walk = lock_or_recover(&shared.walk);
                 if walk.finished {
                     return;
@@ -865,12 +1380,51 @@ fn walk_worker(context: &Arc<WalkContext>) {
                         );
                         walk.outcomes.insert(list.seq, outcome);
                     }
-                    // Root list failure aborts; nested list errors are
-                    // recorded and the walk continues.
-                    Err(err) if list.seq == 0 => walk.finish(shared, Settle::Failed(err)),
+                    // A root that cannot be listed fails; the only root
+                    // failing aborts the walk as it always did, one of
+                    // several leaves the others to go on. Nested list
+                    // errors are recorded (the root is partial) and the
+                    // walk continues.
+                    Err(err) if list.depth == 0 => {
+                        shared.set_root_state(list.root, FindRootState::Failed, Some(err.clone()));
+                        let skip = Skip::new(
+                            shared,
+                            (0, 0),
+                            || list.dir.clone(),
+                            FindSkipReason::RootFailed,
+                            Some(err.clone()),
+                        );
+                        if walk.walked_roots == 1 {
+                            shared.record_skips(vec![skip]);
+                            walk.finish(shared, Settle::Failed(err));
+                        } else {
+                            walk.root_failures.push(err);
+                            walk.outcomes.insert(
+                                list.seq,
+                                DirOutcome {
+                                    skips: vec![skip],
+                                    ..DirOutcome::default()
+                                },
+                            );
+                        }
+                    }
                     Err(err) => {
+                        let skip = Skip::new(
+                            shared,
+                            (0, 0),
+                            || list.dir.clone(),
+                            FindSkipReason::ListingFailed,
+                            Some(err.clone()),
+                        );
                         shared.record_error(err);
-                        walk.outcomes.insert(list.seq, DirOutcome::default());
+                        shared.mark_partial(list.root);
+                        walk.outcomes.insert(
+                            list.seq,
+                            DirOutcome {
+                                skips: vec![skip],
+                                ..DirOutcome::default()
+                            },
+                        );
                     }
                 }
                 walk.publish(shared);
@@ -878,16 +1432,21 @@ fn walk_worker(context: &Arc<WalkContext>) {
                 shared.work.notify_all();
             }
             Task::Scan { seq, slot, path } => {
-                let matched = scan_file(context, &path);
+                let verdict = scan_file(context, &path);
                 let mut walk = lock_or_recover(&shared.walk);
                 if walk.finished {
                     return;
                 }
                 if let Some(outcome) = walk.outcomes.get_mut(&seq) {
-                    if !matched {
+                    if !matches!(verdict, ScanVerdict::Hit) {
                         if let Some(hit) = outcome.hits.get_mut(slot) {
                             *hit = None;
                         }
+                    }
+                    if let ScanVerdict::Skip(reason, failure) = verdict {
+                        outcome
+                            .skips
+                            .push(Skip::new(shared, (slot, 1), || path, reason, failure));
                     }
                     outcome.pending_scans = outcome.pending_scans.saturating_sub(1);
                 }
@@ -916,7 +1475,7 @@ fn spawn_worker(context: &Arc<WalkContext>) {
 /// to scan as `(hit slot, path)`.
 fn list_dir(
     context: &WalkContext,
-    name_matcher: &mut FindNameMatcher,
+    matchers: &mut Matchers,
     task: &DirTask,
     spare: usize,
 ) -> Result<(DirOutcome, Vec<(usize, VPath)>)> {
@@ -927,6 +1486,11 @@ fn list_dir(
     let stream = context.provider.list(&task.dir, opts)?;
     let mut outcome = DirOutcome::default();
     let mut scans = Vec::new();
+    // `relative_path` target: this directory's path below its root, built
+    // once per directory; each entry's relative path reuses one buffer.
+    let relative_dir = (context.filters.name_target == helm_api::FindNameTarget::RelativePath)
+        .then(|| relative_prefix(context.root_paths.get(task.root), &task.dir));
+    let mut relative = String::new();
     for item in stream {
         if shared.cancelled() {
             break;
@@ -934,25 +1498,85 @@ fn list_dir(
         let entry = match item {
             Ok(entry) => entry,
             Err(err) => {
-                shared.record_error(CoreError::from(err));
+                let err = CoreError::from(err);
+                outcome.skips.push(Skip::new(
+                    shared,
+                    (outcome.hits.len(), 0),
+                    || task.dir.clone(),
+                    FindSkipReason::ListingFailed,
+                    Some(err.clone()),
+                ));
+                shared.record_error(err);
+                shared.mark_partial(task.root);
                 continue;
             }
         };
         shared.scanned.fetch_add(1, Ordering::SeqCst);
+
+        // Borrowed, not copied, for any name that is valid Unicode.
+        let display = entry.name.as_os_str().to_string_lossy();
+        // Intentional exclusions first: an excluded entry is neither a hit
+        // nor descended — an excluded folder is pruned before it is listed.
+        if let Some(folder) = excluded(context, matchers, &entry, &display) {
+            let counter = if folder {
+                &shared.excluded_folders
+            } else {
+                &shared.excluded_files
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+            continue;
+        }
 
         // Only real directories are descended — never symlink-to-dir
         // (match helm-ops plan walk policy). Depth-capped walks stop
         // enqueuing once the cap's level is being listed.
         let descend = matches!(entry.metadata.file_type, FileType::Dir)
             && context.filters.max_depth.is_none_or(|cap| task.depth < cap);
-        let passes = entry_passes_filters(name_matcher, &entry, &context.filters);
+        let subject: &str = match &relative_dir {
+            Some(prefix) => {
+                relative.clear();
+                relative.push_str(prefix);
+                relative.push_str(&display);
+                &relative
+            }
+            None => &display,
+        };
+        let passes = match entry_passes_filters(
+            &mut matchers.name,
+            subject,
+            &display,
+            &entry,
+            &context.filters,
+        ) {
+            Verdict::Pass => true,
+            Verdict::Fail => false,
+            Verdict::UnknownMetadata => {
+                outcome.skips.push(Skip::new(
+                    shared,
+                    (outcome.hits.len(), 0),
+                    || child_path(&task.dir, &entry.name),
+                    FindSkipReason::UnknownMetadata,
+                    None,
+                ));
+                false
+            }
+        };
         if !descend && !passes {
             // Most entries end here; a full path costs an allocation per
             // segment, so it is built only for entries that need one.
             continue;
         }
         let child = child_path(&task.dir, &entry.name);
-        if descend {
+        // A folder that is itself a root is walked as that root, so its
+        // entries are visited once — never also from here.
+        if descend
+            && !context.nested_roots.get(task.root).is_some_and(|nested| {
+                let fold = context.root_folds.get(task.root).copied().unwrap_or(false);
+                nested
+                    .iter()
+                    .any(|inner| same_path(inner.segments(), child.segments(), fold))
+            })
+        {
             outcome.subdirs.push((child.clone(), task.depth + 1));
         }
         if !passes {
@@ -963,12 +1587,36 @@ fn list_dir(
             if entry.metadata.is_dir() || entry.metadata.is_symlink() {
                 continue;
             }
+            // A negative rule needs the whole file: one listed past the
+            // scan limit can never be a hit, so it is skipped unopened.
+            if context.filters.content_negated && entry.metadata.size > context.content_scan_limit {
+                outcome.skips.push(Skip::new(
+                    shared,
+                    (outcome.hits.len(), 0),
+                    || child.clone(),
+                    FindSkipReason::OverLimit,
+                    None,
+                ));
+                continue;
+            }
             scans.push((outcome.hits.len(), child.clone()));
         }
         outcome.hits.push(Some(FindHit::from_entry(child, &entry)));
     }
     outcome.pending_scans = scans.len();
     Ok((outcome, scans))
+}
+
+/// `dir`'s path below `root` as a `relative_path` prefix: its names joined
+/// by `/`, with a trailing `/` (empty for the root itself).
+fn relative_prefix(root: Option<&VPath>, dir: &VPath) -> String {
+    let skip = root.map_or(0, |root| root.segments().len());
+    let mut prefix = String::new();
+    for segment in dir.segments().iter().skip(skip) {
+        prefix.push_str(&segment.as_os_str().to_string_lossy());
+        prefix.push('/');
+    }
+    prefix
 }
 
 /// `dir` + `name`, allocated at its final size.
@@ -979,46 +1627,126 @@ fn child_path(dir: &VPath, name: &VfsName) -> VPath {
     VPath::from_segments(segments)
 }
 
-/// Whether the file at `path` contains the content needle.
-///
-/// Open/read failures are SKIPS, not errors: the spec scopes content search
-/// to "readable non-directory files", and real trees contain unreadable
-/// candidates as a matter of course — /tmp holds unix sockets (open =>
-/// ENXIO "no such device or address"), other users' files deny permission.
-/// One such entry must not taint the session's error slot, let alone the
-/// whole walk.
-fn scan_file(context: &WalkContext, path: &VPath) -> bool {
-    let Some(matcher) = &context.content_matcher else {
-        return true;
-    };
-    context.provider.read(path).is_ok_and(|mut handle| {
-        matches!(
-            content_contains(&mut handle, matcher, context.chunk_size, || {
-                context.shared.cancelled()
-            }),
-            Ok(true)
-        )
-    })
+/// What a content scan made of one candidate.
+enum ScanVerdict {
+    Hit,
+    Miss,
+    /// Not judged: why, and the provider's error when there is one.
+    Skip(FindSkipReason, Option<CoreError>),
 }
 
-/// Name / target / size / mtime gates, in that order; content is applied by
-/// the caller afterwards (it needs provider I/O).
+/// Judge the file at `path` against the content criterion.
+///
+/// Open/read failures are SKIPS, never errors: real trees contain
+/// unreadable candidates as a matter of course — /tmp holds unix sockets
+/// (open => ENXIO "no such device or address"), other users' files deny
+/// permission — and one such entry must not taint the session's error slot,
+/// let alone the whole walk. They are counted
+/// ([`FindCoverage::skipped_unreadable`]), as are invalid UTF-8, binary and
+/// over-limit files — never hits, not even negative ones: a `not_contains`
+/// hit needs [`ContentScan::NotFound`], a complete read of valid text. A
+/// cancelled scan is simply not a hit (the walk is stopping).
+fn scan_file(context: &WalkContext, path: &VPath) -> ScanVerdict {
+    let Some(matcher) = &context.content_matcher else {
+        return ScanVerdict::Hit;
+    };
+    let negated = context.filters.content_negated;
+    context.shared.content_reads.fetch_add(1, Ordering::SeqCst);
+    let scan = context
+        .provider
+        .read(path)
+        .map_err(CoreError::from)
+        .and_then(|mut handle| {
+            content_scan(
+                &mut handle,
+                matcher,
+                context.chunk_size,
+                context.content_scan_limit,
+                || context.shared.cancelled(),
+            )
+        });
+    match scan {
+        Err(err) => ScanVerdict::Skip(FindSkipReason::Unreadable, Some(err)),
+        Ok(ContentScan::Matched) if negated => ScanVerdict::Miss,
+        Ok(ContentScan::Matched) => ScanVerdict::Hit,
+        Ok(ContentScan::NotFound) if negated => ScanVerdict::Hit,
+        Ok(ContentScan::NotFound | ContentScan::Cancelled) => ScanVerdict::Miss,
+        Ok(ContentScan::InvalidEncoding) => {
+            ScanVerdict::Skip(FindSkipReason::InvalidEncoding, None)
+        }
+        Ok(ContentScan::Binary) => ScanVerdict::Skip(FindSkipReason::Binary, None),
+        Ok(ContentScan::OverLimit) => ScanVerdict::Skip(FindSkipReason::OverLimit, None),
+    }
+}
+
+/// `Some(is_folder)` when `entry` is left out on purpose: hidden under
+/// `exclude_hidden`, or its basename matches a folder pattern (folders and
+/// links to folders) or a file pattern (everything else).
+fn excluded(
+    context: &WalkContext,
+    matchers: &mut Matchers,
+    entry: &DirEntry,
+    display: &str,
+) -> Option<bool> {
+    let folder = matches!(
+        entry.metadata.file_type,
+        FileType::Dir
+            | FileType::Symlink {
+                target: Some(TargetKind::Dir)
+            }
+    );
+    let out = (context.filters.exclude_hidden && entry.metadata.is_hidden)
+        || if folder {
+            matchers.exclude_folders.matches(display)
+        } else {
+            matchers.exclude_files.matches(display)
+        };
+    out.then_some(folder)
+}
+
+/// How an entry fares against every criterion but content.
+enum Verdict {
+    Pass,
+    Fail,
+    /// Every other criterion kept it, but a date criterion cannot judge an
+    /// entry the provider gave no modified time: skipped and counted.
+    UnknownMetadata,
+}
+
+/// Name / target / extension / size / mtime gates, in that order; content
+/// is applied by the caller afterwards (it needs provider I/O). `subject`
+/// is what the name pattern matches (the name or the relative path);
+/// `name` is the entry's own name, which extensions are taken from.
 fn entry_passes_filters(
     name_matcher: &mut FindNameMatcher,
+    subject: &str,
+    name: &str,
     entry: &DirEntry,
     filters: &FindFilters,
-) -> bool {
-    // Borrowed, not copied, for any name that is valid Unicode.
-    let display = entry.name.as_os_str().to_string_lossy();
-    if !name_matcher.matches(&display) {
-        return false;
+) -> Verdict {
+    if !name_matcher.matches(subject) {
+        return Verdict::Fail;
     }
     let is_dir = entry.metadata.is_dir();
     match filters.target {
         FindTarget::All => {}
-        FindTarget::Files if is_dir => return false,
-        FindTarget::Dirs if !is_dir => return false,
+        FindTarget::Files if is_dir => return Verdict::Fail,
+        FindTarget::Dirs if !is_dir => return Verdict::Fail,
         _ => {}
+    }
+    // Extension groups select files: a folder (or a link to one) never
+    // belongs to a type, whatever its name.
+    if !filters.extensions.is_empty() {
+        let folder = matches!(
+            entry.metadata.file_type,
+            FileType::Dir
+                | FileType::Symlink {
+                    target: Some(TargetKind::Dir)
+                }
+        );
+        if folder || !has_extension(name, &filters.extensions) {
+            return Verdict::Fail;
+        }
     }
     // Size filters apply to files only — a directory's st_size is a
     // filesystem implementation detail (4096 on most ext4 dirs) and matching
@@ -1026,8 +1754,9 @@ fn entry_passes_filters(
     let size_filter_set = filters.size_min.is_some() || filters.size_max.is_some();
     if size_filter_set {
         if is_dir {
-            return false;
+            return Verdict::Fail;
         }
+        // Inclusive at both ends.
         if filters
             .size_min
             .is_some_and(|min| entry.metadata.size < min)
@@ -1035,23 +1764,23 @@ fn entry_passes_filters(
                 .size_max
                 .is_some_and(|max| entry.metadata.size > max)
         {
-            return false;
+            return Verdict::Fail;
         }
     }
-    // Any date filter set → entries with no mtime are excluded.
+    // Any date filter set → an entry with no mtime cannot be judged.
     if filters.modified_after.is_some() || filters.modified_before.is_some() {
         match entry.metadata.mtime {
             Some(mtime) => {
                 if filters.modified_after.is_some_and(|after| mtime < after)
                     || filters.modified_before.is_some_and(|before| mtime > before)
                 {
-                    return false;
+                    return Verdict::Fail;
                 }
             }
-            None => return false,
+            None => return Verdict::UnknownMetadata,
         }
     }
-    true
+    Verdict::Pass
 }
 
 fn apply_deadlines(

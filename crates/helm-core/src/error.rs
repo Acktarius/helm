@@ -435,6 +435,19 @@ pub enum CoreError {
         /// How many hits the active find session currently has.
         total: u64,
     },
+    /// `find.start` refused one criterion — malformed, over a limit, or
+    /// contradicting another argument (see [`crate::FindCriteria`]). Nothing
+    /// was started.
+    #[error("invalid find criterion `{field}`: {reason}")]
+    InvalidFindCriteria {
+        /// The offending argument, as a path into `find.start`'s arguments
+        /// (`name_mode`, `roots[2].path`, `modified.timezone`, …).
+        field: String,
+        /// Typed classification of what is wrong.
+        problem: helm_api::FindCriteriaProblem,
+        /// Human-readable detail.
+        reason: String,
+    },
     /// `find.start` with `regex: true` carried a name pattern part that
     /// failed to compile as a regular expression. Refused up front so no
     /// walk worker starts for a search that could never match.
@@ -1362,12 +1375,28 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(index.to_string()),
             Some("choose an index within the current find results"),
         ),
-        // Phase-1 power-search: no dedicated `ApiErrorKind` exists yet and
-        // helm-api is frozen in this phase, so an invalid find name regex
-        // classifies as a bad-argument refusal (which it is — the command
-        // args carried it). A dedicated kind is a helm-api follow-up.
+        CoreError::InvalidFindCriteria { field, problem, .. } => (
+            Kind::InvalidFindCriteria {
+                field: field.clone(),
+                problem: problem.clone(),
+            },
+            Some(field.clone()),
+            Some(match problem {
+                helm_api::FindCriteriaProblem::Contradicts { .. } => {
+                    "send only one of the two arguments, or make them agree"
+                }
+                _ => "fix this criterion and retry find.start",
+            }),
+        ),
+        // workspace-find-redesign 6.1: a name regex that does not compile is
+        // a field error on `name` (it was a plain `InvalidArguments` before
+        // the criteria model had field-addressed errors). `target` stays the
+        // offending pattern part.
         CoreError::InvalidNameRegex { pattern, .. } => (
-            Kind::InvalidArguments,
+            Kind::InvalidFindCriteria {
+                field: "name".to_owned(),
+                problem: helm_api::FindCriteriaProblem::InvalidRegex,
+            },
             Some(pattern.clone()),
             Some("fix the name regex and retry find.start"),
         ),

@@ -91,6 +91,8 @@ pub(crate) fn glob_match(pattern: &[char], name: &[char]) -> bool {
 enum FindNamePattern {
     /// Plain substring (stored casefolded when the matcher is insensitive).
     Substring(String),
+    /// The whole name, literally (`exact` mode; casefolded when insensitive).
+    Exact(String),
     /// Whole-name glob as `char`s (casefolded when insensitive).
     Glob(Vec<char>),
     /// Compiled regex, matched substring-style (`is_match`) against the
@@ -99,12 +101,28 @@ enum FindNamePattern {
 }
 
 /// Find name matcher: `;`-separated multi-pattern with OR semantics,
-/// optional case sensitivity, optional regex mode.
+/// optional case sensitivity, and one [`helm_api::FindNameMode`] for every
+/// part.
 ///
 /// Unlike [`NameMatcher`] (which takes a pre-casefolded name from the
-/// listing filter), `matches` takes the ORIGINAL display name and casefolds
-/// internally when the matcher is case-insensitive — regexes must see the
-/// original name.
+/// listing filter), `matches` takes the ORIGINAL text (a name, or a
+/// `/`-separated relative path) and casefolds internally when the matcher
+/// is case-insensitive — regexes must see the original text.
+///
+/// # Unicode
+///
+/// * `text` / `wildcard` / `exact`, case-insensitive: pattern and text are
+///   compared after [`str::to_lowercase`] — Unicode's full lowercase
+///   mapping (with the final-sigma rule), not case folding: `ẞ` equals `ß`,
+///   but `ß` never equals `ss`, and nothing is locale-specific (no Turkic
+///   `İ`/`i` rule).
+/// * Wildcard `?` matches exactly one `char` (Unicode scalar value) of the
+///   compared text — never a byte. Case-insensitively that is the
+///   lowercased text, where `İ` (U+0130) is two `char`s (`i` + U+0307).
+/// * `regex`: the `regex` crate's syntax on the original text; `(?i)`-style
+///   case-insensitivity uses its Unicode *simple* case folding (`ẞ` ≡ `ß`,
+///   `K` ≡ Kelvin sign, `İ` ≡ nothing else). A part matches anywhere in the
+///   text unless anchored.
 ///
 /// `Clone` so each find worker thread matches with its own scratch buffer.
 #[derive(Clone)]
@@ -123,18 +141,39 @@ impl FindNameMatcher {
     /// (same as [`NameMatcher`]). With `regex: true` every part compiles as
     /// a regular expression — an invalid part is a typed
     /// [`CoreError::InvalidNameRegex`] naming the offending part.
+    ///
+    /// Test-only shorthand since the find engine moved to [`Self::with_mode`].
+    #[cfg(test)]
     pub(crate) fn new(
         pattern: &str,
         case_sensitive: bool,
         regex: bool,
     ) -> Result<Self, crate::error::CoreError> {
+        let mode = if regex {
+            helm_api::FindNameMode::Regex
+        } else {
+            helm_api::FindNameMode::Text
+        };
+        Self::with_mode(pattern, case_sensitive, mode)
+    }
+
+    /// Compile `pattern` with every `;` part read the `mode` way: `text`
+    /// (substring, or a whole-text wildcard when the part has `*`/`?`),
+    /// `wildcard` (always a whole-text wildcard), `exact` (the whole text,
+    /// `*`/`?` literal) or `regex`.
+    pub(crate) fn with_mode(
+        pattern: &str,
+        case_sensitive: bool,
+        mode: helm_api::FindNameMode,
+    ) -> Result<Self, crate::error::CoreError> {
+        use helm_api::FindNameMode;
         let mut parts = Vec::new();
         for raw in pattern.split(';') {
             let part = raw.trim();
             if part.is_empty() {
                 continue;
             }
-            let compiled = if regex {
+            let compiled = if mode == FindNameMode::Regex {
                 let re = regex::RegexBuilder::new(part)
                     .case_insensitive(!case_sensitive)
                     .build()
@@ -149,10 +188,11 @@ impl FindNameMatcher {
                 } else {
                     part.to_lowercase()
                 };
-                if is_glob_pattern(part) {
-                    FindNamePattern::Glob(prepared.chars().collect())
-                } else {
-                    FindNamePattern::Substring(prepared)
+                match mode {
+                    FindNameMode::Exact => FindNamePattern::Exact(prepared),
+                    FindNameMode::Wildcard => FindNamePattern::Glob(prepared.chars().collect()),
+                    _ if is_glob_pattern(part) => FindNamePattern::Glob(prepared.chars().collect()),
+                    _ => FindNamePattern::Substring(prepared),
                 }
             };
             parts.push(compiled);
@@ -194,6 +234,7 @@ impl FindNameMatcher {
         };
         parts.iter().any(|part| match part {
             FindNamePattern::Substring(needle) => name.contains(needle.as_str()),
+            FindNamePattern::Exact(whole) => name == whole,
             FindNamePattern::Glob(pattern) => {
                 name_chars.clear();
                 name_chars.extend(name.chars());
@@ -201,6 +242,73 @@ impl FindNameMatcher {
             }
             FindNamePattern::Regex(re) => re.is_match(display_name),
         })
+    }
+}
+
+/// Find's basename exclusion patterns (`exclude_files` / `exclude_folders`):
+/// each pattern is a wildcard over the WHOLE name — `*` any run, `?` one
+/// character, everything else literal (no substring match, no regex, no
+/// path) — and a name is excluded when any pattern matches. Case follows the
+/// name query's rule, casefolded exactly as [`FindNameMatcher`] does.
+///
+/// `Clone` so each find worker thread matches with its own scratch buffers.
+#[derive(Clone)]
+pub(crate) struct BasenameExclusions {
+    patterns: Vec<Vec<char>>,
+    case_sensitive: bool,
+    name_chars: Vec<char>,
+    folded: String,
+}
+
+impl BasenameExclusions {
+    /// Compile `patterns` (validated upstream: non-blank basenames).
+    pub(crate) fn new(patterns: &[String], case_sensitive: bool) -> Self {
+        Self {
+            patterns: patterns
+                .iter()
+                .map(|pattern| {
+                    if case_sensitive {
+                        pattern.chars().collect()
+                    } else {
+                        pattern.to_lowercase().chars().collect()
+                    }
+                })
+                .collect(),
+            case_sensitive,
+            name_chars: Vec::new(),
+            folded: String::new(),
+        }
+    }
+
+    /// Whether any pattern matches the whole `display_name`. Allocation-free
+    /// for ASCII names (and free of any work without patterns).
+    pub(crate) fn matches(&mut self, display_name: &str) -> bool {
+        if self.patterns.is_empty() {
+            return false;
+        }
+        let Self {
+            patterns,
+            case_sensitive,
+            name_chars,
+            folded,
+        } = self;
+        let non_ascii_folded;
+        let name: &str = if *case_sensitive {
+            display_name
+        } else if display_name.is_ascii() {
+            folded.clear();
+            folded.push_str(display_name);
+            folded.make_ascii_lowercase();
+            folded.as_str()
+        } else {
+            non_ascii_folded = display_name.to_lowercase();
+            &non_ascii_folded
+        };
+        name_chars.clear();
+        name_chars.extend(name.chars());
+        patterns
+            .iter()
+            .any(|pattern| glob_match(pattern, name_chars))
     }
 }
 

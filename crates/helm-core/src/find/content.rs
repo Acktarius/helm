@@ -23,16 +23,71 @@ pub(crate) struct ContentMatchOptions {
 
 /// A find content needle, compiled once per walk and reused for every file.
 pub(crate) struct ContentMatcher {
-    finder: LiteralFinder,
-    whole_words: bool,
+    kind: ContentKind,
 }
+
+enum ContentKind {
+    /// `contains`: a literal byte needle.
+    Literal {
+        finder: LiteralFinder,
+        whole_words: bool,
+    },
+    /// `regex`: matched line by line (see [`ContentMatcher::regex`]).
+    Regex(Regex),
+}
+
+/// Longest line (bytes, without its `\n`) a content regex is matched
+/// against at once. A longer line is matched in consecutive pieces of this
+/// size, each treated as a line of its own — a match that would cross a
+/// piece edge is not found (the documented match-span limit).
+pub(crate) const REGEX_LINE_MAX_BYTES: usize = 1024 * 1024;
 
 impl ContentMatcher {
     pub(crate) fn new(needle: &str, options: ContentMatchOptions) -> Self {
         Self {
-            finder: LiteralFinder::new(needle.as_bytes(), options.case_sensitive),
-            whole_words: options.whole_words,
+            kind: ContentKind::Literal {
+                finder: LiteralFinder::new(needle.as_bytes(), options.case_sensitive),
+                whole_words: options.whole_words,
+            },
         }
+    }
+
+    /// Compile a content regular expression (the `regex` crate's syntax).
+    ///
+    /// Semantics: the file is matched line by line — a line ends at `\n`
+    /// (a `\r` right before it is not part of the line), so a match never
+    /// spans a line break and `^` / `$` anchor at each line; lines longer
+    /// than [`REGEX_LINE_MAX_BYTES`] are matched in pieces of that size.
+    /// Case-insensitive matching uses the regex crate's Unicode simple case
+    /// folding (unlike `contains`, which folds ASCII only). Whole word wraps
+    /// the expression in ASCII word boundaries — `(?-u:\b)(?:…)(?-u:\b)` —
+    /// so the match starts and ends between an ASCII word byte
+    /// (`[A-Za-z0-9_]`) and a non-word byte or the line edge. Binary files
+    /// are skipped exactly as for `contains`.
+    ///
+    /// A pattern that does not compile is a typed field error on `content`.
+    pub(crate) fn regex(pattern: &str, options: ContentMatchOptions) -> crate::error::Result<Self> {
+        let compile = |source: &str| {
+            RegexBuilder::new(source)
+                .case_insensitive(!options.case_sensitive)
+                .build()
+                .map_err(|err| crate::error::CoreError::InvalidFindCriteria {
+                    field: "content".to_owned(),
+                    problem: helm_api::FindCriteriaProblem::InvalidRegex,
+                    reason: err.to_string(),
+                })
+        };
+        // Compiled as given first, so a pattern that only parses once
+        // wrapped (`a)(b`) is still refused.
+        let plain = compile(pattern)?;
+        let regex = if options.whole_words {
+            compile(&format!(r"(?-u:\b)(?:{pattern})(?-u:\b)"))?
+        } else {
+            plain
+        };
+        Ok(Self {
+            kind: ContentKind::Regex(regex),
+        })
     }
 }
 
@@ -42,92 +97,374 @@ impl ContentMatcher {
 /// for a text needle.
 pub(crate) const BINARY_PROBE: usize = 8 * 1024;
 
+/// How reading one file for a content criterion ended — what the find walk
+/// turns into a hit, a non-hit or a counted skip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContentScan {
+    /// The needle was found (and the binary probe passed).
+    Matched,
+    /// Read to its end: valid UTF-8 text without a match.
+    NotFound,
+    /// Read to its end without a match, but not valid UTF-8.
+    InvalidEncoding,
+    /// A NUL byte in the first [`BINARY_PROBE`] bytes.
+    Binary,
+    /// Longer than the scan limit, with no match in that many leading bytes.
+    OverLimit,
+    /// The search was cancelled before the file was judged.
+    Cancelled,
+}
+
 /// Scan `handle` for the matcher's needle using reads of at most
 /// `chunk_size` bytes, retaining an overlap so a match that straddles two
-/// chunks is still found.
+/// chunks is still found, and say how the scan ended ([`ContentScan`]).
 ///
 /// Matching is a byte search for the needle (equivalent to a UTF-8
 /// substring search on valid text, and safe across chunk boundaries that
-/// bisect multi-byte codepoints), refined by [`ContentMatchOptions`]. A
-/// binary file (see [`BINARY_PROBE`]) never matches. An empty needle
-/// matches immediately (caller should treat empty content pattern as "no
-/// content filter" before calling).
+/// bisect multi-byte codepoints), refined by [`ContentMatchOptions`]; a
+/// found match counts whatever the file's encoding. Alongside, the whole
+/// stream read so far is validated as UTF-8 (a sequence split across reads
+/// is completed by the next one; one cut off at the end of the file is
+/// invalid), so a scan that reaches the end without a match can say whether
+/// it read valid text ([`ContentScan::NotFound`]) or not
+/// ([`ContentScan::InvalidEncoding`]) — never lossy decoding.
 ///
-/// `is_cancelled` is polled before each read so a find cancel mid-file can
-/// abort without draining the rest of the stream. Cancel returns `Ok(false)`.
+/// A binary file (see [`BINARY_PROBE`]) never matches. At most `limit`
+/// bytes are inspected: a longer file without a match in them is
+/// [`ContentScan::OverLimit`]. An empty needle matches immediately (caller
+/// should treat empty content pattern as "no content filter" before
+/// calling).
+///
+/// `is_cancelled` is polled before each read, so a cancel mid-file stops
+/// after the read in flight ([`ContentScan::Cancelled`]).
+pub(crate) fn content_scan(
+    handle: &mut ReadHandle,
+    matcher: &ContentMatcher,
+    chunk_size: usize,
+    limit: u64,
+    is_cancelled: impl FnMut() -> bool,
+) -> Result<ContentScan> {
+    match &matcher.kind {
+        ContentKind::Literal {
+            finder,
+            whole_words,
+        } => {
+            if finder.len() == 0 {
+                return Ok(ContentScan::Matched);
+            }
+            let mut literal = LiteralScan::new(finder, *whole_words);
+            drive(handle, &mut literal, chunk_size, limit, is_cancelled)
+        }
+        ContentKind::Regex(regex) => {
+            let mut lines = RegexScan::new(regex);
+            drive(handle, &mut lines, chunk_size, limit, is_cancelled)
+        }
+    }
+}
+
+/// Whether the file holds the needle — [`content_scan`] reduced to a match.
+#[cfg(test)]
 pub(crate) fn content_contains(
     handle: &mut ReadHandle,
     matcher: &ContentMatcher,
     chunk_size: usize,
-    mut is_cancelled: impl FnMut() -> bool,
+    is_cancelled: impl FnMut() -> bool,
 ) -> Result<bool> {
-    let needle_len = matcher.finder.len();
-    if needle_len == 0 {
-        return Ok(true);
-    }
-    let chunk_size = chunk_size.max(1);
-    // Whole-word needs one extra byte of overlap: a match whose needle ends
-    // exactly at a window's end has an undecidable right boundary until the
-    // next chunk arrives, so the FULL match must survive in the carry.
-    let overlap = if matcher.whole_words {
-        needle_len
-    } else {
-        needle_len.saturating_sub(1)
-    };
-    let mut carry: Vec<u8> = Vec::new();
-    // Byte immediately before `carry` in the stream (`None` at stream start)
-    // — the left word-boundary context for a match at the carry's first byte.
-    let mut context: Option<u8> = None;
-    let mut buf = vec![0u8; chunk_size];
-    // Leading bytes proven NUL-free so far. A match found before the probe
-    // completes waits for it, so the verdict never depends on chunk size.
-    let mut probed = 0usize;
-    let mut matched = false;
+    Ok(content_scan(handle, matcher, chunk_size, u64::MAX, is_cancelled)? == ContentScan::Matched)
+}
 
+/// One content mode's matcher over a stream fed chunk by chunk.
+trait StreamMatch {
+    /// Take the next chunk; whether a match is complete.
+    fn feed(&mut self, chunk: &[u8]) -> bool;
+    /// The stream ended: whether what is still held back matches.
+    fn finish(&mut self) -> bool;
+}
+
+/// What every content mode shares: cancel polling before each read, the
+/// scan limit, the binary probe and UTF-8 validation. A match found before
+/// the probe completes waits for it, so the verdict never depends on chunk
+/// size.
+fn drive(
+    handle: &mut ReadHandle,
+    matcher: &mut dyn StreamMatch,
+    chunk_size: usize,
+    limit: u64,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<ContentScan> {
+    let mut buf = vec![0u8; chunk_size.max(1)];
+    let mut inspected: u64 = 0;
+    // Leading bytes proven NUL-free so far.
+    let mut probed = 0usize;
+    let mut utf8 = Utf8Check::default();
+    let mut matched = false;
     loop {
         if is_cancelled() {
-            return Ok(false);
+            return Ok(ContentScan::Cancelled);
         }
-        let n = handle.read(&mut buf)?;
-        if n == 0 {
-            // Stream end: the carry's right edge is a word boundary. Deferred
-            // whole-word matches (needle flush against the last window's end)
-            // sit at the carry's start and are decided here.
-            return Ok(matched || window_match(&carry, matcher, context, true));
+        let read = handle.read(&mut buf)?;
+        if read == 0 {
+            if !matched {
+                matched = matcher.finish();
+            }
+            return Ok(if matched {
+                ContentScan::Matched
+            } else if utf8.finish() {
+                ContentScan::NotFound
+            } else {
+                ContentScan::InvalidEncoding
+            });
         }
+        // Bytes past the limit are never inspected.
+        let allowed = limit.saturating_sub(inspected);
+        let take = usize::try_from(allowed).map_or(read, |allowed| allowed.min(read));
+        let over = take < read;
+        inspected = inspected.saturating_add(take as u64);
+        let chunk = &buf[..take];
         if probed < BINARY_PROBE {
-            let probe = &buf[..n.min(BINARY_PROBE - probed)];
+            let probe = &chunk[..take.min(BINARY_PROBE - probed)];
             if probe.contains(&0) {
-                return Ok(false);
+                return Ok(ContentScan::Binary);
             }
             probed += probe.len();
         }
         if !matched {
-            // Search window = overlap carry + this chunk (bytes; no UTF-8 slice).
-            let mut window = Vec::with_capacity(carry.len().saturating_add(n));
-            window.extend_from_slice(&carry);
-            window.extend_from_slice(&buf[..n]);
-            // On a miss, keep a suffix long enough for the next chunk to
-            // complete a match, and remember the byte just before it for
-            // left-boundary checks.
-            if window_match(&window, matcher, context, false) {
-                matched = true;
-            } else if window.len() > overlap {
-                if overlap > 0 {
-                    context = Some(window[window.len() - overlap - 1]);
-                }
-                carry.clear();
-                carry.extend_from_slice(&window[window.len() - overlap..]);
+            utf8.feed(chunk);
+            matched = matcher.feed(chunk);
+        }
+        if over {
+            return Ok(if matched {
+                ContentScan::Matched
             } else {
-                // Carry grows (window not yet longer than overlap); the byte
-                // before it is unchanged.
-                carry = window;
-            }
+                ContentScan::OverLimit
+            });
         }
         if matched && probed >= BINARY_PROBE {
-            return Ok(true);
+            return Ok(ContentScan::Matched);
         }
     }
+}
+
+/// Streaming UTF-8 validation: a sequence split across chunks is held (at
+/// most 3 bytes) until the next chunk completes it.
+#[derive(Default)]
+struct Utf8Check {
+    pending: [u8; 4],
+    pending_len: usize,
+    invalid: bool,
+}
+
+impl Utf8Check {
+    fn feed(&mut self, mut bytes: &[u8]) {
+        if self.invalid {
+            return;
+        }
+        if self.pending_len > 0 {
+            // Complete the held sequence (its lead byte fixes its width).
+            let width: usize = match self.pending[0] {
+                0xF0..=0xF4 => 4,
+                0xE0..=0xEF => 3,
+                _ => 2,
+            };
+            let take = width.saturating_sub(self.pending_len).min(bytes.len());
+            let mut joined = [0u8; 4];
+            joined[..self.pending_len].copy_from_slice(&self.pending[..self.pending_len]);
+            joined[self.pending_len..self.pending_len + take].copy_from_slice(&bytes[..take]);
+            let joined_len = self.pending_len + take;
+            match std::str::from_utf8(&joined[..joined_len]) {
+                Ok(_) => self.pending_len = 0,
+                Err(err) if err.error_len().is_none() => {
+                    // Still incomplete: every byte of this chunk was taken.
+                    self.pending = joined;
+                    self.pending_len = joined_len;
+                    return;
+                }
+                Err(_) => {
+                    self.invalid = true;
+                    return;
+                }
+            }
+            bytes = &bytes[take..];
+        }
+        if let Err(err) = std::str::from_utf8(bytes) {
+            if err.error_len().is_some() {
+                self.invalid = true;
+            } else {
+                let rest = &bytes[err.valid_up_to()..];
+                self.pending[..rest.len()].copy_from_slice(rest);
+                self.pending_len = rest.len();
+            }
+        }
+    }
+
+    /// Whether everything fed was valid UTF-8 (a sequence still held at the
+    /// end was cut off: invalid).
+    fn finish(&self) -> bool {
+        !self.invalid && self.pending_len == 0
+    }
+}
+
+/// [`ContentMatcher::new`]'s literal scan: search the overlap carry plus
+/// each chunk.
+struct LiteralScan<'a> {
+    finder: &'a LiteralFinder,
+    whole_words: bool,
+    overlap: usize,
+    carry: Vec<u8>,
+    /// Byte immediately before `carry` in the stream (`None` at stream
+    /// start) — the left word-boundary context for a match at the carry's
+    /// first byte.
+    context: Option<u8>,
+}
+
+impl<'a> LiteralScan<'a> {
+    fn new(finder: &'a LiteralFinder, whole_words: bool) -> Self {
+        let needle_len = finder.len();
+        Self {
+            finder,
+            whole_words,
+            // Whole-word needs one extra byte of overlap: a match whose
+            // needle ends exactly at a window's end has an undecidable right
+            // boundary until the next chunk arrives, so the FULL match must
+            // survive in the carry.
+            overlap: if whole_words {
+                needle_len
+            } else {
+                needle_len.saturating_sub(1)
+            },
+            carry: Vec::new(),
+            context: None,
+        }
+    }
+}
+
+impl StreamMatch for LiteralScan<'_> {
+    fn feed(&mut self, chunk: &[u8]) -> bool {
+        // Search window = overlap carry + this chunk (bytes; no UTF-8 slice).
+        let mut window = Vec::with_capacity(self.carry.len().saturating_add(chunk.len()));
+        window.extend_from_slice(&self.carry);
+        window.extend_from_slice(chunk);
+        if window_match(&window, self.finder, self.whole_words, self.context, false) {
+            return true;
+        }
+        // On a miss, keep a suffix long enough for the next chunk to
+        // complete a match, and remember the byte just before it for
+        // left-boundary checks.
+        let overlap = self.overlap;
+        if window.len() > overlap {
+            if overlap > 0 {
+                self.context = Some(window[window.len() - overlap - 1]);
+            }
+            self.carry.clear();
+            self.carry
+                .extend_from_slice(&window[window.len() - overlap..]);
+        } else {
+            // Carry grows (window not yet longer than overlap); the byte
+            // before it is unchanged.
+            self.carry = window;
+        }
+        false
+    }
+
+    fn finish(&mut self) -> bool {
+        // Stream end: the carry's right edge is a word boundary. Deferred
+        // whole-word matches (needle flush against the last window's end)
+        // sit at the carry's start and are decided here.
+        window_match(
+            &self.carry,
+            self.finder,
+            self.whole_words,
+            self.context,
+            true,
+        )
+    }
+}
+
+/// [`ContentMatcher::regex`]'s scan: split the stream into lines (at most
+/// [`REGEX_LINE_MAX_BYTES`] each) and test each one.
+struct RegexScan<'a> {
+    regex: &'a Regex,
+    /// The current line so far (never its `\n`), reused line to line.
+    line: Vec<u8>,
+    /// The current line's bytes so far were all matched as full pieces
+    /// (nothing is left of it to test at its end).
+    flushed: bool,
+}
+
+impl<'a> RegexScan<'a> {
+    fn new(regex: &'a Regex) -> Self {
+        Self {
+            regex,
+            line: Vec::new(),
+            flushed: false,
+        }
+    }
+}
+
+impl StreamMatch for RegexScan<'_> {
+    fn feed(&mut self, chunk: &[u8]) -> bool {
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            let (piece, ends_line) = match rest.iter().position(|&b| b == b'\n') {
+                Some(end) => (&rest[..end], true),
+                None => (rest, false),
+            };
+            rest = &rest[(piece.len() + usize::from(ends_line)).min(rest.len())..];
+            if push_line_bytes(self.regex, &mut self.line, piece, &mut self.flushed) {
+                return true;
+            }
+            if ends_line {
+                let matched =
+                    !(self.flushed && self.line.is_empty()) && line_matches(self.regex, &self.line);
+                self.line.clear();
+                self.flushed = false;
+                if matched {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn finish(&mut self) -> bool {
+        // The last line need not end in `\n`; nothing after a final `\n` is
+        // a line.
+        !self.line.is_empty() && line_matches(self.regex, &self.line)
+    }
+}
+
+/// Append `bytes` to the open `line`; whenever it fills
+/// [`REGEX_LINE_MAX_BYTES`], match that piece as a line of its own and start
+/// the next (`flushed` records that one was). Returns whether a full piece
+/// matched.
+fn push_line_bytes(
+    regex: &Regex,
+    line: &mut Vec<u8>,
+    mut bytes: &[u8],
+    flushed: &mut bool,
+) -> bool {
+    while !bytes.is_empty() {
+        let room = REGEX_LINE_MAX_BYTES - line.len();
+        let take = room.min(bytes.len());
+        line.extend_from_slice(&bytes[..take]);
+        bytes = &bytes[take..];
+        if line.len() == REGEX_LINE_MAX_BYTES {
+            let matched = regex.is_match(line);
+            line.clear();
+            *flushed = true;
+            if matched {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether one complete line matches; a trailing `\r` (CRLF) is not part of
+/// the line.
+fn line_matches(regex: &Regex, line: &[u8]) -> bool {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    regex.is_match(line)
 }
 
 /// Whether `window` contains the matcher's needle. `left_context` is the
@@ -135,14 +472,15 @@ pub(crate) fn content_contains(
 /// marks `window`'s right edge as end-of-stream (a word boundary).
 fn window_match(
     window: &[u8],
-    matcher: &ContentMatcher,
+    finder: &LiteralFinder,
+    whole_words: bool,
     left_context: Option<u8>,
     right_is_stream_end: bool,
 ) -> bool {
-    let len = matcher.finder.len();
+    let len = finder.len();
     let mut from = 0usize;
-    while let Some(pos) = matcher.finder.find_at(window, from) {
-        if !matcher.whole_words {
+    while let Some(pos) = finder.find_at(window, from) {
+        if !whole_words {
             return true;
         }
         let left_ok = if pos > 0 {

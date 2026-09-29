@@ -581,8 +581,9 @@ export function createFindController(deps: {
       });
     } catch (err) {
       // Core rejects bad criteria here (e.g. an invalid regex comes back as
-      // InvalidArguments) — surface it through the same error path as a
-      // failed query instead of letting the rejection escape.
+      // InvalidFindCriteria naming the `name` field) — surface it through the
+      // same error path as a failed query instead of letting the rejection
+      // escape.
       commit({
         ...state,
         loading: false,

@@ -1942,6 +1942,14 @@ impl VfsProvider for LocalProvider {
         LOCAL_PARALLEL_ITEMS
     }
 
+    /// Windows file systems resolve names case-insensitively by default;
+    /// elsewhere the local provider compares names exactly (a
+    /// case-insensitive macOS volume is treated as exact — the conservative
+    /// side: two spellings are then searched as two roots).
+    fn case_insensitive_names(&self, _path: &VPath) -> bool {
+        cfg!(windows)
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             list: true,

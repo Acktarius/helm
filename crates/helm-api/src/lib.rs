@@ -129,6 +129,79 @@
 //!   (`expected`/`actual` session ids); with no find session at all it is
 //!   refused with the existing [`ApiErrorKind::NoFindSession`], like
 //!   [`Query::Find`].
+//!
+//! # Find criteria and coverage (workspace-find-redesign)
+//!
+//! Relative to the contract above, `find.start` takes one typed criteria
+//! model and find reports what it covered. Every new field is optional on
+//! the way in and defaulted on the way out, so an older frontend keeps
+//! working; an older core ignores the new `find.start` fields (a newer
+//! frontend must not send them to one) and refuses the new queries as
+//! unknown variants. What an existing caller should know:
+//!
+//! - **Criteria.** Beside the original arguments `find.start` takes `scope`
+//!   ([`FindScope`]: current pane, both panes, the active pane's selected
+//!   folders, or custom `roots` — [`FindRoot`], at most [`FIND_MAX_ROOTS`]),
+//!   `name_mode` ([`FindNameMode`]), `name_target` ([`FindNameTarget`]),
+//!   `name_match_case`, `content_mode` ([`FindContentMode`]: contains, not
+//!   contains, regex), `content_match_case`, `content_whole_word`,
+//!   `extension_groups` (ids of the versioned table
+//!   [`Query::FindExtensionGroups`] returns), `modified` ([`FindModified`]:
+//!   within / older than an age, or a calendar range in this machine's local
+//!   zone), `hidden` ([`FindHidden`]), `exclude_files` and `exclude_folders`
+//!   (basename wildcards; an excluded folder is pruned before it is listed;
+//!   nothing is excluded by default — [`FIND_COMMON_PROJECT_EXCLUDED_FOLDERS`]
+//!   is an opt-in preset). Every criterion is applied; none is ignored.
+//! - **Legacy arguments keep their meaning** when the new fields are omitted:
+//!   `root` = `scope: custom` with that root, `match_case` = both case flags,
+//!   `regex` = `name_mode: regex`, `whole_words` = `content_whole_word`,
+//!   `modified_within_days: n` = `within n days`. A legacy flag set together
+//!   with a new field that disagrees is refused naming the field.
+//! - **New refusal kind** [`ApiErrorKind::InvalidFindCriteria`]
+//!   `{ field, problem }` ([`FindCriteriaProblem`]): malformed values
+//!   (including a custom root with `.` / `..` segments, and a range zone other
+//!   than `local` or this machine's zone id), limits, contradictions, regexes
+//!   that do not compile (`name` or `content`). **Changed:** a name regex that
+//!   does not compile was `InvalidArguments`; unknown `find.start` argument
+//!   keys, ignored before, are refused, so a misspelled criterion cannot read
+//!   as no criterion.
+//! - **Submitted criteria.** [`FindQueryInfo`] grows the same fields; the
+//!   legacy fields keep being filled. `roots` are the folders the scope
+//!   resolved to at submission (path + remote identity); a calendar range
+//!   records this machine's zone identifier verbatim (or `local` when the
+//!   identifier would not fit [`FIND_TIMEZONE_MAX_BYTES`]), so resubmitting
+//!   the recorded criteria reopens the same search.
+//! - **Roots.** Scopes and relative ages resolve once, at submission. Each
+//!   folder is listed once: a repeated root is `duplicate`, and a root inside
+//!   another is searched as its own root, never also from the enclosing one.
+//!   Root identity is the provider-qualified path compared name by name the
+//!   way the provider resolves names — ignoring case where it does (the local
+//!   provider on Windows), exactly elsewhere (POSIX local, SFTP). Aliases that
+//!   names cannot reveal (symlinks, junctions, bind mounts) are not resolved:
+//!   two such spellings of one folder are searched as two roots. One root
+//!   failing does not fail the others.
+//! - **Coverage.** [`FindResult`] and [`FindStatus`] carry [`FindCoverage`]:
+//!   one [`FindRootStatus`] per submitted root; intentional exclusions
+//!   (`excluded_folders`, `excluded_files`); skips by reason
+//!   (`skipped_unknown_metadata`, `skipped_unreadable`,
+//!   `skipped_invalid_encoding`, `skipped_binary`, `skipped_over_limit`,
+//!   `skipped_listing_failures`); `content_reads`; and `complete`. The
+//!   [`FindOutcome`] contract is unchanged: a search with a failed or partial
+//!   root still ends `exhausted`, and [`FindStatus::failure`] is set only
+//!   when the search itself failed. `complete` is what says everything was
+//!   searched; absent from an older core it reads `false` (unknown).
+//! - **Content.** Content search covers UTF-8 text read in bounded chunks. A
+//!   `not_contains` hit needs a complete read of valid text without a match;
+//!   unreadable, invalid UTF-8, binary and over-limit files are skipped and
+//!   counted in every content mode, never hits. **Changed:** at most
+//!   [`FIND_CONTENT_SCAN_LIMIT_BYTES`] (1 GiB) of a file is inspected, so a
+//!   `contains` match past it is no longer found.
+//! - **New queries.** [`Query::FindExtensionGroups`] →
+//!   [`QueryResult::FindExtensionGroups`] (needs no workspace), and
+//!   [`Query::FindSkipped`] → [`QueryResult::FindSkipped`]: the session's
+//!   skipped entries in walk order with a typed [`FindSkipReason`], at most
+//!   [`FIND_SKIPPED_PAGE_MAX`] per page and [`FIND_SKIPPED_RETAINED_MAX`]
+//!   retained (counts go on past that, flagged `more_not_retained`).
 
 mod catalogue;
 mod routes;
@@ -1099,6 +1172,27 @@ pub enum Query {
         #[serde(default)]
         session: Option<u64>,
     },
+    /// The find extension-group table (`find.start` `extension_groups`):
+    /// schema version plus every group's id, label and extensions — what a
+    /// frontend lists and shows as help. Needs no workspace.
+    FindExtensionGroups,
+    /// One page of the active find session's skipped entries, each with its
+    /// typed reason ([`FindSkippedPage`]) — why coverage is incomplete, apart
+    /// from intentional exclusions (counted, never listed). `len` is clamped
+    /// to [`FIND_SKIPPED_PAGE_MAX`]; at most [`FIND_SKIPPED_RETAINED_MAX`]
+    /// entries are retained per session.
+    ///
+    /// `session` works as for [`Self::FindStatus`] (a replaced session is
+    /// refused with [`ApiErrorKind::StaleFindSession`]). Refused with
+    /// [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`] like
+    /// [`Self::Find`].
+    FindSkipped {
+        #[serde(default)]
+        session: Option<u64>,
+        #[serde(default)]
+        offset: u64,
+        len: u32,
+    },
     /// Last computed multi-rename preview rows plus undo availability.
     ///
     /// Unarmed (no preview / no undo slot) answers with empty rows and
@@ -1405,6 +1499,10 @@ pub enum QueryResult {
     Find(FindResult),
     /// Answers [`Query::FindStatus`] — find status and counts, no rows.
     FindStatus(FindStatus),
+    /// Answers [`Query::FindExtensionGroups`] — the versioned group table.
+    FindExtensionGroups(FindExtensionGroupTable),
+    /// Answers [`Query::FindSkipped`] — one page of skipped entries.
+    FindSkipped(FindSkippedPage),
     /// Answers [`Query::MultiRenamePreview`] — preview rows plus undo flags.
     MultiRenamePreview(MultiRenamePreviewResult),
     /// Answers [`Query::Connections`] — saved connections with status flags.
@@ -2207,7 +2305,9 @@ pub enum MultiRenamePreviewStatus {
 pub struct FindResult {
     /// Bounded window over current hits. `rows[*].name` is each hit's full
     /// path; `total` is the hit count so far; phase / complete / listing_error
-    /// report walk progress.
+    /// report walk progress. `listing_error` is [`FindStatus::failure`]: set
+    /// only when the search failed — per-root failures and unlistable
+    /// folders are in `coverage`.
     pub window: WindowResult,
     /// Find-results cursor index used when `find.jump` omits an explicit
     /// index (workspace `find_cursor`).
@@ -2231,6 +2331,214 @@ pub struct FindResult {
     /// session not started through `find.start`.
     #[serde(default)]
     pub query: Option<FindQueryInfo>,
+    /// Per-root status (aligned with `query.roots`). Empty from an older
+    /// peer.
+    #[serde(default)]
+    pub coverage: FindCoverage,
+}
+
+/// What a find has covered so far — one status per submitted root, and what
+/// it left out on purpose. Intentional exclusions are counted here, apart
+/// from anything that could not be searched (a `failed` / `partial` root).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct FindCoverage {
+    /// One entry per [`FindQueryInfo::roots`] entry, in the same order.
+    #[serde(default)]
+    pub roots: Vec<FindRootStatus>,
+    /// Folders left out on purpose — matched by `exclude_folders`, or hidden
+    /// under `hidden: exclude`. Never listed, so their contents are neither
+    /// searched nor counted.
+    #[serde(default)]
+    pub excluded_folders: u64,
+    /// Other entries (files, links) left out on purpose — matched by
+    /// `exclude_files`, or hidden under `hidden: exclude`.
+    #[serde(default)]
+    pub excluded_files: u64,
+    /// Entries every other criterion kept but that could not be judged
+    /// because the provider reported no metadata the search needs (no
+    /// modified time under a date criterion): skipped — neither hits nor
+    /// silently dropped. Incomplete coverage, unlike the exclusions above.
+    #[serde(default)]
+    pub skipped_unknown_metadata: u64,
+    /// Content candidates that could not be opened or failed part-way
+    /// through a read: not judged — never a hit, not even a
+    /// `not_contains` one. Incomplete coverage.
+    #[serde(default)]
+    pub skipped_unreadable: u64,
+    /// Content candidates that were read but are not valid UTF-8 (content
+    /// search covers UTF-8 text; the whole file is validated as it is
+    /// read): skipped unless a `contains`/`regex` match was found first —
+    /// never a `not_contains` hit. Incomplete coverage.
+    #[serde(default)]
+    pub skipped_invalid_encoding: u64,
+    /// Content candidates with a NUL byte in their first 8 KiB (binary;
+    /// git's rule): not searched as text — never a hit. Incomplete coverage.
+    #[serde(default)]
+    pub skipped_binary: u64,
+    /// Content candidates longer than [`FIND_CONTENT_SCAN_LIMIT_BYTES`]
+    /// without a match in that many leading bytes (under `not_contains`: any
+    /// whose listed size is past the limit, which is then not opened):
+    /// never a hit. Incomplete coverage.
+    #[serde(default)]
+    pub skipped_over_limit: u64,
+    /// Folders that could not be listed below a root, or were listed only
+    /// in part (an entry the provider could not return — a root's own
+    /// folder included): that root is `partial`. Incomplete coverage.
+    #[serde(default)]
+    pub skipped_listing_failures: u64,
+    /// Files opened to read content so far — `0` for a name/metadata-only
+    /// search, which never reads content (so binary or unreadable files are
+    /// ordinary hits there, not skips).
+    #[serde(default)]
+    pub content_reads: u64,
+    /// Everything the criteria allow was searched: the walk is `exhausted`,
+    /// every root is `complete` (or a `duplicate`), and nothing was skipped
+    /// (every `skipped_*` counter is `0`). False while running, after a
+    /// stop or failure, and whenever any root failed or is partial — even
+    /// though such a multi-root search still ends `exhausted`. Intentional
+    /// exclusions never make it false. `false` from an older core: unknown.
+    #[serde(default)]
+    pub complete: bool,
+}
+
+/// Most bytes of one file a content criterion reads (1 GiB). A match inside
+/// them counts; a longer file without one is skipped
+/// ([`FindCoverage::skipped_over_limit`]), never a negative hit.
+pub const FIND_CONTENT_SCAN_LIMIT_BYTES: u64 = 1 << 30;
+
+/// Most entries one [`Query::FindSkipped`] page returns; a larger `len` is
+/// clamped to it.
+pub const FIND_SKIPPED_PAGE_MAX: u32 = 200;
+/// Most skipped entries one find session retains for [`Query::FindSkipped`].
+/// Later skips are still counted ([`FindSkippedPage::total`], the
+/// [`FindCoverage`] counters) and flagged
+/// ([`FindSkippedPage::more_not_retained`]), but not listed.
+pub const FIND_SKIPPED_RETAINED_MAX: usize = 10_000;
+
+/// Why an entry a find could not judge was skipped
+/// ([`FindSkippedEntry::reason`]). Every reason is incomplete coverage —
+/// intentional exclusions are never listed as skips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindSkipReason {
+    /// Every other criterion kept it, but a date criterion cannot judge an
+    /// entry without a modified time ([`FindCoverage::skipped_unknown_metadata`]).
+    UnknownMetadata,
+    /// Its content could not be opened or read to the end
+    /// ([`FindCoverage::skipped_unreadable`]).
+    Unreadable,
+    /// Not valid UTF-8, and no match found
+    /// ([`FindCoverage::skipped_invalid_encoding`]).
+    InvalidEncoding,
+    /// Binary content ([`FindCoverage::skipped_binary`]).
+    Binary,
+    /// Past [`FIND_CONTENT_SCAN_LIMIT_BYTES`] without a match
+    /// ([`FindCoverage::skipped_over_limit`]).
+    OverLimit,
+    /// A folder below a root could not be listed, or an entry of a searched
+    /// folder could not be returned; the path is that folder, and its root
+    /// is `partial`
+    /// ([`FindCoverage::skipped_listing_failures`]).
+    ListingFailed,
+    /// A root could not be listed at all; its [`FindRootStatus`] is `failed`.
+    RootFailed,
+}
+
+/// One skipped entry ([`Query::FindSkipped`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindSkippedEntry {
+    /// The entry's full display path (for `listing_failed` / `root_failed`,
+    /// the folder), bounded like every find text.
+    pub path: FindQueryText,
+    /// Why it was skipped.
+    pub reason: FindSkipReason,
+    /// The provider's error, for `unreadable`, `listing_failed` and
+    /// `root_failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<ApiError>,
+}
+
+/// Answer of [`Query::FindSkipped`]: one page of the session's skipped
+/// entries, in walk order (root order, then the order results publish).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindSkippedPage {
+    /// The session these belong to (same as [`FindStatus::session`]).
+    pub session: u64,
+    /// Every skip so far, retained or not — root failures included.
+    pub total: u64,
+    /// Entries retained for paging, at most [`FIND_SKIPPED_RETAINED_MAX`].
+    pub retained: u64,
+    /// More entries were skipped than retained; the counters still count
+    /// them.
+    pub more_not_retained: bool,
+    /// Index of `entries[0]` among the retained entries.
+    pub offset: u64,
+    /// At most [`FIND_SKIPPED_PAGE_MAX`] entries from `offset`.
+    pub entries: Vec<FindSkippedEntry>,
+}
+
+/// The versioned find extension-group table ([`Query::FindExtensionGroups`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindExtensionGroupTable {
+    /// Version of the table's schema.
+    pub schema_version: u32,
+    /// Every group, in display order.
+    pub groups: Vec<FindExtensionGroup>,
+}
+
+/// One named extension group: `find.start` `extension_groups` names it by
+/// `id`; a file belongs to it when its name ends in `.` plus one of
+/// `extensions`, compared ASCII case-insensitively, with at least one
+/// character before that dot. Folders never belong to a group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindExtensionGroup {
+    /// Stable id (`[a-z0-9_-]`, at most [`FIND_EXTENSION_GROUP_ID_MAX_BYTES`]).
+    pub id: String,
+    /// Display label.
+    pub label: String,
+    /// Lowercase extensions without the leading dot (`jpg`, `tar.gz`).
+    pub extensions: Vec<String>,
+}
+
+/// The "common project exclusions" preset: folder basenames a frontend fills
+/// into `exclude_folders`, visibly and only when the user chooses it. Find
+/// never excludes anything by default.
+pub const FIND_COMMON_PROJECT_EXCLUDED_FOLDERS: [&str; 3] = [".git", "node_modules", "target"];
+
+/// How far a find got in one submitted root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindRootStatus {
+    /// Where this root stands.
+    pub state: FindRootState,
+    /// Why the root could not be listed, when `state` is `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<ApiError>,
+    /// For a `duplicate` root: the index of the earlier, identical root that
+    /// is searched instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<u32>,
+}
+
+/// State of one submitted root ([`FindRootStatus`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindRootState {
+    /// Not searched yet — roots are searched one after another, in order. A
+    /// root still `pending` after the search settled was never searched.
+    Pending,
+    /// Being searched.
+    Searching,
+    /// Searched completely.
+    Complete,
+    /// Searched, but some folder under it could not be listed.
+    Partial,
+    /// The root itself could not be listed (`failure` says why); the other
+    /// roots are searched regardless.
+    Failed,
+    /// The same folder as an earlier root; searched once, as that root.
+    Duplicate,
+    /// The search was stopped (or died) while this root was being searched.
+    Stopped,
 }
 
 /// How a find session's walk ended — authoritative, set by core when the walk
@@ -2317,14 +2625,256 @@ pub enum FindQueryTarget {
     Dirs,
 }
 
+/// Most folders one find searches (`find.start` `roots`).
+pub const FIND_MAX_ROOTS: usize = 16;
+/// Longest root path (UTF-8 bytes) `find.start` accepts in `roots` — the
+/// same bound as [`FIND_QUERY_TEXT_MAX_BYTES`], so a submitted root is never
+/// cut in the summary.
+pub const FIND_ROOT_PATH_MAX_BYTES: usize = FIND_QUERY_TEXT_MAX_BYTES;
+/// Most patterns in each of `exclude_files` / `exclude_folders`.
+pub const FIND_MAX_EXCLUDE_PATTERNS: usize = 64;
+/// Longest single exclusion pattern (UTF-8 bytes) — one basename.
+pub const FIND_EXCLUDE_PATTERN_MAX_BYTES: usize = 255;
+/// Most extension groups one find names.
+pub const FIND_MAX_EXTENSION_GROUPS: usize = 32;
+/// Longest extension-group id (bytes; ids are `[a-z0-9_-]`).
+pub const FIND_EXTENSION_GROUP_ID_MAX_BYTES: usize = 64;
+/// Longest time-zone name in a calendar date range (bytes).
+pub const FIND_TIMEZONE_MAX_BYTES: usize = 64;
+/// Largest age amount in a relative date criterion (any unit).
+pub const FIND_AGE_MAX_AMOUNT: u32 = 100_000;
+
+/// Where a find looks. Pane-relative scopes are resolved to concrete folders
+/// once, when `find.start` is submitted; the summary's `roots` are what they
+/// resolved to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindScope {
+    /// The active pane's folder (today's default).
+    #[default]
+    CurrentPane,
+    /// The folders of both panes' active tabs.
+    BothPanes,
+    /// The folders selected in the active pane.
+    SelectedFolders,
+    /// The folders listed in `roots` (or the legacy `root`).
+    Custom,
+}
+
+/// How the `;`-separated name pattern parts match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindNameMode {
+    /// Today's behavior: a part is a substring, or — when it contains `*` /
+    /// `?` — a wildcard over the whole name.
+    #[default]
+    Text,
+    /// Every part is a wildcard over the whole name, with or without `*`/`?`
+    /// (`*` any run, `?` exactly one character — a Unicode scalar value of
+    /// the compared text, never a byte).
+    Wildcard,
+    /// Every part must equal the whole name; `*` and `?` are literal.
+    Exact,
+    /// Every part is a regular expression (the legacy `regex: true`), in the
+    /// Rust `regex` crate's syntax, matched anywhere unless anchored.
+    ///
+    /// Case-insensitively, `text` / `wildcard` / `exact` compare Unicode
+    /// lowercase mappings (`ẞ` = `ß`, never `ss`; no locale rules, and `İ`
+    /// lowercases to two characters), while `regex` uses Unicode simple case
+    /// folding.
+    Regex,
+}
+
+/// What the name pattern is matched against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindNameTarget {
+    /// The entry's own name (today's behavior).
+    #[default]
+    Name,
+    /// The entry's path relative to the root it was found under (the
+    /// deepest submitted root containing it): names joined by `/` on every
+    /// platform, e.g. `src/main.rs`; a root's own entries are just their
+    /// name. `*` and `?` match `/` like any other character.
+    RelativePath,
+}
+
+/// How the content text matches a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindContentMode {
+    /// The file contains the text (today's behavior).
+    #[default]
+    Contains,
+    /// The file was read completely, is valid UTF-8 text, and does not
+    /// contain the text (the literal text under the same case and
+    /// whole-word rules as `contains`; a regex is never negated). A file
+    /// that could not be read to its end — open/read error, invalid UTF-8,
+    /// binary, longer than [`FIND_CONTENT_SCAN_LIMIT_BYTES`] — is skipped
+    /// and counted in [`FindCoverage`], never a hit.
+    NotContains,
+    /// The file contains a match of the text as a regular expression
+    /// (`regex` crate syntax), tested line by line: a match never spans a
+    /// `\n` (a `\r` before it is not part of the line) and `^`/`$` anchor at
+    /// each line. A line longer than 1 MiB is tested in 1 MiB pieces, so a
+    /// match across a piece edge is not found. Case-insensitive matching
+    /// uses Unicode simple case folding (`contains` folds ASCII only); whole
+    /// word requires ASCII word boundaries (`[A-Za-z0-9_]`) at both ends of
+    /// the match. Binary files are skipped as for `contains`.
+    Regex,
+}
+
+/// Whether hidden entries take part in a find.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindHidden {
+    /// Hidden entries are searched like any other (today's behavior).
+    #[default]
+    Include,
+    /// Hidden entries (and hidden folders' contents) are skipped.
+    Exclude,
+}
+
+/// Unit of a relative age in [`FindModified`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindAgeUnit {
+    /// Hours.
+    Hours,
+    /// Days (the legacy `modified_within_days` unit).
+    Days,
+    /// Weeks.
+    Weeks,
+    /// Calendar months.
+    Months,
+    /// Calendar years.
+    Years,
+}
+
+/// A modified-date criterion. Relative ages are resolved once at submission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FindModified {
+    /// Modified within the last `amount` `unit`s (the legacy
+    /// `modified_within_days: n` is `within n days`): at or after the
+    /// cut-off. Hours, days and weeks are fixed lengths (a day is 86 400 s);
+    /// months and years step the UTC calendar date back, clamping to the
+    /// month's last day.
+    Within {
+        /// 1 ..= [`FIND_AGE_MAX_AMOUNT`].
+        amount: u32,
+        /// Unit of `amount`.
+        unit: FindAgeUnit,
+    },
+    /// Modified longer ago than `amount` `unit`s: strictly before the
+    /// cut-off (same units as `within`).
+    OlderThan {
+        /// 1 ..= [`FIND_AGE_MAX_AMOUNT`].
+        amount: u32,
+        /// Unit of `amount`.
+        unit: FindAgeUnit,
+    },
+    /// Modified on a calendar day from `from` through `to` inclusive
+    /// (`YYYY-MM-DD`, at least one of them), with day boundaries taken in
+    /// `timezone` — the last day ends at that zone's next-day boundary.
+    /// Days are local days (23 or 25 hours across a DST change); a day
+    /// starts at its first local 00:00, or at the transition when one skips
+    /// midnight.
+    Range {
+        /// First included day, `YYYY-MM-DD`. Omitted → no lower bound.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// Last included day, `YYYY-MM-DD`. Omitted → no upper bound.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+        /// `local` — this machine's time zone — or that zone's identifier
+        /// (what a submitted query records, e.g. `Europe/Ljubljana` on Unix,
+        /// `Central Europe Standard Time` on Windows), at most
+        /// [`FIND_TIMEZONE_MAX_BYTES`]. Any other zone is refused
+        /// (`InvalidFindCriteria { field: "modified.timezone" }`).
+        timezone: String,
+    },
+}
+
+/// One folder a find searches, as `find.start` takes it: the path plus, for a
+/// remote folder, the remote identity it was captured with — the same pair a
+/// [`PaneRoute::File`] carries, so a root read back from
+/// [`FindQueryInfo::roots`] reopens the same place. A `remote` that no longer
+/// matches what `path` names is refused, never searched as if it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindRoot {
+    /// Folder path (display form, as tab routes carry it), at most
+    /// [`FIND_ROOT_PATH_MAX_BYTES`], absolute, without `.` / `..` segments.
+    pub path: String,
+    /// Remote identity of the folder, when it is remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteRouteIdentity>,
+}
+
+/// A submitted root as core resolved it (see [`FindRoot`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindQueryRoot {
+    /// Folder path (display form).
+    pub path: FindQueryText,
+    /// Remote identity of the folder, when it is remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteRouteIdentity>,
+}
+
+/// What is wrong with one `find.start` criterion — the `problem` of
+/// [`ApiErrorKind::InvalidFindCriteria`], whose `field` names the argument
+/// (`name_mode`, `roots[2].path`, `modified.timezone`, …).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FindCriteriaProblem {
+    /// The value is malformed (bad date, empty pattern, path separator in a
+    /// basename pattern, remote identity that does not match the path, …).
+    InvalidValue,
+    /// The value does not compile as a regular expression.
+    InvalidRegex,
+    /// A required value is absent (e.g. `scope: custom` without `roots`, a
+    /// content option without content text).
+    Missing,
+    /// The list holds more than `max` entries.
+    TooMany {
+        /// Largest accepted entry count.
+        max: u32,
+    },
+    /// The value is longer than `max_bytes` UTF-8 bytes.
+    TooLong {
+        /// Largest accepted length in bytes.
+        max_bytes: u32,
+    },
+    /// The value disagrees with the argument named by `with` (usually a
+    /// legacy flag such as `regex` or `match_case`).
+    Contradicts {
+        /// The other argument.
+        with: String,
+    },
+}
+
 /// Bounded summary of the criteria a find session was started with, as core
 /// resolved them at `find.start` (an omitted root is the pane path the walk
 /// used; empty content is no content criterion). Field names match
 /// `find.start`'s arguments so a frontend can reopen the search from it.
 ///
-/// Every text field is a [`FindQueryText`] (at most
-/// [`FIND_QUERY_TEXT_MAX_BYTES`] each); everything else is fixed-size, so the
-/// whole summary is bounded. Grows together with `find.start`'s criteria.
+/// Bounded: every free text is a [`FindQueryText`] (at most
+/// [`FIND_QUERY_TEXT_MAX_BYTES`] each); `roots` holds at most
+/// [`FIND_MAX_ROOTS`]; each exclusion list at most
+/// [`FIND_MAX_EXCLUDE_PATTERNS`] patterns of at most
+/// [`FIND_EXCLUDE_PATTERN_MAX_BYTES`]; `extension_groups` at most
+/// [`FIND_MAX_EXTENSION_GROUPS`] ids of at most
+/// [`FIND_EXTENSION_GROUP_ID_MAX_BYTES`]; a date range's zone at most
+/// [`FIND_TIMEZONE_MAX_BYTES`]. Everything else is fixed-size.
+///
+/// The legacy fields (`root`, `match_case`, `regex`, `whole_words`,
+/// `modified_within_days`) keep being reported for older readers: `root` is
+/// the first resolved root, `match_case` the name case flag, `regex` whether
+/// the name mode is regex, `whole_words` the content whole-word flag, and
+/// `modified_within_days` the day count of a `within … days` age. The fields
+/// after them are the full typed model; every one is defaulted, so a summary
+/// from an older core reads as today's defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FindQueryInfo {
     /// Walk root as a display path.
@@ -2350,6 +2900,46 @@ pub struct FindQueryInfo {
     pub modified_within_days: Option<u32>,
     /// Walk depth cap (`0` = root entries only).
     pub max_depth: Option<u32>,
+    /// Scope as submitted (pane scopes are already resolved into `roots`).
+    #[serde(default)]
+    pub scope: FindScope,
+    /// Every folder searched, resolved at submission — resubmit these as
+    /// `roots` with `scope: custom` to reopen exactly the same places.
+    #[serde(default)]
+    pub roots: Vec<FindQueryRoot>,
+    /// How name pattern parts match.
+    #[serde(default)]
+    pub name_mode: FindNameMode,
+    /// What the name pattern is matched against.
+    #[serde(default)]
+    pub name_target: FindNameTarget,
+    /// Case-sensitive name matching.
+    #[serde(default)]
+    pub name_match_case: bool,
+    /// How the content text matches.
+    #[serde(default)]
+    pub content_mode: FindContentMode,
+    /// Case-sensitive content matching.
+    #[serde(default)]
+    pub content_match_case: bool,
+    /// Content matches must be whole words.
+    #[serde(default)]
+    pub content_whole_word: bool,
+    /// Extension groups a file must belong to (any of them).
+    #[serde(default)]
+    pub extension_groups: Vec<String>,
+    /// Modified-date criterion, as submitted.
+    #[serde(default)]
+    pub modified: Option<FindModified>,
+    /// Hidden-entry handling.
+    #[serde(default)]
+    pub hidden: FindHidden,
+    /// File basename patterns that are never hits.
+    #[serde(default)]
+    pub exclude_files: Vec<String>,
+    /// Folder basename patterns that are neither hits nor searched.
+    #[serde(default)]
+    pub exclude_folders: Vec<String>,
 }
 
 /// Wire answer for [`Query::FindStatus`]: the active find session's status
@@ -2375,7 +2965,12 @@ pub struct FindStatus {
     /// How the walk ended — see [`FindOutcome`].
     #[serde(default)]
     pub outcome: FindOutcome,
-    /// Why the walk failed, when `outcome` is `failed`.
+    /// Why the search failed — set only when `outcome` is `failed` (every
+    /// searched root failed: the first root's cause; or the walk stopped
+    /// advancing), the same for one root or several. A failed root beside
+    /// good ones, or a folder that could not be listed below a root, leaves
+    /// the search `exhausted` and this empty: those causes are per root in
+    /// [`FindCoverage::roots`] and per entry in [`Query::FindSkipped`].
     #[serde(default)]
     pub failure: Option<ApiError>,
     /// Directory the walk is listing; `None` once settled.
@@ -2384,6 +2979,9 @@ pub struct FindStatus {
     /// Criteria the session was started with.
     #[serde(default)]
     pub query: Option<FindQueryInfo>,
+    /// Per-root status (aligned with `query.roots`) — see [`FindCoverage`].
+    #[serde(default)]
+    pub coverage: FindCoverage,
 }
 
 /// Wire answer for [`Query::View`] / [`Query::QuickView`].
@@ -4365,6 +4963,16 @@ pub enum ApiErrorKind {
     },
     /// `find.jump` named a hit index outside the current results.
     FindHitOutOfRange,
+    /// `find.start` refused one criterion; nothing was started and a running
+    /// search was left alone. `field` names the argument (`name_mode`,
+    /// `roots[2].path`, `modified.timezone`, …) so a frontend can show the
+    /// error where that criterion is edited.
+    InvalidFindCriteria {
+        /// The offending argument, as a path into `find.start`'s arguments.
+        field: String,
+        /// What is wrong with it.
+        problem: FindCriteriaProblem,
+    },
     /// A viewer command or query ran with no active viewer session.
     NoViewerSession,
     /// `Query::QuickView` (or a quick-view command) ran while quick-view
@@ -4563,6 +5171,8 @@ pub struct PublicApiSurface {
     pub query_result_view: QueryResult,
     pub query_result_find: QueryResult,
     pub query_result_find_status: QueryResult,
+    pub query_result_find_extension_groups: QueryResult,
+    pub query_result_find_skipped: QueryResult,
     pub query_result_multi_rename_preview: QueryResult,
     pub query_result_connections: QueryResult,
     pub query_result_connection_record: QueryResult,
@@ -5323,6 +5933,66 @@ mod tests {
             size_max: Some(4096),
             modified_within_days: Some(7),
             max_depth: Some(2),
+            scope: FindScope::Custom,
+            roots: vec![
+                FindQueryRoot {
+                    path: FindQueryText::bounded("/home/me/projects"),
+                    remote: None,
+                },
+                FindQueryRoot {
+                    path: FindQueryText::bounded("/net/files/team"),
+                    remote: Some(RemoteRouteIdentity::Sftp {
+                        host: "files.example".into(),
+                        port: 22,
+                        username: "me".into(),
+                        root: "/".into(),
+                        relative_path: "team".into(),
+                    }),
+                },
+            ],
+            name_mode: FindNameMode::Text,
+            name_target: FindNameTarget::RelativePath,
+            name_match_case: true,
+            content_mode: FindContentMode::NotContains,
+            content_match_case: false,
+            content_whole_word: true,
+            extension_groups: vec!["documents".into()],
+            modified: Some(FindModified::Range {
+                from: Some("2026-03-28".into()),
+                to: Some("2026-03-30".into()),
+                timezone: "Europe/Ljubljana".into(),
+            }),
+            hidden: FindHidden::Exclude,
+            exclude_files: vec!["*.tmp".into()],
+            exclude_folders: vec![".git".into(), "node_modules".into()],
+        }
+    }
+
+    #[test]
+    fn find_criteria_error_kind_round_trips_with_its_field() {
+        for problem in [
+            FindCriteriaProblem::InvalidValue,
+            FindCriteriaProblem::InvalidRegex,
+            FindCriteriaProblem::Missing,
+            FindCriteriaProblem::TooMany { max: 16 },
+            FindCriteriaProblem::TooLong { max_bytes: 255 },
+            FindCriteriaProblem::Contradicts {
+                with: "regex".into(),
+            },
+        ] {
+            let error = ApiError {
+                kind: ApiErrorKind::InvalidFindCriteria {
+                    field: "name_mode".into(),
+                    problem,
+                },
+                target: Some("name_mode".into()),
+                reason: "bad criterion".into(),
+                action: None,
+            };
+            let value = serde_json::to_value(&error).expect("ApiError should serialize");
+            let round_tripped: ApiError =
+                serde_json::from_value(value).expect("ApiError should deserialize");
+            assert_eq!(round_tripped, error);
         }
     }
 
@@ -5785,6 +6455,23 @@ mod tests {
                 current_dir: Some("/home/me/projects".into()),
                 outcome: FindOutcome::Exhausted,
                 query: Some(find_query_info_example()),
+                coverage: FindCoverage {
+                    roots: vec![FindRootStatus {
+                        state: FindRootState::Complete,
+                        failure: None,
+                        duplicate_of: None,
+                    }],
+                    excluded_folders: 2,
+                    excluded_files: 1,
+                    skipped_unknown_metadata: 0,
+                    skipped_unreadable: 1,
+                    skipped_invalid_encoding: 2,
+                    skipped_binary: 3,
+                    skipped_over_limit: 0,
+                    skipped_listing_failures: 0,
+                    content_reads: 9,
+                    complete: false,
+                },
             }),
             query_result_find_status: QueryResult::FindStatus(FindStatus {
                 session: 7,
@@ -5797,7 +6484,58 @@ mod tests {
                 failure: None,
                 current_dir: Some("/home/me/projects".into()),
                 query: Some(find_query_info_example()),
+                coverage: FindCoverage {
+                    roots: vec![FindRootStatus {
+                        state: FindRootState::Searching,
+                        failure: None,
+                        duplicate_of: None,
+                    }],
+                    excluded_folders: 0,
+                    excluded_files: 0,
+                    skipped_unknown_metadata: 3,
+                    skipped_unreadable: 0,
+                    skipped_invalid_encoding: 0,
+                    skipped_binary: 0,
+                    skipped_over_limit: 1,
+                    skipped_listing_failures: 2,
+                    content_reads: 4,
+                    complete: false,
+                },
             }),
+            query_result_find_skipped: QueryResult::FindSkipped(FindSkippedPage {
+                session: 7,
+                total: 3,
+                retained: 2,
+                more_not_retained: true,
+                offset: 0,
+                entries: vec![
+                    FindSkippedEntry {
+                        path: FindQueryText::bounded("/home/me/projects/locked.txt"),
+                        reason: FindSkipReason::Unreadable,
+                        failure: Some(ApiError {
+                            kind: ApiErrorKind::Vfs,
+                            target: Some("/home/me/projects/locked.txt".into()),
+                            reason: "permission denied".into(),
+                            action: None,
+                        }),
+                    },
+                    FindSkippedEntry {
+                        path: FindQueryText::bounded("/home/me/projects/logo.png"),
+                        reason: FindSkipReason::Binary,
+                        failure: None,
+                    },
+                ],
+            }),
+            query_result_find_extension_groups: QueryResult::FindExtensionGroups(
+                FindExtensionGroupTable {
+                    schema_version: 1,
+                    groups: vec![FindExtensionGroup {
+                        id: "archives".to_owned(),
+                        label: "Archives".to_owned(),
+                        extensions: vec!["zip".to_owned(), "tar.gz".to_owned()],
+                    }],
+                },
+            ),
             query_result_multi_rename_preview: QueryResult::MultiRenamePreview(
                 MultiRenamePreviewResult {
                     rows: vec![MultiRenamePreviewRow {
@@ -6911,6 +7649,54 @@ mod tests {
             serde_json::to_value(&cancelled).expect("WindowResult should serialize");
         assert_eq!(cancelled_value["enumeration_phase"], json!("Cancelled"));
         assert_eq!(cancelled_value["listing_error"], json!(null));
+    }
+
+    /// workspace-find-redesign 6.1: the submitted-query summary carries the
+    /// whole typed criteria model (roots with a reopenable identity, name and
+    /// content modes with independent flags, scope, exclusions, hidden,
+    /// dates, extension groups), and criteria refusals are a typed,
+    /// field-addressed error kind.
+    #[test]
+    fn find_criteria_contract_is_in_the_public_schema() {
+        let schema = schemars::schema_for!(PublicApiSurface);
+        let value = serde_json::to_value(&schema).expect("schema serializes");
+        for field in [
+            "scope",
+            "roots",
+            "name_mode",
+            "name_target",
+            "name_match_case",
+            "content_mode",
+            "content_match_case",
+            "content_whole_word",
+            "extension_groups",
+            "modified",
+            "hidden",
+            "exclude_files",
+            "exclude_folders",
+        ] {
+            assert!(
+                value
+                    .pointer(&format!("/definitions/FindQueryInfo/properties/{field}"))
+                    .is_some(),
+                "FindQueryInfo must carry `{field}`"
+            );
+        }
+        let root = value
+            .pointer("/definitions/FindQueryRoot/properties")
+            .expect("FindQueryRoot definition");
+        assert!(root.get("path").is_some() && root.get("remote").is_some());
+        let kinds = serde_json::to_string(
+            value
+                .pointer("/definitions/ApiErrorKind")
+                .expect("ApiErrorKind definition"),
+        )
+        .expect("kinds render");
+        assert!(
+            kinds.contains("InvalidFindCriteria"),
+            "criteria refusals need their own error kind"
+        );
+        assert!(value.pointer("/definitions/FindCriteriaProblem").is_some());
     }
 
     #[test]

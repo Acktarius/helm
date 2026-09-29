@@ -412,6 +412,9 @@ pub struct Workspace {
     find_session: Option<FindSession>,
     /// Cursor index into find results for `find.jump` when index is omitted.
     find_cursor: usize,
+    /// Wall clock and local zone `find.start` resolves date criteria with
+    /// ([`Self::set_find_time`]).
+    find_time: find::FindTime,
     /// Active internal viewer session (`view.*`), if any.
     viewer_session: Option<ViewerSession>,
     /// Window offset for `view.goto` / scripting queries (line or hex row).
@@ -770,6 +773,7 @@ impl Workspace {
             session_load_error: None,
             find_session: None,
             find_cursor: 0,
+            find_time: find::FindTime::system(),
             viewer_session: None,
             viewer_offset: 0,
             quick_view_enabled: false,

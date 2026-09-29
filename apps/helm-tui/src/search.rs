@@ -352,6 +352,7 @@ mod tests {
                 EnumerationPhase::Stalled | EnumerationPhase::Cancelled => FindOutcome::Unknown,
             },
             query: None,
+            coverage: Default::default(),
         }
     }
 

@@ -26,16 +26,16 @@ mod workspace;
 mod generation_coherence_tests;
 
 pub use availability::{connection_availability, location_availability};
-pub use clock::{Clock, SystemClock};
+pub use clock::{Clock, SystemClock, SystemWallClock, WallClock};
 pub use command::{
     phase2a_commands, CaseArg, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
-    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindJumpArgs,
-    FindStartArgs, FindTargetArg, HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs,
-    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
-    LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
-    PaneArgs, PaneSide, PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewGotoLineArgs,
-    ViewModeArg, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
-    ViewTargetArgs,
+    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindCriteria,
+    FindJumpArgs, FindStartArgs, FindTargetArg, HotlistTargetArgs, JobIdArgs,
+    LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry,
+    SortArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
+    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
@@ -43,7 +43,9 @@ pub use connections::{
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{ConfirmationSubject, CoreError, Result};
 pub use find::{
-    FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindSummary, FindTarget,
+    day_start, extension_group_table, resolve_modified, FindFilters, FindHit, FindOptions,
+    FindQuery, FindSession, FindSummary, FindTarget, OsLocalZone, ResolvedModified, ZoneRules,
+    EXTENSION_GROUPS_SCHEMA_VERSION, LOCAL_TIMEZONE,
 };
 pub use hotlist_store::{
     default_path as hotlist_default_path, HotlistError, HotlistStore,

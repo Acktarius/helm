@@ -301,6 +301,26 @@ fn find_outcome_submitted_query_records_every_find_start_criterion() {
         size_max: Some(4096),
         modified_within_days: Some(30),
         max_depth: Some(1),
+        // Task 6.1: the same legacy arguments, as the typed model maps them.
+        scope: helm_api::FindScope::Custom,
+        roots: vec![helm_api::FindQueryRoot {
+            path: text(SEARCH),
+            remote: None,
+        }],
+        name_mode: helm_api::FindNameMode::Regex,
+        name_target: helm_api::FindNameTarget::Name,
+        name_match_case: true,
+        content_mode: helm_api::FindContentMode::Contains,
+        content_match_case: true,
+        content_whole_word: true,
+        extension_groups: Vec::new(),
+        modified: Some(helm_api::FindModified::Within {
+            amount: 30,
+            unit: helm_api::FindAgeUnit::Days,
+        }),
+        hidden: helm_api::FindHidden::Include,
+        exclude_files: Vec::new(),
+        exclude_folders: Vec::new(),
     };
     assert_eq!(wire.find(10).query, Some(expected.clone()));
     assert_eq!(wire.status(None).expect("status").query, Some(expected));

@@ -1209,55 +1209,112 @@ pub struct ConnectionsForgetArgs {
     pub id: String,
 }
 
-/// Start a recursive find (`find.start`).
+/// Start a recursive find (`find.start`) — the typed find criteria model on
+/// the wire.
 ///
-/// `name` is the name pattern: substring or `*`/`?` glob (empty + `content`
-/// = scan all regular files), `;`-separated OR'ed alternatives, or — with
-/// `regex: true` — regular expressions. `root` defaults to the active pane
-/// path when omitted.
+/// `name` is the name pattern: `;`-separated OR'ed alternatives matched per
+/// `name_mode` (default `text`: substring, or `*`/`?` wildcard). An empty
+/// `name` with `content` scans all regular files. Omitted scope/roots = the
+/// active pane's folder.
+///
+/// This one struct carries both the original (legacy) arguments and the
+/// expanded criteria; [`FindStartArgs::criteria`] maps and validates them
+/// into a resolved [`crate::FindCriteria`]. Legacy arguments keep their
+/// meaning when the new fields are omitted — see the compatibility table on
+/// [`crate::FindCriteria`]. Unknown keys are refused, so a misspelled
+/// criterion can never read as "no criterion".
 ///
 /// Deserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord
 /// (no fixed args) can dispatch without a dialog — same reason as
 /// [`ViewOpenArgs`] / [`MultiRenameArgs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FindStartArgs {
-    /// Name pattern (substring or `*`/`?` glob), same as panel quick filter.
-    /// `;` separates OR'ed alternatives (e.g. `"*.rs; README*"`).
+    /// Name pattern; `;` separates OR'ed alternatives (e.g. `"*.rs; README*"`).
     #[serde(default)]
     pub name: String,
-    /// Optional UTF-8 content substring. Empty / omitted disables content search.
+    /// Optional UTF-8 content text. Empty / omitted disables content search.
     #[serde(default)]
     pub content: Option<String>,
-    /// Optional walk root as a display path. Omitted → active pane path.
+    /// Legacy: one walk root as a display path (= `scope: custom` with that
+    /// single root). Omitted → active pane path.
     #[serde(default)]
     pub root: Option<String>,
-    /// Case-sensitive name and content matching (default false).
+    /// Legacy: case-sensitive name and content matching (default false).
+    /// `true` is the default of both `name_match_case` and
+    /// `content_match_case`; a per-field flag set to `false` contradicts it.
     #[serde(default)]
     pub match_case: bool,
-    /// Treat every `;`-separated `name` part as a regular expression
-    /// (substring-style, matched against the display name).
+    /// Legacy: every `;`-separated `name` part is a regular expression
+    /// (= `name_mode: regex`; any other `name_mode` contradicts it).
     #[serde(default)]
     pub regex: bool,
-    /// Content matches must be whole words (ASCII word bytes).
+    /// Legacy: content matches must be whole words (ASCII word bytes)
+    /// (= `content_whole_word: true`; `false` there contradicts it).
     #[serde(default)]
     pub whole_words: bool,
-    /// Entry-kind restriction. Omitted → all entries.
+    /// Entry kind: files, directories, or both. Omitted → all entries.
     #[serde(default)]
     pub target: Option<FindTargetArg>,
-    /// Minimum entry size in bytes.
+    /// Minimum entry size in bytes (inclusive).
     #[serde(default)]
     pub size_min: Option<u64>,
-    /// Maximum entry size in bytes.
+    /// Maximum entry size in bytes (inclusive).
     #[serde(default)]
     pub size_max: Option<u64>,
-    /// Only entries modified within the last N days (converted to an
-    /// absolute `modified_after` at start).
+    /// Legacy: only entries modified within the last N days (= `modified:
+    /// {kind: within, amount: N, unit: days}`; a different `modified`
+    /// contradicts it). Converted to an absolute cut-off at start.
     #[serde(default)]
     pub modified_within_days: Option<u32>,
     /// Walk depth cap: `0` = root entries only, `1` = one level down,
     /// omitted = unlimited.
     #[serde(default)]
     pub max_depth: Option<u32>,
+    /// Where to search. Omitted → `custom` when `root`/`roots` is given,
+    /// else `current_pane`. Pane scopes resolve at submission.
+    #[serde(default)]
+    pub scope: Option<helm_api::FindScope>,
+    /// Folders to search (`scope: custom`), at most
+    /// [`helm_api::FIND_MAX_ROOTS`].
+    #[serde(default)]
+    pub roots: Option<Vec<helm_api::FindRoot>>,
+    /// How name parts match. Omitted → `regex` when `regex: true`, else `text`.
+    #[serde(default)]
+    pub name_mode: Option<helm_api::FindNameMode>,
+    /// What the name pattern matches. Omitted → the entry name.
+    #[serde(default)]
+    pub name_target: Option<helm_api::FindNameTarget>,
+    /// Case-sensitive name matching. Omitted → `match_case`.
+    #[serde(default)]
+    pub name_match_case: Option<bool>,
+    /// How the content text matches. Omitted → `contains`.
+    #[serde(default)]
+    pub content_mode: Option<helm_api::FindContentMode>,
+    /// Case-sensitive content matching. Omitted → `match_case`.
+    #[serde(default)]
+    pub content_match_case: Option<bool>,
+    /// Content matches must be whole words. Omitted → `whole_words`.
+    #[serde(default)]
+    pub content_whole_word: Option<bool>,
+    /// Extension group ids a file must belong to (any of them), at most
+    /// [`helm_api::FIND_MAX_EXTENSION_GROUPS`].
+    #[serde(default)]
+    pub extension_groups: Vec<String>,
+    /// Modified-date criterion. Omitted → `modified_within_days`, if any.
+    #[serde(default)]
+    pub modified: Option<helm_api::FindModified>,
+    /// Hidden-entry handling. Omitted → `include` (today's behavior).
+    #[serde(default)]
+    pub hidden: Option<helm_api::FindHidden>,
+    /// File basename patterns that are never hits, at most
+    /// [`helm_api::FIND_MAX_EXCLUDE_PATTERNS`].
+    #[serde(default)]
+    pub exclude_files: Vec<String>,
+    /// Folder basename patterns that are neither hits nor searched, at most
+    /// [`helm_api::FIND_MAX_EXCLUDE_PATTERNS`].
+    #[serde(default)]
+    pub exclude_folders: Vec<String>,
 }
 
 impl<'de> Deserialize<'de> for FindStartArgs {
@@ -1265,6 +1322,7 @@ impl<'de> Deserialize<'de> for FindStartArgs {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Raw {
             #[serde(default)]
             name: String,
@@ -1288,6 +1346,32 @@ impl<'de> Deserialize<'de> for FindStartArgs {
             modified_within_days: Option<u32>,
             #[serde(default)]
             max_depth: Option<u32>,
+            #[serde(default)]
+            scope: Option<helm_api::FindScope>,
+            #[serde(default)]
+            roots: Option<Vec<helm_api::FindRoot>>,
+            #[serde(default)]
+            name_mode: Option<helm_api::FindNameMode>,
+            #[serde(default)]
+            name_target: Option<helm_api::FindNameTarget>,
+            #[serde(default)]
+            name_match_case: Option<bool>,
+            #[serde(default)]
+            content_mode: Option<helm_api::FindContentMode>,
+            #[serde(default)]
+            content_match_case: Option<bool>,
+            #[serde(default)]
+            content_whole_word: Option<bool>,
+            #[serde(default)]
+            extension_groups: Vec<String>,
+            #[serde(default)]
+            modified: Option<helm_api::FindModified>,
+            #[serde(default)]
+            hidden: Option<helm_api::FindHidden>,
+            #[serde(default)]
+            exclude_files: Vec<String>,
+            #[serde(default)]
+            exclude_folders: Vec<String>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
@@ -1304,39 +1388,21 @@ impl<'de> Deserialize<'de> for FindStartArgs {
                 size_max: r.size_max,
                 modified_within_days: r.modified_within_days,
                 max_depth: r.max_depth,
+                scope: r.scope,
+                roots: r.roots,
+                name_mode: r.name_mode,
+                name_target: r.name_target,
+                name_match_case: r.name_match_case,
+                content_mode: r.content_mode,
+                content_match_case: r.content_match_case,
+                content_whole_word: r.content_whole_word,
+                extension_groups: r.extension_groups,
+                modified: r.modified,
+                hidden: r.hidden,
+                exclude_files: r.exclude_files,
+                exclude_folders: r.exclude_folders,
             },
         })
-    }
-}
-
-impl FindStartArgs {
-    /// Bounded summary of these criteria as the walk will use them: `root`
-    /// is the resolved walk root (an omitted `root` means the active pane
-    /// path) and empty `content` is no content criterion. Kept next to the
-    /// arguments so a new criterion extends both together.
-    pub fn submitted_summary(&self, root: &helm_vfs::VPath) -> helm_api::FindQueryInfo {
-        use helm_api::{FindQueryTarget, FindQueryText};
-        helm_api::FindQueryInfo {
-            root: FindQueryText::bounded(&root.display()),
-            name: FindQueryText::bounded(&self.name),
-            content: self
-                .content
-                .as_deref()
-                .filter(|content| !content.is_empty())
-                .map(FindQueryText::bounded),
-            match_case: self.match_case,
-            regex: self.regex,
-            whole_words: self.whole_words,
-            target: match self.target {
-                None | Some(FindTargetArg::All) => FindQueryTarget::All,
-                Some(FindTargetArg::Files) => FindQueryTarget::Files,
-                Some(FindTargetArg::Dirs) => FindQueryTarget::Dirs,
-            },
-            size_min: self.size_min,
-            size_max: self.size_max,
-            modified_within_days: self.modified_within_days,
-            max_depth: self.max_depth,
-        }
     }
 }
 

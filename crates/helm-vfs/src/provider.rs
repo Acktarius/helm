@@ -1483,6 +1483,22 @@ pub trait VfsProvider {
         false
     }
 
+    /// Whether this provider resolves names under `path` without regard to
+    /// letter case — two paths that differ only in case name the same entry.
+    /// Callers comparing path identities (find's overlapping-root rule) fold
+    /// case where this says so, and compare names exactly otherwise.
+    ///
+    /// The default is `false` (names are exact: POSIX local, SFTP, archives).
+    /// [`crate::LocalProvider`] answers `true` on Windows, the file systems'
+    /// default there; per-directory case sensitivity (WSL) is not detected.
+    /// A routing provider answers for the mount serving `path`. Aliases a
+    /// provider cannot see from names alone — symlinks, junctions, bind
+    /// mounts — are not folded.
+    fn case_insensitive_names(&self, path: &VPath) -> bool {
+        let _ = path;
+        false
+    }
+
     /// How many independent item operations a caller may run against this
     /// provider concurrently (`vfs-write` spec, "Providers advertise how many
     /// items may run in parallel").

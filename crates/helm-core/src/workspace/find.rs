@@ -16,12 +16,20 @@
 //! that does not navigate: it drops a single tab's overlay and nothing else.
 //! `find.cancel` drops every tab's overlay together with the session.
 
+use std::sync::Arc;
+
 use helm_api::WindowResult;
 use helm_vfs::VPath;
 
-use crate::command::{FindStartArgs, FindTargetArg};
+use helm_api::FindScope;
+
+use crate::clock::{SystemWallClock, WallClock};
+use crate::command::{FindCriteria, FindStartArgs};
 use crate::error::{CoreError, Result};
-use crate::find::{FindFilters, FindHit, FindQuery, FindSession, FindTarget};
+use crate::find::{
+    resolve_modified, FindFilters, FindHit, FindQuery, FindSession, FindTarget, OsLocalZone,
+    ZoneRules,
+};
 
 use super::history::HistoryMode;
 use super::{PaneSide, TabId, Workspace};
@@ -37,17 +45,33 @@ fn parent_of(path: &VPath) -> Option<VPath> {
     ))
 }
 
-/// Current unix time in seconds. The workspace [`crate::Clock`] is
-/// `Instant`-based (no wall time), so `modified_within_days` converts
-/// through [`std::time::SystemTime`] here — 0 on a pre-epoch clock.
-fn unix_now_seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+/// The wall clock and local time zone `find.start` resolves date criteria
+/// with, once, at submission (see [`crate::find::resolve_modified`]).
+#[derive(Clone)]
+pub(super) struct FindTime {
+    wall: Arc<dyn WallClock>,
+    zone: Arc<dyn ZoneRules>,
+}
+
+impl FindTime {
+    /// The system wall clock and the OS local zone — production.
+    pub(super) fn system() -> Self {
+        Self {
+            wall: Arc::new(SystemWallClock),
+            zone: Arc::new(OsLocalZone),
+        }
+    }
 }
 
 impl Workspace {
+    /// Replace the wall clock and local zone `find.start` resolves relative
+    /// ages and calendar days with (default: the system clock and the OS
+    /// local zone). Tests inject a stepped clock and explicit zone rules;
+    /// only later submissions are affected.
+    pub fn set_find_time(&mut self, wall: Arc<dyn WallClock>, zone: Arc<dyn ZoneRules>) {
+        self.find_time = FindTime { wall, zone };
+    }
+
     /// Borrow the active find session, if any.
     pub fn find_session(&self) -> Option<&FindSession> {
         self.find_session.as_ref()
@@ -226,42 +250,72 @@ impl Workspace {
 
     /// `find.start`: start a new walk, replacing any prior session.
     ///
-    /// `root` omitted → active pane path. Uses the workspace mounted VFS.
-    /// An invalid regex name pattern fails BEFORE the prior session is
-    /// touched, so a rejected start never destroys running results.
+    /// The arguments become one resolved [`FindCriteria`] (legacy mapping,
+    /// contradictions, limits — [`FindStartArgs::criteria`]); the scope
+    /// resolves to concrete folders now, at submission. Omitted
+    /// scope/root → active pane path. Uses the workspace mounted VFS.
+    /// Every refusal — including an invalid regex name pattern — happens
+    /// BEFORE the prior session is touched, so a rejected start never
+    /// destroys running results.
     pub fn start_find(&mut self, args: FindStartArgs) -> Result<()> {
-        let root = match args.root.as_deref() {
-            Some(raw) => Some(VPath::parse(raw)?),
-            None => None,
-        };
-        let root = match root {
-            Some(root) => root,
-            None => self
-                .column(self.active_side())
-                .active()
-                .file()?
-                .path()
-                .clone(),
+        let mut criteria = args.criteria()?;
+        // Relative ages and calendar days resolve once, now, against the
+        // workspace's wall clock and local zone; the submitted query records
+        // the zone a `local` range resolved to.
+        let dates = criteria
+            .modified
+            .as_ref()
+            .map(|modified| {
+                resolve_modified(
+                    modified,
+                    self.find_time.wall.now_unix_seconds(),
+                    self.find_time.zone.as_ref(),
+                )
+            })
+            .transpose()?;
+        if let Some(dates) = &dates {
+            criteria.modified = Some(dates.recorded.clone());
+        }
+        let roots = self.resolve_find_roots(&criteria)?;
+        let Some((root, _)) = roots.first().cloned() else {
+            return Err(CoreError::InvalidFindCriteria {
+                field: "roots".to_owned(),
+                problem: helm_api::FindCriteriaProblem::Missing,
+                reason: "the scope resolved to no folder".to_owned(),
+            });
         };
         let filters = FindFilters {
-            case_sensitive: args.match_case,
-            regex: args.regex,
-            whole_words: args.whole_words,
-            target: match args.target {
-                None | Some(FindTargetArg::All) => FindTarget::All,
-                Some(FindTargetArg::Files) => FindTarget::Files,
-                Some(FindTargetArg::Dirs) => FindTarget::Dirs,
+            case_sensitive: criteria.name_match_case,
+            regex: false,
+            name_mode: criteria.name_mode,
+            name_target: criteria.name_target,
+            content_case_sensitive: Some(criteria.content_match_case),
+            content_regex: criteria.content_mode == helm_api::FindContentMode::Regex,
+            whole_words: criteria.content_whole_word,
+            content_negated: criteria.content_mode == helm_api::FindContentMode::NotContains,
+            target: match criteria.target {
+                helm_api::FindQueryTarget::All => FindTarget::All,
+                helm_api::FindQueryTarget::Files => FindTarget::Files,
+                helm_api::FindQueryTarget::Dirs => FindTarget::Dirs,
             },
-            size_min: args.size_min,
-            size_max: args.size_max,
-            modified_after: args
-                .modified_within_days
-                .map(|days| unix_now_seconds().saturating_sub(i64::from(days) * 86_400)),
-            modified_before: None,
-            max_depth: args.max_depth,
+            size_min: criteria.size_min,
+            size_max: criteria.size_max,
+            extensions: criteria.extensions.clone(),
+            modified_after: dates.as_ref().and_then(|dates| dates.after),
+            // The engine's bound is inclusive; mtimes are whole seconds.
+            modified_before: dates
+                .as_ref()
+                .and_then(|dates| dates.before)
+                .map(|before| before.saturating_sub(1)),
+            max_depth: criteria.max_depth,
+            exclude_hidden: criteria.hidden == helm_api::FindHidden::Exclude,
+            exclude_files: criteria.exclude_files.clone(),
+            exclude_folders: criteria.exclude_folders.clone(),
         };
-        let submitted = args.submitted_summary(&root);
-        let query = FindQuery::new(root, args.name, args.content).with_filters(filters);
+        let submitted = criteria.submitted_summary(&roots);
+        let query = FindQuery::new(root, criteria.name, criteria.content)
+            .with_roots(roots.into_iter().map(|(path, _)| path).collect())
+            .with_filters(filters);
         // Validates the name regex (typed error, nothing spawned) before the
         // prior session is cancelled.
         let session = FindSession::start(self.vfs_provider(), query)?.with_submitted(submitted);
@@ -271,6 +325,111 @@ impl Workspace {
         self.find_session = Some(session);
         self.find_cursor = 0;
         Ok(())
+    }
+
+    /// Resolve `criteria`'s scope to concrete folders, once, at submission:
+    /// each is its path plus the remote identity core derives for it — the
+    /// pair a tab route carries, so the submitted summary reopens the same
+    /// place. A submitted `remote` must equal what core derives for its path
+    /// now; otherwise that root is refused rather than searched as if it
+    /// were the same place.
+    fn resolve_find_roots(
+        &self,
+        criteria: &FindCriteria,
+    ) -> Result<Vec<(VPath, Option<helm_api::RemoteRouteIdentity>)>> {
+        match criteria.scope {
+            FindScope::CurrentPane => {
+                let path = self
+                    .column(self.active_side())
+                    .active()
+                    .file()?
+                    .path()
+                    .clone();
+                let remote = self.remote_identity_at(&path);
+                Ok(vec![(path, remote)])
+            }
+            FindScope::Custom => {
+                let mut resolved = Vec::with_capacity(criteria.roots.len());
+                for (index, root) in criteria.roots.iter().enumerate() {
+                    let path = if criteria.legacy_root {
+                        // The legacy `root` keeps its old refusal.
+                        VPath::parse(&root.path)?
+                    } else {
+                        VPath::parse(&root.path).map_err(|err| CoreError::InvalidFindCriteria {
+                            field: format!("roots[{index}].path"),
+                            problem: helm_api::FindCriteriaProblem::InvalidValue,
+                            reason: err.to_string(),
+                        })?
+                    };
+                    let remote = self.remote_identity_at(&path);
+                    if root.remote.is_some() && root.remote != remote {
+                        return Err(CoreError::InvalidFindCriteria {
+                            field: format!("roots[{index}].remote"),
+                            problem: helm_api::FindCriteriaProblem::InvalidValue,
+                            reason: "this path no longer names that remote location".to_owned(),
+                        });
+                    }
+                    resolved.push((path, remote));
+                }
+                Ok(resolved)
+            }
+            // The active pane's folder, then the other pane's.
+            FindScope::BothPanes => {
+                let active = self.active_side();
+                let mut resolved = Vec::with_capacity(2);
+                for side in [active, active.other()] {
+                    let path = self
+                        .column(side)
+                        .active()
+                        .file()
+                        .map_err(|_| CoreError::InvalidFindCriteria {
+                            field: "scope".to_owned(),
+                            problem: helm_api::FindCriteriaProblem::InvalidValue,
+                            reason: format!("the {side:?} pane shows no folder to search"),
+                        })?
+                        .path()
+                        .clone();
+                    let remote = self.remote_identity_at(&path);
+                    resolved.push((path, remote));
+                }
+                Ok(resolved)
+            }
+            // The folders selected in the active pane, by name — the
+            // selection as it is now; a later change does not reach a
+            // running search.
+            FindScope::SelectedFolders => {
+                let none_selected = |reason: &str| CoreError::InvalidFindCriteria {
+                    field: "scope".to_owned(),
+                    problem: helm_api::FindCriteriaProblem::Missing,
+                    reason: reason.to_owned(),
+                };
+                let tab = self.column(self.active_side()).active().file()?;
+                let selection: Vec<crate::listing::EntryId> =
+                    tab.selection().iter().copied().collect();
+                let rows = tab.rows_within_epoch(&selection).ok_or_else(|| {
+                    none_selected("the folder changed since the selection was made; select again")
+                })?;
+                let mut names: Vec<String> = rows
+                    .into_iter()
+                    .filter(|row| row.is_dir)
+                    .map(|row| row.name)
+                    .collect();
+                if names.is_empty() {
+                    return Err(none_selected("no folder is selected in the active pane"));
+                }
+                names.sort_unstable_by(|a, b| std::ffi::OsStr::new(a).cmp(std::ffi::OsStr::new(b)));
+                let folder = tab.path();
+                Ok(names
+                    .into_iter()
+                    .map(|name| {
+                        let mut path = folder.clone();
+                        path.push(helm_vfs::VfsName::from(name));
+                        let remote = self.remote_identity_at(&path);
+                        (path, remote)
+                    })
+                    .collect())
+            }
+        }
     }
 
     /// `find.stop`: signal the worker to finish (same stop semantics as

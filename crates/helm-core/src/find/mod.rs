@@ -6,11 +6,36 @@
 //! → [`WindowResult`] surface (same wire shape as listings).
 
 mod content;
+#[cfg(test)]
+mod criteria_tests;
+#[cfg(test)]
+mod date_tests;
+mod dates;
 mod engine;
 #[cfg(test)]
+mod exclusion_tests;
+#[cfg(test)]
+mod extension_group_tests;
+mod extension_groups;
+#[cfg(test)]
+mod matching_tests;
+#[cfg(test)]
+mod negative_content_tests;
+#[cfg(test)]
 mod outcome_tests;
+#[cfg(test)]
+mod roots_tests;
+#[cfg(test)]
+mod skip_details_tests;
 
 pub(crate) use content::LiteralFinder;
+
+pub(crate) use dates::calendar_day;
+pub use dates::{
+    day_start, resolve_modified, OsLocalZone, ResolvedModified, ZoneRules, LOCAL_TIMEZONE,
+};
+pub(crate) use extension_groups::extensions_of;
+pub use extension_groups::{extension_group_table, EXTENSION_GROUPS_SCHEMA_VERSION};
 
 pub use engine::{
     FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindSummary, FindTarget,

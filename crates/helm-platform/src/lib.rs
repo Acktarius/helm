@@ -16,6 +16,8 @@
 //! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
 //! - [`discovery`] — bounded DNS-SD + WS-Discovery LAN browse (`DiscoveryProbe`, …)
 //! - [`paths`] — Helm data-directory resolution
+//! - [`local_time`] — local time-zone identifier and UTC offsets (find's
+//!   calendar date ranges)
 //!
 //! # Consuming the trash port
 //!
@@ -146,6 +148,7 @@ pub mod file_properties;
 pub mod file_tools;
 pub mod file_type_icons;
 pub mod launcher;
+pub mod local_time;
 #[cfg(windows)]
 pub mod native_copy;
 pub mod opener;

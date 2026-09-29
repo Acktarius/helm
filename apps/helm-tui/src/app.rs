@@ -8554,6 +8554,7 @@ id = "c{id:016x}"
             // Fixture predates the outcome/query fields: legacy = unknown.
             outcome: helm_api::FindOutcome::Unknown,
             query: None,
+            coverage: Default::default(),
         });
         app.search.as_mut().expect("search").stale_error = None;
         let failed = buffer_text(&render_buffer(&mut app, 100, 24));
@@ -9466,6 +9467,7 @@ theme = \"dark\"
                 }
             },
             query: None,
+            coverage: Default::default(),
         }
     }
 

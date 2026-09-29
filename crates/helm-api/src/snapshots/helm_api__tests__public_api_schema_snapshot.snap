@@ -29,6 +29,8 @@ expression: rendered
     "query_result_discovered_locations",
     "query_result_file_outcome_window",
     "query_result_find",
+    "query_result_find_extension_groups",
+    "query_result_find_skipped",
     "query_result_find_status",
     "query_result_hotlist",
     "query_result_job",
@@ -120,6 +122,12 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_find": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_find_extension_groups": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_find_skipped": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_find_status": {
@@ -754,6 +762,37 @@ expression: rendered
           "enum": [
             "FindHitOutOfRange"
           ]
+        },
+        {
+          "description": "`find.start` refused one criterion; nothing was started and a running search was left alone. `field` names the argument (`name_mode`, `roots[2].path`, `modified.timezone`, …) so a frontend can show the error where that criterion is edited.",
+          "type": "object",
+          "required": [
+            "InvalidFindCriteria"
+          ],
+          "properties": {
+            "InvalidFindCriteria": {
+              "type": "object",
+              "required": [
+                "field",
+                "problem"
+              ],
+              "properties": {
+                "field": {
+                  "description": "The offending argument, as a path into `find.start`'s arguments.",
+                  "type": "string"
+                },
+                "problem": {
+                  "description": "What is wrong with it.",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/FindCriteriaProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "A viewer command or query ran with no active viewer session.",
@@ -4265,6 +4304,492 @@ expression: rendered
         "Move"
       ]
     },
+    "FindAgeUnit": {
+      "description": "Unit of a relative age in [`FindModified`].",
+      "oneOf": [
+        {
+          "description": "Hours.",
+          "type": "string",
+          "enum": [
+            "hours"
+          ]
+        },
+        {
+          "description": "Days (the legacy `modified_within_days` unit).",
+          "type": "string",
+          "enum": [
+            "days"
+          ]
+        },
+        {
+          "description": "Weeks.",
+          "type": "string",
+          "enum": [
+            "weeks"
+          ]
+        },
+        {
+          "description": "Calendar months.",
+          "type": "string",
+          "enum": [
+            "months"
+          ]
+        },
+        {
+          "description": "Calendar years.",
+          "type": "string",
+          "enum": [
+            "years"
+          ]
+        }
+      ]
+    },
+    "FindContentMode": {
+      "description": "How the content text matches a file.",
+      "oneOf": [
+        {
+          "description": "The file contains the text (today's behavior).",
+          "type": "string",
+          "enum": [
+            "contains"
+          ]
+        },
+        {
+          "description": "The file was read completely, is valid UTF-8 text, and does not contain the text (the literal text under the same case and whole-word rules as `contains`; a regex is never negated). A file that could not be read to its end — open/read error, invalid UTF-8, binary, longer than [`FIND_CONTENT_SCAN_LIMIT_BYTES`] — is skipped and counted in [`FindCoverage`], never a hit.",
+          "type": "string",
+          "enum": [
+            "not_contains"
+          ]
+        },
+        {
+          "description": "The file contains a match of the text as a regular expression (`regex` crate syntax), tested line by line: a match never spans a `\\n` (a `\\r` before it is not part of the line) and `^`/`$` anchor at each line. A line longer than 1 MiB is tested in 1 MiB pieces, so a match across a piece edge is not found. Case-insensitive matching uses Unicode simple case folding (`contains` folds ASCII only); whole word requires ASCII word boundaries (`[A-Za-z0-9_]`) at both ends of the match. Binary files are skipped as for `contains`.",
+          "type": "string",
+          "enum": [
+            "regex"
+          ]
+        }
+      ]
+    },
+    "FindCoverage": {
+      "description": "What a find has covered so far — one status per submitted root, and what it left out on purpose. Intentional exclusions are counted here, apart from anything that could not be searched (a `failed` / `partial` root).",
+      "type": "object",
+      "properties": {
+        "complete": {
+          "description": "Everything the criteria allow was searched: the walk is `exhausted`, every root is `complete` (or a `duplicate`), and nothing was skipped (every `skipped_*` counter is `0`). False while running, after a stop or failure, and whenever any root failed or is partial — even though such a multi-root search still ends `exhausted`. Intentional exclusions never make it false. `false` from an older core: unknown.",
+          "default": false,
+          "type": "boolean"
+        },
+        "content_reads": {
+          "description": "Files opened to read content so far — `0` for a name/metadata-only search, which never reads content (so binary or unreadable files are ordinary hits there, not skips).",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "excluded_files": {
+          "description": "Other entries (files, links) left out on purpose — matched by `exclude_files`, or hidden under `hidden: exclude`.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "excluded_folders": {
+          "description": "Folders left out on purpose — matched by `exclude_folders`, or hidden under `hidden: exclude`. Never listed, so their contents are neither searched nor counted.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "roots": {
+          "description": "One entry per [`FindQueryInfo::roots`] entry, in the same order.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FindRootStatus"
+          }
+        },
+        "skipped_binary": {
+          "description": "Content candidates with a NUL byte in their first 8 KiB (binary; git's rule): not searched as text — never a hit. Incomplete coverage.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "skipped_invalid_encoding": {
+          "description": "Content candidates that were read but are not valid UTF-8 (content search covers UTF-8 text; the whole file is validated as it is read): skipped unless a `contains`/`regex` match was found first — never a `not_contains` hit. Incomplete coverage.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "skipped_listing_failures": {
+          "description": "Folders that could not be listed below a root, or were listed only in part (an entry the provider could not return — a root's own folder included): that root is `partial`. Incomplete coverage.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "skipped_over_limit": {
+          "description": "Content candidates longer than [`FIND_CONTENT_SCAN_LIMIT_BYTES`] without a match in that many leading bytes (under `not_contains`: any whose listed size is past the limit, which is then not opened): never a hit. Incomplete coverage.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "skipped_unknown_metadata": {
+          "description": "Entries every other criterion kept but that could not be judged because the provider reported no metadata the search needs (no modified time under a date criterion): skipped — neither hits nor silently dropped. Incomplete coverage, unlike the exclusions above.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "skipped_unreadable": {
+          "description": "Content candidates that could not be opened or failed part-way through a read: not judged — never a hit, not even a `not_contains` one. Incomplete coverage.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FindCriteriaProblem": {
+      "description": "What is wrong with one `find.start` criterion — the `problem` of [`ApiErrorKind::InvalidFindCriteria`], whose `field` names the argument (`name_mode`, `roots[2].path`, `modified.timezone`, …).",
+      "oneOf": [
+        {
+          "description": "The value is malformed (bad date, empty pattern, path separator in a basename pattern, remote identity that does not match the path, …).",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "invalid_value"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The value does not compile as a regular expression.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "invalid_regex"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A required value is absent (e.g. `scope: custom` without `roots`, a content option without content text).",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "missing"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The list holds more than `max` entries.",
+          "type": "object",
+          "required": [
+            "kind",
+            "max"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "too_many"
+              ]
+            },
+            "max": {
+              "description": "Largest accepted entry count.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "description": "The value is longer than `max_bytes` UTF-8 bytes.",
+          "type": "object",
+          "required": [
+            "kind",
+            "max_bytes"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "too_long"
+              ]
+            },
+            "max_bytes": {
+              "description": "Largest accepted length in bytes.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "description": "The value disagrees with the argument named by `with` (usually a legacy flag such as `regex` or `match_case`).",
+          "type": "object",
+          "required": [
+            "kind",
+            "with"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "contradicts"
+              ]
+            },
+            "with": {
+              "description": "The other argument.",
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "FindExtensionGroup": {
+      "description": "One named extension group: `find.start` `extension_groups` names it by `id`; a file belongs to it when its name ends in `.` plus one of `extensions`, compared ASCII case-insensitively, with at least one character before that dot. Folders never belong to a group.",
+      "type": "object",
+      "required": [
+        "extensions",
+        "id",
+        "label"
+      ],
+      "properties": {
+        "extensions": {
+          "description": "Lowercase extensions without the leading dot (`jpg`, `tar.gz`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "description": "Stable id (`[a-z0-9_-]`, at most [`FIND_EXTENSION_GROUP_ID_MAX_BYTES`]).",
+          "type": "string"
+        },
+        "label": {
+          "description": "Display label.",
+          "type": "string"
+        }
+      }
+    },
+    "FindExtensionGroupTable": {
+      "description": "The versioned find extension-group table ([`Query::FindExtensionGroups`]).",
+      "type": "object",
+      "required": [
+        "groups",
+        "schema_version"
+      ],
+      "properties": {
+        "groups": {
+          "description": "Every group, in display order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FindExtensionGroup"
+          }
+        },
+        "schema_version": {
+          "description": "Version of the table's schema.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FindHidden": {
+      "description": "Whether hidden entries take part in a find.",
+      "oneOf": [
+        {
+          "description": "Hidden entries are searched like any other (today's behavior).",
+          "type": "string",
+          "enum": [
+            "include"
+          ]
+        },
+        {
+          "description": "Hidden entries (and hidden folders' contents) are skipped.",
+          "type": "string",
+          "enum": [
+            "exclude"
+          ]
+        }
+      ]
+    },
+    "FindModified": {
+      "description": "A modified-date criterion. Relative ages are resolved once at submission.",
+      "oneOf": [
+        {
+          "description": "Modified within the last `amount` `unit`s (the legacy `modified_within_days: n` is `within n days`): at or after the cut-off. Hours, days and weeks are fixed lengths (a day is 86 400 s); months and years step the UTC calendar date back, clamping to the month's last day.",
+          "type": "object",
+          "required": [
+            "amount",
+            "kind",
+            "unit"
+          ],
+          "properties": {
+            "amount": {
+              "description": "1 ..= [`FIND_AGE_MAX_AMOUNT`].",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "within"
+              ]
+            },
+            "unit": {
+              "description": "Unit of `amount`.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/FindAgeUnit"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Modified longer ago than `amount` `unit`s: strictly before the cut-off (same units as `within`).",
+          "type": "object",
+          "required": [
+            "amount",
+            "kind",
+            "unit"
+          ],
+          "properties": {
+            "amount": {
+              "description": "1 ..= [`FIND_AGE_MAX_AMOUNT`].",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "older_than"
+              ]
+            },
+            "unit": {
+              "description": "Unit of `amount`.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/FindAgeUnit"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Modified on a calendar day from `from` through `to` inclusive (`YYYY-MM-DD`, at least one of them), with day boundaries taken in `timezone` — the last day ends at that zone's next-day boundary. Days are local days (23 or 25 hours across a DST change); a day starts at its first local 00:00, or at the transition when one skips midnight.",
+          "type": "object",
+          "required": [
+            "kind",
+            "timezone"
+          ],
+          "properties": {
+            "from": {
+              "description": "First included day, `YYYY-MM-DD`. Omitted → no lower bound.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "range"
+              ]
+            },
+            "timezone": {
+              "description": "`local` — this machine's time zone — or that zone's identifier (what a submitted query records, e.g. `Europe/Ljubljana` on Unix, `Central Europe Standard Time` on Windows), at most [`FIND_TIMEZONE_MAX_BYTES`]. Any other zone is refused (`InvalidFindCriteria { field: \"modified.timezone\" }`).",
+              "type": "string"
+            },
+            "to": {
+              "description": "Last included day, `YYYY-MM-DD`. Omitted → no upper bound.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FindNameMode": {
+      "description": "How the `;`-separated name pattern parts match.",
+      "oneOf": [
+        {
+          "description": "Today's behavior: a part is a substring, or — when it contains `*` / `?` — a wildcard over the whole name.",
+          "type": "string",
+          "enum": [
+            "text"
+          ]
+        },
+        {
+          "description": "Every part is a wildcard over the whole name, with or without `*`/`?` (`*` any run, `?` exactly one character — a Unicode scalar value of the compared text, never a byte).",
+          "type": "string",
+          "enum": [
+            "wildcard"
+          ]
+        },
+        {
+          "description": "Every part must equal the whole name; `*` and `?` are literal.",
+          "type": "string",
+          "enum": [
+            "exact"
+          ]
+        },
+        {
+          "description": "Every part is a regular expression (the legacy `regex: true`), in the Rust `regex` crate's syntax, matched anywhere unless anchored.\n\nCase-insensitively, `text` / `wildcard` / `exact` compare Unicode lowercase mappings (`ẞ` = `ß`, never `ss`; no locale rules, and `İ` lowercases to two characters), while `regex` uses Unicode simple case folding.",
+          "type": "string",
+          "enum": [
+            "regex"
+          ]
+        }
+      ]
+    },
+    "FindNameTarget": {
+      "description": "What the name pattern is matched against.",
+      "oneOf": [
+        {
+          "description": "The entry's own name (today's behavior).",
+          "type": "string",
+          "enum": [
+            "name"
+          ]
+        },
+        {
+          "description": "The entry's path relative to the root it was found under (the deepest submitted root containing it): names joined by `/` on every platform, e.g. `src/main.rs`; a root's own entries are just their name. `*` and `?` match `/` like any other character.",
+          "type": "string",
+          "enum": [
+            "relative_path"
+          ]
+        }
+      ]
+    },
     "FindOutcome": {
       "description": "How a find session's walk ended — authoritative, set by core when the walk settles, never inferred by a frontend.\n\nMapping onto the legacy window fields, which keep their meaning for old consumers (`complete` = \"a poller may stop\"):\n\n| outcome     | `complete` | `enumeration_phase` | cause | | ----------- | ---------- | ------------------- | ----- | | `running`   | false      | Streaming / Slow    | — | | `exhausted` | true       | Complete            | — | | `stopped`   | true       | Complete            | — (`find.stop`; results are partial) | | `failed`    | true       | Failed              | `window.listing_error` / [`FindStatus::failure`] |\n\nA stop therefore still reads Complete on the legacy fields, exactly as before this field existed; only `outcome` tells it from exhaustion. Outcome is terminal (not `running`) exactly when `complete` is true, and the first way the walk settled wins (a `find.stop` after exhaustion stays `exhausted`).",
       "oneOf": [
@@ -4306,7 +4831,7 @@ expression: rendered
       ]
     },
     "FindQueryInfo": {
-      "description": "Bounded summary of the criteria a find session was started with, as core resolved them at `find.start` (an omitted root is the pane path the walk used; empty content is no content criterion). Field names match `find.start`'s arguments so a frontend can reopen the search from it.\n\nEvery text field is a [`FindQueryText`] (at most [`FIND_QUERY_TEXT_MAX_BYTES`] each); everything else is fixed-size, so the whole summary is bounded. Grows together with `find.start`'s criteria.",
+      "description": "Bounded summary of the criteria a find session was started with, as core resolved them at `find.start` (an omitted root is the pane path the walk used; empty content is no content criterion). Field names match `find.start`'s arguments so a frontend can reopen the search from it.\n\nBounded: every free text is a [`FindQueryText`] (at most [`FIND_QUERY_TEXT_MAX_BYTES`] each); `roots` holds at most [`FIND_MAX_ROOTS`]; each exclusion list at most [`FIND_MAX_EXCLUDE_PATTERNS`] patterns of at most [`FIND_EXCLUDE_PATTERN_MAX_BYTES`]; `extension_groups` at most [`FIND_MAX_EXTENSION_GROUPS`] ids of at most [`FIND_EXTENSION_GROUP_ID_MAX_BYTES`]; a date range's zone at most [`FIND_TIMEZONE_MAX_BYTES`]. Everything else is fixed-size.\n\nThe legacy fields (`root`, `match_case`, `regex`, `whole_words`, `modified_within_days`) keep being reported for older readers: `root` is the first resolved root, `match_case` the name case flag, `regex` whether the name mode is regex, `whole_words` the content whole-word flag, and `modified_within_days` the day count of a `within … days` age. The fields after them are the full typed model; every one is defaulted, so a summary from an older core reads as today's defaults.",
       "type": "object",
       "required": [
         "match_case",
@@ -4328,6 +4853,58 @@ expression: rendered
             }
           ]
         },
+        "content_match_case": {
+          "description": "Case-sensitive content matching.",
+          "default": false,
+          "type": "boolean"
+        },
+        "content_mode": {
+          "description": "How the content text matches.",
+          "default": "contains",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindContentMode"
+            }
+          ]
+        },
+        "content_whole_word": {
+          "description": "Content matches must be whole words.",
+          "default": false,
+          "type": "boolean"
+        },
+        "exclude_files": {
+          "description": "File basename patterns that are never hits.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exclude_folders": {
+          "description": "Folder basename patterns that are neither hits nor searched.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "extension_groups": {
+          "description": "Extension groups a file must belong to (any of them).",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hidden": {
+          "description": "Hidden-entry handling.",
+          "default": "include",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindHidden"
+            }
+          ]
+        },
         "match_case": {
           "description": "Case-sensitive name and content matching.",
           "type": "boolean"
@@ -4340,6 +4917,18 @@ expression: rendered
           ],
           "format": "uint32",
           "minimum": 0.0
+        },
+        "modified": {
+          "description": "Modified-date criterion, as submitted.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindModified"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "modified_within_days": {
           "description": "\"Modified within the last N days\", as submitted (relative, not the absolute cut-off core derived from it at start).",
@@ -4358,6 +4947,29 @@ expression: rendered
             }
           ]
         },
+        "name_match_case": {
+          "description": "Case-sensitive name matching.",
+          "default": false,
+          "type": "boolean"
+        },
+        "name_mode": {
+          "description": "How name pattern parts match.",
+          "default": "text",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindNameMode"
+            }
+          ]
+        },
+        "name_target": {
+          "description": "What the name pattern is matched against.",
+          "default": "name",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindNameTarget"
+            }
+          ]
+        },
         "regex": {
           "description": "Name pattern parts are regular expressions.",
           "type": "boolean"
@@ -4367,6 +4979,23 @@ expression: rendered
           "allOf": [
             {
               "$ref": "#/definitions/FindQueryText"
+            }
+          ]
+        },
+        "roots": {
+          "description": "Every folder searched, resolved at submission — resubmit these as `roots` with `scope: custom` to reopen exactly the same places.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FindQueryRoot"
+          }
+        },
+        "scope": {
+          "description": "Scope as submitted (pane scopes are already resolved into `roots`).",
+          "default": "current_pane",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindScope"
             }
           ]
         },
@@ -4399,6 +5028,34 @@ expression: rendered
         "whole_words": {
           "description": "Content matches must be whole words.",
           "type": "boolean"
+        }
+      }
+    },
+    "FindQueryRoot": {
+      "description": "A submitted root as core resolved it (see [`FindRoot`]).",
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "description": "Folder path (display form).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindQueryText"
+            }
+          ]
+        },
+        "remote": {
+          "description": "Remote identity of the folder, when it is remote.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RemoteRouteIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -4455,6 +5112,27 @@ expression: rendered
         "window"
       ],
       "properties": {
+        "coverage": {
+          "description": "Per-root status (aligned with `query.roots`). Empty from an older peer.",
+          "default": {
+            "complete": false,
+            "content_reads": 0,
+            "excluded_files": 0,
+            "excluded_folders": 0,
+            "roots": [],
+            "skipped_binary": 0,
+            "skipped_invalid_encoding": 0,
+            "skipped_listing_failures": 0,
+            "skipped_over_limit": 0,
+            "skipped_unknown_metadata": 0,
+            "skipped_unreadable": 0
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindCoverage"
+            }
+          ]
+        },
         "current_dir": {
           "description": "Directory the walk is currently listing (display string) — live progress feedback. `None` once the walk has settled (complete, failed, or cancelled): a settled walk is no longer \"in\" any directory.",
           "default": null,
@@ -4497,7 +5175,7 @@ expression: rendered
           "minimum": 0.0
         },
         "window": {
-          "description": "Bounded window over current hits. `rows[*].name` is each hit's full path; `total` is the hit count so far; phase / complete / listing_error report walk progress.",
+          "description": "Bounded window over current hits. `rows[*].name` is each hit's full path; `total` is the hit count so far; phase / complete / listing_error report walk progress. `listing_error` is [`FindStatus::failure`]: set only when the search failed — per-root failures and unlistable folders are in `coverage`.",
           "allOf": [
             {
               "$ref": "#/definitions/WindowResult"
@@ -4531,6 +5209,270 @@ expression: rendered
         }
       }
     },
+    "FindRootState": {
+      "description": "State of one submitted root ([`FindRootStatus`]).",
+      "oneOf": [
+        {
+          "description": "Not searched yet — roots are searched one after another, in order. A root still `pending` after the search settled was never searched.",
+          "type": "string",
+          "enum": [
+            "pending"
+          ]
+        },
+        {
+          "description": "Being searched.",
+          "type": "string",
+          "enum": [
+            "searching"
+          ]
+        },
+        {
+          "description": "Searched completely.",
+          "type": "string",
+          "enum": [
+            "complete"
+          ]
+        },
+        {
+          "description": "Searched, but some folder under it could not be listed.",
+          "type": "string",
+          "enum": [
+            "partial"
+          ]
+        },
+        {
+          "description": "The root itself could not be listed (`failure` says why); the other roots are searched regardless.",
+          "type": "string",
+          "enum": [
+            "failed"
+          ]
+        },
+        {
+          "description": "The same folder as an earlier root; searched once, as that root.",
+          "type": "string",
+          "enum": [
+            "duplicate"
+          ]
+        },
+        {
+          "description": "The search was stopped (or died) while this root was being searched.",
+          "type": "string",
+          "enum": [
+            "stopped"
+          ]
+        }
+      ]
+    },
+    "FindRootStatus": {
+      "description": "How far a find got in one submitted root.",
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "duplicate_of": {
+          "description": "For a `duplicate` root: the index of the earlier, identical root that is searched instead.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "failure": {
+          "description": "Why the root could not be listed, when `state` is `failed`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "description": "Where this root stands.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindRootState"
+            }
+          ]
+        }
+      }
+    },
+    "FindScope": {
+      "description": "Where a find looks. Pane-relative scopes are resolved to concrete folders once, when `find.start` is submitted; the summary's `roots` are what they resolved to.",
+      "oneOf": [
+        {
+          "description": "The active pane's folder (today's default).",
+          "type": "string",
+          "enum": [
+            "current_pane"
+          ]
+        },
+        {
+          "description": "The folders of both panes' active tabs.",
+          "type": "string",
+          "enum": [
+            "both_panes"
+          ]
+        },
+        {
+          "description": "The folders selected in the active pane.",
+          "type": "string",
+          "enum": [
+            "selected_folders"
+          ]
+        },
+        {
+          "description": "The folders listed in `roots` (or the legacy `root`).",
+          "type": "string",
+          "enum": [
+            "custom"
+          ]
+        }
+      ]
+    },
+    "FindSkipReason": {
+      "description": "Why an entry a find could not judge was skipped ([`FindSkippedEntry::reason`]). Every reason is incomplete coverage — intentional exclusions are never listed as skips.",
+      "oneOf": [
+        {
+          "description": "Every other criterion kept it, but a date criterion cannot judge an entry without a modified time ([`FindCoverage::skipped_unknown_metadata`]).",
+          "type": "string",
+          "enum": [
+            "unknown_metadata"
+          ]
+        },
+        {
+          "description": "Its content could not be opened or read to the end ([`FindCoverage::skipped_unreadable`]).",
+          "type": "string",
+          "enum": [
+            "unreadable"
+          ]
+        },
+        {
+          "description": "Not valid UTF-8, and no match found ([`FindCoverage::skipped_invalid_encoding`]).",
+          "type": "string",
+          "enum": [
+            "invalid_encoding"
+          ]
+        },
+        {
+          "description": "Binary content ([`FindCoverage::skipped_binary`]).",
+          "type": "string",
+          "enum": [
+            "binary"
+          ]
+        },
+        {
+          "description": "Past [`FIND_CONTENT_SCAN_LIMIT_BYTES`] without a match ([`FindCoverage::skipped_over_limit`]).",
+          "type": "string",
+          "enum": [
+            "over_limit"
+          ]
+        },
+        {
+          "description": "A folder below a root could not be listed, or an entry of a searched folder could not be returned; the path is that folder, and its root is `partial` ([`FindCoverage::skipped_listing_failures`]).",
+          "type": "string",
+          "enum": [
+            "listing_failed"
+          ]
+        },
+        {
+          "description": "A root could not be listed at all; its [`FindRootStatus`] is `failed`.",
+          "type": "string",
+          "enum": [
+            "root_failed"
+          ]
+        }
+      ]
+    },
+    "FindSkippedEntry": {
+      "description": "One skipped entry ([`Query::FindSkipped`]).",
+      "type": "object",
+      "required": [
+        "path",
+        "reason"
+      ],
+      "properties": {
+        "failure": {
+          "description": "The provider's error, for `unreadable`, `listing_failed` and `root_failed`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "description": "The entry's full display path (for `listing_failed` / `root_failed`, the folder), bounded like every find text.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindQueryText"
+            }
+          ]
+        },
+        "reason": {
+          "description": "Why it was skipped.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindSkipReason"
+            }
+          ]
+        }
+      }
+    },
+    "FindSkippedPage": {
+      "description": "Answer of [`Query::FindSkipped`]: one page of the session's skipped entries, in walk order (root order, then the order results publish).",
+      "type": "object",
+      "required": [
+        "entries",
+        "more_not_retained",
+        "offset",
+        "retained",
+        "session",
+        "total"
+      ],
+      "properties": {
+        "entries": {
+          "description": "At most [`FIND_SKIPPED_PAGE_MAX`] entries from `offset`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FindSkippedEntry"
+          }
+        },
+        "more_not_retained": {
+          "description": "More entries were skipped than retained; the counters still count them.",
+          "type": "boolean"
+        },
+        "offset": {
+          "description": "Index of `entries[0]` among the retained entries.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "retained": {
+          "description": "Entries retained for paging, at most [`FIND_SKIPPED_RETAINED_MAX`].",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "session": {
+          "description": "The session these belong to (same as [`FindStatus::session`]).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total": {
+          "description": "Every skip so far, retained or not — root failures included.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "FindStatus": {
       "description": "Wire answer for [`Query::FindStatus`]: the active find session's status and counts without any hit row — what a hidden dialog's background-search control polls.",
       "type": "object",
@@ -4546,6 +5488,27 @@ expression: rendered
         "complete": {
           "description": "Same meaning as [`WindowResult::complete`]: a poller may stop.",
           "type": "boolean"
+        },
+        "coverage": {
+          "description": "Per-root status (aligned with `query.roots`) — see [`FindCoverage`].",
+          "default": {
+            "complete": false,
+            "content_reads": 0,
+            "excluded_files": 0,
+            "excluded_folders": 0,
+            "roots": [],
+            "skipped_binary": 0,
+            "skipped_invalid_encoding": 0,
+            "skipped_listing_failures": 0,
+            "skipped_over_limit": 0,
+            "skipped_unknown_metadata": 0,
+            "skipped_unreadable": 0
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindCoverage"
+            }
+          ]
         },
         "current_dir": {
           "description": "Directory the walk is listing; `None` once settled.",
@@ -4564,7 +5527,7 @@ expression: rendered
           ]
         },
         "failure": {
-          "description": "Why the walk failed, when `outcome` is `failed`.",
+          "description": "Why the search failed — set only when `outcome` is `failed` (every searched root failed: the first root's cause; or the walk stopped advancing), the same for one root or several. A failed root beside good ones, or a folder that could not be listed below a root, leaves the search `exhausted` and this empty: those causes are per root in [`FindCoverage::roots`] and per entry in [`Query::FindSkipped`].",
           "default": null,
           "anyOf": [
             {
@@ -6676,6 +7639,51 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "The find extension-group table (`find.start` `extension_groups`): schema version plus every group's id, label and extensions — what a frontend lists and shows as help. Needs no workspace.",
+          "type": "string",
+          "enum": [
+            "FindExtensionGroups"
+          ]
+        },
+        {
+          "description": "One page of the active find session's skipped entries, each with its typed reason ([`FindSkippedPage`]) — why coverage is incomplete, apart from intentional exclusions (counted, never listed). `len` is clamped to [`FIND_SKIPPED_PAGE_MAX`]; at most [`FIND_SKIPPED_RETAINED_MAX`] entries are retained per session.\n\n`session` works as for [`Self::FindStatus`] (a replaced session is refused with [`ApiErrorKind::StaleFindSession`]). Refused with [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`] like [`Self::Find`].",
+          "type": "object",
+          "required": [
+            "FindSkipped"
+          ],
+          "properties": {
+            "FindSkipped": {
+              "type": "object",
+              "required": [
+                "len"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "default": 0,
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "session": {
+                  "default": null,
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Last computed multi-rename preview rows plus undo availability.\n\nUnarmed (no preview / no undo slot) answers with empty rows and `undo_slot_armed: false` / `apply_job_completed: false` — absence is data, not an error. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
           "type": "string",
           "enum": [
@@ -7442,6 +8450,32 @@ expression: rendered
           "properties": {
             "FindStatus": {
               "$ref": "#/definitions/FindStatus"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::FindExtensionGroups`] — the versioned group table.",
+          "type": "object",
+          "required": [
+            "FindExtensionGroups"
+          ],
+          "properties": {
+            "FindExtensionGroups": {
+              "$ref": "#/definitions/FindExtensionGroupTable"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::FindSkipped`] — one page of skipped entries.",
+          "type": "object",
+          "required": [
+            "FindSkipped"
+          ],
+          "properties": {
+            "FindSkipped": {
+              "$ref": "#/definitions/FindSkippedPage"
             }
           },
           "additionalProperties": false

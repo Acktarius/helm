@@ -39,13 +39,13 @@
 
 ## 6. Expanded search criteria (September 9 design; implement before section 5)
 
-- [ ] 6.1 Define the shared typed criteria model, legacy-argument mapping and limits; reject contradictory flags. Update API/catalog/generated types and CLI/TUI args together.
-- [ ] 6.2 Test then implement current/both/selected/custom folder roots (max 16), snapshot scope at submission, deduplicate overlaps by provider identity and retain per-root status; CLI proves no repeated visits.
-- [ ] 6.3 Test then implement file/folder basename exclusions, prune-before-list counters, explicit hidden semantics and common-project preset; no new default exclusions or directory-link following.
-- [ ] 6.4 Add exact/pattern/regex and relative-path matching with separate name/content case flags, field-local errors and documented Unicode/regex semantics; retain old shared flags for legacy callers.
-- [ ] 6.5 Add versioned extension groups with example, calendar date ranges and editable older-than ages; test timezone/DST boundaries, inclusive size bounds and unknown metadata with the controlled clock.
-- [ ] 6.6 Add negative text rule and bounded UTF-8 content handling; regression tests cover chunk-boundary matches, invalid encoding, unreadable files, size/read limits and cancellation. CLI proves unreadable files never become negative hits.
-- [ ] 6.7 Expose paged skipped-reason details and per-root failure/partial coverage; test mixed root failures and distinguish name-only searches from content reads.
+- [x] 6.1 Define the shared typed criteria model, legacy-argument mapping and limits; reject contradictory flags. Update API/catalog/generated types and CLI/TUI args together.
+- [x] 6.2 Test then implement current/both/selected/custom folder roots (max 16), snapshot scope at submission, deduplicate overlaps by provider identity and retain per-root status; CLI proves no repeated visits.
+- [x] 6.3 Test then implement file/folder basename exclusions, prune-before-list counters, explicit hidden semantics and common-project preset; no new default exclusions or directory-link following.
+- [x] 6.4 Add exact/pattern/regex and relative-path matching with separate name/content case flags, field-local errors and documented Unicode/regex semantics; retain old shared flags for legacy callers.
+- [x] 6.5 Add versioned extension groups with example, calendar date ranges and editable older-than ages; test timezone/DST boundaries, inclusive size bounds and unknown metadata with the controlled clock.
+- [x] 6.6 Add negative text rule and bounded UTF-8 content handling; regression tests cover chunk-boundary matches, invalid encoding, unreadable files, size/read limits and cancellation. CLI proves unreadable files never become negative hits.
+- [x] 6.7 Expose paged skipped-reason details and per-root failure/partial coverage; test mixed root failures and distinguish name-only searches from content reads.
 
 ## 7. Reusable criteria and useful result inspection (before section 5)
 

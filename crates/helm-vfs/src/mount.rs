@@ -467,6 +467,12 @@ impl VfsProvider for MountedProvider {
         provider.lost_provider_signal(&relative)
     }
 
+    /// The mount serving `path` decides; `false` when nothing serves it.
+    fn case_insensitive_names(&self, path: &VPath) -> bool {
+        self.route(path)
+            .is_ok_and(|(provider, relative)| provider.case_insensitive_names(&relative))
+    }
+
     /// Conservative pathless width: the minimum over every mounted provider,
     /// one when nothing is mounted. Path-addressed callers (the operation
     /// engine) use [`VfsProvider::parallel_items_between`].
@@ -771,6 +777,36 @@ mod tests {
 
     fn stub() -> Arc<dyn VfsProvider + Send + Sync> {
         Arc::new(StubProvider)
+    }
+
+    /// Stub whose names compare without regard to case.
+    struct FoldingStub;
+
+    impl VfsProvider for FoldingStub {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+        fn case_insensitive_names(&self, _path: &VPath) -> bool {
+            true
+        }
+    }
+
+    /// Find's overlapping-root rule asks the mount serving each path.
+    #[test]
+    fn case_insensitive_names_is_answered_by_the_mount_serving_the_path() {
+        let mut table = MountTable::new();
+        table.mount(VPath::parse("/").expect("root"), stub());
+        table.mount(VPath::parse("/win").expect("mount"), Arc::new(FoldingStub));
+        let mounted = MountedProvider::new(table);
+        let path = |p: &str| VPath::parse(p).expect("path");
+        assert!(mounted.case_insensitive_names(&path("/win/Docs")));
+        assert!(!mounted.case_insensitive_names(&path("/home/docs")));
+        assert!(!MountedProvider::new(MountTable::new()).case_insensitive_names(&path("/x")));
+        assert_eq!(
+            crate::LocalProvider::new(std::env::temp_dir()).case_insensitive_names(&path("/")),
+            cfg!(windows),
+            "local names fold on Windows only"
+        );
     }
 
     /// Stub that reports fixed capability flags — discriminates watch/write

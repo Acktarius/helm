@@ -1202,6 +1202,7 @@ fn handle_query_core(
                 current_dir: session.current_dir(),
                 outcome: session.outcome(),
                 query: session.submitted().cloned(),
+                coverage: session.coverage(),
             }))
         }
         Query::FindStatus { session: expected } => {
@@ -1215,6 +1216,26 @@ fn handle_query_core(
             }
             Ok(QueryResult::FindStatus(session.status()))
         }
+        Query::FindSkipped {
+            session: expected,
+            offset,
+            len,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let session = workspace.find_session().ok_or(CoreError::NoFindSession)?;
+            if let Some(expected) = expected {
+                let actual = session.source_id();
+                if expected != actual {
+                    return Err(CoreError::StaleFindSession { expected, actual });
+                }
+            }
+            Ok(QueryResult::FindSkipped(session.skipped_page(offset, len)))
+        }
+        // The versioned table `find.start` `extension_groups` names — no
+        // workspace needed.
+        Query::FindExtensionGroups => Ok(QueryResult::FindExtensionGroups(
+            crate::find::extension_group_table()?.clone(),
+        )),
         Query::MultiRenamePreview => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::MultiRenamePreview(

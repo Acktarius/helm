@@ -168,6 +168,29 @@ the `StaleFindSession` refusal. A stop still reads `complete: true` / phase
 `Complete` on the legacy fields; only `outcome` tells it from exhaustion. See the
 `helm-api` crate doc "Find close-results and walk outcome (workspace-find-redesign)".
 
+**API compatibility note (2026-09-29, workspace-find-redesign — find criteria
+and coverage):** `find.start` takes one typed criteria model: optional `scope`
+(current pane, both panes, selected folders, custom `roots` ≤ 16 with remote
+identity, no `.`/`..` segments), name modes/target and independent name/content
+case flags, `content_mode` (contains, not contains, regex), extension groups,
+`modified` age or local-zone calendar range, `hidden` and basename exclusions.
+Omitted fields keep every legacy argument's meaning; `FindQueryInfo` grows the
+same fields (defaulted). Deliberate behavior changes: criteria refusals are the
+typed `InvalidFindCriteria { field, problem }` (a name regex compile error
+moved there from `InvalidArguments`), unknown `find.start` keys are refused, and
+at most `FIND_CONTENT_SCAN_LIMIT_BYTES` (1 GiB) of a file is inspected.
+`FindResult` / `FindStatus` gain a defaulted `coverage` (`FindCoverage`:
+per-root status, exclusion counts, skip counts by reason, `content_reads`,
+`complete`); `outcome` keeps its contract (a failed or partial root still ends
+`exhausted`; `failure` is set only when the search failed). Overlapping or
+repeated roots are listed once, comparing names the way the provider does
+(new `VfsProvider::case_insensitive_names`, default `false`: case-insensitive
+for the local provider on Windows, exact elsewhere);
+symlink/junction aliases are not resolved. New queries: `Query::FindExtensionGroups`
+and `Query::FindSkipped` (paged skip reasons, ≤ 200 per page, ≤ 10 000
+retained). See the `helm-api` crate doc "Find criteria and coverage
+(workspace-find-redesign)".
+
 **Topologies:** in-process today; **remote core over SSH stdio** (`helm serve --stdio`)
 is a committed post-MVP topology ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md))
 — distinct from remote VFS providers, which mount a remote filesystem into a *local*

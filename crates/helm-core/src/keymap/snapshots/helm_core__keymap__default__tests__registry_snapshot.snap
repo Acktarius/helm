@@ -1746,7 +1746,307 @@ expression: rendered
     "id": "find.start",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
       "definitions": {
+        "FindAgeUnit": {
+          "description": "Unit of a relative age in [`FindModified`].",
+          "oneOf": [
+            {
+              "description": "Hours.",
+              "enum": [
+                "hours"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Days (the legacy `modified_within_days` unit).",
+              "enum": [
+                "days"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Weeks.",
+              "enum": [
+                "weeks"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Calendar months.",
+              "enum": [
+                "months"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Calendar years.",
+              "enum": [
+                "years"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "FindContentMode": {
+          "description": "How the content text matches a file.",
+          "oneOf": [
+            {
+              "description": "The file contains the text (today's behavior).",
+              "enum": [
+                "contains"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The file was read completely and does not contain the text.",
+              "enum": [
+                "not_contains"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The file contains a match of the text as a regular expression (`regex` crate syntax), tested line by line: a match never spans a `\\n` (a `\\r` before it is not part of the line) and `^`/`$` anchor at each line. A line longer than 1 MiB is tested in 1 MiB pieces, so a match across a piece edge is not found. Case-insensitive matching uses Unicode simple case folding (`contains` folds ASCII only); whole word requires ASCII word boundaries (`[A-Za-z0-9_]`) at both ends of the match. Binary files are skipped as for `contains`.",
+              "enum": [
+                "regex"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "FindHidden": {
+          "description": "Whether hidden entries take part in a find.",
+          "oneOf": [
+            {
+              "description": "Hidden entries are searched like any other (today's behavior).",
+              "enum": [
+                "include"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Hidden entries (and hidden folders' contents) are skipped.",
+              "enum": [
+                "exclude"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "FindModified": {
+          "description": "A modified-date criterion. Relative ages are resolved once at submission.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Modified within the last `amount` `unit`s (the legacy `modified_within_days: n` is `within n days`): at or after the cut-off. Hours, days and weeks are fixed lengths (a day is 86 400 s); months and years step the UTC calendar date back, clamping to the month's last day.",
+              "properties": {
+                "amount": {
+                  "description": "1 ..= [`FIND_AGE_MAX_AMOUNT`].",
+                  "format": "uint32",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "within"
+                  ],
+                  "type": "string"
+                },
+                "unit": {
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/FindAgeUnit"
+                    }
+                  ],
+                  "description": "Unit of `amount`."
+                }
+              },
+              "required": [
+                "amount",
+                "kind",
+                "unit"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Modified longer ago than `amount` `unit`s: strictly before the cut-off (same units as `within`).",
+              "properties": {
+                "amount": {
+                  "description": "1 ..= [`FIND_AGE_MAX_AMOUNT`].",
+                  "format": "uint32",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "older_than"
+                  ],
+                  "type": "string"
+                },
+                "unit": {
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/FindAgeUnit"
+                    }
+                  ],
+                  "description": "Unit of `amount`."
+                }
+              },
+              "required": [
+                "amount",
+                "kind",
+                "unit"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Modified on a calendar day from `from` through `to` inclusive (`YYYY-MM-DD`, at least one of them), with day boundaries taken in `timezone` — the last day ends at that zone's next-day boundary. Days are local days (23 or 25 hours across a DST change); a day starts at its first local 00:00, or at the transition when one skips midnight.",
+              "properties": {
+                "from": {
+                  "description": "First included day, `YYYY-MM-DD`. Omitted → no lower bound.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "range"
+                  ],
+                  "type": "string"
+                },
+                "timezone": {
+                  "description": "`local` — this machine's time zone — or that zone's identifier (what a submitted query records, e.g. `Europe/Ljubljana` on Unix, `Central Europe Standard Time` on Windows), at most [`FIND_TIMEZONE_MAX_BYTES`]. Any other zone is refused (`InvalidFindCriteria { field: \"modified.timezone\" }`).",
+                  "type": "string"
+                },
+                "to": {
+                  "description": "Last included day, `YYYY-MM-DD`. Omitted → no upper bound.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "timezone"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FindNameMode": {
+          "description": "How the `;`-separated name pattern parts match.",
+          "oneOf": [
+            {
+              "description": "Today's behavior: a part is a substring, or — when it contains `*` / `?` — a wildcard over the whole name.",
+              "enum": [
+                "text"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Every part is a wildcard over the whole name, with or without `*`/`?` (`*` any run, `?` exactly one character — a Unicode scalar value of the compared text, never a byte).",
+              "enum": [
+                "wildcard"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Every part must equal the whole name; `*` and `?` are literal.",
+              "enum": [
+                "exact"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Every part is a regular expression (the legacy `regex: true`), in the Rust `regex` crate's syntax, matched anywhere unless anchored.\n\nCase-insensitively, `text` / `wildcard` / `exact` compare Unicode lowercase mappings (`ẞ` = `ß`, never `ss`; no locale rules, and `İ` lowercases to two characters), while `regex` uses Unicode simple case folding.",
+              "enum": [
+                "regex"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "FindNameTarget": {
+          "description": "What the name pattern is matched against.",
+          "oneOf": [
+            {
+              "description": "The entry's own name (today's behavior).",
+              "enum": [
+                "name"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The entry's path relative to the root it was found under (the deepest submitted root containing it): names joined by `/` on every platform, e.g. `src/main.rs`; a root's own entries are just their name. `*` and `?` match `/` like any other character.",
+              "enum": [
+                "relative_path"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "FindRoot": {
+          "additionalProperties": false,
+          "description": "One folder a find searches, as `find.start` takes it: the path plus, for a remote folder, the remote identity it was captured with — the same pair a [`PaneRoute::File`] carries, so a root read back from [`FindQueryInfo::roots`] reopens the same place. A `remote` that no longer matches what `path` names is refused, never searched as if it did.",
+          "properties": {
+            "path": {
+              "description": "Folder path (display form, as tab routes carry it), at most [`FIND_ROOT_PATH_MAX_BYTES`].",
+              "type": "string"
+            },
+            "remote": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RemoteRouteIdentity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Remote identity of the folder, when it is remote."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "FindScope": {
+          "description": "Where a find looks. Pane-relative scopes are resolved to concrete folders once, when `find.start` is submitted; the summary's `roots` are what they resolved to.",
+          "oneOf": [
+            {
+              "description": "The active pane's folder (today's default).",
+              "enum": [
+                "current_pane"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The folders of both panes' active tabs.",
+              "enum": [
+                "both_panes"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The folders selected in the active pane.",
+              "enum": [
+                "selected_folders"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The folders listed in `roots` (or the legacy `root`).",
+              "enum": [
+                "custom"
+              ],
+              "type": "string"
+            }
+          ]
+        },
         "FindTargetArg": {
           "description": "Entry-kind restriction for `find.start` (wire string).",
           "oneOf": [
@@ -1772,21 +2072,156 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "RemoteRouteIdentity": {
+          "description": "Authoritative remote identity captured from a provider or OS mount. Never construct this from a friendly label or a guessed legacy path.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Exact SMB endpoint and path within the share.",
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "protocol": {
+                  "enum": [
+                    "smb"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                },
+                "share": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "host",
+                "protocol",
+                "relative_path",
+                "share"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Exact SFTP connection and path within its registered root.",
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "port": {
+                  "format": "uint16",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "protocol": {
+                  "enum": [
+                    "sftp"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                },
+                "root": {
+                  "type": "string"
+                },
+                "username": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "host",
+                "port",
+                "protocol",
+                "relative_path",
+                "root",
+                "username"
+              ],
+              "type": "object"
+            }
+          ]
         }
       },
-      "description": "Start a recursive find (`find.start`).\n\n`name` is the name pattern: substring or `*`/`?` glob (empty + `content` = scan all regular files), `;`-separated OR'ed alternatives, or — with `regex: true` — regular expressions. `root` defaults to the active pane path when omitted.\n\nDeserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord (no fixed args) can dispatch without a dialog — same reason as [`ViewOpenArgs`] / [`MultiRenameArgs`].",
+      "description": "Start a recursive find (`find.start`) — the typed find criteria model on the wire.\n\n`name` is the name pattern: `;`-separated OR'ed alternatives matched per `name_mode` (default `text`: substring, or `*`/`?` wildcard). An empty `name` with `content` scans all regular files. Omitted scope/roots = the active pane's folder.\n\nThis one struct carries both the original (legacy) arguments and the expanded criteria; [`FindStartArgs::criteria`] maps and validates them into a resolved [`crate::FindCriteria`]. Legacy arguments keep their meaning when the new fields are omitted — see the compatibility table on [`crate::FindCriteria`]. Unknown keys are refused, so a misspelled criterion can never read as \"no criterion\".\n\nDeserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord (no fixed args) can dispatch without a dialog — same reason as [`ViewOpenArgs`] / [`MultiRenameArgs`].",
       "properties": {
         "content": {
           "default": null,
-          "description": "Optional UTF-8 content substring. Empty / omitted disables content search.",
+          "description": "Optional UTF-8 content text. Empty / omitted disables content search.",
           "type": [
             "string",
             "null"
           ]
         },
+        "content_match_case": {
+          "default": null,
+          "description": "Case-sensitive content matching. Omitted → `match_case`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "content_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindContentMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How the content text matches. Omitted → `contains`."
+        },
+        "content_whole_word": {
+          "default": null,
+          "description": "Content matches must be whole words. Omitted → `whole_words`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "exclude_files": {
+          "default": [],
+          "description": "File basename patterns that are never hits, at most [`helm_api::FIND_MAX_EXCLUDE_PATTERNS`].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude_folders": {
+          "default": [],
+          "description": "Folder basename patterns that are neither hits nor searched, at most [`helm_api::FIND_MAX_EXCLUDE_PATTERNS`].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "extension_groups": {
+          "default": [],
+          "description": "Extension group ids a file must belong to (any of them), at most [`helm_api::FIND_MAX_EXTENSION_GROUPS`].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hidden": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindHidden"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hidden-entry handling. Omitted → `include` (today's behavior)."
+        },
         "match_case": {
           "default": false,
-          "description": "Case-sensitive name and content matching (default false).",
+          "description": "Legacy: case-sensitive name and content matching (default false). `true` is the default of both `name_match_case` and `content_match_case`; a per-field flag set to `false` contradicts it.",
           "type": "boolean"
         },
         "max_depth": {
@@ -1799,9 +2234,21 @@ expression: rendered
             "null"
           ]
         },
+        "modified": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindModified"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Modified-date criterion. Omitted → `modified_within_days`, if any."
+        },
         "modified_within_days": {
           "default": null,
-          "description": "Only entries modified within the last N days (converted to an absolute `modified_after` at start).",
+          "description": "Legacy: only entries modified within the last N days (= `modified: {kind: within, amount: N, unit: days}`; a different `modified` contradicts it). Converted to an absolute cut-off at start.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [
@@ -1811,25 +2258,80 @@ expression: rendered
         },
         "name": {
           "default": "",
-          "description": "Name pattern (substring or `*`/`?` glob), same as panel quick filter. `;` separates OR'ed alternatives (e.g. `\"*.rs; README*\"`).",
+          "description": "Name pattern; `;` separates OR'ed alternatives (e.g. `\"*.rs; README*\"`).",
           "type": "string"
+        },
+        "name_match_case": {
+          "default": null,
+          "description": "Case-sensitive name matching. Omitted → `match_case`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "name_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindNameMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How name parts match. Omitted → `regex` when `regex: true`, else `text`."
+        },
+        "name_target": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindNameTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the name pattern matches. Omitted → the entry name."
         },
         "regex": {
           "default": false,
-          "description": "Treat every `;`-separated `name` part as a regular expression (substring-style, matched against the display name).",
+          "description": "Legacy: every `;`-separated `name` part is a regular expression (= `name_mode: regex`; any other `name_mode` contradicts it).",
           "type": "boolean"
         },
         "root": {
           "default": null,
-          "description": "Optional walk root as a display path. Omitted → active pane path.",
+          "description": "Legacy: one walk root as a display path (= `scope: custom` with that single root). Omitted → active pane path.",
           "type": [
             "string",
             "null"
           ]
         },
+        "roots": {
+          "default": null,
+          "description": "Folders to search (`scope: custom`), at most [`helm_api::FIND_MAX_ROOTS`].",
+          "items": {
+            "$ref": "#/definitions/FindRoot"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where to search. Omitted → `custom` when `root`/`roots` is given, else `current_pane`. Pane scopes resolve at submission."
+        },
         "size_max": {
           "default": null,
-          "description": "Maximum entry size in bytes.",
+          "description": "Maximum entry size in bytes (inclusive).",
           "format": "uint64",
           "minimum": 0.0,
           "type": [
@@ -1839,7 +2341,7 @@ expression: rendered
         },
         "size_min": {
           "default": null,
-          "description": "Minimum entry size in bytes.",
+          "description": "Minimum entry size in bytes (inclusive).",
           "format": "uint64",
           "minimum": 0.0,
           "type": [
@@ -1857,11 +2359,11 @@ expression: rendered
             }
           ],
           "default": null,
-          "description": "Entry-kind restriction. Omitted → all entries."
+          "description": "Entry kind: files, directories, or both. Omitted → all entries."
         },
         "whole_words": {
           "default": false,
-          "description": "Content matches must be whole words (ASCII word bytes).",
+          "description": "Legacy: content matches must be whole words (ASCII word bytes) (= `content_whole_word: true`; `false` there contradicts it).",
           "type": "boolean"
         }
       },

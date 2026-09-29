@@ -524,6 +524,243 @@ pub struct FindFilterFlags {
     pub max_depth: Option<u32>,
 }
 
+/// `helm-cli find --name-mode` (wire: `find.start` `name_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliFindNameMode {
+    /// Substring, or `*`/`?` wildcard over the whole name (default).
+    Text,
+    /// Every part is a whole-name wildcard.
+    Wildcard,
+    /// Every part must equal the whole name.
+    Exact,
+    /// Every part is a regular expression.
+    Regex,
+}
+
+/// `helm-cli find --name-target` (wire: `name_target`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliFindNameTarget {
+    /// The entry's own name (default).
+    Name,
+    /// The path relative to the searched root.
+    RelativePath,
+}
+
+/// `helm-cli find --content-mode` (wire: `content_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliFindContentMode {
+    /// The file contains the text (default).
+    Contains,
+    /// The file was read completely without a match.
+    NotContains,
+    /// The text is a regular expression.
+    Regex,
+}
+
+/// `helm-cli find --hidden` (wire: `hidden`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliFindHidden {
+    /// Search hidden entries too (default).
+    Include,
+    /// Skip hidden entries.
+    Exclude,
+}
+
+/// A relative age `<amount><unit>`: `h` hours, `d` days, `w` weeks, `mo`
+/// months, `y` years (e.g. `30d`, `6mo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CliFindAge {
+    pub amount: u32,
+    /// `find.start` wire unit (`hours`, `days`, …).
+    pub unit: &'static str,
+}
+
+fn parse_find_age(text: &str) -> Result<CliFindAge, String> {
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .ok_or_else(|| format!("`{text}` needs a unit: h, d, w, mo or y"))?;
+    let (digits, suffix) = text.split_at(split);
+    let amount = digits
+        .parse::<u32>()
+        .map_err(|_| format!("`{text}` must start with a whole number"))?;
+    let unit = match suffix {
+        "h" => "hours",
+        "d" => "days",
+        "w" => "weeks",
+        "mo" => "months",
+        "y" => "years",
+        other => return Err(format!("unknown age unit `{other}` (h, d, w, mo, y)")),
+    };
+    Ok(CliFindAge { amount, unit })
+}
+
+/// Expanded find criteria flags (`find.start`'s typed criteria model). Each
+/// is put on the wire only when given, so omitted flags keep core defaults;
+/// core validates them (malformed values, limits and contradictions fail
+/// naming the field). Pane scopes (`both_panes`, `selected_folders`) have no
+/// one-shot flag: use workspace `exec find.start` with `scope`.
+#[derive(Debug, Clone, Default, Args)]
+pub struct CliFindCriteria {
+    /// How `--name` parts match.
+    #[arg(long, value_enum)]
+    pub name_mode: Option<CliFindNameMode>,
+    /// What `--name` matches: the entry name or its relative path.
+    #[arg(long, value_enum)]
+    pub name_target: Option<CliFindNameTarget>,
+    /// Case-sensitive name matching only (see `--match-case` for both).
+    #[arg(long)]
+    pub name_match_case: bool,
+    /// How `--content` matches.
+    #[arg(long, value_enum)]
+    pub content_mode: Option<CliFindContentMode>,
+    /// Case-sensitive content matching only.
+    #[arg(long)]
+    pub content_match_case: bool,
+    /// Content matches must be whole words.
+    #[arg(long)]
+    pub content_whole_word: bool,
+    /// Extension group id a file must belong to (repeatable; any of them).
+    /// The table — images, documents, spreadsheets, presentations, archives,
+    /// audio, video, code — is listed by workspace `query-api
+    /// "FindExtensionGroups"`.
+    #[arg(long = "extension-group")]
+    pub extension_groups: Vec<String>,
+    /// Modified within this age, e.g. `30d`, `12h`, `6mo`.
+    #[arg(long, value_parser = parse_find_age)]
+    pub modified_within: Option<CliFindAge>,
+    /// Modified longer ago than this age, e.g. `1y`.
+    #[arg(long, value_parser = parse_find_age)]
+    pub modified_older_than: Option<CliFindAge>,
+    /// First included modification day, `YYYY-MM-DD`, in this machine's
+    /// local time zone.
+    #[arg(long)]
+    pub modified_from: Option<String>,
+    /// Last included modification day, `YYYY-MM-DD` — the whole day, up to
+    /// the next local midnight.
+    #[arg(long)]
+    pub modified_to: Option<String>,
+    /// Zone of a date range's day boundaries: `local` (default) or this
+    /// machine's zone identifier as a submitted query records it. Other
+    /// zones are refused.
+    #[arg(long)]
+    pub timezone: Option<String>,
+    /// Hidden-entry handling.
+    #[arg(long, value_enum)]
+    pub hidden: Option<CliFindHidden>,
+    /// File basename wildcard that is never a hit (repeatable).
+    #[arg(long = "exclude-file")]
+    pub exclude_files: Vec<String>,
+    /// Folder basename wildcard that is neither a hit nor searched (repeatable).
+    #[arg(long = "exclude-folder")]
+    pub exclude_folders: Vec<String>,
+    /// Add the common project exclusions (`.git`, `node_modules`, `target`)
+    /// to the folder exclusions; the submitted query lists them.
+    #[arg(long)]
+    pub exclude_common_project: bool,
+}
+
+impl CliFindCriteria {
+    /// Put every given criterion on the `find.start` wire.
+    fn apply(&self, args: &mut serde_json::Value) -> Result<(), CliError> {
+        use serde_json::{json, Value};
+        if let Some(mode) = self.name_mode {
+            args["name_mode"] = json!(match mode {
+                CliFindNameMode::Text => "text",
+                CliFindNameMode::Wildcard => "wildcard",
+                CliFindNameMode::Exact => "exact",
+                CliFindNameMode::Regex => "regex",
+            });
+        }
+        if let Some(target) = self.name_target {
+            args["name_target"] = json!(match target {
+                CliFindNameTarget::Name => "name",
+                CliFindNameTarget::RelativePath => "relative_path",
+            });
+        }
+        if self.name_match_case {
+            args["name_match_case"] = Value::Bool(true);
+        }
+        if let Some(mode) = self.content_mode {
+            args["content_mode"] = json!(match mode {
+                CliFindContentMode::Contains => "contains",
+                CliFindContentMode::NotContains => "not_contains",
+                CliFindContentMode::Regex => "regex",
+            });
+        }
+        if self.content_match_case {
+            args["content_match_case"] = Value::Bool(true);
+        }
+        if self.content_whole_word {
+            args["content_whole_word"] = Value::Bool(true);
+        }
+        if !self.extension_groups.is_empty() {
+            args["extension_groups"] = json!(self.extension_groups);
+        }
+        let range = self.modified_from.is_some() || self.modified_to.is_some();
+        if self.timezone.is_some() && !range {
+            return Err(CliError::Msg(
+                "--timezone only applies to --modified-from/--modified-to".into(),
+            ));
+        }
+        let modified = match (self.modified_within, self.modified_older_than, range) {
+            (None, None, false) => None,
+            (Some(age), None, false) => {
+                Some(json!({ "kind": "within", "amount": age.amount, "unit": age.unit }))
+            }
+            (None, Some(age), false) => {
+                Some(json!({ "kind": "older_than", "amount": age.amount, "unit": age.unit }))
+            }
+            (None, None, true) => {
+                let mut range = json!({
+                    "kind": "range",
+                    "timezone": self
+                        .timezone
+                        .clone()
+                        .unwrap_or_else(|| helm_core::LOCAL_TIMEZONE.to_owned()),
+                });
+                if let Some(from) = &self.modified_from {
+                    range["from"] = json!(from);
+                }
+                if let Some(to) = &self.modified_to {
+                    range["to"] = json!(to);
+                }
+                Some(range)
+            }
+            _ => {
+                return Err(CliError::Msg(
+                    "use only one of --modified-within, --modified-older-than and \
+                     --modified-from/--modified-to"
+                        .into(),
+                ))
+            }
+        };
+        if let Some(modified) = modified {
+            args["modified"] = modified;
+        }
+        if let Some(hidden) = self.hidden {
+            args["hidden"] = json!(match hidden {
+                CliFindHidden::Include => "include",
+                CliFindHidden::Exclude => "exclude",
+            });
+        }
+        if !self.exclude_files.is_empty() {
+            args["exclude_files"] = json!(self.exclude_files);
+        }
+        let mut exclude_folders = self.exclude_folders.clone();
+        if self.exclude_common_project {
+            for preset in helm_api::FIND_COMMON_PROJECT_EXCLUDED_FOLDERS {
+                if !exclude_folders.iter().any(|pattern| pattern == preset) {
+                    exclude_folders.push(preset.to_owned());
+                }
+            }
+        }
+        if !exclude_folders.is_empty() {
+            args["exclude_folders"] = json!(exclude_folders);
+        }
+        Ok(())
+    }
+}
+
 impl CliCaseTransform {
     fn as_wire(self) -> &'static str {
         match self {
@@ -790,9 +1027,10 @@ pub enum Commands {
     /// all regular files for the UTF-8 substring; binary files (a NUL byte
     /// in the first 8 KiB) never match content.
     Find {
-        /// Walk root (OS path). Defaults to `.`.
+        /// Walk root (OS path). Defaults to `.`. Repeat for several folders
+        /// (at most 16; the first is also where the workspace opens).
         #[arg(long, default_value = ".")]
-        root: PathBuf,
+        root: Vec<PathBuf>,
         /// Name pattern (substring or glob). Empty + `--content` = all files.
         #[arg(long, default_value = "")]
         name: String,
@@ -823,6 +1061,8 @@ pub enum Commands {
         /// Walk depth cap: `0` = root entries only. Omitted = unlimited.
         #[arg(long)]
         max_depth: Option<u32>,
+        #[command(flatten)]
+        criteria: CliFindCriteria,
         /// Window offset into find hits.
         #[arg(long, default_value_t = 0)]
         offset: u64,
@@ -963,6 +1203,7 @@ Stdin grammar:
   query connection-attempt-subscribe <attempt>
   query hotlist|find|view|quick-view|tab-history|session
   query find-status [--session N]   # find counts/outcome/criteria, no hit rows
+  query find-skipped [--session N] [--offset N] [--len N]   # skipped entries + reasons
   query-api <JSON-encoded Query>   # any Query variant, e.g. RecoverySnapshot/RestoreSnapshot
   command <JSON-encoded Command>   # any Command variant, e.g. StopRecoveryAttempt
 
@@ -1632,6 +1873,7 @@ fn run_main_inner() -> Result<(), CliError> {
             max_size,
             modified_within_days,
             max_depth,
+            criteria,
             offset,
             len,
         } => {
@@ -1649,6 +1891,7 @@ fn run_main_inner() -> Result<(), CliError> {
                     modified_within_days,
                     max_depth,
                 },
+                &criteria,
                 offset,
                 len,
             )?;
@@ -3160,15 +3403,30 @@ pub fn run_sort_local(
 /// hits/scanned summary. Optional power-search flags are only put on the
 /// wire when given, so omitted flags keep the `find.start` serde defaults.
 pub fn run_find(
-    root: &Path,
+    roots: &[PathBuf],
     name: &str,
     content: Option<String>,
     filters: FindFilterFlags,
+    criteria: &CliFindCriteria,
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
-    let (mut ws, ctx, _tab_id) = open_workspace_at(root)?;
+    let Some(first) = roots.first() else {
+        return Err(CliError::Msg("find needs a --root".into()));
+    };
+    let (mut ws, ctx, _tab_id) = open_workspace_at(first)?;
     let mut args = serde_json::json!({ "name": name });
+    // One root keeps the legacy wire (the workspace opens there and the
+    // search is its current pane); several go as `roots`, and core decides
+    // whether it can search them.
+    if roots.len() > 1 {
+        let mut wire_roots = Vec::with_capacity(roots.len());
+        for root in roots {
+            wire_roots.push(serde_json::json!({ "path": canonicalize_to_vpath(root)?.display() }));
+        }
+        args["roots"] = serde_json::Value::Array(wire_roots);
+    }
+    criteria.apply(&mut args)?;
     if let Some(content) = content {
         args["content"] = serde_json::Value::String(content);
     }
@@ -3206,6 +3464,21 @@ pub fn run_find(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     wait_find_ready(&ws)?;
+    let skipped = match handle_query(
+        Some(&mut ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::FindSkipped {
+            session: None,
+            offset: 0,
+            len: helm_api::FIND_SKIPPED_PAGE_MAX,
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+    {
+        QueryResult::FindSkipped(page) => page,
+        other => unreachable!("Query::FindSkipped answers FindSkipped, got {other:?}"),
+    };
     let result = handle_query(
         Some(&mut ws),
         &ctx.registry,
@@ -3214,10 +3487,14 @@ pub fn run_find(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     match result {
-        // `outcome:` / `query:` follow the original summary lines, which keep
-        // their place for existing scripts.
+        // `outcome:` / `query:` / `roots:` / `coverage:` follow the original
+        // summary lines, which keep their place for existing scripts.
+        // `roots:` is the per-root status, aligned with the query's `roots`;
+        // `coverage:` the whole `FindCoverage` (exclusion and per-reason
+        // skip counters, `content_reads`, `complete`); `skipped:` the first
+        // page of skipped entries with their reasons.
         QueryResult::Find(find) => Ok(format!(
-            "{}total: {}\nscanned: {}\noutcome: {}\n{}",
+            "{}total: {}\nscanned: {}\noutcome: {}\n{}{}{}{}",
             format_window(&find.window),
             find.window.total,
             find.scanned,
@@ -3225,7 +3502,10 @@ pub fn run_find(
             match find.query.as_ref() {
                 Some(query) => json_record("query", query)?,
                 None => "query: (none)\n".to_owned(),
-            }
+            },
+            json_record("roots", &find.coverage.roots)?,
+            json_record("coverage", &find.coverage)?,
+            json_record("skipped", &skipped)?,
         )),
         other => unreachable!("Query::Find always answers with QueryResult::Find, got {other:?}"),
     }
@@ -4043,6 +4323,14 @@ enum Directive {
     /// counts, phase, typed outcome and submitted criteria — no hit rows —
     /// via [`Query::FindStatus`]; `--session` refuses a replaced session.
     QueryFindStatus { session: Option<u64> },
+    /// `query find-skipped [--session N] [--offset N] [--len N]`: print one
+    /// page of the active find session's skipped entries with their typed
+    /// reasons via [`Query::FindSkipped`].
+    QueryFindSkipped {
+        session: Option<u64>,
+        offset: u64,
+        len: u32,
+    },
     /// `query view`: print the active viewer window (text / hex / image meta)
     /// at the current `view.goto` offset, or fail when no session is attached.
     QueryView,
@@ -4154,6 +4442,48 @@ fn parse_discovery_status(rest: &str) -> Result<Directive, CliError> {
         )));
     }
     Ok(Directive::QueryDiscoveryStatus { subscriber })
+}
+
+/// `[--session N] [--offset N] [--len N]` — a page of the find session's
+/// skipped entries; `--len` defaults to (and is clamped by core at)
+/// [`helm_api::FIND_SKIPPED_PAGE_MAX`].
+fn parse_find_skipped(rest: &str) -> Result<Directive, CliError> {
+    let mut tokens = rest.split_whitespace();
+    let (mut session, mut offset, mut len) = (None, 0, helm_api::FIND_SKIPPED_PAGE_MAX);
+    while let Some(flag) = tokens.next() {
+        let value = tokens
+            .next()
+            .ok_or_else(|| CliError::Msg(format!("query find-skipped: `{flag}` needs a value")))?;
+        let number = || {
+            value.parse::<u64>().map_err(|_| {
+                CliError::Msg(format!(
+                    "query find-skipped: `{flag}` needs a number (got `{value}`)"
+                ))
+            })
+        };
+        match flag {
+            "--session" => session = Some(number()?),
+            "--offset" => offset = number()?,
+            "--len" => {
+                len = value.parse::<u32>().map_err(|_| {
+                    CliError::Msg(format!(
+                        "query find-skipped: `--len` needs a 32-bit number (got `{value}`)"
+                    ))
+                })?;
+            }
+            other => {
+                return Err(CliError::Msg(format!(
+                    "query find-skipped: unknown flag `{other}` (expected `--session`, \
+                     `--offset` or `--len`)"
+                )))
+            }
+        }
+    }
+    Ok(Directive::QueryFindSkipped {
+        session,
+        offset,
+        len,
+    })
 }
 
 /// `[--session N]` — the find session (`FindStatus::session` / the find
@@ -4404,6 +4734,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     parse_discovery_status(it.next().unwrap_or("").trim())
                 }
                 "find-status" => parse_find_status(it.next().unwrap_or("").trim()),
+                "find-skipped" => parse_find_skipped(it.next().unwrap_or("").trim()),
                 "find" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
                         return Err(CliError::Msg(
@@ -5171,6 +5502,11 @@ fn format_location_line(loc: &helm_core::Location) -> String {
 ///   [`helm_api::FindStatus`] (session, counts, phase, typed `outcome`,
 ///   submitted criteria; never hit rows) via [`Query::FindStatus`]; naming a
 ///   replaced `--session` fails with `StaleFindSession`.
+/// - `query find-skipped [--session N] [--offset N] [--len N]` — one
+///   `find-skipped: <json>` [`helm_api::FindSkippedPage`]: skipped entries
+///   with typed reasons (unreadable, invalid encoding, binary, over limit,
+///   unknown metadata, listing failed, root failed), paged (≤ 200 per page,
+///   ≤ 10 000 retained) via [`Query::FindSkipped`].
 /// - `query view` — text / hex / image meta from the active viewer session via
 ///   [`Query::View`] (uses the offset last set by `exec view.goto`, default 0;
 ///   window length 50)
@@ -5827,6 +6163,36 @@ pub fn run_workspace_with_queue(
                     unreachable!("Query::FindStatus answers FindStatus")
                 };
                 print!("{}", json_record("find-status", &status)?);
+            }
+            Directive::QueryFindSkipped {
+                session,
+                offset,
+                len,
+            } => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::FindSkipped {
+                        session,
+                        offset,
+                        len,
+                    },
+                )
+                .map_err(|e| {
+                    if matches!(e.kind, ApiErrorKind::NoFindSession) {
+                        CliError::Msg(
+                            "query find-skipped: no active find session (start one with exec find.start)"
+                                .into(),
+                        )
+                    } else {
+                        CliError::Msg(describe_api_error(&e))
+                    }
+                })?;
+                let QueryResult::FindSkipped(page) = result else {
+                    unreachable!("Query::FindSkipped answers FindSkipped")
+                };
+                print!("{}", json_record("find-skipped", &page)?);
             }
             Directive::QueryView => {
                 let offset = ws.viewer_offset();

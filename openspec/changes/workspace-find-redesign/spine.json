@@ -23,11 +23,11 @@
     {
       "capability": "find-files: Search scope and criteria are explicit shared state (typed criteria, roots, exclusions, matching, types/dates, negative text, skip coverage)",
       "library": "helm-core find criteria/traversal (group 6)",
-      "runtimeOwner": "find.start via Command::Execute — desktop Find dialog, helm-cli find, TUI find",
+      "runtimeOwner": "find.start via Command::Execute (Workspace::start_find) — today driven by helm-cli (one-shot `find` flags; workspace `exec find.start`, `query find-status`, `query find-skipped`); desktop Find dialog criteria pending groups 3/7 (3.2, 7.7); TUI keeps legacy args (its form redesign is order 9)",
       "writes": "find session hits, per-root status, skipped-reason counters",
       "reads": "provider listings / file contents (bounded)",
-      "uiConsumer": "desktop Find results + Advanced page; helm-cli find output",
-      "evidence": "pending — group 6 CLI loops"
+      "uiConsumer": "helm-cli find output (roots:/coverage:/skipped: lines) and workspace queries; desktop Advanced page + coverage display pending 3.2/7.7",
+      "evidence": "crates/helm-core/src/find/{criteria,roots,exclusion,matching,date,extension_group,negative_content,skip_details}_tests.rs (6.1–6.7 red→green); apps/helm-cli/tests/{find_criteria,find_content_coverage}.rs real-disk loops"
     },
     {
       "capability": "find-files: Search criteria can be saved without running (saved-searches.json, recent criteria)",

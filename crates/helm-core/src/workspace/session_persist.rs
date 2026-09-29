@@ -310,6 +310,7 @@ impl Workspace {
             session_load_error: load_error,
             find_session: None,
             find_cursor: 0,
+            find_time: super::find::FindTime::system(),
             viewer_session: None,
             viewer_offset: 0,
             quick_view_enabled: snapshot.quick_view_enabled,
