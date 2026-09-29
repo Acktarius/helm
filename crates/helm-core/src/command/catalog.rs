@@ -50,8 +50,8 @@ use super::args::{
     ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs, ConnectionsCreateArgs,
     ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs,
     ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs,
-    FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs, FindStartArgs,
-    HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
+    FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs,
+    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
     LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
     RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
@@ -840,6 +840,21 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Feed Find Hits to Listbox",
             Category::Navigation,
             None,
+        ),
+        // workspace-find-redesign 2.1: the non-navigating exit from a fed
+        // pane. No default binding — the spec adds no global chord; Commands
+        // (desktop, TUI) and the pane's Close results button reach it.
+        CommandMeta::new::<FindCloseResultsArgs>(
+            CommandId::new("find.close_results"),
+            "Close Find Results",
+            Category::Navigation,
+            None,
+        )
+        .with_description(
+            "Returns a tab showing find results to its own folder listing, keeping \
+             its cursor, selection, filter, sort and history; the search stays \
+             available. Available when the tab shows find results; otherwise \
+             does nothing. Omitting the tab addresses the active tab.",
         ),
         // --- Internal viewer (Phase 6) ---------------------------------
         CommandMeta::new::<ViewOpenArgs>(
@@ -1754,6 +1769,46 @@ mod tests {
         assert!(
             ranked.iter().any(|m| m.id.as_str() == "find.start"),
             "fuzzy must find find.start for a subsequence of its title"
+        );
+    }
+
+    /// workspace-find-redesign 2.1: `find.close_results` is a catalogued
+    /// command (Commands/Help/palette discoverable) with an optional opaque
+    /// tab ID in `tab` — the argument name every tab-addressed command uses —
+    /// no global chord, and a description saying what it does and when it
+    /// has any effect. Unknown keys are refused, so the schema says so too.
+    #[test]
+    fn find_close_results_is_catalogued_with_an_optional_tab_and_no_chord() {
+        let registry = build_registry();
+        let meta = registry
+            .enumerate()
+            .into_iter()
+            .find(|meta| meta.id.as_str() == "find.close_results")
+            .expect("find.close_results must be catalogued");
+        assert_eq!(meta.title, "Close Find Results");
+        assert_eq!(meta.category, Category::Navigation);
+        assert_eq!(meta.default_binding, None, "no new global key binding");
+        let description = meta.description.expect("a description");
+        assert!(
+            description.contains("find results") && description.contains("active tab"),
+            "description must say what it closes and what omission means, got {description:?}"
+        );
+        let schema = serde_json::to_value(&meta.args_schema).expect("schema serializes");
+        assert_eq!(
+            schema["properties"]["tab"]["type"],
+            serde_json::json!(["integer", "null"])
+        );
+        assert!(
+            schema.get("required").is_none(),
+            "tab is optional, got {schema}"
+        );
+        assert_eq!(schema["additionalProperties"], serde_json::json!(false));
+        assert!(
+            registry
+                .fuzzy_match("Close Find Results")
+                .iter()
+                .any(|m| m.id.as_str() == "find.close_results"),
+            "the palette must find it by its title"
         );
     }
 

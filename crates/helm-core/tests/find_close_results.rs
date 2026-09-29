@@ -19,14 +19,20 @@
 //!   re-navigates or refreshes opens a new session (new `source_id`) or
 //!   records history; one that does nothing leaves the tab fed.
 //! * **Exact addressing.** Every addressed-tab test keeps a *different* tab
-//!   fed and active at dispatch, so a handler that ignores `tab_id` (or
+//!   fed and active at dispatch, so a handler that ignores `tab` (or
 //!   resolves it by column index) closes the wrong overlay and fails.
 //! * **Stale overlay.** The marker left after `find.cancel` is observable
 //!   only once a new search exists (pane chrome then revives it), so the test
 //!   starts a second search after the close and requires ordinary chrome.
+//!   (Task 2.1 made `find.cancel` drop every fed view with the search —
+//!   reconciliation C4 — so through the wire this now pins the end-to-end
+//!   outcome; the marker-only path is pinned by the crate-internal
+//!   `close_results_clears_a_stale_marker_without_a_session` in
+//!   `workspace/find.rs`.)
 //!
 //! `find.close_results` args are built in one place, [`close_args`], as the
-//! spec's optional opaque `tab_id`.
+//! optional opaque tab ID in the `tab` argument every tab-addressed command
+//! uses (`tab.close`, `tab.activate`, `file.activate`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -223,10 +229,10 @@ impl Wire {
     }
 }
 
-/// `find.close_results` arguments: the spec's optional opaque `tab_id`.
+/// `find.close_results` arguments: the optional opaque tab ID in `tab`.
 fn close_args(tab: Option<TabId>) -> Value {
     match tab {
-        Some(tab) => json!({ "tab_id": tab.get() }),
+        Some(tab) => json!({ "tab": tab.get() }),
         None => Value::Null,
     }
 }
@@ -366,7 +372,7 @@ fn closing_one_fed_tab_leaves_the_other_fed_and_active() {
 }
 
 #[test]
-fn omitted_tab_id_addresses_the_active_tab_at_dispatch() {
+fn omitted_tab_addresses_the_active_tab_at_dispatch() {
     let mut wire = Wire::new();
     let left = wire.active_tab(PaneSide::Left);
     let right = wire.active_tab(PaneSide::Right);
@@ -380,6 +386,129 @@ fn omitted_tab_id_addresses_the_active_tab_at_dispatch() {
 
     assert!(!wire.is_fed(right), "the active tab must leave results");
     assert!(wire.is_fed(left), "the inactive fed tab must stay fed");
+}
+
+/// Review finding 8: "no tab" has three wire spellings — a keymap chord or
+/// palette sends `null`, a frontend may send `{}` or an explicit
+/// `{"tab": null}` — and every one of them means the active tab at dispatch.
+#[test]
+fn every_no_tab_spelling_addresses_the_active_tab() {
+    let mut wire = Wire::new();
+    let left = wire.active_tab(PaneSide::Left);
+    let right = wire.active_tab(PaneSide::Right);
+    wire.start_find();
+
+    for args in [Value::Null, json!({}), json!({ "tab": null })] {
+        wire.feed(left);
+        wire.feed(right);
+        assert_eq!(wire.ws.active_side(), PaneSide::Right);
+        assert!(wire.is_fed(left) && wire.is_fed(right));
+
+        wire.exec("find.close_results", args.clone())
+            .unwrap_or_else(|err| panic!("{args} must address the active tab: {err:?}"));
+
+        assert!(
+            !wire.is_fed(right),
+            "{args}: the active tab must leave results"
+        );
+        assert!(
+            wire.is_fed(left),
+            "{args}: the inactive fed tab must stay fed"
+        );
+    }
+}
+
+/// A caller that names the tab under any other key (the spec draft's
+/// `tab_id`) is refused as invalid arguments — never silently read as "no
+/// tab" and turned into a close of whatever tab happens to be active.
+#[test]
+fn a_misnamed_tab_key_is_refused_rather_than_closing_the_active_tab() {
+    let mut wire = Wire::new();
+    let left = wire.active_tab(PaneSide::Left);
+    let right = wire.active_tab(PaneSide::Right);
+    wire.start_find();
+    wire.feed(left);
+    wire.feed(right);
+
+    let err = wire
+        .exec("find.close_results", json!({ "tab_id": left.get() }))
+        .expect_err("an unknown argument key must be refused");
+    assert_eq!(err.kind, ApiErrorKind::InvalidArguments, "got {err:?}");
+    assert!(wire.is_fed(left), "the named tab is untouched by a refusal");
+    assert!(wire.is_fed(right), "the active tab is never the fallback");
+}
+
+/// Reconciliation C7: each fed tab keeps its own results cursor, and the
+/// workspace cursor `find.jump` falls back to follows the last one moved.
+/// Closing one tab out of results must leave both of those alone for the
+/// other tab — no reset to the first hit, no re-entry of its overlay.
+#[test]
+fn closing_one_fed_tab_keeps_the_other_tabs_results_cursor() {
+    let mut wire = Wire::new();
+    let left = wire.active_tab(PaneSide::Left);
+    let right = wire.active_tab(PaneSide::Right);
+    wire.start_find();
+    let hits = wire.find_window().total;
+    assert!(hits >= 2, "fixture needs two hits to tell cursors apart");
+    wire.feed(left);
+    wire.feed(right);
+    // Only the right tab moves off the first hit.
+    wire.run("cursor.down", Value::Null);
+    let left_cursor = wire.window(left).cursor_index;
+    let right_cursor = wire.window(right).cursor_index;
+    assert_ne!(
+        left_cursor, right_cursor,
+        "fixture must give the two fed tabs different cursors"
+    );
+    let workspace_cursor = wire.ws.find_cursor();
+    assert_ne!(
+        Some(workspace_cursor as u64),
+        left_cursor,
+        "fixture: the workspace cursor must not coincide with the closed tab's"
+    );
+
+    wire.close_results(Some(left))
+        .expect("find.close_results on the inactive fed tab");
+
+    assert!(wire.is_fed(right));
+    assert_eq!(
+        wire.window(right).cursor_index,
+        right_cursor,
+        "the other fed tab keeps its results cursor"
+    );
+    assert_eq!(
+        wire.ws.find_cursor(),
+        workspace_cursor,
+        "closing results must not reset the workspace find cursor"
+    );
+}
+
+/// Reconciliation C4: `find.cancel` drops the shared search AND every fed
+/// view (the desktop's Discard search "removes the workspace search and fed
+/// views"), so a new search can never revive an old overlay — including in a
+/// background tab nobody has polled since. No `ListWindow` runs in between:
+/// that query would clear the polled tab's marker itself.
+#[test]
+fn find_cancel_drops_every_fed_view_so_a_new_search_cannot_revive_it() {
+    let mut wire = Wire::new();
+    let left = wire.active_tab(PaneSide::Left);
+    let right = wire.active_tab(PaneSide::Right);
+    wire.start_find();
+    wire.feed(left);
+    wire.feed(right);
+    assert!(wire.is_fed(left) && wire.is_fed(right));
+
+    wire.run("find.cancel", Value::Null);
+    wire.start_find();
+
+    assert!(
+        !wire.is_fed(left),
+        "the inactive tab's old overlay must not revive over the new search"
+    );
+    assert!(
+        !wire.is_fed(right),
+        "the active tab's old overlay must not revive over the new search"
+    );
 }
 
 #[test]
@@ -560,6 +689,121 @@ fn restored_cursor_replaces_the_hit_as_quick_view_and_file_action_target() {
         Some(cursor_path.as_str()),
         "a cursor file action must resolve the directory entry, not the hit"
     );
+}
+
+/// Task 2.2, consumer inventory: the workspace snapshot every frontend
+/// builds its tab strip and pane chrome identity from (`TabSnapshot`
+/// `listing_kind` / `total`) and the pane chrome's find-results summary
+/// read the closed tab as its directory again — not as results, and not
+/// with the search's hit count.
+#[test]
+fn closed_tab_reads_as_its_directory_in_the_workspace_snapshot_and_chrome() {
+    let mut wire = Wire::new();
+    let tab = prepare_left_directory(&mut wire);
+    let directory_total = wire.window(tab).total;
+    wire.start_find();
+    let hits = wire.find_window().total;
+    assert_ne!(
+        hits, directory_total,
+        "fixture: the hit count must differ from the directory's row count"
+    );
+    wire.feed(tab);
+    let fed = tab_snapshot(&mut wire, tab);
+    assert_eq!(fed.listing_kind, Some(ListingKind::FindResults));
+    assert_eq!(fed.total, Some(hits));
+    assert!(wire.chrome(tab).find_results.is_some());
+
+    wire.close_results(Some(tab)).expect("find.close_results");
+
+    let closed = tab_snapshot(&mut wire, tab);
+    assert_eq!(closed.listing_kind, Some(ListingKind::Directory));
+    assert_eq!(closed.total, Some(directory_total));
+    assert_eq!(closed.path.as_ref().map(|p| p.as_str()), Some(HOME));
+    assert_eq!(
+        wire.chrome(tab).find_results,
+        None,
+        "the chrome must drop the results summary"
+    );
+}
+
+/// Task 2.2, consumer inventory: the chosen-set export (the source a
+/// desktop copy/move/clipboard/file tool captures) resolves the restored
+/// directory selection after close, and the find window's identity the
+/// fed pane rendered can no longer resolve anything — a request captured
+/// against the closed results cannot act on a hit.
+#[test]
+fn closed_tab_exports_its_directory_selection_and_refuses_the_results_source() {
+    let mut wire = Wire::new();
+    let tab = prepare_left_directory(&mut wire);
+    let selected: Vec<String> = directory_state(&mut wire, tab)
+        .rows
+        .into_iter()
+        .filter(|(_, selected)| *selected)
+        .map(|(name, _)| format!("{HOME}/{name}"))
+        .collect();
+    assert!(!selected.is_empty(), "fixture selected an entry");
+    wire.start_find();
+    wire.feed(tab);
+    wire.run("cursor.first", Value::Null);
+    let fed = wire.window(tab);
+    let hit = fed.rows[0].name.clone();
+    assert_eq!(
+        export_paths(&mut wire, tab, &fed).expect("fed export"),
+        vec![hit.clone()],
+        "fixture: while fed, the export is the hit under the find cursor"
+    );
+
+    wire.close_results(Some(tab)).expect("find.close_results");
+
+    assert!(
+        export_paths(&mut wire, tab, &fed).is_err(),
+        "the closed results' window identity must not resolve a hit any more"
+    );
+    let directory = wire.window(tab);
+    let exported = export_paths(&mut wire, tab, &directory).expect("directory export");
+    assert_eq!(exported, selected, "the restored selection is the source");
+    assert!(!exported.contains(&hit));
+}
+
+fn tab_snapshot(wire: &mut Wire, tab: TabId) -> helm_api::TabSnapshot {
+    let QueryResult::Workspace(snapshot) = wire.ask(Query::Workspace) else {
+        panic!("Query::Workspace must answer a workspace snapshot");
+    };
+    [snapshot.left, snapshot.right]
+        .into_iter()
+        .flat_map(|pane| pane.tabs)
+        .find(|snapshot| snapshot.tab == tab)
+        .expect("tab is listed")
+}
+
+/// The chosen-set export for `window` (the identity a frontend rendered)
+/// on the left pane, as full paths.
+fn export_paths(
+    wire: &mut Wire,
+    tab: TabId,
+    window: &WindowResult,
+) -> Result<Vec<String>, ApiError> {
+    let answer = handle_query(
+        Some(&mut wire.ws),
+        &wire.registry,
+        &wire.keymap,
+        Query::ExportFiles {
+            source_id: window.source_id,
+            pane: PaneSide::Left,
+            tab,
+            generation: window.generation,
+            fallback_index: None,
+            require_native: false,
+        },
+    )?;
+    let QueryResult::FileExport(export) = answer else {
+        panic!("ExportFiles answered {answer:?}");
+    };
+    Ok(export
+        .entries
+        .into_iter()
+        .map(|entry| entry.path.as_str().to_owned())
+        .collect())
 }
 
 fn quick_view_path(wire: &Wire) -> Option<String> {

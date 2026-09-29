@@ -1309,6 +1309,37 @@ impl<'de> Deserialize<'de> for FindStartArgs {
     }
 }
 
+impl FindStartArgs {
+    /// Bounded summary of these criteria as the walk will use them: `root`
+    /// is the resolved walk root (an omitted `root` means the active pane
+    /// path) and empty `content` is no content criterion. Kept next to the
+    /// arguments so a new criterion extends both together.
+    pub fn submitted_summary(&self, root: &helm_vfs::VPath) -> helm_api::FindQueryInfo {
+        use helm_api::{FindQueryTarget, FindQueryText};
+        helm_api::FindQueryInfo {
+            root: FindQueryText::bounded(&root.display()),
+            name: FindQueryText::bounded(&self.name),
+            content: self
+                .content
+                .as_deref()
+                .filter(|content| !content.is_empty())
+                .map(FindQueryText::bounded),
+            match_case: self.match_case,
+            regex: self.regex,
+            whole_words: self.whole_words,
+            target: match self.target {
+                None | Some(FindTargetArg::All) => FindQueryTarget::All,
+                Some(FindTargetArg::Files) => FindQueryTarget::Files,
+                Some(FindTargetArg::Dirs) => FindQueryTarget::Dirs,
+            },
+            size_min: self.size_min,
+            size_max: self.size_max,
+            modified_within_days: self.modified_within_days,
+            max_depth: self.max_depth,
+        }
+    }
+}
+
 /// Entry-kind restriction for `find.start` (wire string).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -1330,6 +1361,45 @@ pub struct FindJumpArgs {
     /// Hit index in the find results window. Omitted → results cursor.
     #[serde(default)]
     pub index: Option<u64>,
+}
+
+/// `find.close_results`' optional argument: which tab leaves its
+/// find-results overlay, named by the opaque [`helm_api::TabId`] in `tab` —
+/// the same key [`TabCloseArgs`], [`TabActivateArgs`] and
+/// [`FileActivateArgs`] use.
+///
+/// Omitted (`null`, `{}` or `{"tab": null}`) means the active tab at
+/// dispatch. An explicit id resolves that exact live tab in either column
+/// without activating it; an unknown id is refused with
+/// [`crate::CoreError::UnknownTab`], never retargeted. Unknown keys are
+/// refused too, so a misnamed tab key can never read as "no tab" and close
+/// whatever tab happens to be active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindCloseResultsArgs {
+    /// The tab to close results in; `None` = the active tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<u64>,
+}
+
+/// Deserializes from JSON `null` as well as an object — a palette entry or a
+/// keymap chord dispatches with `null`. Same shape as [`TabCloseArgs`].
+impl<'de> Deserialize<'de> for FindCloseResultsArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(default)]
+            tab: Option<u64>,
+        }
+        let raw = Option::<Raw>::deserialize(deserializer)?;
+        Ok(match raw {
+            None => Self::default(),
+            Some(r) => Self { tab: r.tab },
+        })
+    }
 }
 
 /// Viewer display mode for `view.open` / `view.set_mode` (wire string).

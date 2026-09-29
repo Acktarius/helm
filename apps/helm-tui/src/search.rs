@@ -1,6 +1,6 @@
 use std::num::NonZeroU16;
 
-use helm_api::{ApiError, EnumerationPhase, FindResult};
+use helm_api::{ApiError, EnumerationPhase, FindOutcome, FindResult};
 use ratatui::{style::Style, text::Line};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,19 +174,29 @@ pub(crate) fn project_search(
     }
 }
 
+/// Status line for a fresh observation. How a settled walk ended comes from
+/// core's typed [`FindOutcome`], never from the phase: a stopped walk also
+/// settles on [`EnumerationPhase::Complete`], and an observation without an
+/// outcome is not proof that the walk finished.
 fn fresh_status(result: &FindResult) -> String {
     let total = result.window.total;
-    match result.window.enumeration_phase {
-        EnumerationPhase::Streaming => format!("Searching · {total} hits"),
-        EnumerationPhase::Slow => format!("Slow · {total} hits"),
-        EnumerationPhase::Complete if total == 0 => "Complete · No matches".into(),
-        EnumerationPhase::Complete => format!("Complete · {total} hits"),
-        EnumerationPhase::Failed => match result.window.listing_error.as_ref() {
-            Some(error) => format!("Failed · {}", typed_error(error)),
-            None => "Failed".into(),
-        },
-        EnumerationPhase::Stalled => format!("Stalled · {total} hits"),
-        EnumerationPhase::Cancelled => "Cancelled".into(),
+    match (result.outcome, result.window.enumeration_phase) {
+        (FindOutcome::Failed, _) | (_, EnumerationPhase::Failed) => {
+            match result.window.listing_error.as_ref() {
+                Some(error) => format!("Failed · {}", typed_error(error)),
+                None => "Failed".into(),
+            }
+        }
+        (FindOutcome::Stopped, _) => format!("Stopped · {total} hits (partial)"),
+        (FindOutcome::Exhausted, _) if total == 0 => "Complete · No matches".into(),
+        (FindOutcome::Exhausted, _) => format!("Complete · {total} hits"),
+        (_, EnumerationPhase::Streaming) => format!("Searching · {total} hits"),
+        (_, EnumerationPhase::Slow) => format!("Slow · {total} hits"),
+        (_, EnumerationPhase::Stalled) => format!("Stalled · {total} hits"),
+        (_, EnumerationPhase::Cancelled) => "Cancelled".into(),
+        (FindOutcome::Running | FindOutcome::Unknown, EnumerationPhase::Complete) => {
+            format!("Ended · {total} hits")
+        }
     }
 }
 
@@ -218,7 +228,9 @@ fn display_columns(text: &str, width: u64) -> String {
 mod tests {
     use std::num::NonZeroU16;
 
-    use helm_api::{ApiError, ApiErrorKind, EnumerationPhase, FindResult, Row, WindowResult};
+    use helm_api::{
+        ApiError, ApiErrorKind, EnumerationPhase, FindOutcome, FindResult, Row, WindowResult,
+    };
     use ratatui::text::Line;
 
     use super::{
@@ -331,7 +343,61 @@ mod tests {
             find_cursor: 0,
             scanned: 0,
             current_dir: None,
+            // What core reports alongside each phase; the stop/unknown
+            // cases are built explicitly where a test needs them.
+            outcome: match phase {
+                EnumerationPhase::Streaming | EnumerationPhase::Slow => FindOutcome::Running,
+                EnumerationPhase::Complete => FindOutcome::Exhausted,
+                EnumerationPhase::Failed => FindOutcome::Failed,
+                EnumerationPhase::Stalled | EnumerationPhase::Cancelled => FindOutcome::Unknown,
+            },
+            query: None,
         }
+    }
+
+    /// workspace-find-redesign 2.4: a stopped walk settles on the legacy
+    /// Complete phase (`complete` = "a poller may stop"), so the status must
+    /// come from the typed outcome — a stop reads as partial results, and an
+    /// observation without an outcome is never shown as a finished search.
+    #[test]
+    fn find_redesign_2_4_status_reads_the_typed_outcome_not_the_complete_phase() {
+        let rows = vec![row("/tmp/alpha.rs"), row("/tmp/beta.rs")];
+        let total = rows.len() as u64;
+        let settled = |outcome: FindOutcome| FindResult {
+            outcome,
+            ..find_result(rows.clone(), total, EnumerationPhase::Complete, None)
+        };
+        let status = |result: &FindResult| {
+            project_search(SearchProjectionState::Fresh(result), 80, 4).status
+        };
+
+        let stopped = status(&settled(FindOutcome::Stopped));
+        assert!(stopped.contains("Stopped"), "{stopped:?}");
+        assert!(stopped.contains(&total.to_string()), "{stopped:?}");
+        assert!(!stopped.contains("Complete"), "{stopped:?}");
+
+        let exhausted = status(&settled(FindOutcome::Exhausted));
+        assert!(exhausted.contains("Complete"), "{exhausted:?}");
+        assert!(!exhausted.contains("Stopped"), "{exhausted:?}");
+
+        let unknown = status(&settled(FindOutcome::Unknown));
+        assert!(unknown.contains(&total.to_string()), "{unknown:?}");
+        for claim in ["Complete", "No matches", "Stopped", "Searching"] {
+            assert!(
+                !unknown.contains(claim),
+                "{unknown:?} must not claim {claim}"
+            );
+        }
+
+        let stopped_empty = status(&FindResult {
+            outcome: FindOutcome::Stopped,
+            ..find_result(Vec::new(), 0, EnumerationPhase::Complete, None)
+        });
+        assert!(stopped_empty.contains("Stopped"), "{stopped_empty:?}");
+        assert!(
+            !stopped_empty.contains("No matches"),
+            "a stopped walk has not proven there are no matches: {stopped_empty:?}"
+        );
     }
 
     fn typed_error(reason: &str) -> ApiError {

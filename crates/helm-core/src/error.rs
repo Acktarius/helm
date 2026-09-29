@@ -418,6 +418,15 @@ pub enum CoreError {
     /// [`crate::FindSession`] on the workspace.
     #[error("no find session is active")]
     NoFindSession,
+    /// `Query::FindStatus` named a find session a newer `find.start`
+    /// replaced — refused so the answer never describes another search.
+    #[error("find session {expected} was replaced by session {actual}")]
+    StaleFindSession {
+        /// Session the caller named.
+        expected: u64,
+        /// Session active when core answered.
+        actual: u64,
+    },
     /// `find.jump` named a hit index outside the current results.
     #[error("find hit index {index} is out of range ({total} hit(s))")]
     FindHitOutOfRange {
@@ -1339,6 +1348,14 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::NoFindSession,
             None,
             Some("start a find with find.start first"),
+        ),
+        CoreError::StaleFindSession { expected, actual } => (
+            Kind::StaleFindSession {
+                expected: *expected,
+                actual: *actual,
+            },
+            Some(expected.to_string()),
+            Some("re-read the current find session and track its id instead"),
         ),
         CoreError::FindHitOutOfRange { index, .. } => (
             Kind::FindHitOutOfRange,

@@ -617,6 +617,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query connection-attempt-subscribe <attempt>` | Print `connection-attempt-subscribers: <json>` (`attempt`, `subscribers`) after joining one more anonymous observer; the 33rd subscriber is refused |
 | `query hotlist` | Print one exact `hotlist: <json>` name/path record per saved entry, in stored order |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
+| `query find-status [--session N]` | Print one `find-status: <json>` `FindStatus` — session id, hit/scanned counts, phase, typed `outcome` (`running`/`stopped`/`exhausted`/`failed`), failure and the submitted criteria; never hit rows. `--session` names the session you are tracking: a replaced one fails with `StaleFindSession`; no session fails like `query find` |
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; text windows end with a `indexed_lines=… exhausted=… first_byte=…` meta line; errors if no session |
 | `query quick-view` | Print the quick-view preview window (same shapes as `query view`); errors if quick view is off or has no file preview |
 | `query tab-history` | Print the active tab's back/forward stacks (`back: <path>` / `forward: <path>` per entry, or empty) |
@@ -1260,7 +1261,9 @@ byte in the first 8 KiB, git's rule — are never content hits and are not
 read further.
 
 **CLI one-shot** (opens a workspace, runs `find.start`, waits for completion,
-prints a hit window; `--offset` / `--len` as on `ls`):
+prints a hit window; `--offset` / `--len` as on `ls`). After the hit rows come
+`total:` and `scanned:`, then `outcome: <running|stopped|exhausted|failed|unknown>`
+and `query: <json>` (the submitted criteria core captured, or `query: (none)`):
 
 ```bash
 helm-cli find --root /path/to/tree --name target.txt
@@ -1278,6 +1281,8 @@ exec find.start {"name":"target.txt"}
 query find
 exec find.jump {"index":0}          # navigate active pane to hit parent + cursor
 exec find.feed_to_listbox           # select hits whose parent = active pane path
+query find-status                   # counts/outcome/criteria, no rows
+exec find.close_results             # or {"tab":N}: back to the folder; search stays
 exec find.cancel
 ```
 
@@ -1944,6 +1949,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `find.cancel` | — | Cancel the active find session |
 | `find.jump` | — | `{"index":N}?` — open hit parent in active pane and place cursor |
 | `find.feed_to_listbox` | — | Select same-directory hits in the active pane (MVP) |
+| `find.close_results` | — | `{"tab":N}?` — return that tab (either column, active or not; omitted = the active tab) from find results to its own folder listing, keeping cursor/selection/filter/sort/history and the search. Does nothing on a tab not showing find results; an unknown tab id is refused (`UnknownTab`). Commands palette only — no default chord |
 | `view.open` | `F3` | `{"path":"…"?,"mode":"text\|hex\|image\|auto"?}` — open viewer (cursor file if path omitted); results via `query view` |
 | `view.close` | — | Drop the active viewer session |
 | `view.set_mode` | — | `{"mode":"text\|hex\|image\|auto"}` — switch mode on the open session |

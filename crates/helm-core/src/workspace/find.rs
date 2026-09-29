@@ -12,6 +12,9 @@
 //! navigation (`nav.enter`/`parent`/breadcrumb/…) exits the overlay via
 //! [`super::tab::Tab::apply_navigation`], and a `ListWindow` query that finds
 //! the session gone clears a stale overlay and falls back to the directory.
+//! `find.close_results` ([`Workspace::close_find_results`]) is the one exit
+//! that does not navigate: it drops a single tab's overlay and nothing else.
+//! `find.cancel` drops every tab's overlay together with the session.
 
 use helm_api::WindowResult;
 use helm_vfs::VPath;
@@ -21,7 +24,7 @@ use crate::error::{CoreError, Result};
 use crate::find::{FindFilters, FindHit, FindQuery, FindSession, FindTarget};
 
 use super::history::HistoryMode;
-use super::{TabId, Workspace};
+use super::{PaneSide, TabId, Workspace};
 
 /// Parent of `path`, or `None` at mount root.
 fn parent_of(path: &VPath) -> Option<VPath> {
@@ -227,8 +230,8 @@ impl Workspace {
     /// An invalid regex name pattern fails BEFORE the prior session is
     /// touched, so a rejected start never destroys running results.
     pub fn start_find(&mut self, args: FindStartArgs) -> Result<()> {
-        let root = match args.root {
-            Some(raw) => Some(VPath::parse(&raw)?),
+        let root = match args.root.as_deref() {
+            Some(raw) => Some(VPath::parse(raw)?),
             None => None,
         };
         let root = match root {
@@ -257,10 +260,11 @@ impl Workspace {
             modified_before: None,
             max_depth: args.max_depth,
         };
+        let submitted = args.submitted_summary(&root);
         let query = FindQuery::new(root, args.name, args.content).with_filters(filters);
         // Validates the name regex (typed error, nothing spawned) before the
         // prior session is cancelled.
-        let session = FindSession::start(self.vfs_provider(), query)?;
+        let session = FindSession::start(self.vfs_provider(), query)?.with_submitted(submitted);
         if let Some(prev) = self.find_session.take() {
             prev.cancel();
         }
@@ -270,8 +274,11 @@ impl Workspace {
     }
 
     /// `find.stop`: signal the worker to finish (same stop semantics as
-    /// cancel — phase settles Complete) but KEEP the session so its hits
-    /// stay queryable, unlike [`Self::cancel_find`] which drops it.
+    /// cancel — phase settles Complete, `complete: true`, as before) but KEEP
+    /// the session so its hits stay queryable, unlike [`Self::cancel_find`]
+    /// which drops it. A walk that still had work settles with outcome
+    /// [`helm_api::FindOutcome::Stopped`], never `Exhausted`; one that had
+    /// already finished keeps the outcome it settled with.
     pub fn stop_find(&mut self) -> Result<()> {
         let Some(session) = self.find_session.as_ref() else {
             return Err(CoreError::NoFindSession);
@@ -283,11 +290,71 @@ impl Workspace {
     /// `find.cancel`: stop the active session and drop it so a fresh
     /// `Query::Find` / second cancel sees [`CoreError::NoFindSession`].
     /// Esc uses this path; Close-without-cancel leaves the session for resume.
+    ///
+    /// Every fed view goes with the session (reconciliation C4): a marker
+    /// left behind would otherwise revive as results of the NEXT search in
+    /// any tab no `ListWindow` polled in between.
     pub fn cancel_find(&mut self) -> Result<()> {
         let Some(session) = self.find_session.take() else {
             return Err(CoreError::NoFindSession);
         };
         session.cancel();
+        self.clear_all_find_views();
+        Ok(())
+    }
+
+    /// Drop every tab's find-results overlay in both columns — the cleanup
+    /// that must accompany dropping the shared find session.
+    pub(super) fn clear_all_find_views(&mut self) {
+        for side in [PaneSide::Left, PaneSide::Right] {
+            let count = self.column(side).tabs().len();
+            for index in 0..count {
+                if let Some(tab) = self.column_mut(side).tab_mut(index) {
+                    if let Ok(file) = tab.file_mut() {
+                        file.exit_find_view();
+                    }
+                }
+            }
+        }
+    }
+
+    /// `find.close_results`: return one tab from its find-results overlay to
+    /// its own directory listing, without navigating.
+    ///
+    /// `tab` omitted → the active tab at dispatch. An explicit id resolves
+    /// that exact live tab in either column; it is not activated and the
+    /// active pane does not change. A missing id is
+    /// [`CoreError::UnknownTab`] — never a fallback to another tab.
+    ///
+    /// Only the overlay marker is dropped: the listing session, path,
+    /// cursor, selection, filter, sort and history underneath were never
+    /// touched by the feed, so they are what the tab shows again. The shared
+    /// search, its workspace cursor and every other fed tab are left alone.
+    /// A tab already showing its directory, a non-file (catalogue or
+    /// unavailable) tab, and a stale marker whose search is gone all succeed
+    /// — the last one is cleared like a live one.
+    ///
+    /// Quick view follows the active tab's cursor, which a fed tab resolved
+    /// to a find hit; when the closed tab is the active one it is re-synced
+    /// so the preview (like every file action through `cursor_path`) targets
+    /// the restored directory entry.
+    pub fn close_find_results(&mut self, tab: Option<TabId>) -> Result<()> {
+        let active = self.column(self.active_side()).active().id();
+        let id = tab.unwrap_or(active);
+        let found = self
+            .find_tab_mut(id)
+            .ok_or(CoreError::UnknownTab(id.get()))?;
+        let Ok(file) = found.file_mut() else {
+            // Catalogue / unavailable tabs never carry an overlay.
+            return Ok(());
+        };
+        if file.find_view().is_none() {
+            return Ok(());
+        }
+        file.exit_find_view();
+        if id == active {
+            self.sync_quick_view();
+        }
         Ok(())
     }
 
@@ -1696,6 +1763,77 @@ mod tests {
         assert!(
             ws.column(PaneSide::Left).active().find_view().is_none(),
             "the fallback must clear the stale overlay"
+        );
+    }
+
+    /// Task 2.2, consumer inventory: `chosen_paths` — the source list
+    /// `file.copy` / `file.move` / `file.trash` / `file.delete_permanent` /
+    /// `file.pack` / multi-rename submit — is the hit while fed and the
+    /// restored directory selection after `find.close_results`.
+    #[test]
+    fn close_results_hands_file_operations_the_directory_selection() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/here")
+            .file("/here/a.txt", 1)
+            .file("/here/b.txt", 1)
+            .dir("/there")
+            .file("/there/hit.log", 1)
+            .build();
+        let mut ws = workspace(vfs, "/here", "/");
+        let registry = build_registry().expect("registry");
+        registry
+            .dispatch(&mut ws, "select.pattern", json!({ "pattern": "b.*" }))
+            .expect("select.pattern");
+        let selected = ws.chosen_paths().expect("directory selection");
+        assert_eq!(selected, vec![vp("/here/b.txt")], "fixture selection");
+        start_and_feed(&mut ws, &registry, "*.log", "/there");
+        assert_eq!(
+            ws.chosen_paths().expect("fed chosen set"),
+            vec![vp("/there/hit.log")],
+            "fixture: while fed, file operations target the hit"
+        );
+
+        registry
+            .dispatch(&mut ws, "find.close_results", json!(null))
+            .expect("find.close_results");
+
+        assert_eq!(
+            ws.chosen_paths().expect("restored chosen set"),
+            selected,
+            "file operations must target the restored selection, not the hit"
+        );
+    }
+
+    /// find-files "Stale overlay without a live session closes": a marker
+    /// that outlived its search is cleared by `find.close_results` itself —
+    /// no live search required, no `NoFindSession` refusal, and no reliance
+    /// on a `ListWindow` poll to clean up after it. The session is dropped
+    /// directly here (not via `find.cancel`, which now clears fed views
+    /// itself) so the marker really is still in place when the close runs.
+    #[test]
+    fn close_results_clears_a_stale_marker_without_a_session() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/here")
+            .file("/here/a.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/here", "/");
+        let registry = build_registry().expect("registry");
+        start_and_feed(&mut ws, &registry, "*.txt", "/here");
+        ws.find_session.take().expect("live session").cancel();
+        assert!(
+            ws.column(PaneSide::Left).active().find_view().is_some(),
+            "fixture: the marker outlives the session"
+        );
+
+        registry
+            .dispatch(&mut ws, "find.close_results", json!(null))
+            .expect("a stale overlay must close without a live search");
+
+        assert!(
+            ws.column(PaneSide::Left).active().find_view().is_none(),
+            "find.close_results must clear the stale marker"
         );
     }
 

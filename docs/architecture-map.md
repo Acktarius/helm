@@ -160,6 +160,14 @@ or renamed — but file-only queries/commands now typed-refuse on the new routes
 See the `helm-api` crate doc "Route union compatibility (workspace-network-browser)"
 (`crates/helm-api/src/lib.rs`) for the full consumer-facing narrative.
 
+**API compatibility note (2026-09-29, workspace-find-redesign):** additive —
+`find.close_results` (optional `tab`; availability enforced by the handler as a
+no-op on tabs not showing results), defaulted `FindResult.outcome`/`query`
+(missing → `unknown`, never "exhausted"), the row-free `Query::FindStatus`, and
+the `StaleFindSession` refusal. A stop still reads `complete: true` / phase
+`Complete` on the legacy fields; only `outcome` tells it from exhaustion. See the
+`helm-api` crate doc "Find close-results and walk outcome (workspace-find-redesign)".
+
 **Topologies:** in-process today; **remote core over SSH stdio** (`helm serve --stdio`)
 is a committed post-MVP topology ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md))
 — distinct from remote VFS providers, which mount a remote filesystem into a *local*

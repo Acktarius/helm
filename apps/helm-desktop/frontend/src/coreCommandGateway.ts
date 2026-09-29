@@ -95,6 +95,31 @@ export class CoreCommandGateway {
     });
   }
 
+  /**
+   * One pane action whose mutation names its own tab (core resolves the id)
+   * and must NOT activate it first — unlike {@link addressed}. Closing an
+   * inactive pane's find results is the case: activation would move
+   * active-pane focus. The mutation runs first; a refusal rejects the unit
+   * and nothing is published. After core accepts, the refresh is published
+   * only while the pane still shows `tab` and no later action on this pane
+   * superseded it. Callers build `mutation` from the tab they captured, so a
+   * pane that changes tabs while this waits in the queue cannot retarget it.
+   */
+  tabAddressed<C, W>(intent: AddressedCommand<C, W>): Promise<AddressedOutcome> {
+    const token = ++this.#tokens[intent.pane];
+    return this.#enqueue(async (raw) => {
+      await raw(intent.mutation);
+      const workspace = await intent.refreshWorkspace();
+      if (activeTab(workspace, intent.pane) !== intent.tab) return "stale";
+      if (this.#tokens[intent.pane] !== token) return "superseded";
+      const result = await intent.refetch();
+      if (this.#tokens[intent.pane] !== token) return "superseded";
+      if (result.tab !== intent.tab) return "stale";
+      intent.publish(result);
+      return "published";
+    });
+  }
+
   transfer(intent: TransferIntent): Promise<TransferOutcome> {
     return trackStarting(intent.effect === "copy" ? "file.copy" : "file.move", this.#enqueue(async (raw) => {
       if (intent.sourcePane === intent.destinationPane) return "stale";

@@ -6,7 +6,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use helm_api::{ApiError, EnumerationPhase as ApiEnumerationPhase, Row, WindowResult};
+use helm_api::{
+    ApiError, EnumerationPhase as ApiEnumerationPhase, FindOutcome, FindQueryInfo, FindStatus, Row,
+    WindowResult,
+};
 use helm_vfs::{DirEntry, FileType, ListOptions, VPath, VfsName, VfsProvider};
 
 use crate::clock::{Clock, SystemClock};
@@ -187,6 +190,14 @@ struct Shared {
     /// feedback. `None` once the walk settles (complete, failed, cancelled).
     current_dir: Mutex<Option<String>>,
     first_error: Mutex<Option<CoreError>>,
+    /// How the walk settled ([`FindOutcome`] as `u8`, see
+    /// [`outcome_to_u8`]): `Running` until the walk settles, then set once —
+    /// the first settle wins.
+    outcome: AtomicU8,
+    /// Hit rows materialised by window queries — lets tests prove the status
+    /// query builds none.
+    #[cfg(test)]
+    rows_served: AtomicU64,
     /// Walk scheduling (see [`Walk`]). Lock order: `walk` before `hits`,
     /// `current_dir` and `first_error`.
     walk: Mutex<Walk>,
@@ -238,12 +249,31 @@ impl Shared {
         }
     }
 
-    fn finish_ok(&self) {
+    fn outcome(&self) -> FindOutcome {
+        outcome_from_u8(self.outcome.load(Ordering::SeqCst))
+    }
+
+    /// Record how the walk settled unless it already has (first wins).
+    fn settle_outcome(&self, outcome: FindOutcome) {
+        // A lost race means an earlier settle already recorded the outcome.
+        let _already_settled = self.outcome.compare_exchange(
+            outcome_to_u8(FindOutcome::Running),
+            outcome_to_u8(outcome),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+    }
+
+    /// Settle without a failure: `outcome` is [`FindOutcome::Exhausted`]
+    /// when the walk ran out of work, [`FindOutcome::Stopped`] when a stop
+    /// ended it first. Both keep the legacy `Complete` phase.
+    fn finish_ok(&self, outcome: FindOutcome) {
         *lock_or_recover(&self.current_dir) = None;
         if self.phase() == EnumerationPhase::Failed {
             self.complete.store(true, Ordering::SeqCst);
             return;
         }
+        self.settle_outcome(outcome);
         self.set_phase(EnumerationPhase::Complete);
         self.complete.store(true, Ordering::SeqCst);
         self.bump();
@@ -255,6 +285,7 @@ impl Shared {
         // a permission-denied subtree), and reporting THAT as the reason
         // the walk died sends the user chasing the wrong problem.
         *lock_or_recover(&self.first_error) = Some(err);
+        self.settle_outcome(FindOutcome::Failed);
         self.set_phase(EnumerationPhase::Failed);
         self.complete.store(true, Ordering::SeqCst);
         *lock_or_recover(&self.current_dir) = None;
@@ -263,6 +294,26 @@ impl Shared {
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
+    }
+}
+
+fn outcome_to_u8(outcome: FindOutcome) -> u8 {
+    match outcome {
+        FindOutcome::Unknown => 0,
+        FindOutcome::Running => 1,
+        FindOutcome::Stopped => 2,
+        FindOutcome::Exhausted => 3,
+        FindOutcome::Failed => 4,
+    }
+}
+
+fn outcome_from_u8(value: u8) -> FindOutcome {
+    match value {
+        1 => FindOutcome::Running,
+        2 => FindOutcome::Stopped,
+        3 => FindOutcome::Exhausted,
+        4 => FindOutcome::Failed,
+        _ => FindOutcome::Unknown,
     }
 }
 
@@ -280,6 +331,10 @@ pub struct FindSummary {
 pub struct FindSession {
     shared: Arc<Shared>,
     summary: FindSummary,
+    /// Bounded criteria as submitted to `find.start` (see
+    /// [`Self::with_submitted`]); `None` for a session started directly
+    /// from a [`FindQuery`].
+    submitted: Option<FindQueryInfo>,
 }
 
 impl std::fmt::Debug for FindSession {
@@ -350,6 +405,9 @@ impl FindSession {
             scanned: AtomicU64::new(0),
             current_dir: Mutex::new(None),
             first_error: Mutex::new(None),
+            outcome: AtomicU8::new(outcome_to_u8(FindOutcome::Running)),
+            #[cfg(test)]
+            rows_served: AtomicU64::new(0),
             walk: Mutex::new(Walk::new(query.root.clone(), started)),
             work: Condvar::new(),
         });
@@ -381,7 +439,62 @@ impl FindSession {
         });
         // One thread up front; the walk starts more as work queues up.
         thread::spawn(move || walk_worker(&context));
-        Ok(Self { shared, summary })
+        Ok(Self {
+            shared,
+            summary,
+            submitted: None,
+        })
+    }
+
+    /// Attach the bounded summary of the criteria this session was
+    /// submitted with — what `find.start` resolved them to — so observations
+    /// can label and reopen it without a frontend draft.
+    pub fn with_submitted(mut self, submitted: FindQueryInfo) -> Self {
+        self.submitted = Some(submitted);
+        self
+    }
+
+    /// The submitted criteria summary, when the session was started through
+    /// `find.start`.
+    pub fn submitted(&self) -> Option<&FindQueryInfo> {
+        self.submitted.as_ref()
+    }
+
+    /// This session's identity: its windows' `source_id`, new for every
+    /// session and never shared with another listing or search.
+    pub fn source_id(&self) -> u64 {
+        self.shared.source_id
+    }
+
+    /// How the walk ended — `Running` until it settles. See
+    /// [`FindOutcome`] for the mapping onto phase / `complete`.
+    pub fn outcome(&self) -> FindOutcome {
+        self.shared.outcome()
+    }
+
+    /// Status and counts without materialising any hit row — the bounded
+    /// background observation (`Query::FindStatus`): an empty window past
+    /// the last hit carries every count and flag a full window does.
+    pub fn status(&self) -> FindStatus {
+        let window = self.query_window(u64::MAX, 0);
+        FindStatus {
+            session: window.source_id,
+            generation: window.generation,
+            total: window.total,
+            scanned: self.scanned(),
+            complete: window.complete,
+            enumeration_phase: window.enumeration_phase,
+            outcome: self.outcome(),
+            failure: window.listing_error,
+            current_dir: self.current_dir(),
+            query: self.submitted.clone(),
+        }
+    }
+
+    /// Hit rows window queries have materialised so far.
+    #[cfg(test)]
+    pub(crate) fn rows_served(&self) -> u64 {
+        self.shared.rows_served.load(Ordering::SeqCst)
     }
 
     /// Bounded window over current hits. Never blocks on provider I/O.
@@ -391,6 +504,10 @@ impl FindSession {
         let start = offset.min(total) as usize;
         let end = start.saturating_add(len as usize).min(hits.len());
         let rows: Vec<Row> = hits[start..end].iter().map(FindHit::to_row).collect();
+        #[cfg(test)]
+        self.shared
+            .rows_served
+            .fetch_add(rows.len() as u64, Ordering::SeqCst);
         let generation = self.generation();
         drop(hits);
 
@@ -639,15 +756,19 @@ impl Walk {
         }
         self.finished = true;
         match how {
-            Settle::Complete => shared.finish_ok(),
+            Settle::Complete => shared.finish_ok(FindOutcome::Exhausted),
+            Settle::Stopped => shared.finish_ok(FindOutcome::Stopped),
             Settle::Failed(err) => shared.finish_failed(err),
         }
     }
 }
 
 enum Settle {
-    /// Completed or cancelled — both settle as `Complete`.
+    /// Every queued directory published: the walk is exhausted.
     Complete,
+    /// A stop/cancel ended the walk with work left: settles with the legacy
+    /// `Complete` phase, but outcome `Stopped`.
+    Stopped,
     Failed(CoreError),
 }
 
@@ -680,7 +801,7 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     return;
                 }
                 if shared.cancelled() {
-                    walk.finish(shared, Settle::Complete);
+                    walk.finish(shared, Settle::Stopped);
                     drop(walk);
                     shared.work.notify_all();
                     return;

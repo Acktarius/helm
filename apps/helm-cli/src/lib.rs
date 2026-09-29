@@ -962,6 +962,7 @@ Stdin grammar:
   query connection-attempts [--offset N] [--len N] [--generation G]
   query connection-attempt-subscribe <attempt>
   query hotlist|find|view|quick-view|tab-history|session
+  query find-status [--session N]   # find counts/outcome/criteria, no hit rows
   query-api <JSON-encoded Query>   # any Query variant, e.g. RecoverySnapshot/RestoreSnapshot
   command <JSON-encoded Command>   # any Command variant, e.g. StopRecoveryAttempt
 
@@ -3213,11 +3214,18 @@ pub fn run_find(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     match result {
+        // `outcome:` / `query:` follow the original summary lines, which keep
+        // their place for existing scripts.
         QueryResult::Find(find) => Ok(format!(
-            "{}total: {}\nscanned: {}\n",
+            "{}total: {}\nscanned: {}\noutcome: {}\n{}",
             format_window(&find.window),
             find.window.total,
-            find.scanned
+            find.scanned,
+            find_outcome_name(find.outcome),
+            match find.query.as_ref() {
+                Some(query) => json_record("query", query)?,
+                None => "query: (none)\n".to_owned(),
+            }
         )),
         other => unreachable!("Query::Find always answers with QueryResult::Find, got {other:?}"),
     }
@@ -4031,6 +4039,10 @@ enum Directive {
     /// `query find`: print active find-session hits (full VPath per line), or
     /// fail when no session is attached.
     QueryFind,
+    /// `query find-status [--session N]`: print the active find session's
+    /// counts, phase, typed outcome and submitted criteria — no hit rows —
+    /// via [`Query::FindStatus`]; `--session` refuses a replaced session.
+    QueryFindStatus { session: Option<u64> },
     /// `query view`: print the active viewer window (text / hex / image meta)
     /// at the current `view.goto` offset, or fail when no session is attached.
     QueryView,
@@ -4142,6 +4154,36 @@ fn parse_discovery_status(rest: &str) -> Result<Directive, CliError> {
         )));
     }
     Ok(Directive::QueryDiscoveryStatus { subscriber })
+}
+
+/// `[--session N]` — the find session (`FindStatus::session` / the find
+/// window's `source_id`) the caller is tracking.
+fn parse_find_status(rest: &str) -> Result<Directive, CliError> {
+    let mut tokens = rest.split_whitespace();
+    let session = match tokens.next() {
+        None => None,
+        Some("--session") => {
+            let value = tokens.next().ok_or_else(|| {
+                CliError::Msg("query find-status: `--session` needs a number".into())
+            })?;
+            Some(value.parse::<u64>().map_err(|_| {
+                CliError::Msg(format!(
+                    "query find-status: `--session` needs a number (got `{value}`)"
+                ))
+            })?)
+        }
+        Some(other) => {
+            return Err(CliError::Msg(format!(
+                "query find-status: unknown flag `{other}` (expected `--session`)"
+            )))
+        }
+    };
+    if let Some(extra) = tokens.next() {
+        return Err(CliError::Msg(format!(
+            "query find-status: unexpected trailing token `{extra}`"
+        )));
+    }
+    Ok(Directive::QueryFindStatus { session })
 }
 
 /// `<id>` — the stable saved-record id `connections.create`/`Query::Connections`
@@ -4361,6 +4403,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                 "discovery-status" => {
                     parse_discovery_status(it.next().unwrap_or("").trim())
                 }
+                "find-status" => parse_find_status(it.next().unwrap_or("").trim()),
                 "find" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
                         return Err(CliError::Msg(
@@ -4431,7 +4474,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `find`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `find`, `find-status`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -5124,6 +5167,10 @@ fn format_location_line(loc: &helm_core::Location) -> String {
 ///   [`Query::Find`]; errors when no session is active.
 ///   After `exec find.start`, the session waits for find completion before
 ///   the next directive (same budget as listing wait).
+/// - `query find-status [--session N]` — one `find-status: <json>`
+///   [`helm_api::FindStatus`] (session, counts, phase, typed `outcome`,
+///   submitted criteria; never hit rows) via [`Query::FindStatus`]; naming a
+///   replaced `--session` fails with `StaleFindSession`.
 /// - `query view` — text / hex / image meta from the active viewer session via
 ///   [`Query::View`] (uses the offset last set by `exec view.goto`, default 0;
 ///   window length 50)
@@ -5758,6 +5805,28 @@ pub fn run_workspace_with_queue(
                     return Err(CliError::Msg(format!("find failed: {detail}")));
                 }
                 print!("{}", format_window(&window));
+            }
+            Directive::QueryFindStatus { session } => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::FindStatus { session },
+                )
+                .map_err(|e| {
+                    if matches!(e.kind, ApiErrorKind::NoFindSession) {
+                        CliError::Msg(
+                            "query find-status: no active find session (start one with exec find.start)"
+                                .into(),
+                        )
+                    } else {
+                        CliError::Msg(describe_api_error(&e))
+                    }
+                })?;
+                let QueryResult::FindStatus(status) = result else {
+                    unreachable!("Query::FindStatus answers FindStatus")
+                };
+                print!("{}", json_record("find-status", &status)?);
             }
             Directive::QueryView => {
                 let offset = ws.viewer_offset();
@@ -7299,6 +7368,17 @@ pub fn run_ls_fake(_fixture: &Path, _offset: u64, _len: u32) -> Result<String, C
     Err(CliError::Msg(
         "`run_ls_fake` requires the `dev-fixtures` feature".into(),
     ))
+}
+
+/// Wire name of a find walk's outcome (`helm_api::FindOutcome`, snake_case).
+fn find_outcome_name(outcome: helm_api::FindOutcome) -> &'static str {
+    match outcome {
+        helm_api::FindOutcome::Unknown => "unknown",
+        helm_api::FindOutcome::Running => "running",
+        helm_api::FindOutcome::Stopped => "stopped",
+        helm_api::FindOutcome::Exhausted => "exhausted",
+        helm_api::FindOutcome::Failed => "failed",
+    }
 }
 
 fn format_window(window: &WindowResult) -> String {

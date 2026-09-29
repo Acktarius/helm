@@ -19,7 +19,7 @@ import type { PaneChromeActionIntent, PaneChromeProjection } from "./paneChromeC
  * `CoreCommandGateway.addressed`, which activates the tab first: closing an
  * inactive pane's results must not move active-pane focus (spec scenario
  * "Inactive pane can close its own results"). Core resolves the explicit
- * `tab_id` itself.
+ * `tab` itself (the argument every tab-addressed command uses).
  */
 
 type CloseFindResults = (
@@ -119,7 +119,7 @@ describe("closeFindResults (fed pane Close results)", () => {
     const { gateway, intent, trace } = harness();
     await closeFindResults()(gateway, intent);
     expect(trace.commands).toEqual([
-      { Execute: { id: "find.close_results", args: { tab_id: CLICKED_TAB } } },
+      { Execute: { id: "find.close_results", args: { tab: CLICKED_TAB } } },
     ]);
   });
 
@@ -153,7 +153,7 @@ describe("closeFindResults (fed pane Close results)", () => {
     await earlier;
     await closing;
     expect(trace.commands).toContainEqual({
-      Execute: { id: "find.close_results", args: { tab_id: CLICKED_TAB } },
+      Execute: { id: "find.close_results", args: { tab: CLICKED_TAB } },
     });
     expect(
       trace.commands.some(
@@ -167,6 +167,24 @@ describe("closeFindResults (fed pane Close results)", () => {
   it("a refused close rejects and publishes nothing", async () => {
     const { gateway, intent, trace } = harness({ refuse: true });
     await expect(closeFindResults()(gateway, intent)).rejects.toThrow();
+    expect(trace.published).toEqual([]);
+  });
+
+  it("publishes nothing when the pane shows another tab by the time core accepted the close", async () => {
+    const { gateway, intent, trace } = harness();
+    // The refetch would still answer for the captured tab; only the
+    // workspace says the pane moved on — that alone must stop the publish.
+    intent.refreshWorkspace = async () => {
+      trace.events.push("workspace");
+      return {
+        ...workspace,
+        right: { side: "right", active_tab: 99, tabs: [] },
+      } as unknown as WorkspaceSnapshot;
+    };
+    await closeFindResults()(gateway, intent);
+    expect(trace.commands).toEqual([
+      { Execute: { id: "find.close_results", args: { tab: CLICKED_TAB } } },
+    ]);
     expect(trace.published).toEqual([]);
   });
 

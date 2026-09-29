@@ -7,6 +7,8 @@
 
 mod content;
 mod engine;
+#[cfg(test)]
+mod outcome_tests;
 
 pub(crate) use content::LiteralFinder;
 

@@ -1194,15 +1194,26 @@ fn handle_query_core(
         }
         Query::Find { offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            let window = workspace
-                .query_find_window(offset, len)
-                .ok_or(CoreError::NoFindSession)?;
+            let session = workspace.find_session().ok_or(CoreError::NoFindSession)?;
             Ok(QueryResult::Find(helm_api::FindResult {
-                window,
+                window: session.query_window(offset, len),
                 find_cursor: workspace.find_cursor() as u64,
-                scanned: workspace.find_scanned().unwrap_or(0),
-                current_dir: workspace.find_current_dir(),
+                scanned: session.scanned(),
+                current_dir: session.current_dir(),
+                outcome: session.outcome(),
+                query: session.submitted().cloned(),
             }))
+        }
+        Query::FindStatus { session: expected } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let session = workspace.find_session().ok_or(CoreError::NoFindSession)?;
+            if let Some(expected) = expected {
+                let actual = session.source_id();
+                if expected != actual {
+                    return Err(CoreError::StaleFindSession { expected, actual });
+                }
+            }
+            Ok(QueryResult::FindStatus(session.status()))
         }
         Query::MultiRenamePreview => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;

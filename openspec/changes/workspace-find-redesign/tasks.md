@@ -6,11 +6,11 @@
 
 ## 2. Expose safe close-results and authoritative state
 
-- [ ] 2.1 Implement typed find.close_results with optional TabId, exact lookup, missing-tab refusal and already-unfed no-op; clear only that overlay without navigation, history mutation, focus switch or cancellation.
-- [ ] 2.2 Refresh listing/chrome and quick view, preserve surviving cursor/selection/filter/sort and restore the underlying viewport with normal clamping; prove file actions no longer target the find hit.
-- [ ] 2.3 Add authoritative stopped/exhausted/failed outcome and bounded submitted-query metadata; preserve complete/phase behavior and reject stale replacement-session responses.
-- [ ] 2.4 Update API schemas, generated types, catalog/help snapshots, CLI/TUI consumers and compatibility notes; support metadata-only background observation without result-row fetches.
-- [ ] 2.5 Add real CLI find → feed → close → listing/search tests proving restored state and retained session; test stop/requery distinguishes partial from exhausted results.
+- [x] 2.1 Implement typed find.close_results with optional TabId, exact lookup, missing-tab refusal and already-unfed no-op; clear only that overlay without navigation, history mutation, focus switch or cancellation.
+- [x] 2.2 Refresh listing/chrome and quick view, preserve surviving cursor/selection/filter/sort and restore the underlying viewport with normal clamping; prove file actions no longer target the find hit.
+- [x] 2.3 Add authoritative stopped/exhausted/failed outcome and bounded submitted-query metadata; preserve complete/phase behavior and reject stale replacement-session responses.
+- [x] 2.4 Update API schemas, generated types, catalog/help snapshots, CLI/TUI consumers and compatibility notes; support metadata-only background observation without result-row fetches.
+- [x] 2.5 Add real CLI find → feed → close → listing/search tests proving restored state and retained session; test stop/requery distinguishes partial from exhausted results.
 
 ## 3. Redesign criteria and results
 

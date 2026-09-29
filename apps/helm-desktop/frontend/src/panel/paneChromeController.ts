@@ -142,3 +142,35 @@ export function cancelPaneListing(
 ): Promise<AddressedOutcome> {
   return addressedProjection(gateway, intent, "CancelListing");
 }
+
+/**
+ * The fed pane's Close results action (`desktop-find` "Desktop results have
+ * a direct pane-local exit"): return exactly the tab this pane showed when
+ * the user clicked to its own folder listing, via `find.close_results`.
+ *
+ * The tab is captured NOW, before the command waits in the gateway queue, and
+ * core resolves that id itself — no `tab.activate` first (unlike every other
+ * pane-chrome action here), so closing an inactive pane's results never moves
+ * active-pane focus. This is not tab closure and does not cancel the search.
+ *
+ * Refresh happens only after core accepted the close: the workspace snapshot
+ * (FilePanel's chrome identity flips back to the directory, so its reveal
+ * effect lands the restored cursor with normal clamping) and this pane's
+ * chrome/window, published only while the pane still shows the captured tab.
+ * A refused close (e.g. the tab was closed meanwhile → `UnknownTab`) rejects
+ * and publishes nothing, so the caller can report it locally.
+ */
+export function closeFindResults(
+  gateway: CoreCommandGateway,
+  intent: PaneChromeActionIntent,
+): Promise<AddressedOutcome> {
+  const { pane, tab, refreshWorkspace, refetch, publish } = intent;
+  return gateway.tabAddressed<PaneChromeSnapshot, WindowResult>({
+    pane,
+    tab,
+    mutation: { Execute: { id: "find.close_results", args: { tab } } },
+    refreshWorkspace,
+    refetch,
+    publish,
+  });
+}

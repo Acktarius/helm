@@ -455,16 +455,7 @@ impl Workspace {
             if let Some(find) = self.find_session.take() {
                 find.cancel();
             }
-            for side in [PaneSide::Left, PaneSide::Right] {
-                let count = self.column(side).tabs().len();
-                for index in 0..count {
-                    if let Some(tab) = self.column_mut(side).tab_mut(index) {
-                        if let Ok(file) = tab.file_mut() {
-                            file.exit_find_view();
-                        }
-                    }
-                }
-            }
+            self.clear_all_find_views();
         }
 
         if self.viewer_session.as_ref().is_some_and(|v| uses(v.path())) {

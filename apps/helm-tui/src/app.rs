@@ -3071,14 +3071,18 @@ impl App {
             (_, Some(_), Some(_)) => theme.warning,
             (_, None, Some(_)) => theme.failure,
             (_, Some(result), None)
-                if result.window.enumeration_phase == EnumerationPhase::Failed =>
+                if result.window.enumeration_phase == EnumerationPhase::Failed
+                    || result.outcome == helm_api::FindOutcome::Failed =>
             {
                 theme.failure
             }
-            (_, Some(result), None)
-                if result.window.enumeration_phase == EnumerationPhase::Complete =>
-            {
+            // How the walk ended is core's typed outcome: a stop also settles
+            // on the Complete phase but is partial, not a success.
+            (_, Some(result), None) if result.outcome == helm_api::FindOutcome::Exhausted => {
                 theme.success
+            }
+            (_, Some(result), None) if result.outcome == helm_api::FindOutcome::Stopped => {
+                theme.warning
             }
             _ => theme.progress,
         };
@@ -8547,6 +8551,9 @@ id = "c{id:016x}"
             find_cursor: 0,
             scanned: 0,
             current_dir: None,
+            // Fixture predates the outcome/query fields: legacy = unknown.
+            outcome: helm_api::FindOutcome::Unknown,
+            query: None,
         });
         app.search.as_mut().expect("search").stale_error = None;
         let failed = buffer_text(&render_buffer(&mut app, 100, 24));
@@ -8961,6 +8968,165 @@ id = "c{id:016x}"
         );
     }
 
+    /// workspace-find-redesign 2.4: the Search status reads core's typed
+    /// outcome. A stopped walk settles on the legacy Complete phase, so it
+    /// must render as partial (warning), never as a successful completion.
+    #[test]
+    fn find_redesign_2_4_stopped_search_renders_partial_not_success() {
+        let fixture = fixture();
+        let settings = "version = 1
+[ui]
+theme = \"dark\"
+";
+        let mut app =
+            crate::test_support::open_isolated_app_with_settings(fixture.path(), settings);
+        let theme = TuiTheme::from_choice(ThemeChoice::Dark);
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let hits = vec!["/tmp/alpha.rs", "/tmp/beta.rs"];
+        let total = hits.len() as u64;
+        let search = app.search.as_mut().expect("search");
+        search.lifecycle = SearchLifecycle::Live;
+        search.last_good = Some(helm_api::FindResult {
+            outcome: helm_api::FindOutcome::Stopped,
+            ..test_find_result(hits.clone(), total, EnumerationPhase::Complete, None)
+        });
+
+        let stopped = render_buffer(&mut app, 100, 20);
+        let text = buffer_text(&stopped);
+        assert!(text.contains(&format!("Stopped · {total} hits")), "{text}");
+        assert!(!text.contains("Complete"), "{text}");
+        assert_cell_style(
+            cell_at_text(&stopped, "Stopped"),
+            theme.warning,
+            "stopped partial results",
+        );
+
+        app.search.as_mut().expect("search").last_good = Some(helm_api::FindResult {
+            outcome: helm_api::FindOutcome::Unknown,
+            ..test_find_result(hits, total, EnumerationPhase::Complete, None)
+        });
+        let unknown = render_buffer(&mut app, 100, 20);
+        assert!(!buffer_text(&unknown).contains("Complete"));
+        assert_cell_style(
+            cell_at_text(&unknown, "Ended"),
+            theme.progress,
+            "an observation without an outcome is not a success",
+        );
+    }
+
+    /// workspace-find-redesign 2.4 ("Terminal command catalog exposes
+    /// close"): on a fed tab the Commands palette offers Close Find Results
+    /// from the shared catalog without a chord, and Enter dispatches the same
+    /// core operation — the tab lists its own folder again and the search
+    /// stays queryable.
+    #[test]
+    fn find_redesign_2_4_palette_close_find_results_returns_a_fed_tab_to_its_folder() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        fn active_listing(app: &App) -> (TabSnapshot, Vec<String>) {
+            let snapshot = app.workspace_snapshot().expect("workspace snapshot");
+            let pane = pane_snapshot(&snapshot, snapshot.active_side);
+            let tab = find_tab(&pane.tabs, pane.active_tab)
+                .expect("active tab")
+                .clone();
+            let window = app
+                .shell
+                .with_workspace(|ws, reg, km| {
+                    query_list_window(ws, reg, km, tab.tab, &WindowRequest { offset: 0, len: 64 })
+                })
+                .expect("active window");
+            let names = window.rows.into_iter().map(|row| row.name).collect();
+            (tab, names)
+        }
+
+        let fixture = fixture();
+        let txt_files = std::fs::read_dir(fixture.path())
+            .expect("fixture dir")
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .expect("fixture entry")
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "txt")
+            })
+            .count();
+        let mut app = open_app(fixture.path());
+        let (folder_tab, folder_rows) = active_listing(&app);
+
+        app.execute_command("find.start", serde_json::json!({ "name": "*.txt" }))
+            .expect("find.start");
+        for _work_step in 0..50_000 {
+            if app.shell.with_workspace(|ws, _, _| {
+                ws.find_session()
+                    .is_some_and(|session| session.is_complete())
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        }
+        app.execute_command("find.feed_to_listbox", serde_json::Value::Null)
+            .expect("feed");
+        let (fed_tab, fed_rows) = active_listing(&app);
+        assert_eq!(
+            fed_tab.listing_kind,
+            Some(helm_api::ListingKind::FindResults)
+        );
+        assert_eq!(fed_rows.len(), txt_files, "fed tab lists every hit");
+        assert_ne!(fed_rows, folder_rows);
+
+        app.handle_resize(100, 20);
+        app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
+        let query = {
+            let palette = app.palette.as_mut().expect("palette");
+            palette.set_filter("find.close_results".to_string());
+            palette.query()
+        };
+        let commands = app.query_commands(&query).expect("filtered commands");
+        let close = commands
+            .iter()
+            .find(|command| command.id == "find.close_results")
+            .expect("the shared catalog offers find.close_results")
+            .clone();
+        assert_eq!(close.title, "Close Find Results");
+        assert!(close.bindings.is_empty(), "no new global key binding");
+        app.palette
+            .as_mut()
+            .expect("palette")
+            .apply_result(commands);
+        assert_eq!(
+            app.palette.as_ref().and_then(PaletteState::selected_id),
+            Some("find.close_results")
+        );
+        let screen = buffer_text(&render_buffer(&mut app, 100, 20));
+        assert!(screen.contains("Close Find Results"), "{screen}");
+
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed {
+                id: "find.close_results".to_string()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let (closed_tab, closed_rows) = active_listing(&app);
+        assert_eq!(closed_tab.tab, folder_tab.tab);
+        assert_eq!(
+            closed_tab.listing_kind,
+            Some(helm_api::ListingKind::Directory)
+        );
+        assert_eq!(closed_rows, folder_rows);
+        let find = app
+            .shell
+            .with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::Find { offset: 0, len: 0 })
+            })
+            .expect("the search survives close");
+        let QueryResult::Find(find) = find else {
+            panic!("Query::Find answers Find, got {find:?}");
+        };
+        assert_eq!(find.window.total, txt_files as u64);
+    }
+
     #[test]
     fn search_alt_f7_hides_without_polling_and_resumes_or_falls_back_with_one_bounded_query() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -9287,6 +9453,19 @@ id = "c{id:016x}"
             find_cursor: 0,
             scanned: 0,
             current_dir: None,
+            // What core reports alongside each phase; stop/unknown outcomes
+            // are set explicitly by the tests that need them.
+            outcome: match phase {
+                EnumerationPhase::Streaming | EnumerationPhase::Slow => {
+                    helm_api::FindOutcome::Running
+                }
+                EnumerationPhase::Complete => helm_api::FindOutcome::Exhausted,
+                EnumerationPhase::Failed => helm_api::FindOutcome::Failed,
+                EnumerationPhase::Stalled | EnumerationPhase::Cancelled => {
+                    helm_api::FindOutcome::Unknown
+                }
+            },
+            query: None,
         }
     }
 

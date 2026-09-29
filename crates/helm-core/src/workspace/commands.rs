@@ -38,7 +38,9 @@
 //! `connections.forget`, which address a record by its opaque id while the
 //! legacy nickname commands above keep their upsert/lookup behaviour.
 //! Phase 6 adds `find.start` / `find.cancel` / `find.jump` /
-//! `find.feed_to_listbox` (recursive find session on the workspace) and
+//! `find.feed_to_listbox` (recursive find session on the workspace;
+//! `workspace-find-redesign` adds `find.close_results`, the fed tab's
+//! non-navigating exit) and
 //! `view.open` / `view.close` / `view.set_mode` / `view.goto` (internal
 //! viewer session) and `view.quick_toggle` (quick-view overlay) and
 //! `file.edit` (external editor via platform launcher) and
@@ -110,14 +112,15 @@ use crate::command::{
     phase2a_commands, ClipboardCaptureArgs, ClipboardOfferLostArgs, CommandId,
     ConnectionsConnectArgs, ConnectionsCreateArgs, ConnectionsDeleteArgs, ConnectionsForgetArgs,
     ConnectionsRenameArgs, ConnectionsSaveArgs, ConnectionsUpdateArgs, CursorToArgs,
-    DeletePermanentArgs, FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindJumpArgs,
-    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, RenameArgs,
-    SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TransferArgs,
-    TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
-    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    DeletePermanentArgs, FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs,
+    FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    Registry, RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
+    SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs,
+    TabCloseArgs, TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg,
+    ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
+    ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{ConfirmationSubject, CoreError, Result, LARGE_TRASH_TARGETS};
@@ -841,6 +844,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         .attach_handler::<NoArgs, _>(CommandId::new("find.feed_to_listbox"), |ws, NoArgs| {
             ws.feed_find_to_listbox()
         })?;
+    // workspace-find-redesign 2.1: the fed pane's non-navigating exit.
+    // Callers: the desktop pane's Close results control
+    // (`paneChromeController.closeFindResults`), `helm-cli exec`, and the
+    // Commands palette in desktop and TUI (catalog enumeration).
+    registry.attach_handler::<FindCloseResultsArgs, _>(
+        CommandId::new("find.close_results"),
+        |ws, args: FindCloseResultsArgs| ws.close_find_results(args.tab.map(helm_api::TabId::new)),
+    )?;
 
     registry.attach_handler::<ViewOpenArgs, _>(
         CommandId::new("view.open"),

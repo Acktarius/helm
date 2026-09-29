@@ -93,6 +93,42 @@
 //! Schema snapshot, generated TypeScript bindings and every exhaustive
 //! desktop/CLI/TUI match move together with this surface, same as the route
 //! union above.
+//!
+//! # Find close-results and walk outcome (workspace-find-redesign)
+//!
+//! Additive on the wire: no variant, field or refusal was removed, renamed or
+//! narrowed, so an older frontend keeps working against a newer core. What an
+//! existing caller should know:
+//!
+//! - **`find.close_results` is a new registry command** (`Command::Execute`,
+//!   optional `{"tab": <TabId>}`; omitted = the active tab). It returns that
+//!   tab from its find-results overlay to its own folder listing without
+//!   navigating, activating the tab or cancelling the search. The catalog has
+//!   no generic availability field, so availability is stated in the
+//!   command's description and **enforced by the handler**: a tab that does
+//!   not show find results (already closed, or a catalogue/unavailable
+//!   route) is a successful no-op, while a missing tab id is refused with
+//!   [`ApiErrorKind::UnknownTab`] and never retargeted. An older core refuses
+//!   the id as an unknown command.
+//! - **[`FindResult::outcome`] and [`FindResult::query`] are new, defaulted
+//!   fields.** A payload without them (an older core) deserializes as
+//!   [`FindOutcome::Unknown`] / `None`; `Unknown` means "not reported", never
+//!   "the walk was exhausted".
+//! - **A stop keeps its legacy reading.** `find.stop` still settles the window
+//!   as `complete: true` with phase `Complete` ("a poller may stop"), exactly
+//!   as before; only [`FindResult::outcome`] / [`FindStatus::outcome`]
+//!   (`stopped` vs `exhausted` vs `failed`) tells a partial stop from an
+//!   exhausted walk. See [`FindOutcome`] for the full mapping.
+//! - **[`Query::FindStatus`] is a new, row-free observation** answering
+//!   [`QueryResult::FindStatus`] (session identity, counts, phase, outcome,
+//!   failure, submitted [`FindQueryInfo`]) for a background status control;
+//!   it never allocates a hit window. An older core refuses it as an unknown
+//!   variant.
+//! - **Two refusals.** Naming a replaced session in `Query::FindStatus` is
+//!   refused with the new [`ApiErrorKind::StaleFindSession`]
+//!   (`expected`/`actual` session ids); with no find session at all it is
+//!   refused with the existing [`ApiErrorKind::NoFindSession`], like
+//!   [`Query::Find`].
 
 mod catalogue;
 mod routes;
@@ -1048,6 +1084,21 @@ pub enum Query {
     /// [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`]
     /// otherwise.
     Find { offset: u64, len: u32 },
+    /// Status and counts of the active find session with no hit rows —
+    /// [`FindStatus`]; for a background-search control that must not fetch
+    /// hidden results.
+    ///
+    /// `session` names the session the caller is tracking (a previous
+    /// [`FindStatus::session`] / window `source_id`); when a newer
+    /// `find.start` has replaced it the query is refused with
+    /// [`ApiErrorKind::StaleFindSession`] instead of answering for the
+    /// replacement. Omitted → whatever session is active. Refused with
+    /// [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`] like
+    /// [`Self::Find`].
+    FindStatus {
+        #[serde(default)]
+        session: Option<u64>,
+    },
     /// Last computed multi-rename preview rows plus undo availability.
     ///
     /// Unarmed (no preview / no undo slot) answers with empty rows and
@@ -1352,6 +1403,8 @@ pub enum QueryResult {
     View(ViewResult),
     /// Answers [`Query::Find`] — hit window plus find-results cursor.
     Find(FindResult),
+    /// Answers [`Query::FindStatus`] — find status and counts, no rows.
+    FindStatus(FindStatus),
     /// Answers [`Query::MultiRenamePreview`] — preview rows plus undo flags.
     MultiRenamePreview(MultiRenamePreviewResult),
     /// Answers [`Query::Connections`] — saved connections with status flags.
@@ -2167,6 +2220,170 @@ pub struct FindResult {
     /// or cancelled): a settled walk is no longer "in" any directory.
     #[serde(default)]
     pub current_dir: Option<String>,
+    /// How the walk ended, set by core — see [`FindOutcome`] for how it maps
+    /// onto `window.complete` / `window.enumeration_phase`. Absent from an
+    /// older peer → [`FindOutcome::Unknown`], never proof of exhaustion.
+    #[serde(default)]
+    pub outcome: FindOutcome,
+    /// The criteria this session was started with, captured by core at
+    /// `find.start` — labels and reopens results without the frontend's
+    /// (possibly edited, unsent) draft. `None` from an older peer, or for a
+    /// session not started through `find.start`.
+    #[serde(default)]
+    pub query: Option<FindQueryInfo>,
+}
+
+/// How a find session's walk ended — authoritative, set by core when the walk
+/// settles, never inferred by a frontend.
+///
+/// Mapping onto the legacy window fields, which keep their meaning for old
+/// consumers (`complete` = "a poller may stop"):
+///
+/// | outcome     | `complete` | `enumeration_phase` | cause |
+/// | ----------- | ---------- | ------------------- | ----- |
+/// | `running`   | false      | Streaming / Slow    | — |
+/// | `exhausted` | true       | Complete            | — |
+/// | `stopped`   | true       | Complete            | — (`find.stop`; results are partial) |
+/// | `failed`    | true       | Failed              | `window.listing_error` / [`FindStatus::failure`] |
+///
+/// A stop therefore still reads Complete on the legacy fields, exactly as
+/// before this field existed; only `outcome` tells it from exhaustion.
+/// Outcome is terminal (not `running`) exactly when `complete` is true, and
+/// the first way the walk settled wins (a `find.stop` after exhaustion stays
+/// `exhausted`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindOutcome {
+    /// Not reported — an observation from a peer that predates this field.
+    /// Treat as unknown, never as successful exhaustion.
+    #[default]
+    Unknown,
+    /// The walk is still running.
+    Running,
+    /// `find.stop` halted the walk before it finished; the hits are partial.
+    Stopped,
+    /// The walk visited everything its criteria allow.
+    Exhausted,
+    /// The walk died (root unreadable, no progress within the hard deadline).
+    Failed,
+}
+
+/// Longest text (in UTF-8 bytes) one [`FindQueryText`] carries. Longer
+/// submitted text is cut at a character boundary and marked `truncated`.
+pub const FIND_QUERY_TEXT_MAX_BYTES: usize = 4096;
+
+/// One submitted free-text criterion, bounded to
+/// [`FIND_QUERY_TEXT_MAX_BYTES`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindQueryText {
+    /// The submitted text, or its longest prefix that fits the bound.
+    pub text: String,
+    /// True when `text` is a cut prefix of what was submitted — a frontend
+    /// must not resubmit it as if it were the original criterion.
+    pub truncated: bool,
+}
+
+impl FindQueryText {
+    /// Bound `text` to [`FIND_QUERY_TEXT_MAX_BYTES`] at a char boundary.
+    pub fn bounded(text: &str) -> Self {
+        if text.len() <= FIND_QUERY_TEXT_MAX_BYTES {
+            return Self {
+                text: text.to_owned(),
+                truncated: false,
+            };
+        }
+        let mut cut = FIND_QUERY_TEXT_MAX_BYTES;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        Self {
+            text: text[..cut].to_owned(),
+            truncated: true,
+        }
+    }
+}
+
+/// Entry-kind restriction a find was submitted with (same wire strings as
+/// `find.start`'s `target` argument).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FindQueryTarget {
+    /// Files and directories.
+    #[default]
+    All,
+    /// Non-directories only.
+    Files,
+    /// Directories only.
+    Dirs,
+}
+
+/// Bounded summary of the criteria a find session was started with, as core
+/// resolved them at `find.start` (an omitted root is the pane path the walk
+/// used; empty content is no content criterion). Field names match
+/// `find.start`'s arguments so a frontend can reopen the search from it.
+///
+/// Every text field is a [`FindQueryText`] (at most
+/// [`FIND_QUERY_TEXT_MAX_BYTES`] each); everything else is fixed-size, so the
+/// whole summary is bounded. Grows together with `find.start`'s criteria.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindQueryInfo {
+    /// Walk root as a display path.
+    pub root: FindQueryText,
+    /// Name pattern as typed (`;`-separated alternatives, or regexes).
+    pub name: FindQueryText,
+    /// Content text, when the search had a content criterion.
+    pub content: Option<FindQueryText>,
+    /// Case-sensitive name and content matching.
+    pub match_case: bool,
+    /// Name pattern parts are regular expressions.
+    pub regex: bool,
+    /// Content matches must be whole words.
+    pub whole_words: bool,
+    /// Entry-kind restriction.
+    pub target: FindQueryTarget,
+    /// Minimum entry size in bytes.
+    pub size_min: Option<u64>,
+    /// Maximum entry size in bytes.
+    pub size_max: Option<u64>,
+    /// "Modified within the last N days", as submitted (relative, not the
+    /// absolute cut-off core derived from it at start).
+    pub modified_within_days: Option<u32>,
+    /// Walk depth cap (`0` = root entries only).
+    pub max_depth: Option<u32>,
+}
+
+/// Wire answer for [`Query::FindStatus`]: the active find session's status
+/// and counts without any hit row — what a hidden dialog's background-search
+/// control polls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindStatus {
+    /// This session's identity — the same value as
+    /// [`FindResult::window`]'s `source_id`, new for every `find.start`.
+    /// Name it in [`Query::FindStatus`] to have a replaced session refused,
+    /// and compare it against a [`FindResult`] to drop a stale window.
+    pub session: u64,
+    /// Hit-list generation (same as the session's window `generation`).
+    pub generation: u64,
+    /// Hit count so far.
+    pub total: u64,
+    /// Entries visited by the walk so far.
+    pub scanned: u64,
+    /// Same meaning as [`WindowResult::complete`]: a poller may stop.
+    pub complete: bool,
+    /// Same value a find window reports.
+    pub enumeration_phase: EnumerationPhase,
+    /// How the walk ended — see [`FindOutcome`].
+    #[serde(default)]
+    pub outcome: FindOutcome,
+    /// Why the walk failed, when `outcome` is `failed`.
+    #[serde(default)]
+    pub failure: Option<ApiError>,
+    /// Directory the walk is listing; `None` once settled.
+    #[serde(default)]
+    pub current_dir: Option<String>,
+    /// Criteria the session was started with.
+    #[serde(default)]
+    pub query: Option<FindQueryInfo>,
 }
 
 /// Wire answer for [`Query::View`] / [`Query::QuickView`].
@@ -4137,6 +4354,15 @@ pub enum ApiErrorKind {
     RestoreUnavailable,
     /// A find command ran with no active find session on the workspace.
     NoFindSession,
+    /// A find query named a session (`Query::FindStatus { session }`) that a
+    /// newer `find.start` has replaced — the answer would describe another
+    /// search. Re-read the current session instead of reusing the old one.
+    StaleFindSession {
+        /// Session the caller named.
+        expected: u64,
+        /// Session active when core answered.
+        actual: u64,
+    },
     /// `find.jump` named a hit index outside the current results.
     FindHitOutOfRange,
     /// A viewer command or query ran with no active viewer session.
@@ -4336,6 +4562,7 @@ pub struct PublicApiSurface {
     pub query_result_cursor_path: QueryResult,
     pub query_result_view: QueryResult,
     pub query_result_find: QueryResult,
+    pub query_result_find_status: QueryResult,
     pub query_result_multi_rename_preview: QueryResult,
     pub query_result_connections: QueryResult,
     pub query_result_connection_record: QueryResult,
@@ -5079,6 +5306,26 @@ mod tests {
         }
     }
 
+    /// A fully populated submitted-query summary for the surface fixtures.
+    fn find_query_info_example() -> FindQueryInfo {
+        FindQueryInfo {
+            root: FindQueryText::bounded("/home/me/projects"),
+            name: FindQueryText::bounded("*.md"),
+            content: Some(FindQueryText {
+                text: "hel".into(),
+                truncated: true,
+            }),
+            match_case: true,
+            regex: false,
+            whole_words: true,
+            target: FindQueryTarget::Files,
+            size_min: Some(1),
+            size_max: Some(4096),
+            modified_within_days: Some(7),
+            max_depth: Some(2),
+        }
+    }
+
     /// Task 7.7 / risk R8 / ADR-0004: every public wire type must be plain
     /// serializable data — no handles, pointers, shared memory, or
     /// callbacks. Proven structurally: a fully populated instance of every
@@ -5536,6 +5783,20 @@ mod tests {
                 find_cursor: 0,
                 scanned: 5,
                 current_dir: Some("/home/me/projects".into()),
+                outcome: FindOutcome::Exhausted,
+                query: Some(find_query_info_example()),
+            }),
+            query_result_find_status: QueryResult::FindStatus(FindStatus {
+                session: 7,
+                generation: 2,
+                total: 1,
+                scanned: 5,
+                complete: false,
+                enumeration_phase: EnumerationPhase::Streaming,
+                outcome: FindOutcome::Running,
+                failure: None,
+                current_dir: Some("/home/me/projects".into()),
+                query: Some(find_query_info_example()),
             }),
             query_result_multi_rename_preview: QueryResult::MultiRenamePreview(
                 MultiRenamePreviewResult {

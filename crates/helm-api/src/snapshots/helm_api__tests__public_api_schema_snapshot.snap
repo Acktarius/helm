@@ -29,6 +29,7 @@ expression: rendered
     "query_result_discovered_locations",
     "query_result_file_outcome_window",
     "query_result_find",
+    "query_result_find_status",
     "query_result_hotlist",
     "query_result_job",
     "query_result_job_errors",
@@ -119,6 +120,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_find": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_find_status": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_hotlist": {
@@ -712,6 +716,37 @@ expression: rendered
           "enum": [
             "NoFindSession"
           ]
+        },
+        {
+          "description": "A find query named a session (`Query::FindStatus { session }`) that a newer `find.start` has replaced — the answer would describe another search. Re-read the current session instead of reusing the old one.",
+          "type": "object",
+          "required": [
+            "StaleFindSession"
+          ],
+          "properties": {
+            "StaleFindSession": {
+              "type": "object",
+              "required": [
+                "actual",
+                "expected"
+              ],
+              "properties": {
+                "actual": {
+                  "description": "Session active when core answered.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "expected": {
+                  "description": "Session the caller named.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "`find.jump` named a hit index outside the current results.",
@@ -4230,6 +4265,187 @@ expression: rendered
         "Move"
       ]
     },
+    "FindOutcome": {
+      "description": "How a find session's walk ended — authoritative, set by core when the walk settles, never inferred by a frontend.\n\nMapping onto the legacy window fields, which keep their meaning for old consumers (`complete` = \"a poller may stop\"):\n\n| outcome     | `complete` | `enumeration_phase` | cause | | ----------- | ---------- | ------------------- | ----- | | `running`   | false      | Streaming / Slow    | — | | `exhausted` | true       | Complete            | — | | `stopped`   | true       | Complete            | — (`find.stop`; results are partial) | | `failed`    | true       | Failed              | `window.listing_error` / [`FindStatus::failure`] |\n\nA stop therefore still reads Complete on the legacy fields, exactly as before this field existed; only `outcome` tells it from exhaustion. Outcome is terminal (not `running`) exactly when `complete` is true, and the first way the walk settled wins (a `find.stop` after exhaustion stays `exhausted`).",
+      "oneOf": [
+        {
+          "description": "Not reported — an observation from a peer that predates this field. Treat as unknown, never as successful exhaustion.",
+          "type": "string",
+          "enum": [
+            "unknown"
+          ]
+        },
+        {
+          "description": "The walk is still running.",
+          "type": "string",
+          "enum": [
+            "running"
+          ]
+        },
+        {
+          "description": "`find.stop` halted the walk before it finished; the hits are partial.",
+          "type": "string",
+          "enum": [
+            "stopped"
+          ]
+        },
+        {
+          "description": "The walk visited everything its criteria allow.",
+          "type": "string",
+          "enum": [
+            "exhausted"
+          ]
+        },
+        {
+          "description": "The walk died (root unreadable, no progress within the hard deadline).",
+          "type": "string",
+          "enum": [
+            "failed"
+          ]
+        }
+      ]
+    },
+    "FindQueryInfo": {
+      "description": "Bounded summary of the criteria a find session was started with, as core resolved them at `find.start` (an omitted root is the pane path the walk used; empty content is no content criterion). Field names match `find.start`'s arguments so a frontend can reopen the search from it.\n\nEvery text field is a [`FindQueryText`] (at most [`FIND_QUERY_TEXT_MAX_BYTES`] each); everything else is fixed-size, so the whole summary is bounded. Grows together with `find.start`'s criteria.",
+      "type": "object",
+      "required": [
+        "match_case",
+        "name",
+        "regex",
+        "root",
+        "target",
+        "whole_words"
+      ],
+      "properties": {
+        "content": {
+          "description": "Content text, when the search had a content criterion.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindQueryText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "match_case": {
+          "description": "Case-sensitive name and content matching.",
+          "type": "boolean"
+        },
+        "max_depth": {
+          "description": "Walk depth cap (`0` = root entries only).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "modified_within_days": {
+          "description": "\"Modified within the last N days\", as submitted (relative, not the absolute cut-off core derived from it at start).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "name": {
+          "description": "Name pattern as typed (`;`-separated alternatives, or regexes).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindQueryText"
+            }
+          ]
+        },
+        "regex": {
+          "description": "Name pattern parts are regular expressions.",
+          "type": "boolean"
+        },
+        "root": {
+          "description": "Walk root as a display path.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindQueryText"
+            }
+          ]
+        },
+        "size_max": {
+          "description": "Maximum entry size in bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "size_min": {
+          "description": "Minimum entry size in bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "target": {
+          "description": "Entry-kind restriction.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindQueryTarget"
+            }
+          ]
+        },
+        "whole_words": {
+          "description": "Content matches must be whole words.",
+          "type": "boolean"
+        }
+      }
+    },
+    "FindQueryTarget": {
+      "description": "Entry-kind restriction a find was submitted with (same wire strings as `find.start`'s `target` argument).",
+      "oneOf": [
+        {
+          "description": "Files and directories.",
+          "type": "string",
+          "enum": [
+            "all"
+          ]
+        },
+        {
+          "description": "Non-directories only.",
+          "type": "string",
+          "enum": [
+            "files"
+          ]
+        },
+        {
+          "description": "Directories only.",
+          "type": "string",
+          "enum": [
+            "dirs"
+          ]
+        }
+      ]
+    },
+    "FindQueryText": {
+      "description": "One submitted free-text criterion, bounded to [`FIND_QUERY_TEXT_MAX_BYTES`].",
+      "type": "object",
+      "required": [
+        "text",
+        "truncated"
+      ],
+      "properties": {
+        "text": {
+          "description": "The submitted text, or its longest prefix that fits the bound.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "True when `text` is a cut prefix of what was submitted — a frontend must not resubmit it as if it were the original criterion.",
+          "type": "boolean"
+        }
+      }
+    },
     "FindResult": {
       "description": "Wire answer for [`Query::Find`].\n\nEmbeds the existing listing [`WindowResult`] (hit rows, total hit count, completeness, enumeration phase, listing_error) and adds the workspace find-results cursor — a separate concept from [`WindowResult::cursor_index`] (listing cursor within a tab view).",
       "type": "object",
@@ -4252,6 +4468,27 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "outcome": {
+          "description": "How the walk ended, set by core — see [`FindOutcome`] for how it maps onto `window.complete` / `window.enumeration_phase`. Absent from an older peer → [`FindOutcome::Unknown`], never proof of exhaustion.",
+          "default": "unknown",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindOutcome"
+            }
+          ]
+        },
+        "query": {
+          "description": "The criteria this session was started with, captured by core at `find.start` — labels and reopens results without the frontend's (possibly edited, unsent) draft. `None` from an older peer, or for a session not started through `find.start`.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindQueryInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "scanned": {
           "description": "Entries visited by the walk so far — progress feedback only; says nothing about hit count (`window.total`).",
@@ -4288,6 +4525,97 @@ expression: rendered
         },
         "total": {
           "description": "Hit count so far (same value as the fed window's `total`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FindStatus": {
+      "description": "Wire answer for [`Query::FindStatus`]: the active find session's status and counts without any hit row — what a hidden dialog's background-search control polls.",
+      "type": "object",
+      "required": [
+        "complete",
+        "enumeration_phase",
+        "generation",
+        "scanned",
+        "session",
+        "total"
+      ],
+      "properties": {
+        "complete": {
+          "description": "Same meaning as [`WindowResult::complete`]: a poller may stop.",
+          "type": "boolean"
+        },
+        "current_dir": {
+          "description": "Directory the walk is listing; `None` once settled.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enumeration_phase": {
+          "description": "Same value a find window reports.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/EnumerationPhase"
+            }
+          ]
+        },
+        "failure": {
+          "description": "Why the walk failed, when `outcome` is `failed`.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "description": "Hit-list generation (same as the session's window `generation`).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "outcome": {
+          "description": "How the walk ended — see [`FindOutcome`].",
+          "default": "unknown",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindOutcome"
+            }
+          ]
+        },
+        "query": {
+          "description": "Criteria the session was started with.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindQueryInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scanned": {
+          "description": "Entries visited by the walk so far.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "session": {
+          "description": "This session's identity — the same value as [`FindResult::window`]'s `source_id`, new for every `find.start`. Name it in [`Query::FindStatus`] to have a replaced session refused, and compare it against a [`FindResult`] to drop a stale window.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total": {
+          "description": "Hit count so far.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -6324,6 +6652,30 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Status and counts of the active find session with no hit rows — [`FindStatus`]; for a background-search control that must not fetch hidden results.\n\n`session` names the session the caller is tracking (a previous [`FindStatus::session`] / window `source_id`); when a newer `find.start` has replaced it the query is refused with [`ApiErrorKind::StaleFindSession`] instead of answering for the replacement. Omitted → whatever session is active. Refused with [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`] like [`Self::Find`].",
+          "type": "object",
+          "required": [
+            "FindStatus"
+          ],
+          "properties": {
+            "FindStatus": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "default": null,
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Last computed multi-rename preview rows plus undo availability.\n\nUnarmed (no preview / no undo slot) answers with empty rows and `undo_slot_armed: false` / `apply_job_completed: false` — absence is data, not an error. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
           "type": "string",
           "enum": [
@@ -7077,6 +7429,19 @@ expression: rendered
           "properties": {
             "Find": {
               "$ref": "#/definitions/FindResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::FindStatus`] — find status and counts, no rows.",
+          "type": "object",
+          "required": [
+            "FindStatus"
+          ],
+          "properties": {
+            "FindStatus": {
+              "$ref": "#/definitions/FindStatus"
             }
           },
           "additionalProperties": false

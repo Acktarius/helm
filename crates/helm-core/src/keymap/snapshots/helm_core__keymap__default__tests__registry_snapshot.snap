@@ -1689,6 +1689,28 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "find.close_results",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "description": "`find.close_results`' optional argument: which tab leaves its find-results overlay, named by the opaque [`helm_api::TabId`] in `tab` — the same key [`TabCloseArgs`], [`TabActivateArgs`] and [`FileActivateArgs`] use.\n\nOmitted (`null`, `{}` or `{\"tab\": null}`) means the active tab at dispatch. An explicit id resolves that exact live tab in either column without activating it; an unknown id is refused with [`crate::CoreError::UnknownTab`], never retargeted. Unknown keys are refused too, so a misnamed tab key can never read as \"no tab\" and close whatever tab happens to be active.",
+      "properties": {
+        "tab": {
+          "description": "The tab to close results in; `None` = the active tab.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "FindCloseResultsArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
     "id": "find.feed_to_listbox",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
