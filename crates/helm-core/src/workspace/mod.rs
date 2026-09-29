@@ -238,7 +238,8 @@ fn open_resolved_session(
 /// Apply configured `[panel]` defaults (`show_hidden`, `sort_key`/
 /// `sort_direction`) to a freshly opened `session` — shared by every place
 /// that CREATES a tab ([`Self::new_with_clock_drives_and_settings`]'s
-/// initial two tabs, [`lifecycle`]'s `tab.new`), never by a tab being
+/// initial two tabs, [`lifecycle`]'s `tab.new`) and by navigation
+/// ([`navigation`]'s `navigate_file_tab`), never by a tab being
 /// RESTORED (`session_persist`'s `open_restored_tab`, which does not call
 /// this), per the workspace-session spec's "the configured defaults apply
 /// to tabs being created, not to tabs being restored."
