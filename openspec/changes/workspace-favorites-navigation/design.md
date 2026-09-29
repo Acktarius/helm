@@ -64,6 +64,8 @@ Modes are current tab, new tab in invoking pane, other captured tab, new tab in 
 
 Async connection/completion replies carry attempt/query IDs and capture generations. Closed/moved tabs or user navigation during a pending attempt invalidate the action; never retarget it to a new active tab. Repeated activation coalesces into one intent. Remote acceptance can transition to the existing loading/unavailable pane without blocking for metadata; listing success and connection acceptance remain distinct. Cancellation removes navigation interest, while late OS mount completion follows existing network semantics.
 
+Resolution is separable from navigation: a **pick-only** mode resolves any search result, favorite or explicit path into the same typed destination and returns it without touching a pane, tab, selection, history or connection. Destination forms (copy/move, favorites-as-destinations F1) consume it; this change only exposes and tests it.
+
 Remote favorites resolve their saved connection ID and provider-relative subfolder only on explicit activation. Reuse sign-in/trust/recovery; credentials are never stored in a favorite. Connection rename preserves references; forgotten connections leave repair choices. Saving an unsaved remote first completes shared Save connection, then saves the favorite; report separate outcomes if connection saving succeeds but favorite persistence fails. Retry saving must not duplicate the connection.
 
 ### 7. Preserve commands while making the changed contract explicit

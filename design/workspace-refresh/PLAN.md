@@ -62,6 +62,14 @@ remain proposed and do not supersede approved visual references.
 
 Planning product e2e is `notApplicable`; no runtime behavior changed.
 
+## Favorites follow-ons — planned September 29, 2026
+
+The user settled the favorites naming, destination, suggestion and grouping
+decisions and accepted a nine-change follow-on roadmap (F1–F9) in
+[FAVORITES.md](FAVORITES.md#follow-on-roadmap). Each is a separate OpenSpec
+change; implementation starts after 8b and 9 complete and sync, with any extra
+dependency named in the roadmap. They do not change orders 0–9.
+
 ## Desktop Find extension — updated September 9, 2026
 
 Order 8a, [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md),

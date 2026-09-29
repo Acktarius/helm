@@ -56,6 +56,17 @@ Core SHALL distinguish explicit platform paths and supported remote addresses fr
 - **WHEN** local completion traverses a large parent while a file operation is active
 - **THEN** completion returns bounded windows with coverage state, can be cancelled, and does not block workspace operations behind provider I/O
 
+### Requirement: Folder results can be picked without navigating
+Core SHALL offer a pick-only resolution of any folder search result, favorite ID or explicit path that returns the same typed destination activation would use, plus its display form and source, without changing any pane, tab, cursor, selection, history, recent-folder record or connection state. Pick-only resolution SHALL NOT start connection attempts, listings or metadata probes; a remote destination SHALL be returned as its durable saved-connection reference. Invalid, unsupported or stale inputs SHALL return the same typed errors as activation.
+
+#### Scenario: Picking a favorite leaves the workspace unchanged
+- **WHEN** a caller resolves a favorite in pick-only mode while both panes have selections
+- **THEN** it receives the favorite's typed destination and every pane, tab, selection, history and recent record is unchanged
+
+#### Scenario: Picking a remote favorite does not connect
+- **WHEN** a remote favorite is resolved in pick-only mode while its server is disconnected
+- **THEN** the durable saved-connection reference is returned and no connection attempt, listing or sign-in prompt starts
+
 ### Requirement: Folder activation preserves explicit pane and tab intent
 Shared activation SHALL support captured current tab, new tab in invoking pane, captured other tab, new tab in other pane, and exact existing-tab switching. It SHALL carry pane/tab IDs and relevant route generations through asynchronous work. Other-pane modes SHALL retain invoking-pane focus and selection; ordinary modes SHALL focus their destination. Opening an already-current folder SHALL preserve cursor, selection and history. Local validation failure SHALL retain prior tabs/state and SHALL NOT create a failed empty tab. Remote activation SHALL retain existing prompt/loading/failure semantics without synchronous network preflight.
 

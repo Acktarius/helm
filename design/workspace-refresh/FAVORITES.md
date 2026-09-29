@@ -313,16 +313,72 @@ benchmarks were run. Preview screenshots document the proposal; they are not
 approved visual acceptance references. Unrelated pane reconciliation changes in
 the working tree are outside this proposal.
 
-## Follow-ons
+## Decisions — September 29, 2026
 
-| Follow-on | Value and boundary |
-| --- | --- |
-| **Saved folder pairs** | Restore a named source/destination pair. Show both paths; initially open new tabs in both panes and preserve existing tabs. Define partial connection failure and Undo before shipping. |
-| **Optional favorites strip** | One-click access to a handful of chosen folders, with overflow into the same picker. Default off to preserve file space. |
-| **Total/Double Commander import** | Reduce migration effort. Preview collisions and unsupported targets; never execute imported commands. |
-| **Frequency-based suggestions** | Surface repeated destinations without manual saving. Keep separate from saved order and prove value against recency alone. |
-| **Copy/move destination reuse** | Reuse the query service in destination forms. Choosing a favorite sets the destination; it must not navigate a pane or start an operation. |
-| **OS-wide access / sync** | Separate platform lifecycle and storage work, unnecessary for visible access inside Helm. |
+The user reviewed a proposal to make favorites a first-class part of Helm and
+decided the following. Organizing principle: **a saved place is a core value with
+a stable ID, usable wherever a path is accepted** — navigation, copy/move
+destinations, drag targets, keymap, CLI and TUI — not only a menu that changes
+folder.
+
+1. **Name: Favorites.** The toolbar button, the Ctrl+D dialog and the command
+   titles say Favorites (shipped September 29). Command IDs (`hotlist.*`), CLI
+   grammar, `hotlist.toml` and `HELM_HOTLIST_FILE` keep "hotlist"; typing
+   "hotlist" still finds the commands through their IDs and category.
+2. **Toolbar entrance.** Favorites replaced the toolbar's New folder, which
+   duplicated F7 in the shortcut bar (shipped September 29, VISUAL-CONTRACT.md
+   user toolbar correction). 8b retargets that button; it does not add another.
+3. **Favorites as copy/move destinations** ship as their own change after 8b and
+   [copy-move-dialog](../../openspec/changes/copy-move-dialog/proposal.md), not
+   inside 8b. Order of value: the F5/F6 destination field searches favorites;
+   then "Copy/Move selection here…" from the picker; then dropping files on the
+   toolbar Favorites button. Choosing a favorite only fills the destination — it
+   never starts an operation without the usual pre-flight confirmation. 8b's
+   folder query therefore supports a **pick-only** mode that returns a typed
+   destination without navigating (recorded in 8b).
+4. **Learned suggestions are on by default for local folders, with guardrails.**
+   Opt-in would leave the feature effectively unused, and the data is no more
+   sensitive than shell history or Explorer's recent folders. Guardrails: folders
+   only, never files; a visit count and last-visit day, not a visit log; about
+   500 entries with decay-based pruning; removable, network and temp locations
+   excluded by default plus user exclusions; its own file, never exported,
+   shared or imported with favorites; Clear all and per-entry Forget; turning it
+   off deletes the file; shown as "Suggested" and never reorders saved
+   favorites. 8b keeps session-only recents. Durable suggestions ship only after
+   measurement shows they beat plain recency.
+5. **Groups: one optional level.** Search finds favorites; groups help scanning
+   and acting on a set. Search crosses groups and matches group names
+   (`work src`); groups render as sections in the picker and quick menu; a group
+   can open as tabs; removing a group moves its entries to Ungrouped. No nested
+   groups (each level costs a step and a filing decision) and no tags.
+6. **Entries only navigate.** Unlike Total Commander, where hotlist entries can
+   run commands, Helm favorites are typed data; commands stay in the palette and
+   keymap. Learning never reorders saved entries, warm search does no I/O, and
+   every capability is drivable from `helm-cli`.
+
+## Follow-on roadmap
+
+Each follow-on is a separate OpenSpec change. Implementation starts after 8b
+**and** order 9 (TUI) complete and sync, so every follow-on updates the shared
+core, CLI, desktop and TUI consumers together; each change names any further
+dependency. Suggested order is F1–F4, then F5–F9 as the earlier ones prove their
+value. Artifacts are planning only; nothing below is implemented.
+
+| Order | OpenSpec change | Outcome | Extra dependencies |
+| --- | --- | --- | --- |
+| F1 | [favorites-as-destinations](../../openspec/changes/favorites-as-destinations/proposal.md) | F5/F6 destination field searches favorites; picker Copy/Move selection here; drop files on the toolbar button | copy-move-dialog |
+| F2 | [favorites-quick-access](../../openspec/changes/favorites-quick-access/proposal.md) | Toolbar chevron quick menu (top favorites, recents); saved-folder star and label in the path bar; per-favorite key bindings | — |
+| F3 | [favorite-places](../../openspec/changes/favorite-places/proposal.md) | Entries that restore a left/right pair, a group opened as tabs, or per-entry view (sort, filter, hidden files, cursor) | — |
+| F4 | [favorite-alias-paths](../../openspec/changes/favorite-alias-paths/proposal.md) | `@alias/sub/path` accepted by the path bar, Go to folder, F5/F6, TUI and `helm-cli` | F1 for the F5/F6 field |
+| F5 | [folder-suggestions](../../openspec/changes/folder-suggestions/proposal.md) | Durable, decayed visit ranking shown as Suggested, default on with the guardrails above | Measurement gate against recency |
+| F6 | [favorite-dynamic-targets](../../openspec/changes/favorite-dynamic-targets/proposal.md) | Targets resolved at open: date templates, known folders and environment variables, newest matching child, project root | F4 token grammar where shared |
+| F7 | [favorite-durable-identity](../../openspec/changes/favorite-durable-identity/proposal.md) | Favorites follow renamed or moved folders through file-system IDs; health from recorded outcomes, never probing | — |
+| F8 | [project-places](../../openspec/changes/project-places/proposal.md) | `.helm/places.toml` inside a folder contributes scoped, navigation-only entries while you work under it | — |
+| F9 | [favorites-import-export](../../openspec/changes/favorites-import-export/proposal.md) | Import from Total Commander, Double Commander, Explorer Quick Access, GTK bookmarks and Finder; export | — |
+
+Still deferred, with no change planned: a permanent favorites strip (the F2
+quick menu covers one-click access without costing pane width) and OS-wide
+access or cross-device sync.
 
 The intended advantage is a consistent whole: fast recall, visible entrances,
 predictable saved order, explicit targeting and durable remote folders. Demonstrate

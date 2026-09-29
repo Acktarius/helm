@@ -35,6 +35,7 @@
 - [ ] 5.3 Implement common activation for current/new/other/other-new targets and exact existing-tab switching with captured IDs/route generations; test source focus/selection, same-folder no-op and local failure without extra tabs.
 - [ ] 5.4 Test and implement closed/moved/navigated target refusal, cancelled/late intents and repeated activation coalescing; verify successful acceptance versus actual remote listing outcomes.
 - [ ] 5.5 Add CLI product loops for every target mode, exact destination listing/cursor/history and unchanged opposite/source state; exercise invalid paths and completion cancellation through the public API.
+- [ ] 5.6 Expose pick-only resolution for results, favorite IDs and explicit paths (the destination-form seam for favorites-as-destinations F1); test that it returns typed targets and typed errors while panes, tabs, selections, history, recents and connections stay unchanged, and cover it in a CLI loop.
 
 ## 6. Resolve durable remote favorites
 
