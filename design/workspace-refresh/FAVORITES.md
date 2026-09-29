@@ -376,6 +376,13 @@ value. Artifacts are planning only; nothing below is implemented.
 | F8 | [project-places](../../openspec/changes/project-places/proposal.md) | `.helm/places.toml` inside a folder contributes scoped, navigation-only entries while you work under it | — |
 | F9 | [favorites-import-export](../../openspec/changes/favorites-import-export/proposal.md) | Import from Total Commander, Double Commander, Explorer Quick Access, GTK bookmarks and Finder; export | — |
 
+Cross-change contracts to freeze when the second of each pair lands: F3 and F6
+each raise the `hotlist.toml` version only while their features are present
+(whichever lands second takes the next number); F7 keeps identity and health in
+a sidecar and F5 in its own file, and F9 never exports or imports either; F1's
+drop-on-toolbar menu reuses F2's quick menu; F4's `@alias` text replaces F1's
+plain-word suggestions in the F5/F6 field.
+
 Still deferred, with no change planned: a permanent favorites strip (the F2
 quick menu covers one-click access without costing pane width) and OS-wide
 access or cross-device sync.

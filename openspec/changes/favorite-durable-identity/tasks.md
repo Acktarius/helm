@@ -1,0 +1,55 @@
+## 1. Reconcile foundations and freeze contracts
+
+- [ ] 1.1 Confirm `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (9) are complete and synced. Record in the evidence README the final favorite ID format, canonical target encoding, store lock primitive, revision/Undo API, activation result variants, recent-visit hook point and pick-only seam. Verify this by citing the synced main specs and code paths.
+- [ ] 1.2 Add failing regressions. First, a renamed local favorite currently yields only missing-folder repair. Second, picker open, search over 1,000 favorites and pick-only make zero provider, identity and sidecar calls, using counting doubles. Verify both are red (the zero-I/O guard is green only when 8b already satisfies it) before behavior changes.
+- [ ] 1.3 Freeze the sidecar schema and bounds, the closed failure-cause set and its `VfsError`/connection-result mapping table, the `hotlist.relocate` argument schema, the activation outcome variants, and the musl `statx` choice. Verify with catalog/schema snapshot drafts and a mapping-table unit test.
+
+## 2. Platform identity port
+
+- [ ] 2.1 Add `helm_platform::folder_identity` with the capture/resolve port, typed unsupported reasons and resolution results, plus a scriptable counting Fake covering volumes, moves, trash placement and delays. Verify with unit tests of the Fake's contract.
+- [ ] 2.2 Implement Windows capture/resolve: NTFS/ReFS plus the open-by-ID flag check, remote rejection, `FileIdInfo`, ancestor volume-serial confinement, `OpenFileById`, final-path normalization under the recorded root, and verify-by-path. Verify with Windows integration tests: rename, move across subtrees, serial mismatch, Recycle Bin placement and FAT/exFAT reason (or a documented skip when no image can be mounted).
+- [ ] 2.3 Implement macOS capture/resolve: the `MNT_LOCAL` and persistent-object-ID checks, volume UUID, `fsgetpath` declaration with the `/.vol` + `F_GETPATH` fallback, and firmlink normalization. Verify with macOS integration tests on APFS: rename, move, UUID mismatch, Trash placement and creation-time guard.
+- [ ] 2.4 Implement Linux capture and bounded search: `statx` birth time, `f_fsid`, the network/FUSE/overlay denylist, ascent ≤ 3, depth ≤ 3, ≤ 10,000 entries, ≤ 500 ms, no symlink follow, no mount crossing, trash/staging exclusion and ambiguity. Verify with Linux integration tests on ext4 (rename in place, ancestor rename, distant move reporting limited coverage, bind-mount ambiguity or skip) and a unit test that counts entries examined.
+- [ ] 2.5 Enforce the 2-second deadline, typed busy/timeout and cancellation on a dedicated worker. Verify with Fake-delay tests proving the workspace lock is never held and that a late result is discarded.
+
+## 3. Core sidecar and outcome recording
+
+- [ ] 3.1 Implement the `<stem>-state.toml` store: v1 schema, lazy creation, target digest, bounds, separate lock with a 2-second wait, atomic replace, monotonic merge and pruning against a valid revision only. Verify with tests for concurrent writers, pruning, store-load-failure non-pruning and `HELM_HOTLIST_FILE` sibling placement.
+- [ ] 3.2 Implement failure policy: `.corrupt` set-aside, newer-version read-only, oversized input and dropped updates on lock/I/O failure, each without affecting favorites or navigation. Verify with fixture tests for each case.
+- [ ] 3.3 Hook outcome recording into 8b's activation and recent-visit points for favorite-sourced activations only, with a coalescing single-writer recorder and the per-day skip. Verify with tests counting writes (5 same-day successes → 1 write) and proving no record for cancellation, supersession, stale target, no-op, pick-only and Open once.
+- [ ] 3.4 Capture identity after durable save or target edit and after each successful local open, off the lock, writing only on change. Verify that the upgrade backfill test, the unchanged-identity no-write test and the remote-never-identity test pass.
+- [ ] 3.5 Add `favorites.record_health` (default true) to the settings schema: off clears health and keeps identity, and on starts empty. Verify with settings round-trip and clear/keep tests.
+
+## 4. Relocation offer and confirmation
+
+- [ ] 4.1 On explicit activation that fails as missing, with a digest-valid identity, run one resolution and return typed outcomes. Hold offers in a workspace table with 128-bit tokens, a 5-minute expiry, and invalidation on newer activation or revision change. Verify with core tests proving no pane, tab or store change for every outcome.
+- [ ] 4.2 Register `hotlist.relocate` (no default binding, availability metadata, discoverable wording) implementing re-verification, `update_and_open` through 8b's revision-checked edit plus Undo, and `open_once` in the captured destination mode. Verify with tests for a stale token, a candidate moved again, a revision conflict, Undo restoring the old target, and `open_once` leaving the revision unchanged.
+- [ ] 4.3 Extend `helm-api` observations with health and identity status, plus the activation and confirm variants. Update the version narrative, schema/catalog insta snapshots and generated TypeScript deliberately. Verify with `cargo test -p helm-api` and reviewed snapshot diffs.
+
+## 5. helm-cli product loop
+
+- [ ] 5.1 Extend `query hotlist` output with health and identity fields, and print typed `hotlist.go`/`hotlist.relocate` outcomes. Verify with CLI output snapshot tests.
+- [ ] 5.2 Add a `helm-cli workspace` integration loop on the CI OS's real file system: add a favorite, rename the folder on disk, run `hotlist.go` (offer), then `hotlist.relocate update_and_open`. Assert the new target in `query hotlist`, the new folder's listing contents, `last_success` for today, Undo restoring the old target, and an `open_once` variant with an unchanged revision.
+- [ ] 5.3 Add CLI loops for a missing favorite without identity (ordinary repair), a trash placement (no update offered) and `favorites.record_health=false`. Assert domain state and sidecar contents after a fresh process.
+
+## 6. Desktop wiring and acceptance
+
+- [ ] 6.1 Render recorded health in picker rows and identity status in manager details from observations, with text and accessible descriptions. Verify with frontend unit tests that opening the picker issues no identity or health requests beyond 8b's paged query.
+- [ ] 6.2 Implement the nested relocation prompt: full candidate path, Update and open, Open once, Cancel, retained Edit path/Remove, Escape and focus return, Saved · Undo feedback, and an outcome message for each other result. For activations from bindings outside the picker, open the picker for the captured pane. Verify with frontend tests for each outcome.
+- [ ] 6.3 Extend native Playwright/WebKitGTK acceptance (Linux): rename a favorite's folder on disk, press Enter, choose Update and open, and assert the pane listing and persisted target. Then Escape-decline and trash cases. Capture Daylight/Night states for visual review. State that Windows/macOS desktop coverage relies on the CLI and platform tests.
+
+## 7. TUI consumer
+
+- [ ] 7.1 Show compact health and identity status in order 9's terminal picker and manager, and add the relocation confirmation through `hotlist.relocate` with a message for each other outcome. Verify with TUI state tests and a real-binary run that updates a renamed favorite and checks a fresh CLI query.
+
+## 8. Docs, examples and help
+
+- [ ] 8.1 Ship `hotlist-state.toml.example` and a schema description beside `hotlist.toml.example`, plus a settings example with `favorites.record_health`. Verify with a test that loads both examples.
+- [ ] 8.2 Update `docs/user-guide.md` (health meaning; "Moved to…" flow; per-platform support matrix and limits, including Linux limited search, removable drive letters, FAT/exFAT, network and musl; privacy; excluding the sidecar from sync), `docs/running-helm.md` (CLI relocation loop) and `docs/tc-migration.md` if hotlist behavior notes change. Also update command discovery and Keyboard Help wording for `hotlist.relocate`. Verify with a docs link check and a command-catalog discovery test.
+
+## 9. Verify, measure and finish
+
+- [ ] 9.1 Run the scoped suites with no failures beyond separately recorded pre-existing ones: `cargo test -p helm-platform -p helm-core -p helm-api -p helm-tui`, `cargo test -p helm-cli --lib` plus the affected non-soak CLI targets, `cargo clippy` on each touched crate with `-D warnings`, `cargo fmt --check`, and the frontend typecheck/lint/unit checks.
+- [ ] 9.2 Measure identity capture per successful open and open-by-ID resolution on recorded reference hardware against the proposed ≤ 2 ms and ≤ 50 ms p95 targets, and the Linux search's worst case against its bounds. Confirm with counters that browsing does zero identity work. Record the results without changing P1 gates.
+- [ ] 9.3 Record evidence under `design/workspace-refresh/evidence/favorite-durable-identity/`: per-OS test coverage, CLI transcripts, native captures and the support matrix. Update the FAVORITES.md roadmap row's status.
+- [ ] 9.4 Review and fix findings, including a security pass over volume confinement, trash exclusion, token handling and sidecar trust. Commit the implementation, archive after every task passes, run the archive-to-adr judgment (a machine-local favorite state sidecar amending ADR-0078, and the identity support matrix), and commit the archive.
