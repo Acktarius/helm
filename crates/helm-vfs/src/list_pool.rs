@@ -119,17 +119,27 @@ pub(crate) struct PoolConfig {
 }
 
 impl PoolConfig {
-    /// Default geometry: available parallelism, clamped to `1..=MAX_WORKERS`,
-    /// with the standard [`CHUNK`] size. A platform that cannot report its
-    /// parallelism degrades to a single worker rather than guessing.
+    /// Default geometry: one worker per hardware thread less the one the
+    /// producer's `read_dir` keeps busy, clamped to `1..=MAX_WORKERS`, with
+    /// the standard [`CHUNK`] size — so a pool never runs more threads than
+    /// the machine has. A platform that cannot report its parallelism
+    /// degrades to a single worker rather than guessing.
     pub(crate) fn detect() -> Self {
         let workers = thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
+            .map_or(1, |n| n.get().saturating_sub(1))
             .clamp(1, MAX_WORKERS);
         Self {
             workers,
             chunk: CHUNK,
+        }
+    }
+
+    /// This geometry with at most `max` workers (normalised to at least `1`,
+    /// as in [`Self::with_workers`]).
+    pub(crate) fn capped(self, max: usize) -> Self {
+        Self {
+            workers: self.workers.min(max.max(1)),
+            ..self
         }
     }
 
@@ -729,6 +739,27 @@ mod tests {
         assert!(config.workers <= MAX_WORKERS);
         assert_eq!(config.chunk, CHUNK);
         assert_eq!(PoolConfig::with_workers(0).workers, 1);
+    }
+
+    /// Workers plus the producer never outnumber the machine's threads
+    /// (bar the one-worker floor on a single-threaded machine).
+    #[test]
+    fn detect_leaves_a_hardware_thread_for_the_producer() {
+        let threads = thread::available_parallelism().map_or(1, |n| n.get());
+        let workers = PoolConfig::detect().workers;
+        assert!(
+            workers < threads.max(2),
+            "{workers} workers + producer on {threads} threads"
+        );
+    }
+
+    #[test]
+    fn capped_lowers_but_never_raises_or_zeroes_the_worker_count() {
+        let pool = PoolConfig::with_workers(6);
+        assert_eq!(pool.capped(2).workers, 2);
+        assert_eq!(pool.capped(10).workers, 6);
+        assert_eq!(pool.capped(0).workers, 1);
+        assert_eq!(pool.capped(2).chunk, CHUNK);
     }
 
     #[test]

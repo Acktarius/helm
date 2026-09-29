@@ -130,9 +130,17 @@ pub struct Capabilities {
     pub undo_backup: bool,
 }
 
-/// Options for [`VfsProvider::list`]. Phase 0 leaves this empty.
+/// Options for [`VfsProvider::list`].
 #[derive(Debug, Clone, Default)]
-pub struct ListOptions {}
+pub struct ListOptions {
+    /// Most helper threads the provider may use for this one listing:
+    /// `None` is the provider's own default, `Some(0)` lists on the calling
+    /// thread. A caller that already lists directories side by side (a
+    /// recursive find) passes what it has left over, so nested pools never
+    /// add up to more threads than the machine has. Providers that list
+    /// without helper threads ignore it.
+    pub max_workers: Option<usize>,
+}
 
 /// A caller-chosen label for whatever a provider stages during one write.
 ///

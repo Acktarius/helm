@@ -1789,6 +1789,7 @@ impl LocalProvider {
     pub(crate) fn list_with_liveness(
         &self,
         path: &VPath,
+        opts: &ListOptions,
         liveness: Arc<()>,
     ) -> Result<ListingStream> {
         let dir = self.resolve(path)?;
@@ -1807,15 +1808,24 @@ impl LocalProvider {
         // alone rules out an undo backup or marker for nearly every entry,
         // so the joined path is only built for a name shaped like one.
         let ownership_dir = dir.clone();
-        let entries = parallel_map(read_dir, entry_result_from_fs, self.stat_pool, liveness)
-            .filter(move |item| {
-                item.as_ref().map_or(true, |entry| {
-                    let name = entry.name.as_os_str();
-                    !is_staging_name(name)
-                        && (!is_internal_name(name)
-                            || !is_owned_internal_path(&ownership_dir.join(name)))
-                })
-            });
+        let listed = move |item: &Result<DirEntry>| {
+            item.as_ref().map_or(true, |entry| {
+                let name = entry.name.as_os_str();
+                !is_staging_name(name)
+                    && (!is_internal_name(name)
+                        || !is_owned_internal_path(&ownership_dir.join(name)))
+            })
+        };
+        // No helper threads left: the caller is already one of several
+        // listing side by side, so the entries are mapped as it pulls them.
+        if opts.max_workers == Some(0) {
+            let entries = read_dir.map(entry_result_from_fs).filter(listed);
+            return Ok(ListingStream::from_iter(entries));
+        }
+        let pool = opts
+            .max_workers
+            .map_or(self.stat_pool, |max| self.stat_pool.capped(max));
+        let entries = parallel_map(read_dir, entry_result_from_fs, pool, liveness).filter(listed);
         Ok(ListingStream::from_iter(entries))
     }
 
@@ -1982,10 +1992,11 @@ impl VfsProvider for LocalProvider {
     /// failure as an `Err` item in place rather than aborting, and is still
     /// lazy — no thread is spawned, and no directory entry is read, until
     /// the caller pulls the first item. A directory smaller than one pool
-    /// chunk spawns no thread at all. Dropping the stream tears the pool
+    /// chunk spawns no thread at all, and [`ListOptions::max_workers`] caps
+    /// the pool (`Some(0)`: none). Dropping the stream tears the pool
     /// down; see the `list_pool` module docs for the full protocol.
-    fn list(&self, path: &VPath, _opts: ListOptions) -> Result<ListingStream> {
-        self.list_with_liveness(path, Arc::new(()))
+    fn list(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream> {
+        self.list_with_liveness(path, &opts, Arc::new(()))
     }
 
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
@@ -3865,7 +3876,7 @@ mod tests {
         let provider = LocalProvider::new(dir.path().to_path_buf()).with_stat_workers(8);
         let liveness = Arc::new(());
         let mut stream = provider
-            .list_with_liveness(&vp("/"), Arc::clone(&liveness))
+            .list_with_liveness(&vp("/"), &ListOptions::default(), Arc::clone(&liveness))
             .expect("list root");
 
         // 2 = this test's clone + the not-yet-started stream's own. Any
@@ -3883,6 +3894,61 @@ mod tests {
             || Arc::strong_count(&liveness) == 1,
             POOL_DEADLINE
         ));
+    }
+
+    /// `max_workers: Some(0)` — a caller already listing side by side, such
+    /// as a parallel find — maps a multi-chunk directory on the calling
+    /// thread: the liveness token is never handed to a thread.
+    #[test]
+    fn a_listing_with_no_workers_left_starts_no_thread() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..1600 {
+            std::fs::write(dir.path().join(format!("f{i:04}")), b"").expect("write");
+        }
+        let provider = LocalProvider::new(dir.path().to_path_buf()).with_stat_workers(8);
+        let liveness = Arc::new(());
+        let opts = ListOptions {
+            max_workers: Some(0),
+        };
+        let mut listed = 0;
+        for item in provider
+            .list_with_liveness(&vp("/"), &opts, Arc::clone(&liveness))
+            .expect("list root")
+        {
+            item.expect("entry");
+            listed += 1;
+            assert_eq!(Arc::strong_count(&liveness), 1, "no thread may hold it");
+        }
+        assert_eq!(listed, 1600);
+    }
+
+    /// `max_workers: Some(n)` caps the stat pool: across a four-chunk
+    /// directory that an 8-worker pool would give four workers, at most the
+    /// producer and two workers ever hold the liveness token.
+    #[test]
+    fn a_listing_worker_cap_bounds_the_stat_pool() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..1600 {
+            std::fs::write(dir.path().join(format!("f{i:04}")), b"").expect("write");
+        }
+        let provider = LocalProvider::new(dir.path().to_path_buf()).with_stat_workers(8);
+        let liveness = Arc::new(());
+        let opts = ListOptions {
+            max_workers: Some(2),
+        };
+        let mut peak = 0;
+        let mut listed = 0;
+        for item in provider
+            .list_with_liveness(&vp("/"), &opts, Arc::clone(&liveness))
+            .expect("list root")
+        {
+            item.expect("entry");
+            listed += 1;
+            peak = peak.max(Arc::strong_count(&liveness));
+        }
+        assert_eq!(listed, 1600);
+        // This test's clone + the producer + two workers.
+        assert!(peak <= 4, "the cap was exceeded: {peak} live tokens");
     }
 
     /// Cancellation over a real, large tree: dropping the stream partway
@@ -3908,7 +3974,7 @@ mod tests {
         let provider = LocalProvider::new(dir.path().to_path_buf()).with_stat_workers(4);
         let liveness = Arc::new(());
         let mut stream = provider
-            .list_with_liveness(&vp("/"), Arc::clone(&liveness))
+            .list_with_liveness(&vp("/"), &ListOptions::default(), Arc::clone(&liveness))
             .expect("list root");
 
         let mut pulled = 0;

@@ -1107,6 +1107,45 @@ mod tests {
         );
     }
 
+    /// A listing may start the helper threads the walk leaves spare: with
+    /// one worker, none; with four and only the root in flight, three.
+    #[test]
+    fn listings_get_only_the_threads_the_walk_leaves_spare() {
+        let seen = |workers| {
+            let provider = Arc::new(OptionsSpyProvider {
+                inner: FakeVfs::builder().dir("/").file("/a.txt", 1).build(),
+                seen: Mutex::new(Vec::new()),
+            });
+            let session = start_with_workers(
+                Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>,
+                FindQuery::new(root(), "*.txt", None),
+                workers,
+            );
+            wait_complete(&session);
+            let seen = lock_or_recover(&provider.seen).clone();
+            seen
+        };
+        assert_eq!(seen(1), vec![Some(0)]);
+        assert_eq!(seen(4), vec![Some(3)]);
+    }
+
+    /// Delegates to a [`FakeVfs`], recording each `list` call's worker cap.
+    struct OptionsSpyProvider {
+        inner: FakeVfs,
+        seen: Mutex<Vec<Option<usize>>>,
+    }
+
+    impl VfsProvider for OptionsSpyProvider {
+        fn capabilities(&self) -> Capabilities {
+            self.inner.capabilities()
+        }
+
+        fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            lock_or_recover(&self.seen).push(opts.max_workers);
+            self.inner.list(path, opts)
+        }
+    }
+
     /// Delegates to a [`FakeVfs`], recording which threads call `list`.
     struct ThreadSpyProvider {
         inner: FakeVfs,

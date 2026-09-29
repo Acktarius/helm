@@ -673,7 +673,7 @@ fn walk_worker(context: &Arc<WalkContext>) {
     let shared = &context.shared;
     let mut name_matcher = context.name_matcher.clone();
     loop {
-        let (task, start_another) = {
+        let (task, start_another, spare) = {
             let mut walk = lock_or_recover(&shared.walk);
             let task = loop {
                 if walk.finished {
@@ -717,7 +717,12 @@ fn walk_worker(context: &Arc<WalkContext>) {
             if start_another {
                 walk.workers += 1;
             }
-            (task, start_another)
+            // Helper threads a listing may start: what the walk's cap leaves
+            // beside its busy workers, so a big directory still lists in
+            // parallel at a narrow point of the walk but nested pools never
+            // add up to more threads than the machine has.
+            let spare = context.max_workers.saturating_sub(walk.workers - walk.idle);
+            (task, start_another, spare)
         };
         if start_another {
             spawn_worker(context);
@@ -725,7 +730,7 @@ fn walk_worker(context: &Arc<WalkContext>) {
 
         match task {
             Task::List(list) => {
-                let listed = list_dir(context, &mut name_matcher, &list);
+                let listed = list_dir(context, &mut name_matcher, &list, spare);
                 let mut walk = lock_or_recover(&shared.walk);
                 if walk.finished {
                     return;
@@ -785,15 +790,20 @@ fn spawn_worker(context: &Arc<WalkContext>) {
     }
 }
 
-/// List one directory: count its entries, apply every filter but content,
-/// and return content candidates to scan as `(hit slot, path)`.
+/// List one directory with at most `spare` helper threads: count its
+/// entries, apply every filter but content, and return content candidates
+/// to scan as `(hit slot, path)`.
 fn list_dir(
     context: &WalkContext,
     name_matcher: &mut FindNameMatcher,
     task: &DirTask,
+    spare: usize,
 ) -> Result<(DirOutcome, Vec<(usize, VPath)>)> {
     let shared = &context.shared;
-    let stream = context.provider.list(&task.dir, ListOptions::default())?;
+    let opts = ListOptions {
+        max_workers: Some(spare),
+    };
+    let stream = context.provider.list(&task.dir, opts)?;
     let mut outcome = DirOutcome::default();
     let mut scans = Vec::new();
     for item in stream {
