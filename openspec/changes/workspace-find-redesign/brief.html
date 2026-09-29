@@ -1,0 +1,118 @@
+<!-- forge-brief-specs-hash:032547628429132a -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find redesign — operator brief</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.55;
+         color: #1a1a1a; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+  code { background: #f0f0f0; padding: 0.1em 0.3em; border-radius: 3px; }
+  table { border-collapse: collapse; width: 100%; } td, th { border-bottom: 1px solid #e0e0e0; padding: 0.35rem 0.5rem; text-align: left; vertical-align: top; }
+  .mermaid { background: #fafafa; border: 1px solid #e0e0e0; border-radius: 6px; padding: 1rem; }
+</style>
+</head>
+<body>
+
+<h1>Find redesign — what will be built</h1>
+
+<h2>TL;DR</h2>
+<p>Today's Find dialog lets Advanced filters squeeze the results almost out of
+view, and once you send results to a pane there is no obvious way back to the
+folder you were in. After this change Find becomes a proper search workspace:
+everyday fields sit beside the results, specialist options get their own page,
+searches can be saved, results can be narrowed and sorted, and a fed pane has a
+clear <strong>Close results</strong> button that returns you to your real folder
+exactly as you left it.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>Three tabs in the dialog: Search, Advanced, Saved.</strong> Search keeps the six
+    everyday fields (name, content, scope, maximum depth, location, file type) next to the
+    results; Advanced and Saved use the full width. Switching tabs never loses your results.</li>
+  <li><strong>Close results</strong> on a pane that shows search hits: you are back in the
+    folder you were in, with the same cursor, selection, filter, sort and scroll position —
+    no navigation, no history entry, and the search itself keeps running for other panes.</li>
+  <li><strong>Escape, X and Close now hide the dialog instead of cancelling</strong> the search.
+    A running search keeps going in the background with Reopen and Stop in the status area.
+    <em>Discard search</em> is the explicit way to throw it away. (The terminal UI keeps its
+    current Escape behaviour.)</li>
+  <li><strong>Honest status:</strong> you can tell Stopped (partial) from Complete, Empty and
+    Failed, and which roots or files were skipped and why.</li>
+  <li><strong>Search more precisely:</strong> several folders at once (current, both panes,
+    selected, or up to 16 custom), folders to exclude before they are read, exact / pattern /
+    regex name matching, separate case options for names and contents, file-type groups,
+    date ranges and "older than", and "does <em>not</em> contain" text (files that could not be
+    read never count as matches).</li>
+  <li><strong>Saved and recent searches:</strong> up to 100 named searches in a small settings
+    file, and the last 10 searches if you opt in. Loading one only fills the form; it never
+    starts a search by itself.</li>
+  <li><strong>Work with the results:</strong> narrow, sort and page through everything found
+    (not just the visible page), and preview matching text lines with F3.</li>
+  <li>Everything is also available from <code>helm-cli</code>, so it is tested headlessly.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>The search engine stays in the core; the dialog only shows windows of results
+(50 rows at a time). A new core command, <code>find.close_results</code>, removes the
+results overlay from one specific tab and restores that tab's real folder listing,
+which was kept alive underneath the whole time. Searches are described by one typed
+criteria model shared by the desktop, the terminal UI and the CLI, and saved
+searches store only the criteria, never the results.</p>
+<pre class="mermaid">
+flowchart LR
+  F[Find dialog<br/>Search · Advanced · Saved] -->|criteria| C[Core search session]
+  C -->|bounded result windows| F
+  F -->|Show in pane| P[Pane shows results overlay]
+  P -->|Close results| R[Same pane, real folder restored<br/>cursor · selection · sort · scroll]
+  F -->|Escape / X| H[Hidden; search keeps running<br/>Reopen · Stop in status]
+  H -->|Discard search| X[Search removed]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Escape in the desktop Find dialog hides it rather than cancelling — use Stop or Discard
+    search to end a search.</li>
+  <li>A fed pane has its own results header with Edit search and Close results; breadcrumbs are
+    no longer the only way out.</li>
+  <li>A new <code>saved-searches.json</code> file appears in the Helm config folder once you
+    save a search.</li>
+  <li>New CLI commands for closing results, saved searches and result refinement.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>This is a large change (38 tasks) touching core search, the API used by all frontends,
+    the CLI, the desktop dialog and the terminal UI's command list.</li>
+  <li>The folder behind a results overlay may change while you look at results; Helm restores
+    the live folder, not a frozen snapshot.</li>
+  <li>Automated desktop acceptance runs only on Linux; on Windows it is checked by driving the
+    real app, and visual captures still need your sign-off.</li>
+  <li>Search speed work landed recently on master (parallel walk, binary skip); the new criteria
+    must keep those gains.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>A search index, document text extraction, searching inside archives, duplicate finding.</li>
+  <li>Several searches running at once; sorting or multi-selecting inside a fed pane.</li>
+  <li>General boolean rule trees (AND/OR editors).</li>
+  <li>Changing the terminal UI's Find presentation (that is the later TUI redesign).</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Size</th></tr>
+  <tr><td>1</td><td>Confirm foundations; reproduce the collapsed-results and no-exit problems as failing tests</td><td>3 tasks</td></tr>
+  <tr><td>2</td><td>Core Close results command, honest stopped/complete status, API and CLI proof</td><td>5 tasks</td></tr>
+  <tr><td>6</td><td>Expanded criteria: multiple roots, exclusions, matching modes, types/dates, negative text, skip reports</td><td>7 tasks</td></tr>
+  <tr><td>7</td><td>Saved/recent searches, result refinement/sort/preview, upgraded fields and native checks</td><td>8 tasks</td></tr>
+  <tr><td>3</td><td>New dialog layout: tabs, result rows, status states</td><td>5 tasks</td></tr>
+  <tr><td>4</td><td>Hide vs Stop vs Discard, results header with Close results, safe restore</td><td>5 tasks</td></tr>
+  <tr><td>5</td><td>Tests, native acceptance, visual captures, docs, review and archive</td><td>5 tasks</td></tr>
+</table>
+
+</body>
+</html>

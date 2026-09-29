@@ -1,8 +1,8 @@
 ## 1. Confirm foundations and reproduce the gaps
 
-- [ ] 1.1 Confirm workspace-network-recovery is completed and synced; reconcile final routes, shared chrome and find API metadata before implementation.
-- [ ] 1.2 Reproduce Advanced collapsing results and the missing pane exit in the native fixture; add failing geometry/wiring regressions using the four supplied screenshot cases.
-- [ ] 1.3 Add failing core tests for state restoration, inactive/moved/closed tabs, stale overlays, multiple fed tabs and no directory-session replacement; inventory viewport/quick-view consumers.
+- [x] 1.1 Confirm workspace-network-recovery is completed and synced; reconcile final routes, shared chrome and find API metadata before implementation.
+- [x] 1.2 Reproduce Advanced collapsing results and the missing pane exit in the native fixture; add failing geometry/wiring regressions using the four supplied screenshot cases.
+- [x] 1.3 Add failing core tests for state restoration, inactive/moved/closed tabs, stale overlays, multiple fed tabs and no directory-session replacement; inventory viewport/quick-view consumers.
 
 ## 2. Expose safe close-results and authoritative state
 

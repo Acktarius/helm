@@ -22,7 +22,7 @@ The API SHALL expose the active find session through a windowed query returning 
 ## ADDED Requirements
 
 ### Requirement: Close find results is exposed through the shared command catalog
-The existing Exec/registry path SHALL expose `find.close_results` with typed optional `tab_id` arguments, a user-facing title, description and availability. API/catalog snapshots and generated consumers SHALL be updated deliberately. CLI and TUI SHALL be able to invoke the same command; desktop-only dismissal changes SHALL NOT change TUI Escape semantics.
+The existing Exec/registry path SHALL expose `find.close_results` with a typed optional `tab` argument (opaque tab ID), a user-facing title, description and availability. API/catalog snapshots and generated consumers SHALL be updated deliberately. CLI and TUI SHALL be able to invoke the same command; desktop-only dismissal changes SHALL NOT change TUI Escape semantics.
 
 #### Scenario: CLI proves pane-local close
 - **WHEN** a CLI workspace starts a search, feeds a tab, invokes `find.close_results` and queries the listing and search

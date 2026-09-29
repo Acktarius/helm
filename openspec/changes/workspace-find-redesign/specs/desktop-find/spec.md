@@ -1,6 +1,12 @@
-## MODIFIED Requirements
+## REMOVED Requirements
 
 ### Requirement: Jump, feed-to-listbox, and cancel act through core commands
+**Reason**: Desktop Escape no longer cancels a running find; Close/X/Escape hide the dialog and an explicit Discard search cancels. The replacement requirement below keeps jump, Show in pane and Stop unchanged in substance.
+**Migration**: Replaced by "Jump, show in pane, hide and discard act through core commands".
+
+## ADDED Requirements
+
+### Requirement: Jump, show in pane, hide and discard act through core commands
 Enter on a highlighted hit SHALL dispatch `find.jump` for that hit, close the panel after success, and focus the active pane on the jumped-to entry. The **Show in pane** action SHALL dispatch `find.feed_to_listbox` and close after success. While a session is running, the search control SHALL become **Stop search**, dispatching `find.stop` while retaining queryable partial results. Close, the header X, Escape and repeated Alt+F7 SHALL hide the desktop dialog without cancelling the session; nested input surfaces SHALL consume Escape first. An explicit **Discard search** action SHALL dispatch `find.cancel` and explain that it removes the workspace search and fed views. Failed dispatch SHALL retain the dialog and report the error. The panel SHALL register in the overlay suppression set. A fed pane SHALL show dedicated search chrome naming its mode and submitted query, plus a directly reachable **Close results** action.
 
 #### Scenario: Enter jumps to the hit
@@ -22,8 +28,6 @@ Enter on a highlighted hit SHALL dispatch `find.jump` for that hit, close the pa
 #### Scenario: Fed pane is badged
 - **WHEN** feed-to-listbox has run
 - **THEN** the pane shows Find results with the submitted query summary and Close results without crowding ordinary breadcrumbs
-
-## ADDED Requirements
 
 ### Requirement: Find criteria cannot collapse the results viewport
 The desktop Find dialog SHALL preserve every existing filter, validation rule and bounded result-window contract. The dialog SHALL provide Search, Advanced and Saved searches main tabs. Wide Search layouts SHALL keep name, content, scope, maximum depth, location and file type visible without expanding sections, beside an independently scrollable result region. Maximum depth SHALL appear immediately after Search scope and before Search in on the left. It SHALL retain the existing unlimited default and root-entries-only meaning of 0, and SHALL NOT contribute to the Advanced option count. Advanced and Saved SHALL use full-width pages. Narrow layouts SHALL provide explicit Criteria/Results navigation with retained drafts and result position. Tab changes SHALL preserve drafts, submitted criteria, result cursor, refinement, sort and scroll position without starting a search. The shared footer SHALL retain Search/Stop and current status on every tab. An active Advanced option count SHALL expose off-page criteria. Name, relative location and aligned metadata SHALL remain readable; full paths SHALL remain inspectable. Invalid drafts SHALL leave the previous successful query and results intact.

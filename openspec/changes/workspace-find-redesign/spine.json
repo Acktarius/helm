@@ -1,0 +1,60 @@
+{
+  "change": "workspace-find-redesign",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "find-files: Find results can be closed for one tab without navigation (find.close_results)",
+      "library": "crates/helm-core find close-results handler (group 2)",
+      "runtimeOwner": "Command::Execute find.close_results — helm-cli workspace dispatch, desktop pane chrome Close results (paneChromeController.closeFindResults), TUI catalog",
+      "writes": "tab find-results overlay state (cleared); tab/listing projections",
+      "reads": "tab registry by opaque tab id, underlying directory listing session",
+      "uiConsumer": "desktop fed-pane chrome and quick view; TUI pane; helm-cli listing output",
+      "evidence": "pending — crates/helm-core/tests/find_close_results.rs (red at 1.3), CLI loop 2.5, native e2e/find-results-exit.spec.ts"
+    },
+    {
+      "capability": "frontend-api: authoritative stopped/exhausted/failed outcome and submitted-query metadata",
+      "library": "helm-core find session + helm-api find observations (group 2.3/2.4)",
+      "runtimeOwner": "Query find status/window over the API — desktop Find status footer, helm-cli find output, TUI",
+      "writes": "find observation outcome + bounded submitted-query metadata",
+      "reads": "find session state",
+      "uiConsumer": "desktop Find status; background search chrome",
+      "evidence": "pending — 2.3/2.5"
+    },
+    {
+      "capability": "find-files: Search scope and criteria are explicit shared state (typed criteria, roots, exclusions, matching, types/dates, negative text, skip coverage)",
+      "library": "helm-core find criteria/traversal (group 6)",
+      "runtimeOwner": "find.start via Command::Execute — desktop Find dialog, helm-cli find, TUI find",
+      "writes": "find session hits, per-root status, skipped-reason counters",
+      "reads": "provider listings / file contents (bounded)",
+      "uiConsumer": "desktop Find results + Advanced page; helm-cli find output",
+      "evidence": "pending — group 6 CLI loops"
+    },
+    {
+      "capability": "find-files: Search criteria can be saved without running (saved-searches.json, recent criteria)",
+      "library": "helm-core saved-search store (7.1/7.2)",
+      "runtimeOwner": "saved-search commands — desktop Saved tab, helm-cli saved-search commands",
+      "writes": "saved-searches.json in the config root",
+      "reads": "saved-searches.json",
+      "uiConsumer": "desktop Saved page; helm-cli",
+      "evidence": "pending — 7.3"
+    },
+    {
+      "capability": "find-files: Result refinement and inspection preserve hit identity",
+      "library": "helm-core find result view (7.4)",
+      "runtimeOwner": "find refine/sort/page/jump commands — desktop result toolbar, helm-cli, TUI",
+      "writes": "per-session refined view (filter/sort/generation)",
+      "reads": "collected hits",
+      "uiConsumer": "desktop Find results list and F3 context",
+      "evidence": "pending — 7.5/7.6"
+    },
+    {
+      "capability": "desktop-find: dialog layout, hide/stop/discard, fed-pane exit and honest states",
+      "library": "apps/helm-desktop/frontend Find overlay + FilePanel chrome (groups 3/4/7.7)",
+      "runtimeOwner": "desktop shell (main.tsx) Find overlay route and pane chrome",
+      "writes": "N/A (dispatches core commands)",
+      "reads": "find observations and windows",
+      "uiConsumer": "desktop user",
+      "evidence": "pending — vitest regressions from 1.2, native e2e 5.2/7.8, Windows CDP drive"
+    }
+  ]
+}
