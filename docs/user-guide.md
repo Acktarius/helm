@@ -89,13 +89,14 @@ still finishing) is shown disabled with the reason.
 ### Toolbar (desktop)
 
 A single toolbar runs along the top of the window, above both panes. It carries
-back, forward and up, then Locations, New folder, Quick view, Find files, and
-Settings at the right end.
+back, forward and up, then Locations, Hotlist, Quick view, Find files, and
+Settings at the right end. Hotlist opens the same saved-folders picker as
+Ctrl+D; New folder lives on F7 in the shortcut bar.
 
 **It acts on the pane you are in.** The toolbar is one global strip over two
 panes, so every button resolves the active pane at the moment you click it —
-New folder with the right pane focused creates the folder in the right pane's
-directory. Nothing is decided when the button is drawn.
+Hotlist with the right pane focused saves or opens folders in the right pane.
+Nothing is decided when the button is drawn.
 
 **Settings, Keyboard Help and theme choices live in the toolbar's Settings control**,
 and **Find files** is a toolbar button. That matters if you hide the bottom

@@ -56,6 +56,13 @@ const ROLES = {
   caretDown: "caret-down.svg",
   copy: "copy.svg",
   pause: "pause.svg",
+  squaresFour: "squares-four.svg",
+  compass: "compass.svg",
+  columns: "columns.svg",
+  selection: "selection.svg",
+  browsers: "browsers.svg",
+  info: "info.svg",
+  star: "star.svg",
 };
 
 function pathOf(file) {

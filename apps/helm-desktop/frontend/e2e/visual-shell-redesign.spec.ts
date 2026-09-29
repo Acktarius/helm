@@ -932,13 +932,14 @@ test.describe("shell redesign whole-window visual acceptance", () => {
     };
     expect(
       composition.toolbarButtons.map((button) => button.accessibleName),
-      "the toolbar must draw the reference's seven actions plus the Settings control",
+      "the toolbar must draw the reference's seven actions plus the Settings control " +
+        "(Hotlist in New folder's slot — VISUAL-CONTRACT.md, user toolbar correction 2026-09-29)",
     ).toEqual([
       "Back (Alt+Left)",
       "Forward (Alt+Right)",
       "Up (Backspace)",
       "Locations",
-      "New folder",
+      "Hotlist",
       "Quick view",
       "Find files",
       "Settings",
@@ -947,7 +948,7 @@ test.describe("shell redesign whole-window visual acceptance", () => {
     expect(
       composition.toolbarButtons.filter((button) => button.caret).map((button) => button.label),
       "toolbar:chevron — the reference draws a caret after each labelled button",
-    ).toEqual(["Locations", "New folder", "Quick view", "Find files", "Settings"]);
+    ).toEqual(["Locations", "Hotlist", "Quick view", "Find files", "Settings"]);
     expect(
       composition.shortcutCells.map((cell) => cell.label),
       "the shortcut bar must draw the eight pictured actions in order",

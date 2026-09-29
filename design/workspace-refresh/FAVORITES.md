@@ -43,7 +43,7 @@ without extra pane switching.
 
 | Entrance | Behavior |
 | --- | --- |
-| **Favorites ▾** beside Locations in the toolbar | Opens for the active pane captured at invocation. Tooltip includes the live binding. |
+| **Favorites ▾** beside Locations in the toolbar | Opens for the active pane captured at invocation. Tooltip includes the live binding. Since September 29 this slot holds **Hotlist ▾** (star, `hotlist.go`), which replaced the toolbar's duplicate New folder; 8b retitles and retargets it rather than adding a button. |
 | **Star with chevron** in each pane's path bar | Opens the same picker explicitly for that pane. Accessible label: “Favorites for left pane” or “Favorites for right pane”. |
 | **Ctrl+D** | Opens for the active pane. Keep the Total Commander default. |
 | Locations footer: **Favorites…** | Cross-link for users who look there first; no duplicate collection. |
@@ -66,7 +66,7 @@ window instead of squeezing paths into a narrow pane. Fall back to a centered
 bounded dialog when there is insufficient room for the anchored version.
 
 ```text
-Toolbar: ← → ↑ | Locations ▾  Favorites ▾  New folder ▾  …
+Toolbar: ← → ↑ | Locations ▾  Favorites ▾  Quick view ▾  …
 
 ┌──────────────────────────────────────────────────────────────┐
 │ Favorites & folders                 Opens in: Left pane   ×  │

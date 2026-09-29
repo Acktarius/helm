@@ -5080,7 +5080,7 @@ function App(props: AppProps) {
         forwardCommandId="nav.history_forward"
         upCommandId="nav.parent"
         locationsCommandId="panel.drive_menu"
-        newFolderCommandId="file.mkdir"
+        hotlistCommandId="hotlist.go"
         quickViewCommandId="view.quick_toggle"
         findCommandId="find.start"
       />

@@ -195,7 +195,7 @@ const SHELL_STATE_SCRIPT = `(() => {
       find: document.querySelector('[data-testid="toolbar-find-start"]') != null,
       settings: document.querySelector('[data-testid="toolbar-menu"]') != null,
       quickView: document.querySelector('.toolbar [aria-label="Quick view"]') != null,
-      newFolder: document.querySelector('[data-testid="toolbar-file-mkdir"]') != null,
+      hotlist: document.querySelector('[data-testid="toolbar-hotlist-go"]') != null,
     },
     fnBarPresent: document.querySelector('[data-testid="function-key-bar"]') != null,
   };
@@ -225,7 +225,7 @@ interface ShellState {
   document: { clientWidth: number; scrollWidth: number; clientHeight: number; scrollHeight: number };
   rowPitches: number[];
   rowIconBox: [number, number] | null;
-  toolbarControls: { find: boolean; settings: boolean; quickView: boolean; newFolder: boolean };
+  toolbarControls: { find: boolean; settings: boolean; quickView: boolean; hotlist: boolean };
   fnBarPresent: boolean;
 }
 

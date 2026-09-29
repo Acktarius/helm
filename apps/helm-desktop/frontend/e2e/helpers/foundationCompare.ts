@@ -478,9 +478,9 @@ export const DISCLOSED_CONTRACT_CORRECTIONS = [
    *  omitted control, not new decoration. */
   "activity:undo-retained",
   /** workspace-shell-redesign design.md decision 6: the caret-down after
-   *  Locations / New folder / Quick view / Find files is drawn by the
-   *  approved reference and is kept, even though only Locations opens
-   *  anything menu-like. Removing it would change both the glyph and the
+   *  Locations / Hotlist / Quick view / Find files is drawn by the
+   *  approved reference and is kept, even though only Locations and Hotlist
+   *  open anything menu-like. Removing it would change both the glyph and the
    *  button's measured width, failing the toolbar region comparison. */
   "toolbar:chevron",
 ] as const;

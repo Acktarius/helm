@@ -53,6 +53,21 @@ These corrections preserve product truth from the written proposal; each must be
 Any further visible departure needs a concrete explanation and user agreement. Dynamic labels may be narrowly masked in subsequent regression comparisons, with mask rectangles recorded. Structural edges, selection/cursor states, whole icon columns, entire tables and missing controls must not be masked.
 
 
+## User toolbar correction — September 29, 2026
+
+The user found the toolbar's **New folder** duplicated F7 New folder in the
+shortcut bar and asked for **Hotlist** in its place. The toolbar now draws
+Locations, Hotlist, Quick view, Find files and Settings: same slot, same
+labelled-button treatment (Phosphor `star`, word, chevron), dispatching
+`hotlist.go`, which opens the existing Hotlist picker for the active pane. New
+folder stays on F7 and in the folder context menu.
+
+This supersedes the reference's toolbar label, not its geometry; the
+composition check in `e2e/visual-shell-redesign.spec.ts` cites it. The shorter
+word lowers the toolbar's minimum content width
+(`toolbarWidthAdaptation.source.test.ts`); the breakpoints did not move.
+
+
 ## User type-size correction — September 8, 2026
 
 The user compared the shipped product against

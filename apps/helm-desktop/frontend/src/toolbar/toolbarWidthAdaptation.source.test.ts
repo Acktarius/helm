@@ -38,10 +38,15 @@ import { describe, expect, it } from "vitest";
  *
  *              Noto Sans   DejaVu Sans (recorded)
  *   Locations      71.86        76.29
- *   New folder     82.70        86.43
+ *   Hotlist          —          51.59
  *   Quick view     80.75        87.17
  *   Find files     66.77        71.73
  *   Settings       60.88        65.63
+ *
+ * Hotlist replaced New folder on 2026-09-29 and was measured with fontTools
+ * against matplotlib's bundled DejaVuSans.ttf; that host had no Noto Sans,
+ * and DejaVu is the wider stack for every word above, so its figure is the
+ * one the model uses.
  *
  * A label the model has never been measured for is a hard failure, not a
  * silent zero — see "every drawn word is accounted for" below.
@@ -193,7 +198,7 @@ const MEASURED_AT_PX = 16;
  */
 const LABEL_ADVANCE_PX: Record<string, number> = {
   Locations: 76.29,
-  "New folder": 86.43,
+  Hotlist: 51.59,
   "Quick view": 87.17,
   "Find files": 71.73,
   Settings: 65.63,
