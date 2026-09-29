@@ -14,12 +14,12 @@
 
 ## 3. Redesign criteria and results
 
-- [ ] 3.1 Build refresh header and main Search/Advanced/Saved tabs, short everyday criteria/results columns and Search-only narrow Criteria/Results navigation with independent scrolling, fixed actions and focus return; preserve all fields/defaults.
-- [ ] 3.2 Implement full-width Advanced/Saved pages, shared Search/Stop/status footer, keyboard tab navigation, owning-page inline validation, readable remote identity/full path access, active Advanced counts and filter summaries and submitted-versus-draft separation; prove rejected input retains valid results.
-- [ ] 3.3 Rebuild bounded result rows with filename/relative location, aligned size/date and match/cursor styling; retain full hit identity, paging and jump across long/multibyte names.
-- [ ] 3.4 Implement Ready/searching/stopped/complete/empty/error/stale states; protect results at 1280×800, 1024×768, narrow widths and enlarged text.
+- [x] 3.1 Build refresh header and main Search/Advanced/Saved tabs, short everyday criteria/results columns and Search-only narrow Criteria/Results navigation with independent scrolling, fixed actions and focus return; preserve all fields/defaults.
+- [x] 3.2 Implement full-width Advanced/Saved pages, shared Search/Stop/status footer, keyboard tab navigation, owning-page inline validation, readable remote identity/full path access, active Advanced counts and filter summaries and submitted-versus-draft separation; prove rejected input retains valid results.
+- [x] 3.3 Rebuild bounded result rows with filename/relative location, aligned size/date and match/cursor styling; retain full hit identity, paging and jump across long/multibyte names.
+- [x] 3.4 Implement Ready/searching/stopped/complete/empty/error/stale states; protect results at 1280×800, 1024×768, narrow widths and enlarged text.
 
-- [ ] 3.5 Keep Maximum depth directly after Search scope and before Search in on the main left column; retain unlimited/0 semantics and exclude it from the Advanced count. Test placement, depth behavior, Search-page validation and all six everyday fields fitting at the standard desktop size.
+- [x] 3.5 Keep Maximum depth directly after Search scope and before Search in on the main left column; retain unlimited/0 semantics and exclude it from the Advanced count. Test placement, depth behavior, Search-page validation and all six everyday fields fitting at the standard desktop size.
 
 ## 4. Make dismissal and pane exit explicit
 

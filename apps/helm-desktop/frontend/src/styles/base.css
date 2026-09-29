@@ -5452,39 +5452,204 @@ img.row__icon {
 }
 
 /* ---- Find Files (Alt+F7) ----
-   Wide shell-overlay chrome with a real criteria form: a two-column field
-   grid (labels left, controls right), a segmented target picker, a
-   collapsible Advanced section, and a table-like hit list. Inputs/buttons/
-   list rows reuse the `.shell-overlay__*` vocabulary; everything colour or
-   spacing here is a token (guarded by `src/styles/no-color-literals.test.ts`). */
+   workspace-find-redesign (FIND.md "Proposed composition"): a large dialog
+   clamped to the client height — header, main Search / Advanced / Saved
+   searches tabs, a page area, and one shared status/actions footer. The
+   header, tabs and footer never shrink; the page area takes the rest and
+   every page scrolls inside itself, so actions stay reachable at any text
+   size or window height.
+
+   The Search page is two columns: short everyday criteria on the left (about
+   300px at 1280×800, narrower at 1024×768) beside a flexible results region
+   whose hit list scrolls on its own. Advanced and Saved searches are
+   full-width pages. The dialog is its own size container (`find-dialog`):
+   below ~900px of dialog width the Search page switches to explicit
+   Criteria / Results navigation (`data-view` on the page picks the column).
+
+   Inputs/buttons/list rows reuse the `.shell-overlay__*` vocabulary;
+   everything colour or spacing here is a token (guarded by
+   `src/styles/no-color-literals.test.ts`). */
 .shell-overlay.find-overlay {
-  width: min(46rem, 94vw);
+  container: find-dialog / inline-size;
+  width: min(1080px, calc(100vw - 2rem));
+  height: min(700px, calc(100vh - 2rem));
+  max-height: calc(100vh - 2rem);
+  --find-criteria-width: 18.75rem;
 }
 
-.find-overlay__body {
+/* Header, main tabs and the footer bar have fixed block sizes (in rem, so
+   they grow with enlarged text): the page area's height — and so the fit of
+   the six everyday fields, `FindOverlay.fit.source.test.ts` — is whatever
+   the dialog leaves after them. */
+.find-overlay__header {
+  flex: none;
+  height: 3.5rem;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: none;
+}
+
+.find-overlay__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.find-overlay__close:hover {
+  background: var(--surface-hover);
+}
+
+.find-overlay__close-icon {
+  width: 18px;
+  height: 18px;
+}
+
+/* Main tabs: one underline marks the page; a tab that is not selected is not
+   a tab stop (roving tabindex in FindOverlay.tsx). */
+.find-overlay__tabs,
+.find-overlay__views {
+  gap: var(--space-1);
+  padding-inline: var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.find-overlay__tabs {
+  display: flex;
+  flex: none;
+  height: 2.5rem;
+}
+
+.find-overlay__tab,
+.find-overlay__view {
+  margin: 0;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.find-overlay__tab:hover,
+.find-overlay__view:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.find-overlay__tab[aria-selected="true"],
+.find-overlay__view[aria-selected="true"] {
+  border-bottom-color: var(--action);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.find-overlay__pages {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  padding-block: var(--space-3);
+  flex: 1;
+  min-height: 0;
 }
 
-.find-overlay__form {
+.find-overlay__page {
+  flex: 1;
+  min-height: 0;
+}
+
+/* A page class sets `display`, which would otherwise beat `[hidden]`. */
+.find-overlay__page[hidden] {
+  display: none;
+}
+
+.find-overlay__search {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The narrow Criteria / Results switcher exists only below ~900px of dialog
+   width (container rule at the end of this section). */
+.find-overlay__views {
+  display: none;
+  flex: none;
+  height: 2.5rem;
+}
+
+.find-overlay__columns {
+  display: grid;
+  grid-template-columns: var(--find-criteria-width) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+/* Everyday criteria: bounded by the page and scrolling on its own, so a long
+   form (or enlarged text) can never take height from the results. */
+.find-overlay__criteria {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   margin: 0;
+  padding: var(--space-4);
+  min-height: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--surface-chrome);
 }
 
 .find-overlay__field {
-  display: grid;
-  grid-template-columns: 9rem minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
 }
 
 .find-overlay__label {
-  color: var(--text-secondary);
+  color: var(--text-primary);
   font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: var(--line-tight);
+}
+
+/* A refused criterion, next to its own control. */
+.find-overlay__field-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+.find-overlay__control[aria-invalid="true"],
+.find-overlay__select[aria-invalid="true"],
+.find-overlay__size-row .shell-overlay__filter[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.find-overlay__tab-count {
+  color: var(--action);
+  font-variant-numeric: tabular-nums;
+}
+
+.find-overlay__control {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: var(--control-height);
 }
 
 .find-overlay__root-row {
@@ -5559,16 +5724,18 @@ img.row__icon {
   font-weight: 600;
 }
 
-/* Quiet affordances (Current pane, the Advanced toggle): text-level buttons
-   that lift on hover instead of carrying the full button chrome. */
-.find-overlay__quiet-btn,
-.find-overlay__advanced-toggle {
+/* Quiet affordances (Current pane, Edit criteria): text-level buttons that
+   lift on hover instead of carrying the full button chrome. */
+.find-overlay__quiet-btn {
+  flex-shrink: 0;
   margin: 0;
+  padding: var(--space-1) var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
+  font-size: var(--text-xs);
   cursor: pointer;
   transition:
     color var(--motion-fast) var(--ease-out),
@@ -5576,23 +5743,7 @@ img.row__icon {
     background-color var(--motion-fast) var(--ease-out);
 }
 
-.find-overlay__quiet-btn {
-  flex-shrink: 0;
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text-xs);
-}
-
-.find-overlay__advanced-toggle {
-  align-self: start;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text-sm);
-}
-
-.find-overlay__quiet-btn:hover,
-.find-overlay__advanced-toggle:hover {
+.find-overlay__quiet-btn:hover {
   color: var(--text-primary);
   border-color: var(--border-subtle);
   background: var(--surface-hover);
@@ -5601,20 +5752,6 @@ img.row__icon {
 .find-overlay__quiet-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
-}
-
-.find-overlay__advanced-chevron {
-  font-size: var(--text-xs);
-}
-
-.find-overlay__advanced {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-sunken);
 }
 
 .find-overlay__size-row {
@@ -5633,8 +5770,12 @@ img.row__icon {
 }
 
 .find-overlay__select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: var(--control-height);
   margin: 0;
-  padding: var(--space-2);
+  padding: 0 var(--space-2);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--surface-base);
@@ -5652,35 +5793,137 @@ img.row__icon {
   box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
-/* Enter submits the form through this hidden submit button; the visible
-   Start/Stop lives in the actions row. */
+/* Active Advanced options, summarized under the everyday fields: at most two
+   lines (its full text is the tooltip), budgeted by
+   `FindOverlay.fit.source.test.ts`. A quiet link-like button that opens
+   Advanced. */
+.find-overlay__advanced-summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: var(--line-tight);
+  text-align: left;
+  cursor: pointer;
+}
+
+.find-overlay__advanced-summary:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.find-overlay__advanced-summary:is([hidden]) {
+  display: none;
+}
+
+.find-overlay__radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+/* A quiet explanation under a group (what a field applies to). */
+.find-overlay__hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* Enter submits a criteria form through this hidden submit button; the
+   visible Search/Stop lives in the shared footer. */
 .find-overlay__submit {
   display: none;
 }
 
-/* Hit list: a bordered, sunken table — one header row, then rows on the
-   same grid so the columns actually line up. Rows keep the shared
-   `.shell-overlay__row` hover/active behaviour (no motion: they are data). */
+/* Results region: summary line, column heads, the hit list (the only part
+   that grows and scrolls) and its local actions. It is its own size
+   container (`find-results`): the columns it can afford follow its width,
+   not the window's (breakpoints at the end of this section). */
 .find-overlay__results {
+  container: find-results / inline-size;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-sunken);
-  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+  /* Last resort at extreme text sizes or window heights: the region scrolls
+     as a whole, so the hit list keeps its minimum and the local actions stay
+     reachable (`FindOverlay.viewports.source.test.ts` budgets the normal
+     cases so this never engages at 1280×800, 1024×768 or text ×1.5). */
+  overflow-y: auto;
 }
 
+.find-overlay__summary {
+  display: flex;
+  flex: none;
+  height: 2.5rem;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.find-overlay__summary-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The submitted search's location: readable identity, actual path in the
+   tooltip (and Copy location). */
+.find-overlay__location {
+  color: var(--text-primary);
+}
+
+.find-overlay__location-more {
+  color: var(--text-secondary);
+}
+
+/* The draft no longer matches the results on screen. */
+.find-overlay__draft-changed {
+  flex: none;
+  color: var(--attention);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* Only the narrow layout routes back to Criteria. */
+.find-overlay__edit-criteria {
+  display: none;
+}
+
+/* Name, Location, Size and Modified on one grid shared by the heads and
+   every row, so the columns line up; names get the widest flexible track. */
 .find-overlay__head,
 .find-overlay__hit {
   display: grid;
-  grid-template-columns: var(--row-icon) minmax(0, 1fr) 5rem 10rem;
+  grid-template-columns: var(--row-icon) minmax(0, 3fr) minmax(0, 2fr) 5rem 9rem;
   gap: var(--space-3);
   align-items: center;
 }
 
 .find-overlay__head {
-  padding: var(--space-1) var(--space-2);
+  flex: none;
+  height: 1.75rem;
+  box-sizing: border-box;
+  padding: var(--space-1) var(--space-4);
   border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-chrome);
   color: var(--text-secondary);
   font-size: var(--text-xs);
 }
@@ -5689,11 +5932,28 @@ img.row__icon {
   text-align: right;
 }
 
+/* At least four rows, whatever else the region shows. */
 .find-overlay__list {
+  flex: 1;
   gap: 0;
-  max-height: 16rem;
+  min-height: 7rem;
   overflow-y: auto;
-  padding: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+
+/* Rows are bounded: one line per cell (two in the Name cell only when the
+   location folds into it), whatever the name length or script. */
+.find-overlay__hit {
+  padding: var(--space-1) var(--space-2);
+}
+
+/* The cursor: the pane's language — the brass cursor outline on the quiet
+   selection fill. Independent of the match mark, which keeps its own fill. */
+.find-overlay__hit--cursor,
+.find-overlay__hit--cursor:hover {
+  background: var(--selection-bg-inactive);
+  outline: 2px solid var(--cursor-outline);
+  outline-offset: -2px;
 }
 
 .find-overlay__hit-icon {
@@ -5719,26 +5979,46 @@ img.row__icon {
   min-width: 0;
 }
 
+/* A long name gives way in the middle: the head truncates with an ellipsis,
+   the extension (tail) stays whole. `pre` keeps the name's own spaces. */
 .find-overlay__hit-name {
+  display: flex;
+  min-width: 0;
   color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.find-overlay__hit-path {
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
+.find-overlay__hit-name-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.find-overlay__hit-name-tail {
+  flex: none;
+  white-space: pre;
+}
+
+.find-overlay__hit-location,
+.find-overlay__hit-sub {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* Location's second line in the Name cell — only once the column folds. */
+.find-overlay__hit-sub {
+  display: none;
 }
 
 .find-overlay__hit-size {
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
@@ -5746,10 +6026,11 @@ img.row__icon {
   color: var(--text-secondary);
   font-size: var(--text-xs);
   text-align: right;
+  white-space: nowrap;
 }
 
 /* Matched text in a hit's name: the accent fill keeps it legible on both
-   the plain and the active row (accent-ink on accent is a gated contrast
+   the plain and the cursor row (accent-ink on accent is a gated contrast
    pair), so the highlight never depends on the row state underneath. */
 .find-overlay__hit-match {
   background: var(--accent);
@@ -5757,19 +6038,184 @@ img.row__icon {
   border-radius: var(--radius-sm);
 }
 
+.find-overlay__result-actions {
+  display: flex;
+  flex: none;
+  height: 3rem;
+  /* Pinned to the region's bottom even when a state panel or no list sits above. */
+  margin-top: auto;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* A state panel (Ready, No matches) replaces the list and heads. (`:is()`
+   keeps the hidden state out of the grid/list rules the source tests read
+   as each class's plain declarations.) */
+.find-overlay__list:is([hidden]),
+.find-overlay__head:is([hidden]) {
+  display: none;
+}
+
+.find-overlay__state {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.find-overlay__state-text {
+  margin: 0;
+}
+
+/* One-line notices above the rows: failure, stale rows, coverage gaps. */
+.find-overlay__notice,
+.find-overlay__error {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-1) var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.find-overlay__notice {
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.find-overlay__notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Paged skipped-entry details: bounded, scrolling on their own. */
+.find-overlay__skipped {
+  flex: none;
+  max-height: 8rem;
+  overflow-y: auto;
+  padding: var(--space-1) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+}
+
+.find-overlay__skipped-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-secondary);
+}
+
+.find-overlay__skipped-list li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Rows a failed refresh left behind: visibly not current. */
+.find-overlay__hit--stale {
+  opacity: 0.6;
+}
+
 /* Indeterminate search progress: the queue strip's track/bar animation,
-   laid out full-width above the footer instead of flexing in a row. */
+   laid out full-width under the summary instead of flexing in a row. */
 .find-overlay__progress {
   flex: none;
   width: 100%;
-  margin-block: 0.375rem 0.25rem;
+  margin: 0;
 }
 
-/* Footer: one line. The label stays put; the in-progress directory truncates
-   with a leading ellipsis (rtl direction) so the visible end is the
+/* Advanced / Saved searches: full-width pages that scroll on their own. */
+.find-overlay__settings {
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4) var(--space-6);
+  background: var(--surface-chrome);
+}
+
+.find-overlay__settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-6) var(--space-8);
+  align-items: start;
+  margin: 0;
+}
+
+.find-overlay__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.find-overlay__group-title {
+  width: 100%;
+  margin-bottom: var(--space-1);
+  padding: 0 0 var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.find-overlay__page-title {
+  margin: 0 0 var(--space-1);
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.find-overlay__page-intro {
+  margin: 0;
+  max-width: 40rem;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* Shared footer: status on the left, Discard/Search on the right — on every
+   page, never scrolled away. */
+.find-overlay__footer-bar {
+  flex: none;
+  height: 3.5rem;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.find-overlay__footer-actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+}
+
+.find-overlay__search-btn {
+  min-width: 6rem;
+}
+
+/* Footer status: one line. The label stays put; the in-progress directory
+   truncates with a leading ellipsis (rtl direction) so the visible end is the
    directory actually being listed, not the search root prefix. */
 .find-overlay__footer {
   display: flex;
+  flex: 1;
   min-width: 0;
   white-space: nowrap;
 }
@@ -5791,10 +6237,72 @@ img.row__icon {
   text-align: left;
 }
 
-@media (max-width: 40rem) {
-  .find-overlay__field {
-    grid-template-columns: 1fr;
-    gap: var(--space-1);
+/* A narrower results region drops Modified before it squeezes names … */
+@container find-results (max-width: 600px) {
+  .find-overlay__head,
+  .find-overlay__hit {
+    grid-template-columns: var(--row-icon) minmax(0, 3fr) minmax(0, 2fr) 5rem;
+  }
+
+  .find-overlay__hit-modified,
+  .find-overlay__head-modified {
+    display: none;
+  }
+}
+
+/* … and only then folds Location into a second line of the Name cell. */
+@container find-results (max-width: 420px) {
+  .find-overlay__head,
+  .find-overlay__hit {
+    grid-template-columns: var(--row-icon) minmax(0, 1fr) 5rem;
+  }
+
+  .find-overlay__hit-location,
+  .find-overlay__head-location {
+    display: none;
+  }
+
+  .find-overlay__hit-sub {
+    display: block;
+  }
+}
+
+/* 1024×768 and similar: a narrower criteria column, results keep the rest. */
+@container find-dialog (max-width: 1000px) {
+  .find-overlay__columns {
+    --find-criteria-width: 16.5rem;
+  }
+}
+
+/* Below ~900px of dialog width: explicit Criteria / Results navigation
+   inside Search only; one column at a time, full width. */
+@container find-dialog (max-width: 900px) {
+  .find-overlay__views {
+    display: flex;
+  }
+
+  .find-overlay__columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .find-overlay__criteria {
+    border-right: 0;
+  }
+
+  .find-overlay__search[data-view="results"] .find-overlay__criteria {
+    display: none;
+  }
+
+  .find-overlay__search[data-view="criteria"] .find-overlay__results {
+    display: none;
+  }
+
+  .find-overlay__edit-criteria {
+    display: inline-flex;
+  }
+
+  .find-overlay__settings-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

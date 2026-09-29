@@ -127,7 +127,7 @@ import {
   routeQuickViewLocalShortcut,
 } from "./overlays/quickview";
 import type { FilePreviewController } from "./overlays/filePreview";
-import { dismissFind } from "./overlays/find";
+import { dismissFind, returnFindFocus } from "./overlays/find";
 import { dismissMultiRename } from "./overlays/multirename";
 import {
   canAcceptHostKey,
@@ -4061,11 +4061,17 @@ function App(props: AppProps) {
    * was open, so the workspace snapshot must catch up — otherwise the pane
    * keeps rendering the pre-jump/pre-feed projection.
    */
-  function closeFindOverlay(cancelled: boolean, refreshPanes = false) {
+  function closeFindOverlay(
+    cancelled: boolean,
+    refreshPanes = false,
+    returnFocus: HTMLElement | null = null,
+  ) {
     void dismissFind({
       execute,
       clearOpen: () => setFindOpen(false),
-      focusPane: () => focusPaneRows(resolveActiveSide()),
+      // Back to whatever opened Find (toolbar button, pane rows); the active
+      // pane when that element is gone or after jump/feed moved the panes.
+      focusPane: () => returnFindFocus(returnFocus, () => focusPaneRows(resolveActiveSide())),
       cancel: cancelled,
     });
     if (refreshPanes) {
@@ -5414,9 +5420,10 @@ function App(props: AppProps) {
             if (!ws) return undefined;
             return activePanePath(ws, resolveActiveSide()) ?? undefined;
           })()}
+          activeTab={activeTabId() ?? undefined}
           resumeOnMount
-          onClose={(cancelled, refreshPanes) =>
-            closeFindOverlay(cancelled, refreshPanes)
+          onClose={(cancelled, refreshPanes, returnFocus) =>
+            closeFindOverlay(cancelled, refreshPanes, returnFocus)
           }
         />
       </Show>

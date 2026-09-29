@@ -4,10 +4,8 @@ import type {
   ApiError,
   Command,
   EnumerationPhase,
-  FindResult,
   Query,
   QueryResult,
-  Row,
 } from "../generated/api";
 import { readFileSync } from "node:fs";
 
@@ -23,21 +21,27 @@ import {
   relativeHitParent,
   splitNameMatch,
 } from "./find";
+import {
+  answerFrom,
+  sessionState,
+  steppedSession,
+  type SessionState,
+} from "./findTestBackend";
 
-function hitRow(name: string): Row {
-  return {
-    name,
-    is_dir: false,
-    is_hidden: false,
-    is_symlink: false,
-    selected: false,
-    size: 1,
-  };
+/** A hit by its full path; fixtures number hits in order (discovery ids). */
+function hitRow(path: string): string {
+  return path;
 }
 
+/**
+ * One observed session state: the `Query::FindStatus` core reports and the
+ * hits its `Query::FindResults` pages are cut from. `listing_error` is the
+ * status's `failure`; `find_cursor` is core's result cursor (hit id);
+ * `firstHit` numbers a later page on its own.
+ */
 function findFixture(
   overrides: {
-    rows?: Row[];
+    rows?: string[];
     total?: number;
     complete?: boolean;
     phase?: EnumerationPhase;
@@ -45,33 +49,45 @@ function findFixture(
     find_cursor?: number;
     scanned?: number;
     current_dir?: string | null;
-    generation?: number;
+    firstHit?: number;
   } = {},
-): FindResult {
-  const rows = overrides.rows ?? [];
-  return {
-    find_cursor: overrides.find_cursor ?? 0,
+): SessionState {
+  return sessionState({
+    paths: overrides.rows ?? [],
+    firstHit: overrides.firstHit,
+    total: overrides.total,
+    complete: overrides.complete ?? false,
+    phase: overrides.phase ?? "Streaming",
+    failure: overrides.listing_error ?? null,
+    cursor: overrides.find_cursor ?? null,
     scanned: overrides.scanned ?? 0,
     current_dir: overrides.current_dir ?? null,
-    window: {
-      rows,
-      total: overrides.total ?? rows.length,
-      complete: overrides.complete ?? false,
-      enumeration_phase: overrides.phase ?? "Streaming",
-      generation: overrides.generation ?? 1,
-      listing_error: overrides.listing_error ?? null,
-      cursor_index: null,
-    },
-  };
+  });
 }
 
+/** Answer every fetch from one state. */
+function serve(state: SessionState): (q: Query) => Promise<QueryResult> {
+  return async (q) => answerFrom(state, q);
+}
+
+/** The `FindResults` page requests among `calls`. */
+function pageQueries(calls: Query[]) {
+  return calls.flatMap((q) => (typeof q === "object" && "FindResults" in q ? [q.FindResults] : []));
+}
+
+/**
+ * Every query the controller made is a rows-free `FindStatus` or a
+ * `FindResults` page bounded to the window — never the whole hit list.
+ */
 function assertEveryFindQueryBounded(calls: Query[]): void {
+  expect(pageQueries(calls).length).toBeGreaterThan(0);
   for (const q of calls) {
-    expect(q).toHaveProperty("Find");
-    if (typeof q === "object" && "Find" in q) {
-      expect(q.Find.len).toBe(FIND_WINDOW_LEN);
-      expect(q.Find.len).toBeLessThanOrEqual(FIND_WINDOW_LEN);
-      expect(q.Find.len).not.toBeGreaterThan(FIND_WINDOW_LEN);
+    if (typeof q === "object" && "FindStatus" in q) continue;
+    expect(q).toHaveProperty("FindResults");
+    if (typeof q === "object" && "FindResults" in q) {
+      expect(q.FindResults.len).toBe(FIND_WINDOW_LEN);
+      expect(q.FindResults.len).toBeLessThanOrEqual(FIND_WINDOW_LEN);
+      expect(q.FindResults.len).not.toBeGreaterThan(FIND_WINDOW_LEN);
     }
   }
 }
@@ -94,7 +110,7 @@ describe("createFindController", () => {
     vi.useRealTimers();
   });
 
-  it("start dispatches find.start then queries a bounded Find window", async () => {
+  it("start dispatches find.start then reads status and a bounded FindResults page", async () => {
     const rows = [hitRow("/search/alpha.txt"), hitRow("/search/bravo.txt")];
     const fixture = findFixture({
       rows,
@@ -107,7 +123,7 @@ describe("createFindController", () => {
     const commands: Command[] = [];
     const runQuery = vi.fn(async (q: Query): Promise<QueryResult> => {
       queries.push(q);
-      return { Find: fixture };
+      return answerFrom(fixture, q);
     });
     const dispatch = vi.fn(async (c: Command): Promise<QueryResult | null> => {
       commands.push(c);
@@ -127,27 +143,36 @@ describe("createFindController", () => {
         },
       },
     ]);
-    expect(runQuery).toHaveBeenCalledTimes(1);
-    expect(queries[0]).toEqual({
-      Find: { offset: 0, len: FIND_WINDOW_LEN },
-    });
+    // One fetch: the status, then one page of the session it reported.
+    expect(queries).toEqual([
+      { FindStatus: {} },
+      {
+        FindResults: {
+          session: fixture.status.session,
+          offset: 0,
+          len: FIND_WINDOW_LEN,
+        },
+      },
+    ]);
     assertEveryFindQueryBounded(queries);
 
     const snap = find.snapshot();
     expect(snap.loading).toBe(false);
     expect(snap.error).toBeNull();
     expect(snap.failed).toBe(false);
-    expect(snap.rows).toEqual(rows);
-    expect(snap.rows[0]!.name).not.toBe(snap.rows[1]!.name);
+    expect(snap.hits.map((hit) => hit.path)).toEqual(rows);
+    expect(snap.hits.map((hit) => hit.hit)).toEqual([0, 1]);
+    expect(snap.hits[0]!.path).not.toBe(snap.hits[1]!.path);
     expect(snap.total).toBe(rows.length);
+    expect(snap.session).toBe(fixture.status.session);
     expect(snap.phase).toBe("Complete");
     expect(snap.complete).toBe(true);
-    expect(snap.findCursor).toBe(0);
+    expect(snap.cursorHit).toBe(0);
     expect(snap.offset).toBe(0);
     expect(snap.polling).toBe(false);
   });
 
-  it("polls Query::Find every FIND_POLL_MS while open until complete", async () => {
+  it("polls status and results every FIND_POLL_MS while open until complete", async () => {
     const pageStreaming = findFixture({
       rows: [hitRow("/search/a.txt")],
       total: 1,
@@ -162,21 +187,14 @@ describe("createFindController", () => {
       find_cursor: 1,
     });
     // Discriminating: totals and row counts differ across polls.
-    expect(pageStreaming.window.total).not.toBe(pageDone.window.total);
-    expect(pageStreaming.window.rows).toHaveLength(1);
-    expect(pageDone.window.rows).toHaveLength(2);
+    expect(pageStreaming.status.total).not.toBe(pageDone.status.total);
+    expect(pageStreaming.hits).toHaveLength(1);
+    expect(pageDone.hits).toHaveLength(2);
 
-    let calls = 0;
-    const queries: Query[] = [];
-    const runQuery = vi.fn(async (q: Query): Promise<QueryResult> => {
-      queries.push(q);
-      calls += 1;
-      if (calls === 1) return { Find: pageStreaming };
-      return { Find: pageDone };
-    });
+    const session = steppedSession([pageStreaming, pageDone]);
 
     const find = createFindController({
-      query: runQuery,
+      query: session.query,
       dispatch: async () => null,
     });
     find.setForm({ name: "*.txt", root: "/search" });
@@ -185,55 +203,52 @@ describe("createFindController", () => {
 
     expect(find.snapshot().complete).toBe(false);
     expect(find.snapshot().phase).toBe("Streaming");
-    expect(find.snapshot().total).toBe(pageStreaming.window.total);
+    expect(find.snapshot().total).toBe(pageStreaming.status.total);
     expect(find.snapshot().polling).toBe(true);
-    expect(runQuery).toHaveBeenCalledTimes(1);
+    expect(session.fetches()).toBe(1);
 
     await vi.advanceTimersByTimeAsync(FIND_POLL_MS - 1);
-    expect(runQuery).toHaveBeenCalledTimes(1);
+    expect(session.fetches()).toBe(1);
 
     await vi.advanceTimersByTimeAsync(1);
-    expect(runQuery).toHaveBeenCalledTimes(2);
-    assertEveryFindQueryBounded(queries);
+    expect(session.fetches()).toBe(2);
+    assertEveryFindQueryBounded(session.queries);
 
     const snap = find.snapshot();
     expect(snap.complete).toBe(true);
     expect(snap.phase).toBe("Complete");
-    expect(snap.total).toBe(pageDone.window.total);
-    expect(snap.rows).toHaveLength(pageDone.window.rows.length);
-    expect(snap.rows[1]!.name).toBe("/search/b.txt");
-    expect(snap.findCursor).toBe(1);
+    expect(snap.total).toBe(pageDone.status.total);
+    expect(snap.hits).toHaveLength(pageDone.hits.length);
+    expect(snap.hits[1]!.path).toBe("/search/b.txt");
+    expect(snap.cursorHit).toBe(1);
     expect(snap.polling).toBe(false);
 
     // No further polls after complete.
     await vi.advanceTimersByTimeAsync(FIND_POLL_MS * 3);
-    expect(runQuery).toHaveBeenCalledTimes(2);
+    expect(session.fetches()).toBe(2);
   });
 
   it("page requests the window at the new offset with the same len bound", async () => {
-    const page0 = findFixture({
+    // One session of FIND_WINDOW_LEN + 1 hits: hit 0 on the first page,
+    // hit FIND_WINDOW_LEN alone on the second.
+    const fixture = findFixture({
       rows: [hitRow("/search/zero.txt")],
-      total: FIND_WINDOW_LEN + 1,
-      complete: true,
-      phase: "Complete",
-    });
-    const page1Rows = [hitRow("/search/page-one.txt")];
-    const page1 = findFixture({
-      rows: page1Rows,
       total: FIND_WINDOW_LEN + 1,
       complete: true,
       phase: "Complete",
       find_cursor: FIND_WINDOW_LEN,
     });
-    expect(page0.window.rows[0]!.name).not.toBe(page1.window.rows[0]!.name);
+    const pageOne = findFixture({
+      rows: [hitRow("/search/page-one.txt")],
+      firstHit: FIND_WINDOW_LEN,
+    });
+    fixture.hits.push(...pageOne.hits);
+    expect(fixture.hits[0]!.path).not.toBe(fixture.hits[1]!.path);
 
     const queries: Query[] = [];
     const runQuery = vi.fn(async (q: Query): Promise<QueryResult> => {
       queries.push(q);
-      if (typeof q === "object" && "Find" in q && q.Find.offset === 0) {
-        return { Find: page0 };
-      }
-      return { Find: page1 };
+      return answerFrom(fixture, q);
     });
 
     const find = createFindController({
@@ -245,19 +260,23 @@ describe("createFindController", () => {
     await find.start();
     await find.page(FIND_WINDOW_LEN);
 
-    expect(queries).toHaveLength(2);
-    expect(queries[1]).toEqual({
-      Find: { offset: FIND_WINDOW_LEN, len: FIND_WINDOW_LEN },
+    const pages = pageQueries(queries);
+    expect(pages).toHaveLength(2);
+    expect(pages[1]).toEqual({
+      session: fixture.status.session,
+      offset: FIND_WINDOW_LEN,
+      len: FIND_WINDOW_LEN,
     });
     assertEveryFindQueryBounded(queries);
 
     const snap = find.snapshot();
     expect(snap.offset).toBe(FIND_WINDOW_LEN);
-    expect(snap.rows).toEqual(page1Rows);
-    expect(snap.findCursor).toBe(FIND_WINDOW_LEN);
+    expect(snap.hits.map((hit) => hit.path)).toEqual(["/search/page-one.txt"]);
+    expect(snap.hits[0]!.hit).toBe(FIND_WINDOW_LEN);
+    expect(snap.cursorHit).toBe(FIND_WINDOW_LEN);
   });
 
-  it("failed-root phase Failed sets failed+error from listing_error, not silent zero hits", async () => {
+  it("failed-root phase Failed sets failed+error from the status failure, not silent zero hits", async () => {
     const reason = "path not found: /no-such-root";
     const listingError: ApiError = {
       kind: "Vfs",
@@ -273,11 +292,12 @@ describe("createFindController", () => {
     });
     // A buggy "0 hits success" would still have total===0 and empty rows —
     // the guard is failed + reason string, not emptiness alone.
-    expect(fixture.window.total).toBe(0);
-    expect(fixture.window.rows).toHaveLength(0);
+    expect(fixture.status.total).toBe(0);
+    expect(fixture.hits).toHaveLength(0);
+    expect(fixture.status.failure?.reason).toBe(reason);
 
     const find = createFindController({
-      query: async () => ({ Find: fixture }),
+      query: serve(fixture),
       dispatch: async () => null,
     });
     find.setOpen(true);
@@ -290,47 +310,48 @@ describe("createFindController", () => {
     expect(snap.failed).toBe(true);
     expect(snap.error).toBe(reason);
     expect(snap.total).toBe(0);
-    expect(snap.rows).toHaveLength(0);
+    expect(snap.hits).toHaveLength(0);
     expect(snap.polling).toBe(false);
   });
 
-  it("stopPolling / setOpen(false) stops further Find queries", async () => {
+  it("stopPolling / setOpen(false) stops further find queries", async () => {
     const streaming = findFixture({
       rows: [hitRow("/search/a.txt")],
       total: 1,
       complete: false,
       phase: "Streaming",
     });
-    const runQuery = vi.fn(async (): Promise<QueryResult> => ({
-      Find: streaming,
-    }));
+    const session = steppedSession([streaming]);
 
     const find = createFindController({
-      query: runQuery,
+      query: session.query,
       dispatch: async () => null,
     });
     find.setOpen(true);
     find.setForm({ name: "*", root: "/search" });
     await find.start();
-    expect(runQuery).toHaveBeenCalledTimes(1);
+    expect(session.fetches()).toBe(1);
     expect(find.snapshot().polling).toBe(true);
 
     find.stopPolling();
     expect(find.snapshot().polling).toBe(false);
 
+    const asked = session.queries.length;
     await vi.advanceTimersByTimeAsync(FIND_POLL_MS * 3);
-    expect(runQuery).toHaveBeenCalledTimes(1);
+    expect(session.queries).toHaveLength(asked);
 
     // Resume: open + incomplete → polling again after an explicit resume fetch.
     find.setOpen(true);
     await find.resume();
-    expect(runQuery).toHaveBeenCalledTimes(2);
+    expect(session.fetches()).toBe(2);
     expect(find.snapshot().polling).toBe(true);
 
     find.setOpen(false);
     expect(find.snapshot().polling).toBe(false);
+    const askedAfterClose = session.queries.length;
     await vi.advanceTimersByTimeAsync(FIND_POLL_MS * 3);
-    expect(runQuery).toHaveBeenCalledTimes(2);
+    expect(session.queries).toHaveLength(askedAfterClose);
+    expect(session.fetches()).toBe(2);
   });
 
   it("cancel dispatches find.cancel and stops polling", async () => {
@@ -341,15 +362,13 @@ describe("createFindController", () => {
       phase: "Streaming",
     });
     const commands: Command[] = [];
-    const runQuery = vi.fn(async (): Promise<QueryResult> => ({
-      Find: streaming,
-    }));
+    const session = steppedSession([streaming]);
     const dispatch = vi.fn(async (c: Command): Promise<QueryResult | null> => {
       commands.push(c);
       return null;
     });
 
-    const find = createFindController({ query: runQuery, dispatch });
+    const find = createFindController({ query: session.query, dispatch });
     find.setOpen(true);
     find.setForm({ name: "x", root: "/search" });
     await find.start();
@@ -362,8 +381,8 @@ describe("createFindController", () => {
     });
     expect(find.snapshot().polling).toBe(false);
     await vi.advanceTimersByTimeAsync(FIND_POLL_MS * 2);
-    // start + no more polls after cancel
-    expect(runQuery).toHaveBeenCalledTimes(1);
+    // start's fetch + no more polls after cancel
+    expect(session.fetches()).toBe(1);
   });
 
   it("query rejection sets error state, not silent empty success", async () => {
@@ -381,16 +400,14 @@ describe("createFindController", () => {
     expect(snap.loading).toBe(false);
     expect(snap.error).toBe("bridge down");
     expect(snap.failed).toBe(false);
-    expect(snap.rows).toHaveLength(0);
+    expect(snap.hits).toHaveLength(0);
     expect(snap.polling).toBe(false);
   });
 
   it("omits empty content from find.start args", async () => {
     const commands: Command[] = [];
     const find = createFindController({
-      query: async () => ({
-        Find: findFixture({ complete: true, phase: "Complete" }),
-      }),
+      query: serve(findFixture({ complete: true, phase: "Complete" })),
       dispatch: async (c) => {
         commands.push(c);
         return null;
@@ -411,9 +428,7 @@ describe("createFindController", () => {
   it("marshals the full criteria set through start (regex, target, sizes, depth)", async () => {
     const commands: Command[] = [];
     const find = createFindController({
-      query: async () => ({
-        Find: findFixture({ complete: true, phase: "Complete" }),
-      }),
+      query: serve(findFixture({ complete: true, phase: "Complete" })),
       dispatch: async (c) => {
         commands.push(c);
         return null;
@@ -458,9 +473,7 @@ describe("createFindController", () => {
   it("refuses to start on malformed size input — no dispatch, inline error", async () => {
     const dispatch = vi.fn(async (): Promise<QueryResult | null> => null);
     const find = createFindController({
-      query: async () => ({
-        Find: findFixture({ complete: true, phase: "Complete" }),
-      }),
+      query: serve(findFixture({ complete: true, phase: "Complete" })),
       dispatch,
     });
     find.setOpen(true);
@@ -476,9 +489,7 @@ describe("createFindController", () => {
 
   it("a rejected find.start dispatch (invalid regex) surfaces via the error path", async () => {
     const find = createFindController({
-      query: async () => ({
-        Find: findFixture({ complete: true, phase: "Complete" }),
-      }),
+      query: serve(findFixture({ complete: true, phase: "Complete" })),
       dispatch: async () => {
         throw new Error("invalid regex: unclosed group");
       },
@@ -494,17 +505,17 @@ describe("createFindController", () => {
     expect(snap.polling).toBe(false);
   });
 
-  it("carries the scanned count from the Find result into the snapshot", async () => {
+  it("carries the scanned count from the find status into the snapshot", async () => {
     const find = createFindController({
-      query: async () => ({
-        Find: findFixture({
+      query: serve(
+        findFixture({
           rows: [hitRow("/search/a.txt")],
           total: 1,
           complete: false,
           phase: "Streaming",
           scanned: 340,
         }),
-      }),
+      ),
       dispatch: async () => null,
     });
     find.setOpen(true);
@@ -532,14 +543,10 @@ describe("createFindController", () => {
       current_dir: null,
     });
     // Discriminating: the two polls differ on exactly the field under test.
-    expect(walking.current_dir).not.toBe(settled.current_dir);
+    expect(walking.status.current_dir).not.toBe(settled.status.current_dir);
 
-    let calls = 0;
     const find = createFindController({
-      query: async (): Promise<QueryResult> => {
-        calls += 1;
-        return { Find: calls === 1 ? walking : settled };
-      },
+      query: steppedSession([walking, settled]).query,
       dispatch: async () => null,
     });
     find.setOpen(true);
@@ -563,7 +570,7 @@ describe("createFindController", () => {
     });
     const commands: Command[] = [];
     const find = createFindController({
-      query: async () => ({ Find: streaming }),
+      query: serve(streaming),
       dispatch: async (c) => {
         commands.push(c);
         return null;
@@ -582,7 +589,7 @@ describe("createFindController", () => {
     expect(commands).not.toContainEqual({
       Execute: { id: "find.cancel" },
     });
-    expect(find.snapshot().rows).toHaveLength(1);
+    expect(find.snapshot().hits).toHaveLength(1);
     expect(find.snapshot().polling).toBe(true);
   });
 });
@@ -882,17 +889,16 @@ describe("buildFindStartArgs", () => {
 });
 
 describe("jump / feedToListbox / dismissFind", () => {
-  it("jump dispatches find.jump with the absolute index", async () => {
+  it("jump dispatches find.jump with the session and the hit's stable id", async () => {
     const commands: Command[] = [];
+    const fixture = findFixture({
+      rows: [hitRow("/a/x.txt"), hitRow("/a/y.txt")],
+      total: 2,
+      complete: true,
+      phase: "Complete",
+    });
     const find = createFindController({
-      query: async () => ({
-        Find: findFixture({
-          rows: [hitRow("/a/x.txt"), hitRow("/a/y.txt")],
-          total: 2,
-          complete: true,
-          phase: "Complete",
-        }),
-      }),
+      query: serve(fixture),
       dispatch: async (c) => {
         commands.push(c);
         return null;
@@ -905,20 +911,27 @@ describe("jump / feedToListbox / dismissFind", () => {
 
     await find.jump(1);
     expect(commands).toEqual([
-      { Execute: { id: "find.jump", args: { index: 1 } } },
+      {
+        Execute: {
+          id: "find.jump",
+          args: { session: fixture.status.session, hit: 1 },
+        },
+      },
     ]);
-    // Discriminating: index 0 must not be what jump(1) sent.
+    // Discriminating: hit 0 must not be what jump(1) sent, and the legacy
+    // index form is gone.
     expect(commands[0]).not.toEqual({
-      Execute: { id: "find.jump", args: { index: 0 } },
+      Execute: { id: "find.jump", args: { session: fixture.status.session, hit: 0 } },
+    });
+    expect(commands[0]).not.toEqual({
+      Execute: { id: "find.jump", args: { index: 1 } },
     });
   });
 
   it("feedToListbox dispatches find.feed_to_listbox", async () => {
     const commands: Command[] = [];
     const find = createFindController({
-      query: async () => ({
-        Find: findFixture({ complete: true, phase: "Complete" }),
-      }),
+      query: serve(findFixture({ complete: true, phase: "Complete" })),
       dispatch: async (c) => {
         commands.push(c);
         return null;
@@ -978,7 +991,7 @@ describe("FindOverlay.tsx source shape", () => {
     expect(source).toContain('from "./find"');
   });
 
-  it("exposes the full criteria form: fields, flags, segmented target, advanced section", () => {
+  it("exposes the full criteria form: fields, flags, segmented target, main tabs", () => {
     const source = code();
     expect(source).toContain('data-testid="find-form"');
     expect(source).toContain('data-testid="find-name-input"');
@@ -992,7 +1005,13 @@ describe("FindOverlay.tsx source shape", () => {
     expect(source).toContain('data-testid="find-target-dirs"');
     expect(source).toContain('data-testid="find-target-all"');
     expect(source).toContain('data-testid="find-advanced-toggle"');
-    expect(source).toContain("aria-expanded");
+    // Advanced is a main tab now (Search / Advanced / Saved searches), not an
+    // expanding section of the Search form.
+    expect(source).toContain('role="tablist"');
+    expect(source).toContain('aria-label="Find pages"');
+    expect(source).toContain('role="tab"');
+    expect(source).toContain('aria-selected={page() === "advanced"}');
+    expect(source).not.toContain("aria-expanded");
     expect(source).toContain('data-testid="find-size-min"');
     expect(source).toContain('data-testid="find-size-max"');
     expect(source).toContain('data-testid="find-modified"');
@@ -1022,9 +1041,13 @@ describe("FindOverlay.tsx source shape", () => {
     expect(source).not.toContain('"find.cancel"');
   });
 
-  it("names content search in the header hint and the content field placeholder", () => {
+  it("names content search in the content field placeholder, with no shortcut hint in the header", () => {
     const source = code();
-    expect(source).toContain("Search by name or file content — Alt+F7");
+    // The header names the task and has a Close button; a paragraph of
+    // shortcuts no longer competes with the title.
+    expect(source).not.toContain("Search by name or file content — Alt+F7");
+    expect(source).toContain('<h2 class="shell-overlay__title">Find files</h2>');
+    expect(source).toContain('aria-label="Close Find dialog"');
     expect(source).toContain('placeholder="text inside files…"');
   });
 
@@ -1034,8 +1057,8 @@ describe("FindOverlay.tsx source shape", () => {
     expect(source).toContain("splitNameMatch");
     expect(source).toContain('class="find-overlay__hit-match"');
     expect(source).toContain("<mark");
-    // Parent path relative to the search root.
-    expect(source).toContain("relativeHitParent");
+    // Parent path relative to the submitted search roots.
+    expect(source).toContain("relativeHitLocation");
     // Live walk directory in the one-line footer, as its own truncatable span.
     expect(source).toContain('class="shell-overlay__hint find-overlay__footer"');
     expect(source).toContain('class="find-overlay__footer-dir"');
@@ -1084,14 +1107,13 @@ describe("subscription — polls must reach the renderer", () => {
   it("notifies a subscriber for every state change, including poll landings", async () => {
     vi.useFakeTimers();
     try {
-      const results: QueryResult[] = [
-        { Find: findFixture({ total: 0, scanned: 100, complete: false }) },
-        { Find: findFixture({ total: 2, scanned: 500, complete: false }) },
-        { Find: findFixture({ total: 3, scanned: 900, complete: true }) },
-      ];
-      let call = 0;
+      const session = steppedSession([
+        findFixture({ total: 0, scanned: 100, complete: false }),
+        findFixture({ total: 2, scanned: 500, complete: false }),
+        findFixture({ total: 3, scanned: 900, complete: true }),
+      ]);
       const controller = createFindController({
-        query: () => Promise.resolve(results[Math.min(call++, results.length - 1)]!),
+        query: session.query,
         dispatch: () => Promise.resolve(null),
       });
       let notified = 0;
@@ -1162,15 +1184,14 @@ describe("poll landings never flash a not-searching frame", () => {
   it("keeps polling-or-loading true in every notified state while the walk runs", async () => {
     vi.useFakeTimers();
     try {
-      const results: QueryResult[] = [
-        { Find: findFixture({ total: 0, scanned: 100, complete: false }) },
-        { Find: findFixture({ total: 1, scanned: 500, complete: false }) },
-        { Find: findFixture({ total: 1, scanned: 800, complete: false }) },
-        { Find: findFixture({ total: 2, scanned: 900, complete: true }) },
-      ];
-      let call = 0;
+      const session = steppedSession([
+        findFixture({ total: 0, scanned: 100, complete: false }),
+        findFixture({ total: 1, scanned: 500, complete: false }),
+        findFixture({ total: 1, scanned: 800, complete: false }),
+        findFixture({ total: 2, scanned: 900, complete: true }),
+      ]);
       const controller = createFindController({
-        query: () => Promise.resolve(results[Math.min(call++, results.length - 1)]!),
+        query: session.query,
         dispatch: () => Promise.resolve(null),
       });
       // The overlay's progress bar unmounts the moment a notified state has
