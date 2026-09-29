@@ -45,7 +45,7 @@
 
 ## 7. Build the desktop picker and manager
 
-- [ ] 7.1 Retarget the existing toolbar Hotlist button (it replaced New folder on 2026-09-29), add the per-pane star-and-chevron, Locations cross-link and explicit folder/current-path context action through the gateway; test inactive capture and virtual-route availability, preserving existing navigation entrances.
+- [ ] 7.1 Retarget the existing toolbar Favorites button (it replaced New folder on 2026-09-29), add the per-pane star-and-chevron, Locations cross-link and explicit folder/current-path context action through the gateway; test inactive capture and virtual-route availability, preserving existing navigation entrances.
 - [ ] 7.2 Replace the generic Hotlist body with search-first anchored/centered dialog, source filters, bounded result rows and fixed footer; retain stable selection, distinguishing/full paths and core-owned ranking without complete-store frontend copies.
 - [ ] 7.3 Wire all Open modes, explicit existing-tab switching, Copy path, fixed-ID quick keys and live binding hints; audit Ctrl+Enter/Alt+Enter conflicts natively and retain visible alternatives.
 - [ ] 7.4 Implement combobox/listbox semantics, IME/text editing, local completion/Tab behavior, focus confinement/return, nested Escape and outside-click suppression; test late replies, removed selection and repeated activation.

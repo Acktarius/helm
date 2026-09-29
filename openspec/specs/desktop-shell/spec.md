@@ -512,15 +512,15 @@ not whichever pane happens to be active when the failure lands.
   path and the frontend never substitutes a cursor command
 
 ### Requirement: Main workspace frame matches the approved reference
-The desktop SHALL reproduce the app-owned toolbar, pane frame, activity strip and shortcut bar from the approved images under the visual contract. Toolbar groups SHALL expose back/forward/up, Locations, Hotlist, Quick view, Find files and Settings using existing commands and overlay routes. New folder SHALL NOT be duplicated in the toolbar; it remains in the shortcut bar (F7). OS window decorations SHALL remain native; prototype captions and painted window controls MUST NOT ship.
+The desktop SHALL reproduce the app-owned toolbar, pane frame, activity strip and shortcut bar from the approved images under the visual contract. Toolbar groups SHALL expose back/forward/up, Locations, Favorites, Quick view, Find files and Settings using existing commands and overlay routes. New folder SHALL NOT be duplicated in the toolbar; it remains in the shortcut bar (F7). OS window decorations SHALL remain native; prototype captions and painted window controls MUST NOT ship.
 
 #### Scenario: Both canonical workspace themes match
 - **WHEN** the fixture opens in Daylight or Night at the reference frame
 - **THEN** every app-owned region passes visual comparison and contains working controls rather than screenshot artwork.
 
 #### Scenario: Toolbar action follows active context
-- **WHEN** the right pane is focused and Add current is confirmed in the Hotlist opened from the toolbar
-- **THEN** the right pane's folder is saved through the existing gateway, and choosing that entry from the toolbar's Hotlist with the left pane focused opens it in the left pane.
+- **WHEN** the right pane is focused and Add current is confirmed in the Favorites picker opened from the toolbar
+- **THEN** the right pane's folder is saved through the existing gateway, and choosing that entry from the toolbar's Favorites with the left pane focused opens it in the left pane.
 
 #### Scenario: Overlay entries remain available without the bottom bar
 - **WHEN** fn_bar_hidden is true

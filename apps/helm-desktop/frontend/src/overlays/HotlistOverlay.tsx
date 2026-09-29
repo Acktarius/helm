@@ -114,13 +114,13 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     <dialog
       ref={dialogRef}
       class="shell-overlay"
-      aria-label="Hotlist"
+      aria-label="Favorites"
       onClose={onDialogClose}
       onKeyDown={onKeyDown}
     >
       <header class="shell-overlay__header">
-        <h2 class="shell-overlay__title">Hotlist</h2>
-        <p class="shell-overlay__hint">Add the current folder, or jump to a saved entry.</p>
+        <h2 class="shell-overlay__title">Favorites</h2>
+        <p class="shell-overlay__hint">Add the current folder, or jump to a saved one.</p>
       </header>
       <div class="shell-overlay__body">
         <Show when={entries.error} fallback={
@@ -128,7 +128,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             {(items) => (
               <Show
                 when={items().length > 0}
-                fallback={<p class="shell-overlay__loading">Hotlist is empty — add the current folder.</p>}
+                fallback={<p class="shell-overlay__loading">No favorites yet — add the current folder.</p>}
               >
                 <ul class="shell-overlay__list" role="listbox">
                   <For each={items()}>

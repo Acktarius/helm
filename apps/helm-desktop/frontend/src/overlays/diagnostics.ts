@@ -19,7 +19,7 @@
  * failure that was reachable — the queue error, which `main.tsx` reads at
  * mount and renders in the statusbar as `Queue: <reason>`. The same treatment
  * for the other startup facts (`Settings:`, `Session:`, `Connections:`,
- * `Keymap:`, `Hotlist:`, `Discovery:`) puts the reason in front of the user at
+ * `Keymap:`, `Favorites:`, `Discovery:`) puts the reason in front of the user at
  * startup, and the General section then lists all seven
  * in one place for someone who *is* looking.
  *
@@ -63,7 +63,7 @@ const LABELS: Record<ConfigStoreId, string> = {
   session: "Session",
   connections: "Connections",
   keymap: "Keymap",
-  hotlist: "Hotlist",
+  hotlist: "Favorites",
   discovery: "Discovery",
 };
 

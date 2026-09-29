@@ -451,7 +451,7 @@ body {
    The topmost app-owned chrome strip (workspace-shell-redesign), a flat
    surface with a hairline bottom border — the reference draws no elevation
    here, just the seam into the panes below. Labels are short ("Locations",
-   "Hotlist"...), so this took the measured 16px chrome step when it landed.
+   "Favorites"...), so this took the measured 16px chrome step when it landed.
    Two 2026-09-08 corrections have moved it since: `--text-chrome` came down to
    14px, and the type-hierarchy correction then took the toolbar off that step
    entirely to `--text-xs` (13px) so its five words stop competing with the
@@ -473,7 +473,7 @@ body {
      `night-workspace.png#toolbar` (task 3.3). */
   background: var(--surface-chrome);
   border-bottom: 1px solid var(--border-subtle);
-  /* Five words — Locations, Hotlist, Quick view, Find files, Settings —
+  /* Five words — Locations, Favorites, Quick view, Find files, Settings —
      sitting above the listing all day. Dropped off the chrome step to the
      listing's own size on 2026-09-08 so they stop competing with the content
      (VISUAL-CONTRACT.md). `toolbarWidthAdaptation.source.test.ts` reads this

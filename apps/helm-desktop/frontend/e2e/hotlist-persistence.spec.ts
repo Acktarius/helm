@@ -64,7 +64,7 @@ test.describe("persistent hotlist in the real WebKit product", () => {
     });
 
     await page.keyboard.press("Control+d");
-    let hotlist = page.locator('dialog[aria-label="Hotlist"]');
+    let hotlist = page.locator('dialog[aria-label="Favorites"]');
     await expect(hotlist).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     await hotlist.locator("button", { hasText: "Add current" }).click();
 
@@ -130,7 +130,7 @@ test.describe("persistent hotlist in the real WebKit product", () => {
     });
 
     await page.keyboard.press("Control+d");
-    hotlist = page.locator('dialog[aria-label="Hotlist"]');
+    hotlist = page.locator('dialog[aria-label="Favorites"]');
     await expect(hotlist).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     savedEntry = hotlist.locator('[role="option"]');
     await expect(savedEntry).toHaveCount(1, { timeout: ASSERT_TIMEOUT_MS });

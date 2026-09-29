@@ -56,11 +56,12 @@ Any further visible departure needs a concrete explanation and user agreement. D
 ## User toolbar correction — September 29, 2026
 
 The user found the toolbar's **New folder** duplicated F7 New folder in the
-shortcut bar and asked for **Hotlist** in its place. The toolbar now draws
-Locations, Hotlist, Quick view, Find files and Settings: same slot, same
+shortcut bar and asked for the hotlist in its place, named **Favorites** as in
+the workspace-favorites-navigation plan. The toolbar now draws Locations,
+Favorites, Quick view, Find files and Settings: same slot, same
 labelled-button treatment (Phosphor `star`, word, chevron), dispatching
-`hotlist.go`, which opens the existing Hotlist picker for the active pane. New
-folder stays on F7 and in the folder context menu.
+`hotlist.go`, which opens the existing picker (now titled Favorites) for the
+active pane. New folder stays on F7 and in the folder context menu.
 
 This supersedes the reference's toolbar label, not its geometry; the
 composition check in `e2e/visual-shell-redesign.spec.ts` cites it. The shorter

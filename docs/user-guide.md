@@ -53,10 +53,10 @@ means the OS accepted the handoff, not that a window appeared.
 **Ctrl+T** / **Ctrl+W** open and close tabs. **Ctrl+U** swaps panes.
 **Ctrl+Left** / **Ctrl+Right** open the directory under the cursor in the other
 pane. **Alt+F1** / **Alt+F2** open the locations / drive menu for the left /
-right pane. **Ctrl+R** refreshes. **Ctrl+D** is the directory hotlist;
-use **Add current** to save the active directory or choose a saved entry to
-return to it. Hotlist entries survive app restarts. **Alt+Down** is per-pane
-history. **Ctrl+H** toggles hidden files.
+right pane. **Ctrl+R** refreshes. **Ctrl+D** opens Favorites (Total
+Commander's directory hotlist); use **Add current** to save the active
+directory or choose a saved favorite to return to it. Favorites survive app
+restarts. **Alt+Down** is per-pane history. **Ctrl+H** toggles hidden files.
 
 On desktop, a plain row click places the cursor without changing selection;
 clicking in the inactive pane activates that pane first. **Ctrl+click** toggles
@@ -89,13 +89,13 @@ still finishing) is shown disabled with the reason.
 ### Toolbar (desktop)
 
 A single toolbar runs along the top of the window, above both panes. It carries
-back, forward and up, then Locations, Hotlist, Quick view, Find files, and
-Settings at the right end. Hotlist opens the same saved-folders picker as
+back, forward and up, then Locations, Favorites, Quick view, Find files, and
+Settings at the right end. Favorites opens the same saved-folders picker as
 Ctrl+D; New folder lives on F7 in the shortcut bar.
 
 **It acts on the pane you are in.** The toolbar is one global strip over two
 panes, so every button resolves the active pane at the moment you click it —
-Hotlist with the right pane focused saves or opens folders in the right pane.
+Favorites with the right pane focused saves or opens folders in the right pane.
 Nothing is decided when the button is drawn.
 
 **Settings, Keyboard Help and theme choices live in the toolbar's Settings control**,

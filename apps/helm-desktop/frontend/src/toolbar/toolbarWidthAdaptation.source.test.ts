@@ -38,12 +38,12 @@ import { describe, expect, it } from "vitest";
  *
  *              Noto Sans   DejaVu Sans (recorded)
  *   Locations      71.86        76.29
- *   Hotlist          —          51.59
+ *   Favorites        —          73.74
  *   Quick view     80.75        87.17
  *   Find files     66.77        71.73
  *   Settings       60.88        65.63
  *
- * Hotlist replaced New folder on 2026-09-29 and was measured with fontTools
+ * Favorites replaced New folder on 2026-09-29 and was measured with fontTools
  * against matplotlib's bundled DejaVuSans.ttf; that host had no Noto Sans,
  * and DejaVu is the wider stack for every word above, so its figure is the
  * one the model uses.
@@ -198,7 +198,7 @@ const MEASURED_AT_PX = 16;
  */
 const LABEL_ADVANCE_PX: Record<string, number> = {
   Locations: 76.29,
-  Hotlist: 51.59,
+  Favorites: 73.74,
   "Quick view": 87.17,
   "Find files": 71.73,
   Settings: 65.63,

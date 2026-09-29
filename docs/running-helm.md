@@ -1937,7 +1937,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
 | `file.open_system` | — (document card button) | `{"path":"…"?}` — hand a local file to the OS default handler, detached (cursor file if `path` omitted); refuses without spawning for a non-OS-mapped path (remote/archive) or a missing target |
 | `file.activate` | `Enter` | Optional `{"index","generation","source_id","pane","tab"}` like `select.context_prepare`. Current row if omitted. Directories / synthetic parents / allowlisted archives navigate once; a platform-runnable launches; an ordinary local file reuses `file.open_system`. Unrelated marks are not opened. Stale click, missing path, missing handler, permission/spawn failure, unsupported runnable, or a non-OS-mapped remote/archive member: typed refusal, no spawn. See the runnable matrix below. |
-| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Stored immediately in `data_dir()/hotlist.toml`. Desktop: `Ctrl+D` opens the hotlist picker (add current / go by name); entries survive restart |
+| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Stored immediately in `data_dir()/hotlist.toml`. Desktop: `Ctrl+D` or the toolbar's **Favorites** opens the picker (add current / go by name); entries survive restart |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
 | `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op in core; `helm-tui` executes it and opens the full-screen bounded job panel |
 | `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` — recursive find; results via `query find` |
@@ -2109,7 +2109,7 @@ session files soft-fail to defaults and stay bootable. Shutdown flushes the atta
 loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e2e-session-restore.sh`
 (`SESSION_RESTORE_OK`).
 
-**Directory hotlist:** the desktop loads `data_dir()/hotlist.toml`, or the full
+**Favorites (directory hotlist):** the desktop loads `data_dir()/hotlist.toml`, or the full
 path in `HELM_HOTLIST_FILE`. `Ctrl+D` opens the picker; **Add current** saves
 immediately, and saved entries remain available after restarting the app. A
 bad hotlist file does not block browsing; its exact load error appears with

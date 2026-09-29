@@ -16,7 +16,7 @@ import { expect, test } from "./fixtures.ts";
  * tests around that resolution mock the dispatch, so they prove the model
  * picks a side; they cannot prove the command lands in that side's directory.
  *
- * This does, through the toolbar's Hotlist (which took New folder's slot on
+ * This does, through the toolbar's Favorites (which took New folder's slot on
  * 2026-09-29; New folder stays on F7). The two panes are pointed at DIFFERENT
  * directories first — right inside `nested-place`, left still at the root — so
  * "the focused pane's folder" and "the other pane's folder" are
@@ -70,7 +70,7 @@ test.describe("toolbar actions follow the active pane in the real product", () =
   test.describe.configure({ mode: "serial" });
   test.use({ mode: "tauri" });
 
-  test("Hotlist saves the focused pane's folder, not the other one", async ({ tauriPage }) => {
+  test("Favorites saves the focused pane's folder, not the other one", async ({ tauriPage }) => {
     test.setTimeout(180_000);
     if (!desktop || !fixture) throw new Error("helm-desktop fixture did not start");
 
@@ -107,8 +107,8 @@ test.describe("toolbar actions follow the active pane in the real product", () =
     expect(await savedHotlistPaths(), "the fixture must start with an empty hotlist").toEqual([]);
 
     await page.getByTestId("toolbar-hotlist-go").click();
-    const hotlist = page.locator('dialog[aria-label="Hotlist"]');
-    await expect(hotlist, "the toolbar must open the shared Hotlist picker").toBeVisible({
+    const hotlist = page.locator('dialog[aria-label="Favorites"]');
+    await expect(hotlist, "the toolbar must open the shared Favorites picker").toBeVisible({
       timeout: ASSERT_TIMEOUT_MS,
     });
     await hotlist.locator("button", { hasText: "Add current" }).click();
@@ -178,7 +178,7 @@ test.describe("toolbar actions follow the active pane in the real product", () =
     });
 
     await page.getByTestId("toolbar-hotlist-go").click();
-    const hotlist = page.locator('dialog[aria-label="Hotlist"]');
+    const hotlist = page.locator('dialog[aria-label="Favorites"]');
     await expect(hotlist).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     const saved = hotlist.locator('[role="option"]');
     await expect(saved).toHaveCount(1, { timeout: ASSERT_TIMEOUT_MS });
@@ -192,7 +192,7 @@ test.describe("toolbar actions follow the active pane in the real product", () =
     ).toHaveAttribute("data-target", fixture.nestedDir, { timeout: ASSERT_TIMEOUT_MS });
     await expect(
       page.locator('.pane[data-side="left"]'),
-      "opening a hotlist entry must leave the left pane focused",
+      "opening a favorite must leave the left pane focused",
     ).toHaveAttribute("data-active", "true", { timeout: ASSERT_TIMEOUT_MS });
     await expect(currentLocation("right")).toHaveAttribute("data-target", fixture.nestedDir);
   });

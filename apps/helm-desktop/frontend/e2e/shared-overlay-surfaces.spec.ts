@@ -435,15 +435,15 @@ const SCENARIOS: Scenario[] = [
   {
     id: "hotlist",
     shape: "saved-place list with footer actions",
-    dialog: 'dialog[aria-label="Hotlist"]',
+    dialog: 'dialog[aria-label="Favorites"]',
     open: async (page) => {
       await page.keyboard.press("Control+d");
-      const hotlist = page.locator('dialog[aria-label="Hotlist"]');
+      const hotlist = page.locator('dialog[aria-label="Favorites"]');
       await expect(hotlist).toBeVisible({ timeout: 15_000 });
       await hotlist.locator("button").filter({ hasText: "Add current" }).click();
       await expect(hotlist.locator('[role="option"]').first()).toBeVisible({ timeout: 15_000 });
     },
-    close: (page) => dismiss(page, 'dialog[aria-label="Hotlist"]'),
+    close: (page) => dismiss(page, 'dialog[aria-label="Favorites"]'),
   },
   {
     id: "confirm-delete",

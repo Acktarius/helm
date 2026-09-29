@@ -1,6 +1,6 @@
 /**
  * The app-owned toolbar (workspace-shell-redesign): back/forward/up, then
- * Locations/Hotlist/Quick view/Find files, then a flexible gap, then
+ * Locations/Favorites/Quick view/Find files, then a flexible gap, then
  * Settings. Sits above the panes as the topmost app-owned chrome strip —
  * native OS decorations stay native (VISUAL-CONTRACT.md correction 7); this
  * draws only the client-area bar below them.
@@ -37,12 +37,12 @@ import {
 export const TOOLBAR_FIND_TEST_ID = "toolbar-find-start";
 
 /**
- * Test hook for Hotlist, owed by name rather than by the sweep: the
- * desktop-shell spec's "Toolbar action follows active context" scenario needs
- * a PRODUCT test that the toolbar's Hotlist saves and opens folders for the
- * FOCUSED pane, and that test has to be able to click this button on the real
- * binary (`e2e/toolbar-active-context.spec.ts`). Hotlist took New folder's
- * slot on 2026-09-29 — New folder stays on F7 in the shortcut bar.
+ * Test hook for Favorites (`hotlist.go`), owed by name rather than by the
+ * sweep: the desktop-shell spec's "Toolbar action follows active context"
+ * scenario needs a PRODUCT test that the toolbar's Favorites saves and opens
+ * folders for the FOCUSED pane, and that test has to be able to click this
+ * button on the real binary (`e2e/toolbar-active-context.spec.ts`). It took
+ * New folder's slot on 2026-09-29 — New folder stays on F7 in the shortcut bar.
  */
 export const TOOLBAR_HOTLIST_TEST_ID = "toolbar-hotlist-go";
 
@@ -321,7 +321,7 @@ export function Toolbar(props: ToolbarProps) {
       />
       <GroupButton
         icon="star"
-        label="Hotlist"
+        label="Favorites"
         testId={TOOLBAR_HOTLIST_TEST_ID}
         onClick={() => activate(props.hotlistCommandId)}
       />

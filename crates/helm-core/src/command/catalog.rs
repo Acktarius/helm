@@ -286,13 +286,13 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         // --- Hotlist -----------------------------------------------------
         CommandMeta::new::<NoArgs>(
             CommandId::new("hotlist.add"),
-            "Add Current Directory to Hotlist",
+            "Add Current Folder to Favorites",
             Category::Hotlist,
             None,
         ),
         CommandMeta::new::<HotlistTargetArgs>(
             CommandId::new("hotlist.go"),
-            "Go to Hotlist Entry",
+            "Go to Favorite",
             Category::Hotlist,
             Some("Ctrl+D"),
         ),

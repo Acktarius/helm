@@ -33,7 +33,7 @@ helm-cli keymap list
 | Ctrl+R | Refresh | Refresh |
 | Ctrl+U | Swap panels | Swap panes |
 | Ctrl+T / Ctrl+W | New / close tab | New / close tab |
-| Ctrl+D | Directory hotlist | Hotlist |
+| Ctrl+D | Directory hotlist | Favorites (`hotlist.*` commands) |
 | Alt+Down | History | Pane history |
 | Insert | Select + advance | Select + advance |
 | Shift+Up / Down / Home / End / PgUp / PgDn | Range select | Inclusive range from the keyboard anchor (Ctrl+Shift adds) |
