@@ -3,7 +3,7 @@ import { ClipboardController, isClipboardCommand } from "./clipboard/controller"
 import { clipboardNative } from "./clipboard/native";
 import { renderedFileSource } from "./panel/fileSource";
 import { closedTabIsActive } from "./panel/findResultsExit";
-import { fedPaneRestrictionFor } from "./panel/fedPaneRestrictions";
+import { fedPaneRestrictionFor, guardFedPaneDispatch } from "./panel/fedPaneRestrictions";
 import type { FileSource, FileDestination, FileToolPurpose, ProviderKind } from "./generated/api";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -1303,8 +1303,21 @@ function App(props: AppProps) {
       return true;
     };
   }
+  /**
+   * What the shell does with a resolved command before core sees it: in a
+   * pane showing find results, Refresh is refused and explained (it would
+   * drop the results — workspace-find-redesign 5.3 finding 11); the
+   * clipboard commands run on the shell's clipboard.
+   */
+  function captureShellAction(source: FileSource | null = renderedFileSource(resolveActiveSide())) {
+    return guardFedPaneDispatch(
+      activeListingKind,
+      (text) => setMessage(text),
+      captureClipboardAction(source),
+    );
+  }
   const resolver = new ChordResolver({
-    captureShellAction: captureClipboardAction,
+    captureShellAction: captureShellAction,
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
     pageRows: (pane) => pageRows(pane ?? resolveActiveSide()),
@@ -4338,7 +4351,7 @@ function App(props: AppProps) {
 
   async function activateShellCommand(id: string) {
     setMessage(null);
-    if (await captureClipboardAction()(id)) return;
+    if (await captureShellAction()(id)) return;
     await activateAtResolvedPane(id);
   }
 
@@ -5748,6 +5761,7 @@ function App(props: AppProps) {
             }
             entries={projectFolderContextMenu(fnBarCommands() ?? [], {
               clipboardBusy: clipboard.busy,
+              fed: activeListingKind() === "find_results",
             })}
             onActivate={(_id, entry) => void activateOpenFolderContextMenu(intent, entry)}
             onDismiss={() => setFolderMenuIntent(null)}

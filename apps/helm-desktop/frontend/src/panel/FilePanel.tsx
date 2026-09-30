@@ -32,7 +32,13 @@ import { closeFindResults } from "./paneChromeController";
 import { FindResultsStrip, matchCount } from "./FindResultsStrip";
 import { FedHitName } from "./FedHitName";
 import { createFindResultsExit } from "./findResultsExit";
-import { FED_FILTER_REASON, FED_SELECTION_REASON, FED_SORT_REASON, isFedPane } from "./fedPaneRestrictions";
+import {
+  FED_FILTER_REASON,
+  FED_SELECTION_REASON,
+  FED_SORT_REASON,
+  isFedPane,
+  visibleFilterText,
+} from "./fedPaneRestrictions";
 import { createFilePanelForcedRefreshEffect } from "./filePanelForcedRefresh";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
@@ -323,7 +329,9 @@ export function FilePanel(props: FilePanelProps) {
   const [failure, setFailure] = createSignal<string | null>(null);
   const draft = projectionState.draft;
   const [filterOpen, setFilterOpen] = createSignal(false);
-  const filterExpanded = () => filterOpen() || draft().length > 0;
+  // A fed pane's rows are not filtered: its folder's filter row stays closed
+  // (and the field empty) until Close results brings the folder back.
+  const filterExpanded = () => !fedPane() && (filterOpen() || draft().length > 0);
   const [statusMessage, setStatusMessage] = createSignal("");
   const [announcementCount, setAnnouncementCount] = createSignal(0);
   const capacityRevision = () => props.capacityRevision ?? 0;
@@ -1264,6 +1272,9 @@ export function FilePanel(props: FilePanelProps) {
               data-testid={paneRefreshTestId(props.side)}
               aria-label={`Refresh ${paneLabel().toLowerCase()} (Ctrl+R)`}
               title="Refresh pane (Ctrl+R)"
+              // Would drop fed results: off while fed, explained by the
+              // strip's note (FED_PANE_NOTE) and, for Ctrl+R, FED_REFRESH_REASON.
+              disabled={fedPane()}
               onClick={() => void refreshCurrentPane()}
             >
               <svg class="panel__refresh-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
@@ -1281,7 +1292,7 @@ export function FilePanel(props: FilePanelProps) {
             ref={filterInput}
             type="search"
             data-testid={`pane-${props.side}-quick-filter`}
-            value={draft()}
+            value={visibleFilterText(chrome(), draft())}
             placeholder="Filter files..."
             aria-label={`${paneLabel()} quick filter`}
             disabled={fedPane()}

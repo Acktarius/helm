@@ -167,8 +167,8 @@ import {
   RESULT_SORT_CHOICES,
   resultCounts,
   rootLabel,
+  rootLabelParts,
   rootNotes,
-  rootParts,
   showInPaneDescription,
   SKIP_REASON_LABEL,
   splitNameMatch,
@@ -1041,7 +1041,7 @@ export function FindOverlay(props: FindOverlayProps) {
    *  failed search, whose failure is its own state. */
   const gapReasons = () => {
     const coverage = snap().coverage;
-    return coverage == null || viewState() === "failed" ? [] : coverageReasons(coverage);
+    return coverage == null || viewState() === "failed" ? [] : coverageReasons(coverage, snap().query);
   };
 
   /** Retry repeats the submitted search: possible once one was recorded. */
@@ -1641,11 +1641,12 @@ export function FindOverlay(props: FindOverlayProps) {
                           data-state={root.unavailable ? "unavailable" : "available"}
                           title={root.path}
                         >
-                          <span class="find-overlay__loaded-path">
-                            <Show when={root.remote == null} fallback={rootLabel(root)}>
-                              <bdi class="find-overlay__loaded-name">{rootParts(root.path).name}</bdi>{" "}
-                              <span class="find-overlay__loaded-parent">{rootParts(root.path).parent}</span>
-                            </Show>
+                          {/* The folder leads and stays whole; where it is
+                              (parent path, or a remote's protocol and
+                              endpoint) truncates with an ellipsis. */}
+                          <span class="find-overlay__loaded-path" title={rootLabel(root)}>
+                            <bdi class="find-overlay__loaded-name">{rootLabelParts(root).name}</bdi>{" "}
+                            <span class="find-overlay__loaded-parent">{rootLabelParts(root).parent}</span>
                           </span>
                           <Show when={root.unavailable}>
                             <span class="find-overlay__loaded-tag find-overlay__loaded-tag--unavailable">
@@ -1883,8 +1884,17 @@ export function FindOverlay(props: FindOverlayProps) {
                 >
                   <span class="find-overlay__notice-text">
                     {viewState() === "failed"
-                      ? `Search failed: ${snap().error ?? "no cause reported"}`
+                      ? `Search failed: ${snap().failure ?? "no cause reported"}`
                       : `Request failed: ${snap().error ?? ""}`}
+                    {/* A later Search core refused (naming no field) did not
+                        replace the failed one: say so beside it. */}
+                    <Show when={viewState() === "failed" && snap().errorField == null ? snap().error : null}>
+                      {(refused) => (
+                        <Show when={refused() !== snap().failure}>
+                          {` The new search was not started: ${refused()}`}
+                        </Show>
+                      )}
+                    </Show>
                   </span>
                   <Show when={canRetry()}>
                     <button
@@ -2080,7 +2090,9 @@ export function FindOverlay(props: FindOverlayProps) {
 
               <Show when={viewState() === "ready"}>
                 <p class="find-overlay__state" data-testid="find-state-ready">
-                  Enter what to look for and press Search.
+                  {snap().errorField != null
+                    ? "The search was not started. Fix the criterion marked in red, then press Search."
+                    : "Enter what to look for and press Search."}
                 </p>
               </Show>
               <Show when={viewState() === "empty"}>
@@ -3181,7 +3193,8 @@ export function FindOverlay(props: FindOverlayProps) {
           <Show when={footerDir()}>
             {(dir) => (
               <span class="find-overlay__footer-dir">
-                {" · "}
+                {/* A flex item drops its leading space: keep it unbreakable. */}
+                {" · "}
                 {dir()}
               </span>
             )}

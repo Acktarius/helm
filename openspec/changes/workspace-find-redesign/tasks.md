@@ -31,10 +31,10 @@
 
 ## 5. Verify and finish
 
-- [ ] 5.1 Run affected core/API/CLI/TUI tests, find/pane frontend tests, scoped Clippy, formatting and frontend checks; omit unrequested soak targets.
-- [ ] 5.2 Extend find-form-jump, find-failed-root and native helpers for Advanced, stop/hide/reopen, feed/close, inactive targeting and underlying-state preservation; assert domain outcomes.
-- [ ] 5.3 Capture F01–F15 in Daylight/Night and supplemental Dark/System, narrow splits, keyboard-only and enlarged-text states; record provenance, comparisons and actual e2e under design/workspace-refresh/evidence/workspace-find-redesign/.
-- [ ] 5.4 Update user-guide, running-helm, command/keymap docs, PLAN/AGENT-INDEX and TUI handoff for close-results and intentional desktop Escape change; record platform limits.
+- [x] 5.1 Run affected core/API/CLI/TUI tests, find/pane frontend tests, scoped Clippy, formatting and frontend checks; omit unrequested soak targets.
+- [x] 5.2 Extend find-form-jump, find-failed-root and native helpers for Advanced, stop/hide/reopen, feed/close, inactive targeting and underlying-state preservation; assert domain outcomes.
+- [x] 5.3 Capture F01–F15 in Daylight/Night and supplemental Dark/System, narrow splits, keyboard-only and enlarged-text states; record provenance, comparisons and actual e2e under design/workspace-refresh/evidence/workspace-find-redesign/.
+- [x] 5.4 Update user-guide, running-helm, command/keymap docs, PLAN/AGENT-INDEX and TUI handoff for close-results and intentional desktop Escape change; record platform limits.
 - [ ] 5.5 Review/fix findings, commit, then archive only after tasks and product/visual acceptance pass; run archive-to-adr judgment for the overlay/API decision and commit the archive.
 
 ## 6. Expanded search criteria (September 9 design; implement before section 5)

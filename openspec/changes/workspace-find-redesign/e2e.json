@@ -1,0 +1,25 @@
+{
+  "change": "workspace-find-redesign",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "boot: build the frontend and the release desktop binary",
+      "cmd": "bash -c \"cd apps/helm-desktop/frontend && npx vite build && cd ../../.. && CARGO_PROFILE_DEV_DEBUG=line-tables-only AWS_LC_SYS_PREBUILT_NASM=1 cargo build -p helm-desktop --release\""
+    },
+    {
+      "name": "produce+assert: helm-cli product loops on real disk (close-results restore, stop vs exhausted, criteria/roots/exclusions, negative content and skip coverage, refine/sort/page/jump by hit id, preview, saved/recent round-trip and failure retention)",
+      "cmd": "bash -c \"CARGO_PROFILE_DEV_DEBUG=line-tables-only AWS_LC_SYS_PREBUILT_NASM=1 cargo test -p helm-cli --test find_product_loop --test find_contracts --test find_criteria --test find_content_coverage --test find_results --test find_preview --test saved_searches --test recent_searches\"",
+      "expect": "test result: ok"
+    },
+    {
+      "name": "produce+assert: desktop real release app over WebView2 CDP — F11–F15, validation, refinement, preview, layouts (asserts core state via the app's own queries)",
+      "cmd": "node design/workspace-refresh/evidence/workspace-find-redesign/native-acceptance/drive-find-acceptance.cjs",
+      "expect": "ALL CHECKS PASSED"
+    },
+    {
+      "name": "produce+assert: desktop real release app over WebView2 CDP — dialog lifecycle (hide/reopen, stop, Discard, Close results on the inactive pane with state restored, jump, failed root)",
+      "cmd": "node design/workspace-refresh/evidence/workspace-find-redesign/native-acceptance/drive-find-lifecycle.cjs",
+      "expect": "ALL CHECKS PASSED"
+    }
+  ]
+}

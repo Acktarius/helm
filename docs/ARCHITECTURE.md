@@ -363,6 +363,7 @@ Per P3, deviations only where the TC binding no longer makes sense, each with ra
 | `Ctrl+P` | Copy path to command line | Command palette | The palette is Helm's discoverability backbone (VS Code convention). "Copy path" stays available as a palette command (`file.copy_path`), rebindable like any other command — it ships with no default chord pending a frontend that actually performs the clipboard write. |
 | `Ctrl+Z` | Edit file comment | Global file-operation undo | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead invokes `file.undo`, one pane-independent step guarded against active work, changed outputs, collisions, and unsupported recovery. |
 | `Alt+F4` | Exit (Windows) | Left to the OS | The OS owns window-close conventions per platform. |
+| `Esc` in Find (desktop) | Closes Find Files, ending the search | Hides the Find dialog; the search keeps running with Reopen/Stop in the status bar; **Discard search** ends it | A long search should survive a glance at the panes, and closing a dialog should not throw away results (workspace-find-redesign, 2026-09-30). Stop search and Discard search keep ending it explicitly; the TUI keeps Esc = cancel. |
 
 Everything is rebindable: keymaps are data files mapping chords → command IDs, with the TC-compatible map as the shipped default. A "vanilla TC" overlay restores deviated bindings where Helm has the corresponding command (`Ctrl+F` and `Ctrl+P`). It cannot restore TC's `Ctrl+Z` file-comment editor because Helm does not implement file comments.
 

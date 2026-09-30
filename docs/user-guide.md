@@ -413,6 +413,57 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
   containing folder**. **Esc** closes the preview first; the next **Esc**
   hides the dialog.
 
+  **Three pages: Search, Advanced, Saved.** Switching pages keeps what you
+  typed and the results; the footer's Search/Stop button and status stay in
+  view on all of them. **Advanced** holds the rarer criteria:
+
+  - *Name matching* — **Text** (part of the name; `*` and `?` make it a
+    wildcard), **Wildcards** (the whole name), **Exact name** or **Regex**,
+    matched against **File name** or **Path below the search folder**, with
+    **Match case**.
+  - *Content matching* (applies when **Containing text** is set) — **Contain
+    the text**, **Do not contain the text** or **Match a regular expression**,
+    with **Match case** and **Whole words**. "Do not contain" lists a file only
+    after Helm has read all of it as text without finding the words; files it
+    could not read that way (binary, not UTF-8, unreadable, over 1 GiB) are
+    skipped and counted, never listed as matches.
+  - *Entries* — **Files**, **Directories** or **All**, and hidden entries
+    included or left out.
+  - *Size & modified date* — minimum and maximum size (for example `500K`,
+    `10M`; both ends inclusive), and **Modified**: any time, the last 24
+    hours / 7 / 30 / 365 days, **Within the last…** or **Older than…** a number
+    of hours, days, weeks, months or years, or **Between dates…** (first and
+    last day both included). Dates use this computer's local time zone. A file
+    with no modified time never matches a date criterion; it is counted as
+    skipped.
+  - *Exclusions* — **Skip files named** and **Skip folders named**
+    (semicolon-separated names; `*` and `?` are wildcards). **Common project
+    folders** adds `.git`, `node_modules` and `target`. Skipped folders are not
+    entered at all. Nothing is excluded unless you ask, and exclusions never
+    count as a gap in coverage.
+
+  **Saved** stores criteria under a name. Saving and loading only fill in the
+  Search and Advanced pages: nothing runs and the results you have stay.
+  Saving under a name that exists offers **Overwrite** instead of replacing it
+  silently; rename and delete are on each entry (delete asks first). **Reset criteria** puts every
+  criterion back to its default without touching the results. **Recent
+  searches** is off by default, because it would keep the last ten searches
+  you run, content text included; **Remember recent searches** turns it on
+  (setting `[find] record_recent_searches`) and **Clear history** turns it
+  off and forgets the list. If the saved-searches file cannot be read or
+  written the page says so and saving fails until that is fixed.
+
+  **What the status says.** While running: "Searching…" with hits and items
+  scanned. When it ends: **Complete** (everything the criteria allow was
+  searched), **Finished, some items skipped** or **No matches, some items
+  skipped** (a note says what was not searched, by reason, and **Skipped
+  items** lists them a page at a time), **Stopped** (you stopped it; the
+  matches so far stay), or **Failed** with the cause and **Retry**. If
+  refreshing the rows fails, the dialog says the results may be out of date
+  and offers a retry. A folder
+  in the list that cannot be read fails alone; the other folders are still
+  searched and the note names it.
+
   **Leaving the dialog never ends the search.** **Close**, the **×** in the
   header, **Esc** and **Alt+F7** again all hide the dialog: the search keeps
   running, and its criteria, results, highlighted match and scroll position
@@ -425,7 +476,10 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
   results in every pane that shows them — and only removes them after you
   confirm. Your criteria stay for a new search. If Jump, Show in pane, Stop
   or Discard fails, the dialog stays open with the reason and **Try again**.
-  (The terminal UI is unchanged: **Esc** there still cancels the search.)
+  This is a deliberate change from earlier versions, where **Esc** cancelled
+  the search and dropped its results; the deviation is recorded in
+  [tc-migration.md](tc-migration.md). The terminal UI is unchanged:
+  **Esc** there still cancels the search.
 
   **A pane showing find results** gets its own strip under the tab bar:
   "Find results · *query* · N matches", the searched folder on the line
@@ -437,17 +491,43 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
   Reopen still has it). It works on the pane you click even when the other
   pane is active, and leaves the active pane where it is. In a narrow pane it
   shrinks to an **×** named "Close find results"; **Commands** also has
-  **Close Find Results** for the active tab. If it cannot close (for example
+  **Close Find Results** for the active tab. From the keyboard, **Shift+Tab**
+  from the file list walks up through the pane's controls to the strip's
+  buttons; **Tab** on a strip button moves focus on to the next control
+  instead of switching panes. If it cannot close (for example
   the tab was closed first), the pane says why, with **Dismiss**. Find
-  results keep the order they were found in and cannot be filtered or
-  selected: the sort headers, filter button and row checkboxes are disabled
-  with the reason in their tooltips, and sort, filter or selection keys show
-  the reason in the status bar. The pane footer counts the listed matches as
+  results keep the order they were found in and cannot be filtered,
+  selected or refreshed: the sort headers, filter button, row checkboxes and
+  the pane's Refresh button are disabled (the strip says so, and the
+  headers, filter button and checkboxes carry the reason in their
+  tooltips); sort, filter, selection or Refresh keys and Commands entries
+  (**Ctrl+R** included) show the reason in the status bar instead of acting,
+  and the folder menu's Refresh is disabled with it. To
+  update the results, **Edit search** and search again; to refresh the
+  folder, **Close results** first. While results show, the headers show no
+  sort arrow and the filter field is empty; the folder's own sort and filter
+  come back with it. The pane footer counts the listed matches as
   items ("5 items") and shows no selection; the folder's own selection waits
   underneath and is back after Close results.
   File actions (F3, copy, Properties, Open
   With) act on the highlighted match while results show and on the folder's
   files after Close results.
+
+  **Find limits.**
+  - A folder listed twice, or inside another listed folder, is detected by
+    its path: ignoring letter case on Windows local drives and exactly
+    elsewhere. Two paths that reach the same folder through a symbolic link
+    or junction are not recognised and are searched separately.
+  - "Hidden" means what the folder's own listing marks hidden (the Windows
+    hidden attribute; a leading dot on macOS, Linux and SFTP). A place that
+    cannot say is treated as not hidden; Helm cannot report "unknown".
+  - **Between dates…** uses the computer's local time zone only; other zones
+    are not offered.
+  - Content search reads at most the first 1 GiB of a file and skips files
+    that look binary (a NUL byte in the first 8 KiB), are not valid UTF-8 or
+    cannot be read; they are counted under the skipped items.
+  - The dialog's automated native tests run on Linux only. On Windows the
+    behavior was checked by driving the running app; macOS is not covered.
 - **F3** — internal viewer (text / hex / image metadata); does not load huge
   files into memory all at once. In text mode, **Ctrl+F** opens literal,
   single-line search, **Enter** finds next, **Shift+Enter** finds previous,

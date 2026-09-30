@@ -36,6 +36,12 @@ export function matchCount(total: number): string {
  * size); with no content left, the X is named by its title, "Close find
  * results", which is also its tooltip. The same command is in Commands as
  * "Close Find Results".
+ *
+ * Tab and Shift+Tab here are plain focus moves (5.3 finding 12): the shell
+ * feeds every keydown reaching `window` to core, where Tab is `panel.switch`
+ * — right from the file list (TC), wrong from a button in this strip, which
+ * could then only be left backwards. They stop at the strip, so the browser
+ * moves focus on in document order: strip, breadcrumbs, rows.
  */
 export function FindResultsStrip(props: FindResultsStripProps) {
   return (
@@ -43,6 +49,9 @@ export function FindResultsStrip(props: FindResultsStripProps) {
       class="panel__find-strip"
       data-testid={`pane-${props.side}-find-strip`}
       aria-label={`${props.side === "left" ? "Left" : "Right"} pane find results`}
+      onKeyDown={(event) => {
+        if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) event.stopPropagation();
+      }}
     >
       <div class="panel__find-strip-line">
         {props.children}

@@ -17,6 +17,7 @@ import type {
   PaneSide,
   SortKey,
 } from "../generated/api";
+import { FED_REFRESH_REASON } from "../panel/fedPaneRestrictions";
 import type { Point } from "./contextMenuGeometry";
 import {
   contextMenuItemTestId,
@@ -49,6 +50,8 @@ const CLIPBOARD_PENDING_REASON = "A clipboard action is already pending.";
 export interface FolderMenuAvailability {
   /** The shell's clipboard controller is still finishing another action. */
   clipboardBusy?: boolean;
+  /** The pane shows fed find results: Refresh would drop them. */
+  fed?: boolean;
 }
 
 type FolderRosterEntry =
@@ -118,6 +121,9 @@ export function projectFolderContextMenu(
     if (sort != null) entry.args = { key: sort.key };
     if (command.id === "file.clipboard_paste" && availability.clipboardBusy === true) {
       entry.disabledReason = CLIPBOARD_PENDING_REASON;
+    }
+    if (command.id === "nav.refresh" && availability.fed === true) {
+      entry.disabledReason = FED_REFRESH_REASON;
     }
     groups[groups.length - 1]?.push(entry);
   }

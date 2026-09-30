@@ -74,7 +74,8 @@ describe("fed pane row name", () => {
     // Under the SECOND root: with only the first root known this showed the
     // absolute parent (/D/archive/beta/sub/dir).
     expect(part(mount(`${second}/sub/dir/x.log`, roots), "row__hit-location")).toBe("sub/dir");
-    expect(part(mount(`${second}/y.log`, roots), "row__hit-location")).toBe(".");
+    // At a root of a multi-root search: that root's folder, not "." (5.3 finding 14).
+    expect(part(mount(`${second}/y.log`, roots), "row__hit-location")).toBe("beta");
     expect(part(mount(`${first}/z/q.log`, roots), "row__hit-location")).toBe("z");
     // Outside every root: the absolute parent, not an invented relative path.
     expect(part(mount("/E/elsewhere/w.log", roots), "row__hit-location")).toBe("/E/elsewhere");
@@ -102,7 +103,6 @@ describe("fed pane row name", () => {
     const head = topLevelDeclarations(css, "row__hit-name-head");
     expect(head["text-overflow"]).toBe("ellipsis");
     expect(head["overflow"]).toBe("hidden");
-    expect(head["min-width"]).toBe("0");
     expect(topLevelDeclarations(css, "row__hit-name-tail")["flex"]).toBe("none");
     const name = topLevelDeclarations(css, "row__hit-name");
     expect(name["min-width"]).toBe("0");
@@ -112,6 +112,36 @@ describe("fed pane row name", () => {
     expect(location["flex"]).toMatch(/^1 1 0(px|%)?$/);
     expect(location["text-overflow"]).toBe("ellipsis");
     expect(location["color"]).toBe("var(--text-secondary)");
+  });
+});
+
+describe("5.3 finding 4: a narrow fed pane keeps the start of the name", () => {
+  // At a 25%/75% split (or 200% text) the name cell is a few characters
+  // wide. A head free to shrink to nothing left only the extension, so every
+  // row read ".txt". The head keeps its first graphemes (up to three); the
+  // extension is what the cell clips past that — the Ext column beside it
+  // still names it — and the location has given way long before.
+  const HEAD_MIN = 3;
+
+  it("holds the head at its first graphemes, never at zero", () => {
+    const long = mount(`${ROOT}/${STEM}.txt`);
+    const head = long.querySelector<HTMLElement>(".row__hit-name-head")!;
+    expect(head.style.minWidth).toBe(`${HEAD_MIN}ch`);
+
+    // A stem shorter than that holds only its own length (no blank gap).
+    const short = mount(`${ROOT}/ab.txt`);
+    expect(short.querySelector<HTMLElement>(".row__hit-name-head")!.style.minWidth).toBe("2ch");
+
+    // Graphemes, not UTF-16 units: one emoji is one.
+    const emoji = mount(`${ROOT}/😀.txt`);
+    expect(emoji.querySelector<HTMLElement>(".row__hit-name-head")!.style.minWidth).toBe("1ch");
+  });
+
+  it("clips the extension, not the head, once the head is at that minimum", () => {
+    const css = stripCssComments(baseCss);
+    expect(topLevelDeclarations(css, "row__hit-name")["overflow"]).toBe("hidden");
+    expect(topLevelDeclarations(css, "row__hit-name-tail")["flex"]).toBe("none");
+    expect(topLevelDeclarations(css, "row__hit-name-head")["flex-shrink"] ?? "1").toBe("1");
   });
 });
 

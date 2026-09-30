@@ -267,6 +267,113 @@ const PAIRS = [
 const INACTIVE_CURSOR_PAIR = ["cursor-outline-inactive", "surface-base", "inactive cursor outline on base surface"];
 const GATE_INACTIVE_CURSOR_FOR = new Set(["night-helm", "light"]);
 
+// ---- component pairs read from base.css ----------------------------------
+
+const BASE_CSS_PATH = resolve(here, "../src/styles/base.css");
+
+/**
+ * Pairs whose roles are whatever `base.css` actually writes for a selector,
+ * so a rule edited back to a failing role fails here — the token pairs above
+ * only prove a role combination is legible, not that a component uses it.
+ * Each `text` / `surface` lists selectors from most to least specific, the
+ * way the cascade picks: the role comes from the first one whose top-level
+ * rule declares `color` / `background` (last such rule in the file wins).
+ * A pair whose selectors declare nothing fails loudly instead of passing.
+ *
+ * workspace-find-redesign 5.3 findings 1-3: the Find dialog's highlighted
+ * result row, the Advanced tab's option count (resting and hovered), and the
+ * fed pane strip's Edit search / Close results labels while hovered/focused.
+ */
+const COMPONENT_PAIRS = [
+  ...[
+    ".find-overlay__hit--cursor .find-overlay__hit-location",
+    ".find-overlay__hit--cursor .find-overlay__hit-sub",
+    ".find-overlay__hit--cursor .find-overlay__hit-size",
+    ".find-overlay__hit--cursor .find-overlay__hit-modified",
+  ].map((selector) => ({
+    label: `Find: ${selector.split(" ")[1]} text on the highlighted result row`,
+    text: [selector, `.${selector.split(" .")[1]}`],
+    surface: [".find-overlay__hit--cursor"],
+  })),
+  {
+    label: "Find: Advanced tab option count on the dialog",
+    text: [".find-overlay__tab-count"],
+    surface: [".shell-overlay"],
+  },
+  {
+    label: "Find: Advanced tab option count on a hovered tab",
+    text: [".find-overlay__tab:hover .find-overlay__tab-count", ".find-overlay__tab-count"],
+    surface: [".find-overlay__tab:hover"],
+  },
+  ...[".panel__find-edit", ".panel__find-close"].flatMap((control) =>
+    [":hover", ":focus-visible"].map((state) => ({
+      label: `fed pane strip: ${control.slice(1)}${state} label`,
+      text: [`${control}${state}`, control],
+      surface: [`${control}${state}`, control],
+    })),
+  ),
+];
+
+/**
+ * Top-level (not inside any at-rule) rules of a stylesheet as
+ * `{ selectors: string[], body }`, comments stripped, in source order.
+ */
+function topLevelRules(css) {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [];
+  const stack = [];
+  let preludeStart = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "{") {
+      stack.push({ prelude: text.slice(preludeStart, i).trim(), bodyStart: i + 1 });
+      preludeStart = i + 1;
+    } else if (ch === "}") {
+      const open = stack.pop();
+      if (open && stack.length === 0 && !open.prelude.startsWith("@")) {
+        rules.push({
+          selectors: open.prelude.split(",").map((s) => s.replace(/\s+/g, " ").trim()),
+          body: text.slice(open.bodyStart, i),
+        });
+      }
+      preludeStart = i + 1;
+    } else if (ch === ";" && stack.length === 0) {
+      preludeStart = i + 1;
+    }
+  }
+  return rules;
+}
+
+/**
+ * The `var(--role)` the first of `selectors` (most specific first) declares
+ * for `color` / `background` in its last top-level rule.
+ */
+function roleFor(rules, selectors, property) {
+  const re =
+    property === "color"
+      ? /(?:^|[;\s])color:\s*var\(--([a-z0-9-]+)\)/gi
+      : /(?:^|[;\s])background(?:-color)?:\s*var\(--([a-z0-9-]+)\)/gi;
+  for (const selector of selectors) {
+    let role;
+    for (const rule of rules) {
+      if (!rule.selectors.includes(selector)) continue;
+      for (const m of rule.body.matchAll(re)) role = m[1];
+    }
+    if (role) return role;
+  }
+  throw new Error(`base.css has no top-level ${property}: var(--…) for any of ${selectors.join(" | ")}`);
+}
+
+function resolveComponentPairs() {
+  const rules = topLevelRules(readFileSync(BASE_CSS_PATH, "utf8"));
+  return COMPONENT_PAIRS.map(({ label, text, surface }) => [
+    roleFor(rules, text, "color"),
+    roleFor(rules, surface, "background"),
+    BODY_TEXT_FLOOR,
+    label,
+  ]);
+}
+
 // ---- run -----------------------------------------------------------------
 
 function main() {
@@ -287,8 +394,10 @@ function main() {
     );
   }
 
+  const componentPairs = resolveComponentPairs();
+
   for (const [themeName, roles] of Object.entries(themes)) {
-    for (const [fgRole, bgRole, floor, label] of PAIRS) {
+    for (const [fgRole, bgRole, floor, label] of [...PAIRS, ...componentPairs]) {
       const fg = roles[fgRole];
       const bg = roles[bgRole];
       if (!fg || !bg) {

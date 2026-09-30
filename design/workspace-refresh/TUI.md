@@ -205,6 +205,44 @@ logic in the terminal. Extend T04 criteria and command access as needed after sy
 retaining TUI Escape-to-cancel. The current terminal preview does not demonstrate
 these new controls and must not count as their acceptance evidence.
 
+### What 8a delivered for order 9 — September 30, 2026
+
+Order 8a is implemented on branch `workspace-find-redesign` (acceptance and archive
+pending; reconcile against the synced specs once it is archived). Order 9 consumes these
+shared contracts; none needs a terminal-side reimplementation. Details:
+[running-helm](../../docs/running-helm.md) § Find files.
+
+- **Typed criteria.** `find.start` takes the typed fields (`scope`, `roots`, `name_mode`,
+  `name_target`, `name_match_case`, `content_mode` including not-contains and regex,
+  `content_match_case`, `content_whole_word`, `extension_groups`, `modified`, `hidden`,
+  `exclude_files`, `exclude_folders`); a refused field fails `InvalidFindCriteria` naming it.
+  `Query::FindExtensionGroups` lists the file-type groups.
+- **Outcome and coverage.** `Query::FindStatus` (typed `outcome`: running / stopped /
+  exhausted / failed; per-root state; `coverage.complete` and per-reason skip counters) and
+  `Query::FindSkipped` (paged, typed reasons). Show Stopped, Complete and "some items skipped"
+  from these; never infer completeness from a hit count.
+- **Results by hit id.** `Query::FindResults` pages the refined view; `find.refine` (filter,
+  sort, direction), `find.set_cursor` and `find.jump {session, hit}` address hits by stable id
+  (a replaced session is `StaleFindSession`). `Query::FindPreview` gives one hit's text context.
+- **Saved and recent searches.** `Query::SavedSearches` / `SavedSearch`, `RecentSearches` /
+  `RecentSearch` and `find.saved.{save,rename,delete}`, `find.recent.clear`. Loading only fills
+  criteria. Recent history is off by default (`[find] record_recent_searches`); `HELM_SAVED_SEARCHES_FILE`
+  isolates the store in tests.
+- **Close results.** `find.close_results {tab?}` returns a tab showing find results to its own
+  folder and keeps the search. Catalogued as **Close Find Results**, no default chord: reach it
+  through Commands. A tab not showing results is a no-op; an unknown tab is `UnknownTab`.
+
+**Already in `helm-tui`:** the full-screen Find workspace (Name / Content / Root, Results
+cursor by hit id via `find.set_cursor`, Enter jump by hit, `f` feed), the Filter field (Tab from
+Results) with live `find.refine`, `s` / `S` sort cycle and reverse, "N of M hits", and
+Alt+F7 hide/resume. Not yet in the terminal: the Advanced and Saved surfaces, recent history,
+F3-style preview, skipped-coverage notes and Close Find Results through Commands.
+
+**Escape stays cancel.** The desktop change (Escape, Close, X and a repeated Alt+F7 hide the
+dialog; statusbar Reopen/Stop; **Discard search**) is desktop-only. In the TUI Escape still
+cancels the core session and returns to the panes, and Alt+F7 remains the hide/resume key.
+The terminal preview does not depict the new controls and is not their acceptance evidence.
+
 ## Favorites handoff — September 10, 2026
 
 Order 9 now follows [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md)

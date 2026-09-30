@@ -298,8 +298,18 @@ export interface FindSnapshot {
   errorRoot: number | null;
   /** File types core offers (`Query::FindExtensionGroups`), in display order. */
   extensionGroups: FindExtensionGroup[];
-  /** True when enumeration_phase is Failed (honest failure, not "0 hits"). */
+  /**
+   * The session on screen failed (core's `outcome: failed` / phase Failed —
+   * honest failure, not "0 hits"). Only a status read or a search that
+   * replaced the session changes it: a refused Search leaves it as it was.
+   */
   failed: boolean;
+  /**
+   * Why that session failed (core's typed `FindStatus.failure`), kept apart
+   * from `error` — which a refused request overwrites — so the failure's
+   * label, cause and Retry outlive a refusal. Null unless `failed`.
+   */
+  failure: string | null;
   open: boolean;
   polling: boolean;
   /**
@@ -1071,6 +1081,21 @@ export function rootLabel(root: { path: string; remote?: RemoteRouteIdentity | n
 }
 
 /**
+ * A listed folder as its row shows it: the folder itself first (whole), then
+ * where it is — the parent path, or a remote root's protocol and endpoint —
+ * which is the part that gives way. {@link rootLabel} is the whole label.
+ */
+export function rootLabelParts(root: { path: string; remote?: RemoteRouteIdentity | null }): {
+  name: string;
+  parent: string;
+} {
+  if (root.remote == null) return rootParts(root.path);
+  const where = `${remoteProtocolLabel(root.remote)} · ${remoteEndpointLabel(root.remote)}`;
+  const folder = lastSegment(root.remote.relative_path);
+  return folder === "" ? { name: where, parent: "" } : { name: folder, parent: where };
+}
+
+/**
  * The searched places in one compact phrase for the results header — a single
  * folder by name, a custom search as "3 folders", a pane scope by its name —
  * with every real path as the tooltip. From the SUBMITTED query only.
@@ -1316,12 +1341,12 @@ export function findFooterLabel(
     | "loading"
     | "polling"
   > &
-    Partial<Pick<FindSnapshot, "outcome" | "coverage" | "stale" | "errorField">>,
+    Partial<Pick<FindSnapshot, "outcome" | "coverage" | "stale" | "errorField" | "failure">>,
 ): string {
   if (snap.failed) {
-    return snap.error != null && snap.error !== ""
-      ? `Failed: ${snap.error}`
-      : "Failed";
+    // The session's own cause; `error` may since hold a refused request's.
+    const cause = snap.failure !== undefined ? snap.failure : snap.error;
+    return cause != null && cause !== "" ? `Failed: ${cause}` : "Failed";
   }
   const hits = `${snap.total} hit${snap.total === 1 ? "" : "s"}`;
   const scanned = ` · ${snap.scanned} scanned`;
@@ -1346,7 +1371,8 @@ export function findFooterLabel(
     && snap.total === 0
     && snap.scanned === 0
   ) {
-    return "Ready";
+    // A refused Search leaves nothing running: say so, not "Ready".
+    return snap.errorField != null ? "Search not started" : "Ready";
   }
   const dir =
     !snap.complete && snap.currentDir != null && snap.currentDir !== ""
@@ -1387,17 +1413,25 @@ const SKIP_REASON_COUNTS: Array<[keyof FindCoverage, string, string]> = [
 /**
  * What a finished search could not cover, one "N reason" label per non-zero
  * counter (and failed search folders), for the incomplete-coverage line.
- * Intentional exclusions are never listed: they are not gaps.
+ * With the submitted `query`, failed folders are named (coverage roots are
+ * in `query.roots` order). Intentional exclusions are never listed: they are
+ * not gaps.
  */
-export function coverageReasons(coverage: FindCoverage): string[] {
+export function coverageReasons(coverage: FindCoverage, query: FindQueryInfo | null = null): string[] {
   const out: string[] = [];
   for (const [key, one, many] of SKIP_REASON_COUNTS) {
     const count = (coverage[key] as number | undefined) ?? 0;
     if (count > 0) out.push(`${count} ${count === 1 ? one : many}`);
   }
-  const failedRoots = (coverage.roots ?? []).filter((root) => root.state === "failed").length;
-  if (failedRoots > 0) {
-    out.push(`${failedRoots} search folder${failedRoots === 1 ? "" : "s"} failed`);
+  const locations = query == null ? [] : submittedLocations(query);
+  const failed = (coverage.roots ?? []).flatMap((root, index) => (root.state === "failed" ? [index] : []));
+  if (failed.length > 0) {
+    const names = failed.flatMap((index) => {
+      const location = locations[index];
+      return location == null ? [] : [location.remote ? location.label : lastSegment(location.path) || location.path];
+    });
+    const named = names.length === failed.length ? ` (${names.join(", ")})` : "";
+    out.push(`${failed.length} search folder${failed.length === 1 ? "" : "s"} failed${named}`);
   }
   return out;
 }
@@ -1740,16 +1774,25 @@ export function relativeHitParent(path: string, root: string): string {
  * query's resolved roots (`FindQueryInfo.roots`), never the draft form, so
  * editing the Search in field cannot relabel existing results. When roots
  * nest, the longest containing root wins (the hit's nearest search root).
- * `.` is the root itself; outside every root (or with none known) the
- * absolute parent is shown rather than a made-up relative path.
+ * `.` is the root itself — with several roots, that root's folder name
+ * instead, so hits at different roots stay distinguishable; outside every
+ * root (or with none known) the absolute parent is shown rather than a
+ * made-up relative path.
  */
 export function relativeHitLocation(path: string, roots: readonly string[]): string {
   const { parent } = splitHitPath(path);
   let best: string | null = null;
+  let bestRoot = "";
   for (const root of roots) {
     const relative = relativeHitParent(path, root);
     if (root === "" || relative === parent) continue;
-    if (best == null || relative.length < best.length) best = relative;
+    if (best == null || relative.length < best.length) {
+      best = relative;
+      bestRoot = root;
+    }
+  }
+  if (best === "." && new Set(roots.filter((root) => root !== "")).size > 1) {
+    return lastSegment(bestRoot) || bestRoot;
   }
   return best ?? parent;
 }
@@ -1871,6 +1914,7 @@ function emptySnapshot(
     errorRoot: null,
     extensionGroups,
     failed: false,
+    failure: null,
     open: false,
     polling: false,
     selectedCount,
@@ -1978,6 +2022,11 @@ function criteriaRefusal(
 export function findRefusalMessage(err: unknown): string {
   const refusal = criteriaRefusal(err);
   if (refusal == null) return errorMessage(err);
+  // A listed remote folder whose path no longer reaches that location: the
+  // row already says it is unavailable; say what to do, in plain words.
+  if (/^roots\[\d+\]\.remote$/.test(refusal.field)) {
+    return "This location is not connected. Reconnect it, or remove it from the list.";
+  }
   if (refusal.problem?.kind === "invalid_regex") {
     // The engine's own diagnosis is its LAST "error: …" (core collapses the
     // multi-line report, so "regex parse error:" and the pattern come first).
@@ -1989,7 +2038,10 @@ export function findRefusalMessage(err: unknown): string {
       : "Fix the pattern, or choose Text under Name matching on the Advanced tab.";
     return `Not a valid regular expression${detail != null ? ` (${detail})` : ""}. ${fix}`;
   }
-  return refusal.reason !== "" ? refusal.reason : errorMessage(err);
+  // Core's reason is its error's Display — "invalid find criterion
+  // `roots[0].path`: …" — so the argument path is cut; the field shows where.
+  const reason = refusal.reason.replace(/^invalid find criterion `[^`]*`:\s*/, "");
+  return reason !== "" ? reason : errorMessage(err);
 }
 
 /**
@@ -2053,7 +2105,7 @@ function applyFindPage(
   page: FindResultsPage,
   prev: FindSnapshot,
 ): FindSnapshot {
-  const failed = status.enumeration_phase === "Failed";
+  const failed = sessionFailed(status);
   const sameSession = prev.session === status.session;
   // A refused draft's field error outlives the polls of the search that is
   // still running underneath it; only a search failure replaces it.
@@ -2099,6 +2151,7 @@ function applyFindPage(
     errorRoot: keepRefusal ? prev.errorRoot : null,
     extensionGroups: prev.extensionGroups,
     failed,
+    failure: failed ? (status.failure?.reason ?? null) : null,
     open: prev.open,
     polling: false,
     selectedCount: prev.selectedCount,
@@ -2119,7 +2172,7 @@ function applyFindPage(
  * that replaced this one drops the old rows and cursor.
  */
 function applyFindStatus(status: FindStatus, prev: FindSnapshot): FindSnapshot {
-  const failed = status.enumeration_phase === "Failed";
+  const failed = sessionFailed(status);
   const sameSession = prev.session === status.session;
   const keepRefusal = !failed && sameSession && prev.errorField != null;
   return {
@@ -2149,9 +2202,15 @@ function applyFindStatus(status: FindStatus, prev: FindSnapshot): FindSnapshot {
     errorField: keepRefusal ? prev.errorField : null,
     errorRoot: keepRefusal ? prev.errorRoot : null,
     failed,
+    failure: failed ? (status.failure?.reason ?? null) : null,
     coverage: status.coverage ?? null,
     stale: false,
   };
+}
+
+/** Core says the walk failed — its typed outcome, or the Failed phase. */
+function sessionFailed(status: FindStatus): boolean {
+  return status.outcome === "failed" || status.enumeration_phase === "Failed";
 }
 
 /**
@@ -2380,6 +2439,7 @@ export function createFindController(deps: {
         // A field refusal stays on its field; any other error is retried.
         error: state.errorField != null ? state.error : null,
         failed: false,
+        failure: null,
         offset,
       });
     } else {
@@ -2487,7 +2547,6 @@ export function createFindController(deps: {
         error: invalid?.message ?? ("error" in built ? built.error : null),
         errorField: invalid?.field ?? null,
         errorRoot: invalid?.rootIndex ?? null,
-        failed: false,
       });
       resumeObserving();
       return;
@@ -2513,7 +2572,8 @@ export function createFindController(deps: {
       error: null,
       errorField: null,
       errorRoot: null,
-      failed: false,
+      // `failed` / `failure` stay: until core accepts, the session on screen
+      // is still the one that failed.
     });
     try {
       await deps.dispatch({
@@ -2530,7 +2590,6 @@ export function createFindController(deps: {
         error: findRefusalMessage(err),
         errorField: refusedFindField(err),
         errorRoot: refusedRootIndex(err),
-        failed: false,
       });
       resumeObserving();
       return false;
@@ -2558,6 +2617,8 @@ export function createFindController(deps: {
       session: null,
       query: null,
       outcome: null,
+      failed: false,
+      failure: null,
       scanned: 0,
       currentDir: null,
       cursorHit: null,

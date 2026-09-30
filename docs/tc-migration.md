@@ -40,7 +40,7 @@ helm-cli keymap list
 | Space | Select (+ dir size) | Select (+ async dir size) |
 | Num + / − / \* | Pattern select | Same |
 | Ctrl+A | Select all | Select all |
-| Alt+F7 | Find files | Find files |
+| Alt+F7 | Find files | Find files (desktop: while the dialog is open, Alt+F7 hides it and the search keeps running; Alt+F7 again reopens the same search) |
 | Ctrl+M | Multi-rename | Multi-rename |
 | Ctrl+Left / Right | Other panel path | Open cursor dir in other pane |
 | Ctrl+H | (often custom) | Toggle hidden files |
@@ -58,6 +58,9 @@ rebind or the vanilla-TC preset where noted.
 | **Ctrl+Z** | Edit file comment | **Undo latest safe file job** | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead runs one workspace-global, pane-independent undo step; it refuses changed paths, collisions, active work, and unsupported recovery rather than guessing |
 | **Alt+Enter** | Properties (the OS shell dialog) | **Unbound** | `file.properties` reaches the same place from the right-click menu or the palette: it asks the operating system for its own Properties window, exactly as TC's `Alt+Enter` does on Windows. Where there is no OS window to open — an archive member, a remote entry, more than 32 items, or a seat with no Properties route — Helm opens its own bounded dialog and prints the reason instead. Bind `Alt+Enter` to it if you want TC's chord back |
 | **Alt+F4** | Exit (Windows) | Left to the OS | Window close is a platform convention |
+| **Esc** in the desktop Find dialog | Closes the search dialog (and ends the search) | **Hides** the dialog; the search, its criteria and results stay, and the status bar offers Reopen / Stop | Leaving the dialog must not throw away a running search or its results. Close, the header **×** and a repeated **Alt+F7** behave the same. **Discard search…** in the dialog ends a search for good, after asking. The terminal UI keeps Esc = cancel |
+
+**Close find results** (`find.close_results`) has no default chord. Use the **Close results** button on a pane showing find results, or **Commands** (Ctrl+P → *Close Find Results*); it returns that tab to its own folder and keeps the search. Bind it in your keymap if you want a key.
 
 The same undo is available from the counter-clockwise arrow at the right edge
 of the desktop's global activity row, above the function-key bar and outside

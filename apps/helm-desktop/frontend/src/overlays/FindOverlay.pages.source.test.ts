@@ -35,12 +35,17 @@ function rule(selector: string): string {
 
 /**
  * The `@container find-dialog (max-width: …)` block at the design's "about
- * 900px of available dialog width" breakpoint (850–950px).
+ * 900px of available dialog width" breakpoint (850–950px at standard text,
+ * possibly or-ed with a rem width so enlarged text counts — 5.3 finding 13).
  */
 function narrowBlock(): string {
-  const found = [...CSS.matchAll(/@container find-dialog \(max-width: ([0-9.]+)px\)\s*\{/g)].find(
-    (match) => Number(match[1]) >= 850 && Number(match[1]) <= 950,
-  );
+  const found = [...CSS.matchAll(/@container find-dialog ([^{]+)\{/g)].find((match) => {
+    const widths = [...match[1]!.matchAll(/\(max-width: ([0-9.]+)(px|rem)\)/g)].map((width) =>
+      width[2] === "rem" ? Number(width[1]) * 16 : Number(width[1]),
+    );
+    const standard = Math.max(...widths);
+    return standard >= 850 && standard <= 950;
+  });
   expect(found, "a ~900px narrow container rule on the Find dialog").toBeDefined();
   const start = found!.index!;
   let depth = 0;

@@ -160,7 +160,10 @@ describe("the custom folder list", () => {
 
     const row = rows()[1]!;
     expect(row.dataset.path).toBe(NAS_PATH);
-    expect(row.textContent).toContain("SFTP · irena@nas · photos");
+    // The folder leads (5.3 finding 7); the full location is the label's tooltip.
+    expect(row.querySelector(".find-overlay__loaded-name")?.textContent).toBe("photos");
+    expect(row.querySelector(".find-overlay__loaded-parent")?.textContent).toBe("SFTP · irena@nas");
+    expect(row.querySelector<HTMLElement>(".find-overlay__loaded-path")?.title).toBe("SFTP · irena@nas · photos");
     expect(row.title).toBe(NAS_PATH);
     row.querySelector<HTMLElement>('[data-testid="find-root-copy"]')!.click();
     await settle();

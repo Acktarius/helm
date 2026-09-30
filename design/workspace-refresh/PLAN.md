@@ -17,13 +17,14 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 6 | [workspace-network-browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **archived 2026-09-13** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **archived 2026-09-14 (ADR-0113, ADR-0114); Linux native capture green 2026-09-14** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/archive/2026-09-19-workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **archived 2026-09-19 (ADR-0115)** | 7 completed and synced |
-| 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **planned; artifacts complete** | 8 completed and synced |
+| 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **implemented on branch `workspace-find-redesign`; native acceptance and archive pending** | 8 completed and synced |
 | 8b | [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md) | Searchable Favorites & folders, visible GUI access, durable saved targets and explicit pane/tab navigation — **planned; artifacts complete** | 8a completed and synced (including network recovery) |
 | 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, favorites picker, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8b completed and synced |
 
 Changes 0–8 are archived. Change 6 finished on September 13, 2026 (ADR-0112).
 Change 7 archived 2026-09-14 (ADR-0113, ADR-0114). Change 8 archived 2026-09-19
-(ADR-0115) with native evidence recorded the same day. Find (8a) still depends on 8 completing and syncing.
+(ADR-0115) with native evidence recorded the same day. Find (8a) is implemented on branch
+`workspace-find-redesign`; visual captures, review and archive are pending.
 Predecessor contracts are synced. Route-safety regressions are in the archived
 change.
 Changes 6–9 (including 8a and 8b) have complete proposals, designs,
@@ -99,11 +100,19 @@ The preview demonstrates F01–F15 with Daylight/Night, narrow layouts and enlar
 UI [evidence](evidence/workspace-find-redesign/capability-preview/README.md).
 Browser checks cover tab/state retention, off-page validation, depth placement
 and behavior, criteria, saved searches and result actions. These are synthetic
-design checks, not native product acceptance. The user requested design and
-preview first; implementation tasks remain unchecked. Complete expanded criteria
-and result/preset work (task sections 6–7) before final verification/archival
-(section 5). Planning product e2e is `notApplicable`; do not archive 8a until the
-real implementation, headless/native checks and required acceptance are complete.
+design checks, not native product acceptance.
+
+**Status, September 30, 2026:** 8a is implemented on branch `workspace-find-redesign`
+(core, API, `helm-cli`, desktop and the TUI's Find screen); acceptance and archive are
+pending. Native Windows drives of the running app (CDP, not Playwright) are recorded
+under [native-acceptance](evidence/workspace-find-redesign/native-acceptance/README.md);
+the Playwright find specs run on Linux only and macOS is not covered. Remaining:
+task 5.3 captures, then 5.5 review and archive. Do not archive 8a until product and
+visual acceptance pass. Shipped on the way: desktop Escape, Close, **×** and a
+repeated Alt+F7 now **hide** the dialog instead of cancelling the search (an intentional
+TC deviation, recorded in [tc-migration](../../docs/tc-migration.md); the TUI still
+cancels on Escape), and `find.close_results` (Commands, no default chord) returns a
+results pane to its folder.
 
 ## TUI extension — September 8, 2026
 

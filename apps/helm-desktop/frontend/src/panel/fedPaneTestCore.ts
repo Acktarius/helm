@@ -39,6 +39,10 @@ export interface FakeTab {
   cursor: number;
   /** Shows fed find results over the folder. */
   fed: boolean;
+  /** The folder's committed quick filter (core keeps reporting it while fed). */
+  filter?: string | null;
+  /** The folder's sort direction (core keeps reporting it while fed). */
+  sortDirection?: "Asc" | "Desc";
 }
 
 /** The find session's `source_id` — every fed window shares it. */
@@ -104,8 +108,8 @@ export function fedPaneCore(options: { hits: string[]; tabs: FakeTab[]; activeSi
       provider_kind: "Local",
       provider_label: "Local",
       sort_key: "Name",
-      sort_direction: "Asc",
-      filter: null,
+      sort_direction: found.sortDirection ?? "Asc",
+      filter: found.filter ?? null,
       listing_kind: found.fed ? "find_results" : "directory",
       find_results: found.fed ? { pattern: "*.log", root: "/search", total: options.hits.length } : null,
     } as PaneChromeSnapshot;

@@ -109,12 +109,28 @@ function decl(cls: string, prop: string): string {
   return value!;
 }
 
-/** The narrow breakpoint: the ~900px `@container find-dialog` rule. */
-const NARROW_AT = Number(
-  [...CSS.matchAll(/@container find-dialog \(max-width: ([0-9.]+)px\)/g)]
-    .map((match) => Number(match[1]))
-    .find((width) => width >= 850 && width <= 950),
-);
+/**
+ * The narrow breakpoint: the `@container find-dialog` rule at the design's
+ * "about 900px" (850–950px at the standard 16px text). Its condition may
+ * `or` a px width with a rem one — rem follows enlarged text (5.3 finding
+ * 13) — so the width it switches at is resolved per client: the widest.
+ */
+const NARROW_WIDTHS = [...CSS.matchAll(/@container find-dialog ([^{]+)\{/g)]
+  .map((match) =>
+    [...match[1]!.matchAll(/\(max-width: ([0-9.]+)(px|rem)\)/g)].map((width) => ({
+      amount: Number(width[1]),
+      unit: width[2]!,
+    })),
+  )
+  .find((widths) => {
+    const standard = Math.max(...widths.map(({ amount, unit }) => (unit === "rem" ? amount * 16 : amount)));
+    return standard >= 850 && standard <= 950;
+  });
+
+function narrowAt(at: Client): number {
+  expect(NARROW_WIDTHS, "a ~900px narrow container rule on the Find dialog").toBeDefined();
+  return Math.max(...NARROW_WIDTHS!.map(({ amount, unit }) => (unit === "rem" ? amount * at.font : amount)));
+}
 
 const CASES: Array<[string, Client]> = [
   ["1280×800", { width: 1280, height: 800, font: 16 }],
@@ -136,7 +152,7 @@ function layout(at: Client) {
     px(decl("find-overlay__header", "height"), at) -
     px(decl("find-overlay__tabs", "height"), at) -
     px(decl("find-overlay__footer-bar", "height"), at);
-  const narrow = dialogWidth <= NARROW_AT;
+  const narrow = dialogWidth <= narrowAt(at);
   const fixed =
     (narrow ? px(decl("find-overlay__views", "height"), at) : 0) +
     px(decl("find-overlay__summary", "height"), at) +
@@ -148,7 +164,7 @@ function layout(at: Client) {
   const preview = px(decl("find-overlay__preview", "min-height"), at);
   const toolbarLine = px(decl("find-overlay__toolbar", "min-height"), at);
   const criteria = px(decl("find-overlay", "--find-criteria-width"), at);
-  return { dialogWidth, page, narrow, fixed, list, previewList, preview, toolbarLine, criteria };
+  return { dialogWidth, dialogHeight, page, narrow, fixed, list, previewList, preview, toolbarLine, criteria };
 }
 
 const DIALOG = descendants(renderSourceTree(new URL("./FindOverlay.tsx", import.meta.url), "FindOverlay"));
@@ -281,5 +297,42 @@ describe("title, status and actions stay reachable", () => {
     // The dialog clips; nothing inside it can widen the document.
     expect(topLevelDeclarations(CSS, "shell-overlay")["overflow"]).toBe("hidden");
     expect(decl("find-overlay", "max-height")).toMatch(/calc\(100vh/);
+  });
+});
+
+describe("5.3 finding 13: 1280×800 at text ×2", () => {
+  const doubled: Client = { width: 1280, height: 800, font: 32 };
+
+  it("switches to the narrow Criteria / Results layout, as the dialog is narrow in text terms", () => {
+    expect(layout(doubled).narrow, "1080px at 32px text is under 40 text units wide").toBe(true);
+    // …and only there: the standard sizes and ×1.5 keep both columns, a
+    // narrow window is narrow at any text size.
+    expect(layout({ width: 1280, height: 800, font: 16 }).narrow).toBe(false);
+    expect(layout({ width: 1024, height: 768, font: 16 }).narrow).toBe(false);
+    expect(layout({ width: 1280, height: 800, font: 24 }).narrow).toBe(false);
+    expect(layout({ width: 860, height: 700, font: 16 }).narrow).toBe(true);
+  });
+
+  it("gives the results the dialog's whole width, so the toolbar keeps one line", () => {
+    const { dialogWidth, criteria, narrow } = layout(doubled);
+    const results = narrow ? dialogWidth : dialogWidth - criteria;
+    expect(results, "the two-column results were under 500px here (KF6)").toBeGreaterThan(2 * (dialogWidth - criteria));
+  });
+
+  it("caps the dialog's height in text units too, so enlarged text may use the client's height", () => {
+    // 700px at standard text; at ×2 the cap is no longer what stops it.
+    expect(layout({ width: 1280, height: 800, font: 16 }).dialogHeight).toBe(700);
+    expect(layout(doubled).dialogHeight).toBe(800 - 2 * doubled.font);
+  });
+
+  it("sizes the scope select with the text, so its value is never cut", () => {
+    const height = px(decl("find-overlay__select", "height"), doubled);
+    const text = px(decl("find-overlay__select", "font-size"), doubled);
+    // One line of its text (normal line height ≈ 1.2) plus its two borders.
+    expect(height).toBeGreaterThanOrEqual(Math.ceil(text * 1.2) + 2);
+    // At the standard size it stays the shared control height.
+    expect(px(decl("find-overlay__select", "height"), { width: 1280, height: 800, font: 16 })).toBe(
+      px(token("control-height"), { width: 1280, height: 800, font: 16 }),
+    );
   });
 });

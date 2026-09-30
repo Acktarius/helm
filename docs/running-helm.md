@@ -1266,8 +1266,12 @@ single-threaded walk produces.
 
 Default keymap: **`Alt+F7` → `find.start`**. Command ids
 `find.start` / `find.cancel` / `find.jump` / `find.feed_to_listbox` are
-palette-ready. **Desktop find panel (Phase 7-iii):** `Alt+F7` opens the results
-overlay; TUI chrome remains deferred.
+palette-ready, as is `find.close_results`. **Desktop:** `Alt+F7` opens the tabbed
+Search / Advanced / Saved dialog. Escape, Close, the header **×** and a repeated
+`Alt+F7` **hide** it and never cancel the search (an intentional change from TC's
+behaviour and from earlier Helm; recorded in `docs/tc-migration.md`): the status bar
+shows Reopen and, while running, Stop, and **Discard search…** is the explicit end.
+The TUI keeps Esc = cancel (see § 7, the terminal shell).
 
 **Name pattern:** same quick-filter semantics as panel filter — case-insensitive
 substring, or `*`/`?` glob when wildcards are present. Empty `--name` with
@@ -1430,6 +1434,16 @@ unlisted. Roots are always searched. Nothing is excluded by default.
 `coverage.excluded_folders` / `coverage.excluded_files` count what was left
 out on purpose, apart from failed or partial roots.
 
+**Find platform limits.** `hidden` is a plain yes/no per provider (there is no
+"unavailable" answer): a provider that cannot tell reports not hidden, so `hidden:
+exclude` keeps its entries. Date ranges use the local time zone only. Root
+de-duplication ignores case on Windows local drives and is exact elsewhere; symlink and
+junction aliases are not detected. Content scan stops at 1 GiB and treats a NUL in the
+first 8 KiB as binary. The desktop Playwright find specs (`apps/helm-desktop/frontend/e2e/find-*.spec.ts`)
+run natively on Linux only; Windows evidence comes from CDP drives of the running app
+(`design/workspace-refresh/evidence/workspace-find-redesign/native-acceptance/`), and macOS is
+not covered.
+
 ```bash
 helm-cli find --root . --name '^main' --name-mode regex --name-match-case \
   --content fn --content-whole-word --modified-within 30d
@@ -1590,9 +1604,10 @@ listed for `find.jump`. Product loop:
 (`forge e2e run`).
 
 Status: **shipped** (FindSession + commands + Alt+F7 + `helm-cli find` +
-fixture e2e). **Desktop find panel (Phase 7-iii):** `Alt+F7` opens the results
-overlay (form, virtualized hits, jump / feed-to-listbox / cancel); TUI chrome
-remains deferred.
+fixture e2e). **Desktop:** the Alt+F7 dialog (Search / Advanced / Saved, refinable
+results, preview, hide-not-cancel) and pane-local Close results are documented in
+`docs/user-guide.md` § Find, view, and rename; the terminal has its own Find workspace
+(see "The terminal shell (`helm-tui`)").
 
 ### Internal viewer (Phase 6 slice 6b — CLI/core)
 

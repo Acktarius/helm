@@ -17,8 +17,22 @@ const labels: Record<VisibleSortKey, string> = {
   Mtime: "Modified",
 };
 
-/** Project core sort state onto the four visible controls without local state. */
+/**
+ * Project core sort state onto the four visible controls without local state.
+ * A fed pane's rows are find hits in the order they were found: core still
+ * reports the folder's sort (it comes back on Close results), so no header
+ * claims it there.
+ */
 export function paneSortHeaders(chrome: PaneChromeSnapshot): SortHeaderModel[] {
+  if (chrome.listing_kind === "find_results") {
+    return (["Name", "Ext", "Size", "Mtime"] as const).map((key) => ({
+      key,
+      pressed: false,
+      visibleIndicator: "",
+      visibleLabel: key === "Ext" ? "Ext" : labels[key],
+      accessibleName: `${labels[key]}, find results are in the order they were found`,
+    }));
+  }
   const activeVisibleKey: VisibleSortKey = chrome.sort_key;
   const direction = chrome.sort_direction === "Asc" ? "ascending" : "descending";
   const indicator = chrome.sort_direction === "Asc" ? "↑" : "↓";

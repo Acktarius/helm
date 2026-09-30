@@ -1,7 +1,8 @@
 /**
  * Shared helpers for the expanded-Find native acceptance specs
- * (workspace-find-redesign task 7.8): `find-saved-searches`,
- * `find-criteria-coverage` and `find-preview-layout`.
+ * (workspace-find-redesign tasks 7.8 and 5.2): `find-saved-searches`,
+ * `find-criteria-coverage`, `find-preview-layout`, `find-form-jump`,
+ * `find-failed-root` and `find-lifecycle`.
  *
  * The fixture is generated here, so every expected number is derived from
  * the files written below — never typed into a spec:
@@ -18,6 +19,9 @@
  *                           search, more than one page of skipped details
  *   extra/                  a second search folder outside the listing
  *     other.txt, nested/deep2.txt
+ *   bulk/                   (only when a spec asks: {@link createBulkTree}) a
+ *                           tree a content search needs seconds to read, so
+ *                           Stop and hide can land while it runs
  *
  * Domain outcomes are read from core through the same `run_query` bridge the
  * webview uses (FindStatus / Find / FindResults / FindSkipped), and from the
@@ -32,7 +36,7 @@ import { join } from "node:path";
 
 import type { BrowserPageAdapter, TauriPage } from "@srsholmes/tauri-playwright";
 
-import { expect } from "../fixtures.ts";
+import { expect, test } from "../fixtures.ts";
 import type { SmokeFixture } from "./fixture.ts";
 
 export const PLACEHOLDER_MARKER = "helm-frontend-not-built";
@@ -244,6 +248,249 @@ export class FindDriver {
     return this.page.locator(`[data-testid="find-saved-row"][data-name=${JSON.stringify(name)}]`);
   }
 
+  // ------------------------------------------------ lifecycle (task 5.2)
+  //
+  // Hide / reopen / stop / feed / close-results steps, and the core reads that
+  // say what they did: every one of these is asserted against core's own
+  // answers (`Workspace`, `PaneChrome`, `ListWindow`, `TabHistory`,
+  // `FindStatus`), not against page text alone.
+
+  /** Send a command the way the webview does (`dispatch_command` → `Execute`). */
+  async execute(id: string, args: unknown = null): Promise<void> {
+    const argument = args == null ? "" : `, args: ${JSON.stringify(args)}`;
+    await this.page.evaluate(
+      `window.__TAURI_INTERNALS__.invoke("dispatch_command", {command: {Execute: {id: ${JSON.stringify(id)}${argument}}}})`,
+    );
+  }
+
+  /** `Command::Navigate` for the active pane (one history entry). */
+  async navigate(path: string): Promise<void> {
+    await this.page.evaluate(
+      `window.__TAURI_INTERNALS__.invoke("dispatch_command", {command: {Navigate: {path: ${JSON.stringify(path)}}}})`,
+    );
+  }
+
+  async workspace(): Promise<any> {
+    return (await this.query("Workspace")).Workspace;
+  }
+
+  async activeSide(): Promise<Side> {
+    return (await this.workspace()).active_side as Side;
+  }
+
+  /** The active tab's opaque ID in one column. */
+  async tabOf(side: Side): Promise<number> {
+    return (await this.workspace())[side].active_tab as number;
+  }
+
+  async chrome(tab: number): Promise<any> {
+    return (await this.query({ PaneChrome: { tab } })).PaneChrome;
+  }
+
+  async listWindow(tab: number, len = 200): Promise<any> {
+    return (await this.query({ ListWindow: { tab, offset: 0, len } })).Window;
+  }
+
+  /** Make `side` the active pane (Tab), and wait until core says so. */
+  async activateSide(side: Side): Promise<void> {
+    if ((await this.activeSide()) === side) return;
+    await this.page.keyboard.press("Tab");
+    await expect
+      .poll(() => this.activeSide(), { timeout: ASSERT_TIMEOUT_MS, message: `Tab never made the ${side} pane active` })
+      .toBe(side);
+  }
+
+  /** The launch folder as core's logical path (the left pane's, before anything moves). */
+  async launchPath(): Promise<string> {
+    return (await this.chrome(await this.tabOf("left"))).path as string;
+  }
+
+  /**
+   * One tab's directory state as core reports it: path, filter, sort, every
+   * row's name and selection, the cursor row and — only for the ACTIVE
+   * pane's tab, the one `Query::TabHistory` can name — its history stacks.
+   */
+  async directoryState(side: Side): Promise<DirectoryState> {
+    const tab = await this.tabOf(side);
+    const chrome = await this.chrome(tab);
+    const window = await this.listWindow(tab);
+    const rows = (window.rows as Array<{ name: string; selected: boolean }>).map((row) => ({
+      name: row.name,
+      selected: row.selected,
+    }));
+    const cursorIndex = (window.cursor_index ?? null) as number | null;
+    const history =
+      (await this.activeSide()) === side ? ((await this.query("TabHistory")).TabHistory as DirectoryState["history"]) : null;
+    return {
+      tab,
+      listingKind: chrome.listing_kind as string,
+      path: chrome.path as string,
+      filter: (chrome.filter ?? null) as string | null,
+      sort: [chrome.sort_key as string, chrome.sort_direction as string],
+      source: window.source_id as number,
+      rows,
+      cursorIndex,
+      cursorName: cursorIndex == null ? null : (rows[cursorIndex]?.name ?? null),
+      history,
+    };
+  }
+
+  /**
+   * Give `side` real directory state to preserve: it opens `folder` (one
+   * history entry), sorts by name descending, filters, selects one row that
+   * is not the cursor row and puts the cursor on the last row. Leaves that
+   * pane ACTIVE; the caller switches away when it needs it inactive.
+   */
+  async prepareDirectory(side: Side, folder: string, filterPattern: string): Promise<DirectoryState> {
+    await this.activateSide(side);
+    const tab = await this.tabOf(side);
+    await this.navigate(folder);
+    await expect
+      .poll(async () => (await this.chrome(tab)).path, { timeout: ASSERT_TIMEOUT_MS })
+      .toBe(folder);
+    // Commands that act on rows need the listing to have landed.
+    await expect
+      .poll(async () => (await this.listWindow(tab)).complete, { timeout: ASSERT_TIMEOUT_MS })
+      .toBe(true);
+    await this.execute("view.sort", { key: "Name", direction: "Desc" });
+    await this.execute("nav.quick_filter", { pattern: filterPattern });
+    await expect
+      .poll(async () => (await this.chrome(tab)).filter, { timeout: ASSERT_TIMEOUT_MS })
+      .toBe(filterPattern);
+    const rows = (await this.listWindow(tab)).rows as Array<{ name: string }>;
+    expect(rows.length, "the prepared pane needs at least two rows to tell selection from cursor").toBeGreaterThan(1);
+    await this.execute("select.clear");
+    await this.execute("select.toggle_at", { index: 0 });
+    await this.execute("cursor.to", { index: rows.length - 1 });
+    const state = await this.directoryState(side);
+    expect(state.rows.filter((row) => row.selected).map((row) => row.name), "one row is selected").toHaveLength(1);
+    expect(state.cursorIndex, "the cursor is on the last row").toBe(rows.length - 1);
+    return state;
+  }
+
+  /** Every criterion of the Search page back to defaults, then run a search that ends. */
+  async searchFresh(fields: { name?: string; content?: string; root?: string }): Promise<any> {
+    await this.open();
+    await this.reset();
+    await this.search(fields);
+    return this.status();
+  }
+
+  /** The Search/Stop button's words: "Search" or "Stop search". */
+  async searchButton(): Promise<string> {
+    return this.text("find-start");
+  }
+
+  /**
+   * Start a search and stop it while its walk is still running (a search over
+   * `fields.root` that is slow enough to catch). Each attempt that finishes
+   * before Stop can land is discarded by starting again; the returned status
+   * always has `outcome: "stopped"`. Throws when no attempt could be caught,
+   * so a fast machine cannot turn this into a false green.
+   */
+  async searchAndStop(fields: { name?: string; content?: string; root?: string }, attempts = 6): Promise<any> {
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      await this.search(fields, false);
+      if (!(await this.waitRunning())) continue;
+      await expect(this.tid("find-start")).toHaveText(/Stop search/, { timeout: ASSERT_TIMEOUT_MS });
+      await this.tid("find-start").click();
+      await this.waitIdle();
+      const status = await this.status();
+      if (status.outcome === "stopped") return status;
+    }
+    throw new Error(`no attempt caught the search while it ran (${attempts} tries): make the bulk tree bigger`);
+  }
+
+  /** True once core reports a running search that has at least one hit; false if it ended first. */
+  async waitRunning(timeoutMs = ASSERT_TIMEOUT_MS): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const status = await this.status();
+      if (status.complete) return false;
+      if (status.total > 0) return true;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    throw new Error("the search neither found a hit nor ended");
+  }
+
+  /**
+   * Hide the dialog. `escape` is the real Escape key where the webview
+   * honours it; the native dialog's cancel does not fire for synthetic keys
+   * on WebKitGTK (see find-form-jump's harness note), so there the step falls
+   * back to Alt+F7, which the dialog's own key handler owns, and records the
+   * limit as a test annotation instead of hiding it.
+   */
+  async hide(how: "x" | "footer" | "escape" | "altf7"): Promise<void> {
+    await expect(this.tid("find-overlay")).toBeVisible({ timeout: 10_000 });
+    if (how === "x") await this.tid("find-close").click();
+    else if (how === "footer") await this.tid("find-cancel").click();
+    else if (how === "altf7") await this.page.keyboard.press("Alt+F7");
+    else {
+      await this.page.keyboard.press("Escape");
+      const hidden = await this.page
+        .waitForFunction(`document.querySelector('[data-testid="find-overlay"]') == null`, 3_000)
+        .then(() => true, () => false);
+      if (!hidden) {
+        test.info().annotations.push({
+          type: "harness-limit",
+          description: "synthetic Escape did not run the native dialog cancel; hid with Alt+F7 instead (Escape is proven by the Windows drive)",
+        });
+        await this.page.keyboard.press("Alt+F7");
+      }
+    }
+    await expect(this.tid("find-overlay"), `${how} did not hide the dialog`).toHaveCount(0, { timeout: 10_000 });
+  }
+
+  /** The statusbar's background-search line, or null while none shows. */
+  async background(): Promise<string | null> {
+    return (await this.count("find-background")) === 0 ? null : this.text("find-background");
+  }
+
+  async waitBackground(pattern: RegExp): Promise<string> {
+    await this.page.waitForFunction(
+      `new RegExp(${JSON.stringify(pattern.source)}).test(document.querySelector('[data-testid="find-background"]')?.textContent ?? "")`,
+      ASSERT_TIMEOUT_MS,
+    );
+    return (await this.background()) ?? "";
+  }
+
+  /** Reopen from the statusbar and wait for the dialog. */
+  async reopen(): Promise<void> {
+    await this.tid("find-background-reopen").click();
+    await expect(this.tid("find-overlay"), "Reopen did not show the dialog").toBeVisible({ timeout: 15_000 });
+  }
+
+  /** Show in pane (the ACTIVE pane's active tab); the dialog hides and the pane shows the hits. */
+  async feed(): Promise<void> {
+    await this.tid("find-feed").click();
+    await expect(this.tid("find-overlay")).toHaveCount(0, { timeout: 15_000 });
+  }
+
+  paneStrip(side: Side) {
+    return this.tid(`pane-${side}-find-strip`);
+  }
+
+  /** The fed pane's rows as `[name, relative location]` from the DOM. */
+  async fedRows(side: Side): Promise<Array<[string, string]>> {
+    return JSON.parse(
+      (await this.page.evaluate(`JSON.stringify(Array.from(
+        document.querySelectorAll('[data-testid="pane-${side}-rows"] .row--hit'),
+        (row) => [
+          (row.querySelector(".row__hit-name")?.textContent ?? "").trim(),
+          (row.querySelector(".row__hit-location")?.textContent ?? "").trim(),
+        ],
+      ))`)) as string,
+    ) as Array<[string, string]>;
+  }
+
+  /** Click the fed pane's Close results and wait until core shows that tab's directory again. */
+  async closeResults(side: Side, tab: number): Promise<void> {
+    await this.tid(`pane-${side}-find-close`).click();
+    await expect
+      .poll(async () => (await this.chrome(tab)).listing_kind, { timeout: ASSERT_TIMEOUT_MS })
+      .toBe("directory");
+  }
+
   /** Percent of each named control that is visible now and whether it is reachable by scrolling. */
   async reach(): Promise<LayoutReach> {
     return (await this.page.evaluate(LAYOUT_REACH_SCRIPT)) as LayoutReach;
@@ -326,3 +573,65 @@ export const LAYOUT_REACH_SCRIPT = `(() => {
     fontSize: getComputedStyle(document.documentElement).fontSize,
   };
 })()`;
+
+export type Side = "left" | "right";
+
+/** One tab's directory state as core reports it (see {@link FindDriver.directoryState}). */
+export interface DirectoryState {
+  tab: number;
+  listingKind: string;
+  path: string;
+  filter: string | null;
+  sort: [string, string];
+  /** The listing session's identity: a restore keeps it, a recreated listing does not. */
+  source: number;
+  rows: Array<{ name: string; selected: boolean }>;
+  cursorIndex: number | null;
+  cursorName: string | null;
+  /** Only for the active pane's tab (`Query::TabHistory` names the active tab). */
+  history: { back: unknown[]; forward: unknown[] } | null;
+}
+
+/** Directories × files of the bulk tree a search can be caught running on. */
+export const BULK_DIRS = 120;
+export const BULK_FILES_PER_DIR = 60;
+/** Bytes of filler in each bulk file, before the one line a content search looks for. */
+const BULK_FILLER_BYTES = 6 * 1024;
+/** The only line that matches: at the very end of every bulk file, so a content search reads it all. */
+export const BULK_NEEDLE = "zzz-bulk-tail-marker";
+
+export interface BulkTree {
+  root: string;
+  /** Files (and so hits of a content search for {@link BULK_NEEDLE}). */
+  files: number;
+}
+
+/**
+ * A folder tree beside the launch folder (never inside it, so no other spec's
+ * counts move) that a content search takes long enough to read for Stop and
+ * hide to land while it runs. The expected hit count is the number of files
+ * written here.
+ */
+export async function createBulkTree(fixture: FindFixture): Promise<BulkTree> {
+  const root = join(fixture.isolation, "bulk");
+  const filler = `${"lorem ipsum dolor sit amet ".repeat(300)}`.slice(0, BULK_FILLER_BYTES);
+  const body = `${filler}\n${BULK_NEEDLE}\n`;
+  for (let dir = 0; dir < BULK_DIRS; dir += 1) {
+    const folder = join(root, `d${String(dir).padStart(3, "0")}`);
+    await mkdir(folder, { recursive: true });
+    for (let file = 0; file < BULK_FILES_PER_DIR; file += 1) {
+      await writeFile(join(folder, `f${String(file).padStart(2, "0")}.txt`), body);
+    }
+  }
+  return { root, files: BULK_DIRS * BULK_FILES_PER_DIR };
+}
+
+/**
+ * The search root as the dialog's Search in field spells it. Core's logical
+ * paths are `/`-separated with a drive segment on Windows; on the Linux
+ * harness a native path is already that.
+ */
+export function logicalPath(nativePath: string): string {
+  const slashed = nativePath.split("\\").join("/");
+  return `/${slashed.replace(/^([A-Za-z]):/, "$1").replace(/^\/+/, "")}`;
+}

@@ -1,19 +1,36 @@
 /**
- * Find panel failure state on a bad root — Failed ≠ "0 hits".
+ * Find dialog failure state on a bad root — Failed ≠ "0 hits" — on the
+ * redesigned dialog, including how a failed search survives hide/reopen and
+ * how the next search replaces it.
  *
- * Spec: openspec/changes/phase-7-iii-deferred-chrome `desktop-find`
- * ("Failure is not an empty result").
+ * Spec: openspec/changes/workspace-find-redesign `desktop-find` ("Failure is
+ * not an empty result", background status while the dialog is hidden) and
+ * `find-files` (a failed root fails the search, with its cause).
+ *
+ * Domain outcomes are read from core (`FindStatus.outcome` / `failure` /
+ * `total`) beside what the dialog and the statusbar say. The fixture and the
+ * expected hit count of the recovery step come from helpers/find.ts.
+ *
+ * Linux / WebKitGTK only, like every native spec here (see e2e/README.md).
  */
-import { startDesktop, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
+import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
+import {
+  ASSERT_TIMEOUT_MS,
+  ATTACH_TIMEOUT_MS,
+  attachMainWindow,
+  createFindFixture,
+  FindDriver,
+  TXT_UNDER_ROOT,
+  type FindFixture,
+} from "./helpers/find.ts";
 import { expect, test } from "./fixtures.ts";
 
-const PLACEHOLDER_MARKER = "helm-frontend-not-built";
-const ATTACH_TIMEOUT_MS = 45_000;
-
 let desktop: RunningDesktop | undefined;
+let fixture: FindFixture;
 
 test.beforeAll(async () => {
-  desktop = await startDesktop(ATTACH_TIMEOUT_MS);
+  fixture = await createFindFixture();
+  desktop = await startDesktopWithFixture(fixture, ATTACH_TIMEOUT_MS);
 });
 
 test.afterAll(async () => {
@@ -26,52 +43,62 @@ test.afterAll(async () => {
 test.describe("desktop find failed-root honesty", () => {
   test.use({ mode: "tauri" });
 
-  test("bad root shows Failed, not zero hits", async ({ tauriPage }) => {
+  test("bad root shows Failed, not zero hits; hiding keeps it; the next search replaces it", async ({ tauriPage }) => {
     test.setTimeout(120_000);
-
-    if (!desktop) {
-      throw new Error("helm-desktop did not start (beforeAll failed)");
-    }
-
-    const page = await tauriPage.waitForWindow(
-      (w) => w.label === "main" || w.visible,
-      { timeout: 60_000 },
-    );
-
-    const html = await page.content();
-    expect(html.includes(PLACEHOLDER_MARKER)).toBe(false);
-
-    await page.waitForSelector('[data-testid="pane-left"]', 30_000);
-
-    await page.keyboard.press("Alt+F7");
-    await expect(page.locator('[data-testid="find-overlay"]')).toBeVisible({
-      timeout: 15_000,
-    });
+    if (!desktop) throw new Error("helm-desktop did not start (beforeAll failed)");
+    const find = new FindDriver(await attachMainWindow(tauriPage));
+    const launch = await find.launchPath();
 
     const badRoot = "/helm-find-no-such-root-xyzzy";
-    await page.locator('[data-testid="find-root-input"]').fill(badRoot);
-    await page.locator('[data-testid="find-name-input"]').fill("*.txt");
-    await page.click('[data-testid="find-start"]');
+    let failedSession = 0;
 
-    const footer = page.locator('[data-testid="find-footer"]');
-    await expect(footer, "footer never showed Failed for a bad root").toContainText(
-      /Failed/i,
-      { timeout: 30_000 },
-    );
+    await test.step("a bad root ends Failed in the dialog and in core", async () => {
+      await find.open();
+      await find.tid("find-root-input").fill(badRoot);
+      await find.tid("find-name-input").fill("*.txt");
+      await find.tid("find-start").click();
+      await find.waitFooter(/^Failed/);
 
-    const footerText = ((await footer.textContent()) ?? "").trim();
-    expect(
-      footerText,
-      `Failed footer collapsed to a zero-hits message: "${footerText}"`,
-    ).not.toMatch(/^Complete · 0 hits$/i);
-    expect(footerText.toLowerCase()).toContain("failed");
+      const footerText = await find.footer();
+      expect(footerText, `the Failed footer collapsed into a zero-hits message: "${footerText}"`).not.toMatch(
+        /^(Complete|No matches)/i,
+      );
 
-    // Error alert (when present) must also not read as empty success.
-    const err = page.locator('[data-testid="find-error"]');
-    if ((await err.count()) > 0) {
-      const errText = ((await err.textContent()) ?? "").trim();
+      const status = await find.status();
+      expect(status.outcome, "core says the search failed").toBe("failed");
+      expect(status.failure, "and why").toBeTruthy();
+      expect(status.total, "a failed search has no hits to show").toBe(0);
+      failedSession = status.session;
+
+      // The error alert names the failure; it never reads as an empty success.
+      await expect(find.tid("find-error")).toBeVisible({ timeout: 10_000 });
+      const errText = await find.text("find-error");
       expect(errText.toLowerCase()).toContain("failed");
       expect(errText).not.toBe("0 hits");
-    }
+      await expect(find.tid("find-feed"), "there is nothing to show in a pane").toBeDisabled();
+    });
+
+    await test.step("hiding the dialog keeps the failure visible in the statusbar", async () => {
+      await find.hide("x");
+      const line = await find.waitBackground(/Find: Failed/);
+      expect(line, "the background status says Failed, not a count").not.toMatch(/Complete|No matches/);
+      expect(await find.count("find-background-stop"), "nothing is running, so there is no Stop").toBe(0);
+      expect((await find.status()).session, "hiding did not replace the search").toBe(failedSession);
+      await find.reopen();
+      expect(await find.footer()).toMatch(/^Failed/);
+      await expect(find.tid("find-error")).toBeVisible();
+    });
+
+    await test.step("fixing the root and searching again replaces the failure with real hits", async () => {
+      await find.tid("find-root-input").fill(launch);
+      await find.tid("find-start").click();
+      await find.waitFooter(/^Complete/);
+      const status = await find.status();
+      expect(status.session, "a new search").not.toBe(failedSession);
+      expect(status.outcome).toBe("exhausted");
+      expect(status.total, "every .txt file under the launch folder").toBe(TXT_UNDER_ROOT.length);
+      await expect(find.tid("find-error"), "the failure is gone").toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
+      await expect(find.tid("find-feed")).toBeEnabled();
+    });
   });
 });

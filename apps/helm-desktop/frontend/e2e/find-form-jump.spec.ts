@@ -1,35 +1,53 @@
 /**
- * Alt+F7 find panel: form → results → jump.
+ * Alt+F7 find dialog: form → results → jump, on the redesigned dialog.
  *
- * Spec: openspec/changes/phase-7-iii-deferred-chrome `desktop-find`
- * ("Panel opens with prefilled root", "Enter jumps to the hit").
+ * Spec: openspec/changes/workspace-find-redesign `desktop-find` ("Panel opens
+ * with prefilled root", "Enter jumps to the hit", "Jump is addressed by hit
+ * identity") and `find-files` ("Jump does not end the search").
  *
- * Drives the packaged WebKitGTK webview the same way as viewer-open-close /
- * smoke: `startDesktop` / `stopDesktop`, listener-driven assertions only.
+ * Drives the packaged WebKitGTK webview the same way as the other native
+ * find specs: `startDesktopWithFixture` / `stopDesktop`, the shared
+ * `FindDriver` (helpers/find.ts) and core's own answers through the same
+ * `run_query` bridge the webview uses. Every expected value comes from the
+ * generated fixture (TXT_UNDER_ROOT), never from a typed number.
  *
  * ## Harness limits
  *
- * **Esc cannot cancel via native dialog.** Untrusted synthetic Esc never
- * triggers cancel→close (same account as viewer / config-ui specs). Cancel
- * clicks `find-cancel`, whose path is the same dismissFind(cancel:true) Esc
- * reaches.
+ * **Escape cannot hide the dialog through a synthetic key.** The dialog hides
+ * (it never cancels) on Escape, the header X, the footer Close and a repeated
+ * Alt+F7. Escape reaches the native dialog's cancel, which a synthetic key
+ * event does not trigger under WebKitGTK; `FindDriver.hide("escape")` records
+ * that as a `harness-limit` annotation and falls back to Alt+F7, the
+ * dialog's own key handler. Escape itself is proven by the Windows drive
+ * (`design/workspace-refresh/evidence/workspace-find-redesign/native-acceptance/
+ * drive-find-lifecycle.cjs`).
  *
- * **Alt+F7 may not synthesise under @srsholmes/tauri-playwright** the same
- * way F3 does. This spec therefore opens by filling the form after invoking
- * Start through the in-dialog control once the overlay is raised — and also
- * attempts Alt+F7 first. If Alt+F7 does not open the panel, the test fails
- * on the overlay visibility assertion (honest wiring failure).
+ * The footer Close button keeps `data-testid="find-cancel"` for a unit test
+ * written when it cancelled; it HIDES now, and this spec asserts the search
+ * is still alive afterwards.
+ *
+ * Linux / WebKitGTK only, like every native spec here (see e2e/README.md).
  */
-import { startDesktop, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
+import { basename } from "node:path/posix";
+
+import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
+import {
+  ASSERT_TIMEOUT_MS,
+  ATTACH_TIMEOUT_MS,
+  attachMainWindow,
+  createFindFixture,
+  FindDriver,
+  TXT_UNDER_ROOT,
+  type FindFixture,
+} from "./helpers/find.ts";
 import { expect, test } from "./fixtures.ts";
 
-const PLACEHOLDER_MARKER = "helm-frontend-not-built";
-const ATTACH_TIMEOUT_MS = 45_000;
-
 let desktop: RunningDesktop | undefined;
+let fixture: FindFixture;
 
 test.beforeAll(async () => {
-  desktop = await startDesktop(ATTACH_TIMEOUT_MS);
+  fixture = await createFindFixture();
+  desktop = await startDesktopWithFixture(fixture, ATTACH_TIMEOUT_MS);
 });
 
 test.afterAll(async () => {
@@ -39,114 +57,96 @@ test.afterAll(async () => {
   }
 });
 
+/** A core hit path as `/`-separated text. */
+const slashed = (path: string) => path.replace(/\\/g, "/");
+
 test.describe("desktop find form → results → jump", () => {
   test.use({ mode: "tauri" });
 
-  test("Alt+F7 opens find, Start lists hits, Jump lands pane cursor", async ({
+  test("Alt+F7 opens find, Search lists hits, Jump lands the pane cursor on the highlighted hit", async ({
     tauriPage,
   }) => {
     test.setTimeout(120_000);
+    if (!desktop) throw new Error("helm-desktop did not start (beforeAll failed)");
+    const find = new FindDriver(await attachMainWindow(tauriPage));
+    const page = find.page;
+    const launch = await find.launchPath();
 
-    if (!desktop) {
-      throw new Error("helm-desktop did not start (beforeAll failed)");
-    }
-
-    const fixture = desktop.fixture;
-    const page = await tauriPage.waitForWindow(
-      (w) => w.label === "main" || w.visible,
-      { timeout: 60_000 },
-    );
-
-    const html = await page.content();
-    expect(
-      html.includes(PLACEHOLDER_MARKER),
-      `webview still shows the missing-frontend placeholder (${PLACEHOLDER_MARKER}); ` +
-        `run: cd apps/helm-desktop/frontend && npm ci && npm run build`,
-    ).toBe(false);
-
-    await page.waitForSelector('[data-testid="pane-left"]', 30_000);
-    await expect(
-      page.getByTestId("pane-left-rows").locator(".row").first(),
-      "left pane has no rows — find would have an empty root",
-    ).toBeVisible({ timeout: 30_000 });
-
-    const targetName = fixture.entryNames.find((n) => n.endsWith(".txt"));
-    expect(
-      targetName,
-      "smoke fixture has no .txt entry for the find name pattern",
-    ).toBeTruthy();
-
-    await test.step("1: Alt+F7 opens the find panel with a prefilled root", async () => {
+    await test.step("1: Alt+F7 opens the dialog on Search with the pane folder as the root", async () => {
       await page.keyboard.press("Alt+F7");
+      await expect(find.tid("find-overlay"), "Alt+F7 did not open the find dialog").toBeVisible({ timeout: 15_000 });
+      await expect(find.tid("find-tab-search")).toHaveAttribute("aria-selected", "true");
+      await expect(find.tid("find-root-input")).toBeVisible({ timeout: 10_000 });
+      expect(await find.tid("find-root-input").inputValue(), "the Search in field starts on the active pane's folder").toBe(
+        launch,
+      );
+      expect(await find.footer(), "nothing has run yet: an idle label, never a 0-hit result").toMatch(/^Ready/);
+    });
 
-      const overlay = page.locator('[data-testid="find-overlay"]');
-      await expect(
-        overlay,
-        "Alt+F7 did not open the find overlay (find.start / shell routing)",
-      ).toBeVisible({ timeout: 15_000 });
-
-      const rootInput = page.locator('[data-testid="find-root-input"]');
-      await expect(rootInput, "root field never rendered").toBeVisible({
-        timeout: 10_000,
+    await test.step("2: Search lists every fixture file and core agrees", async () => {
+      await find.tid("find-name-input").fill("*.txt");
+      await find.tid("find-start").click();
+      await expect(find.tid("find-results"), "Search never rendered a results list").toBeVisible({
+        timeout: ASSERT_TIMEOUT_MS,
       });
-      const rootVal = await rootInput.inputValue();
-      expect(
-        rootVal.length,
-        "root field stayed empty — active-pane prefill missing",
-      ).toBeGreaterThan(0);
+      await find.waitIdle();
+      const footer = await find.footer();
+      expect(footer.toLowerCase(), `a finished search must not read as failed: "${footer}"`).not.toContain("failed");
+      const status = await find.status();
+      expect(status.outcome, "the walk ran to its end").toBe("exhausted");
+      expect(status.total, "every .txt file under the launch folder").toBe(TXT_UNDER_ROOT.length);
+      const hits = (await find.hits()).map(slashed);
+      for (const relative of TXT_UNDER_ROOT) {
+        expect(
+          hits.some((path) => path.endsWith(`/${relative}`)),
+          `${relative} is a hit`,
+        ).toBe(true);
+      }
+      expect(await find.rowCount(), "one row per hit on screen").toBe(status.total);
     });
 
-    await test.step("2: submit name pattern and wait for results", async () => {
-      const nameInput = page.locator('[data-testid="find-name-input"]');
-      await nameInput.fill(targetName!);
-      await page.click('[data-testid="find-start"]');
+    let searchSession = 0;
+    await test.step("3: Jump lands the pane cursor on the highlighted hit (addressed by hit id)", async () => {
+      searchSession = (await find.status()).session;
+      const hits = (await find.hits()).map(slashed);
+      // Highlight a hit that is not the first, so a Jump that always takes hit 0 fails.
+      const target = find.tid("find-hit-2");
+      await expect(target).toBeVisible({ timeout: 10_000 });
+      await target.click();
+      await expect(target).toHaveAttribute("aria-selected", "true");
+      const leaf = ((await page.locator('[data-testid="find-hit-2"] .find-overlay__hit-name').textContent()) ?? "").trim();
+      expect(leaf.length, "the highlighted row shows its name").toBeGreaterThan(0);
+      const hitPath = hits.find((path) => basename(path) === leaf);
+      expect(hitPath, `"${leaf}" is one of core's hits`).toBeDefined();
 
-      await expect(
-        page.locator('[data-testid="find-results"]'),
-        "Start never rendered a results list (find.start / Query::Find)",
-      ).toBeVisible({ timeout: 30_000 });
-
-      await expect(
-        page.locator('[data-testid="find-footer"]'),
-        "footer never left the starting state",
-      ).not.toHaveText(/Starting/i, { timeout: 30_000 });
-
-      // Honest progress: must not show Failed as "0 hits".
-      const footer = ((await page.locator('[data-testid="find-footer"]').textContent()) ?? "").trim();
-      expect(footer.toLowerCase().includes("failed") && footer.includes("0 hit")).toBe(false);
-    });
-
-    await test.step("3: Jump closes and lands the pane cursor on a hit", async () => {
-      const firstHit = page.locator('[data-testid="find-hit-0"]');
-      await expect(firstHit).toBeVisible({ timeout: 10_000 });
-      // Rows are columned (icon + name + parent path + size + modified); the
-      // leaf to compare against the pane cursor is the hit's name cell.
-      // (`[find-results] .row:first .cell` chaining is rejected by the
-      // WebKit bridge — address the hit by its stable testid instead.)
-      const nameCell = page.locator('[data-testid="find-hit-0"] .find-overlay__hit-name');
-      const leaf = ((await nameCell.textContent()) ?? "").trim();
-      expect(leaf.length, "hit row had no name text").toBeGreaterThan(0);
-
-      await page.click('[data-testid="find-jump"]');
-
-      await expect(
-        page.locator('[data-testid="find-overlay"]'),
-        "find overlay did not close after Jump",
-      ).toHaveCount(0, { timeout: 15_000 });
+      await find.tid("find-jump").click();
+      await expect(find.tid("find-overlay"), "the dialog did not hide after Jump").toHaveCount(0, { timeout: 15_000 });
 
       const cursorRow = page.locator(
-        '[data-testid="pane-left-rows"] .row--cursor, ' +
-          '[data-testid="pane-right-rows"] .row--cursor',
+        '[data-testid="pane-left-rows"] .row--cursor, [data-testid="pane-right-rows"] .row--cursor',
       );
-      await expect(
-        cursorRow,
-        "no pane cursor after find.jump",
-      ).toBeVisible({ timeout: 15_000 });
-      const cursorName = ((await cursorRow.getAttribute("aria-label")) ?? "").trim();
-      expect(
-        cursorName,
-        `cursor landed on "${cursorName}", expected leaf "${leaf}" from the first hit`,
-      ).toBe(leaf);
+      await expect(cursorRow, "no pane cursor after Jump").toBeVisible({ timeout: 15_000 });
+      expect(((await cursorRow.getAttribute("aria-label")) ?? "").trim(), "the cursor is on the highlighted hit").toBe(leaf);
+
+      // Domain: the active pane now shows the hit's folder, as a directory.
+      const active = await find.activeSide();
+      const chrome = await find.chrome(await find.tabOf(active));
+      expect(chrome.listing_kind, "Jump leaves a directory listing, not fed results").toBe("directory");
+      expect(slashed(chrome.path), "the pane is in the hit's folder").toBe(slashed(hitPath!).replace(/\/[^/]+$/, ""));
+    });
+
+    await test.step("4: Jump is not a cancel — the search is still there when the dialog comes back", async () => {
+      const status = await find.status();
+      expect(status.session, "the same search").toBe(searchSession);
+      expect(status.total).toBe(TXT_UNDER_ROOT.length);
+      await find.open();
+      await expect(find.tid("find-results")).toBeVisible({ timeout: 10_000 });
+      expect(await find.rowCount(), "the results are still listed").toBe(TXT_UNDER_ROOT.length);
+      expect(await find.footer()).toMatch(/^Complete/);
+      // The footer Close hides; it does not end the search (test id kept from when it cancelled).
+      await find.hide("footer");
+      expect((await find.status()).session, "Close hid the dialog without cancelling").toBe(searchSession);
+      expect(await find.background(), "the hidden search shows in the statusbar").toMatch(/Find: Complete/);
     });
   });
 });

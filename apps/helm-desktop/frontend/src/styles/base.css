@@ -1536,7 +1536,9 @@ body {
 .panel__find-edit:focus-visible,
 .panel__find-close:hover,
 .panel__find-close:focus-visible {
-  color: var(--accent);
+  /* The hover shade of brass: plain --accent is under 4.5:1 on the hover
+     fill in Daylight. */
+  color: var(--accent-hover);
   background: var(--row-hover);
 }
 
@@ -2071,6 +2073,9 @@ img.row__icon {
   display: flex;
   flex: 0 1 auto;
   min-width: 0;
+  /* Past the head's floor (FedHitName sets it inline: its first graphemes)
+     the extension is clipped here rather than the head shrinking to nothing. */
+  overflow: hidden;
 }
 
 .row__hit-name-head {
@@ -5676,7 +5681,9 @@ img.row__icon {
 .shell-overlay.find-overlay {
   container: find-dialog / inline-size;
   width: min(1080px, calc(100vw - 2rem));
-  height: min(700px, calc(100vh - 2rem));
+  /* 700px at standard text; the cap grows with enlarged text (rem), whose
+     rem-sized chrome would otherwise leave the results a strip. */
+  height: min(43.75rem, calc(100vh - 2rem));
   max-height: calc(100vh - 2rem);
   --find-criteria-width: 18.75rem;
 }
@@ -5849,6 +5856,12 @@ img.row__icon {
   font-variant-numeric: tabular-nums;
 }
 
+/* On the hover fill --action is under 4.5:1 in Night and Dark; the count
+   follows the hovered label instead. */
+.find-overlay__tab:hover .find-overlay__tab-count {
+  color: var(--text-primary);
+}
+
 .find-overlay__control {
   box-sizing: border-box;
   width: 100%;
@@ -5977,7 +5990,9 @@ img.row__icon {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  height: var(--control-height);
+  /* --control-height (30px) in rem: a native select does not grow with its
+     text, so at enlarged text a px height cut its value top and bottom. */
+  height: 1.875rem;
   margin: 0;
   padding: 0 var(--space-2);
   border: 1px solid var(--border-subtle);
@@ -6336,6 +6351,16 @@ img.row__icon {
   background: var(--selection-bg-inactive);
   outline: 2px solid var(--cursor-outline);
   outline-offset: -2px;
+}
+
+/* On that fill the quiet secondary role drops under the body-text floor in
+   Night and Dark, so the highlighted row's Location, Size and Modified read
+   in the primary role (gated in scripts/check-contrast.mjs). */
+.find-overlay__hit--cursor .find-overlay__hit-location,
+.find-overlay__hit--cursor .find-overlay__hit-sub,
+.find-overlay__hit--cursor .find-overlay__hit-size,
+.find-overlay__hit--cursor .find-overlay__hit-modified {
+  color: var(--text-primary);
 }
 
 .find-overlay__hit-icon {
@@ -6947,8 +6972,12 @@ img.row__icon {
 }
 
 /* Below ~900px of dialog width: explicit Criteria / Results navigation
-   inside Search only; one column at a time, full width. */
-@container find-dialog (max-width: 900px) {
+   inside Search only; one column at a time, full width. Also below 40 text
+   units (rem), what the two columns need side by side — the criteria's
+   18.75rem and about as much for the results — so enlarged text narrows the
+   dialog the way a smaller window does: 1080px at 2x text is under 34rem,
+   where two columns left the results under 500px and ~1.5 visible rows. */
+@container find-dialog (max-width: 900px) or (max-width: 40rem) {
   .find-overlay__views {
     display: flex;
   }
