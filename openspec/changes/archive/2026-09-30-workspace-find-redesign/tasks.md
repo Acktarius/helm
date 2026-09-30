@@ -35,14 +35,15 @@
 - [x] 5.2 Extend find-form-jump, find-failed-root and native helpers for Advanced, stop/hide/reopen, feed/close, inactive targeting and underlying-state preservation; assert domain outcomes.
 - [x] 5.3 Capture F01–F15 in Daylight/Night and supplemental Dark/System, narrow splits, keyboard-only and enlarged-text states; record provenance, comparisons and actual e2e under design/workspace-refresh/evidence/workspace-find-redesign/.
 - [x] 5.4 Update user-guide, running-helm, command/keymap docs, PLAN/AGENT-INDEX and TUI handoff for close-results and intentional desktop Escape change; record platform limits.
-- [ ] 5.5 Review/fix findings, commit, then archive only after tasks and product/visual acceptance pass; run archive-to-adr judgment for the overlay/API decision and commit the archive.
+- [x] 5.5 Review/fix findings, commit, then archive only after tasks and product/visual acceptance pass; run archive-to-adr judgment for the overlay/API decision and commit the archive.
 
-Task 5.5 progress, September 30: four review findings are fixed with failed-first
-regressions and passing scoped checks; see the
-[review evidence](../../../design/workspace-refresh/evidence/workspace-find-redesign/review/README.md).
-Visual acceptance remains open under [comparison section 2](../../../design/workspace-refresh/evidence/workspace-find-redesign/visual/comparison.md#2-visible-departures-from-the-approved-references-need-the-users-decision).
-Archive/spec sync and archive-to-ADR judgment follow that decision; task 5.5
-remains unchecked until those steps finish.
+Task 5.5 completed September 30: four review findings were fixed and committed
+as `07c5c46` with failed-first regressions and passing scoped checks; see the
+[review evidence](../../../../design/workspace-refresh/evidence/workspace-find-redesign/review/README.md).
+The user accepted the captured appearance and documented departures/limits.
+All three capability deltas were synced and verified before archive. ADR-0117
+records the distinct dismissal/overlay lifetimes; ADR-0118 records core-owned
+reusable criteria and hit identity. See proposal.md for the decision backlinks.
 
 ## 6. Expanded search criteria (September 9 design; implement before section 5)
 

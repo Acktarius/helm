@@ -1,8 +1,8 @@
 ## Context
 
 The user's four screenshots show the existing ready/results/Advanced dialog
-and a fed results pane. [FIND.md](../../../design/workspace-refresh/FIND.md)
-records the design and [find-preview.html](../../../design/workspace-refresh/find-preview.html)
+and a fed results pane. [FIND.md](../../../../design/workspace-refresh/FIND.md)
+records the design and [find-preview.html](../../../../design/workspace-refresh/find-preview.html)
 is a synthetic interactive study. Deliver after network recovery (8a) and
 before TUI (9), preserving earlier desktop acceptance.
 

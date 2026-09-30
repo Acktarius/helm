@@ -1,3 +1,24 @@
+## MODIFIED Requirements
+
+### Requirement: Alt+F7 opens the find panel
+Executing `find.start`'s chord SHALL open a find panel containing a query form and a results area. The form SHALL present name pattern, optional content pattern, scope, maximum depth, location prefilled from the active pane with a current-pane refill affordance, and file type on Search. Advanced SHALL provide the full-width matching, entry-kind, size, date and exclusion controls. Invalid input (malformed size/depth, uncompilable regex) SHALL surface inline and refuse to start. Submitting the form SHALL dispatch the shared typed `find.start` criteria; reopening the panel while a find session is live SHALL show that session's current results rather than discarding them. Maximum depth SHALL remain on Search, directly after Search scope, as specified by the criteria-layout requirement.
+
+#### Scenario: Panel opens with prefilled root
+- **WHEN** Alt+F7 is pressed with the active pane on a directory
+- **THEN** the find panel opens with the root field prefilled to that directory and focus in the name field
+
+#### Scenario: Reopen shows the live session
+- **WHEN** a find is still running, the panel was closed without cancel, and Alt+F7 is pressed again
+- **THEN** the panel shows the running session's results and progress instead of a blank form
+
+#### Scenario: Advanced filters reach the wire
+- **WHEN** the user sets a size range, a modified preset, and a max depth and starts the search
+- **THEN** `find.start` is dispatched with `size_min`/`size_max` in bytes, the typed modified criterion, and `max_depth`
+
+#### Scenario: Invalid input refuses to start
+- **WHEN** the user enters a malformed size value and submits
+- **THEN** the panel shows an inline error and dispatches nothing
+
 ## REMOVED Requirements
 
 ### Requirement: Jump, feed-to-listbox, and cancel act through core commands

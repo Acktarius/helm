@@ -17,15 +17,14 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 6 | [workspace-network-browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md) | Compact Locations, typed Network/server tabs, bounded discovery/share browsing and session route migration — **archived 2026-09-13** | 5 completed and synced |
 | 7 | [workspace-network-connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **archived 2026-09-14 (ADR-0113, ADR-0114); Linux native capture green 2026-09-14** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/archive/2026-09-19-workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **archived 2026-09-19 (ADR-0115)** | 7 completed and synced |
-| 8a | [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **implemented on branch `workspace-find-redesign`; native acceptance and archive pending** | 8 completed and synced |
+| 8a | [workspace-find-redesign](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **archived 2026-09-30 (ADR-0117, ADR-0118)** | 8 completed and synced |
 | 8b | [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md) | Searchable Favorites & folders, visible GUI access, durable saved targets and explicit pane/tab navigation — **planned; artifacts complete** | 8a completed and synced (including network recovery) |
 | 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, favorites picker, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8b completed and synced |
 
 Changes 0–8 are archived. Change 6 finished on September 13, 2026 (ADR-0112).
 Change 7 archived 2026-09-14 (ADR-0113, ADR-0114). Change 8 archived 2026-09-19
-(ADR-0115) with native evidence recorded the same day. Find (8a) is implemented on branch
-`workspace-find-redesign`; visual captures are recorded, review fixes are
-verified, and user visual acceptance and archive are pending.
+(ADR-0115) with native evidence recorded the same day. Find (8a) archived 2026-09-30 (ADR-0117, ADR-0118) after review fixes and
+user acceptance of the captured appearance and documented limits.
 Predecessor contracts are synced. Route-safety regressions are in the archived
 change.
 Changes 6–9 (including 8a and 8b) have complete proposals, designs,
@@ -74,7 +73,7 @@ dependency named in the roadmap. They do not change orders 0–9.
 
 ## Desktop Find extension — updated September 9, 2026
 
-Order 8a, [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/proposal.md),
+Order 8a, [workspace-find-redesign](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/proposal.md),
 owns the complete Find upgrade. Keep it after network recovery (8) and before
 Favorites (8b), then TUI (9); these refinements extend the existing change rather than adding another
 phase. [FIND.md](FIND.md) defines behavior and [FIND-RESEARCH.md](FIND-RESEARCH.md)
@@ -88,7 +87,7 @@ full-width pages. Switching tabs preserves drafts and results; Search/Stop and
 current status remain available in a shared footer. Depth retains Unlimited by
 default and 0 for root entries only; it is not counted as an Advanced option.
 
-The [implementation tasks](../../openspec/changes/workspace-find-redesign/tasks.md)
+The [implementation tasks](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/tasks.md)
 include multi-root scope, early exclusions, richer name/content/date/type
 criteria, saved/recent searches, core-backed result refinement/sort/preview,
 and honest skipped/partial coverage. The existing Close results restoration,
@@ -103,15 +102,14 @@ Browser checks cover tab/state retention, off-page validation, depth placement
 and behavior, criteria, saved searches and result actions. These are synthetic
 design checks, not native product acceptance.
 
-**Status, September 30, 2026:** 8a is implemented on branch `workspace-find-redesign`
-(core, API, `helm-cli`, desktop and the TUI's Find screen); acceptance and archive are
-pending. Native Windows drives of the running app (CDP, not Playwright) are recorded
-under [native-acceptance](evidence/workspace-find-redesign/native-acceptance/README.md);
-the Playwright find specs run on Linux only and macOS is not covered. Remaining:
-task 5.5 user visual acceptance and archive. Task 5.3 captures are recorded;
-the [review evidence](evidence/workspace-find-redesign/review/README.md) records
-four confirmed defects and their verified fixes. Do not archive 8a until product and
-visual acceptance pass. Shipped on the way: desktop Escape, Close, **×** and a
+**Status, September 30, 2026:** 8a is complete, synced and archived. Core, API,
+`helm-cli`, desktop and TUI checks pass; four independently verified review defects
+are fixed. The user accepted the captured appearance and documented departures/limits.
+[Native Windows evidence](evidence/workspace-find-redesign/native-acceptance/README.md)
+and [review receipts](evidence/workspace-find-redesign/review/README.md) record the runs;
+the Playwright find specs run on Linux only and macOS is not covered. ADR-0117 and
+ADR-0118 record the lifecycle and shared-search decisions. Favorites (8b) can proceed.
+Shipped on the way: desktop Escape, Close, **×** and a
 repeated Alt+F7 now **hide** the dialog instead of cancelling the search (an intentional
 TC deviation, recorded in [tc-migration](../../docs/tc-migration.md); the TUI still
 cancels on Escape), and `find.close_results` (Commands, no default chord) returns a

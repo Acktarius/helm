@@ -4,7 +4,7 @@
 TBD - created by archiving change phase-7-iii-deferred-chrome. Update Purpose after archive.
 ## Requirements
 ### Requirement: Alt+F7 opens the find panel
-Executing `find.start`'s chord SHALL open a find panel containing a query form and a results area. The form SHALL present: name pattern, optional content pattern, root (prefilled from the active pane, with a current-pane refill affordance), Match case / Regex / Whole words options, a Files / Directories / All target selector (default All), and a collapsible Advanced section with size range (accepting `K`/`M`/`G` suffixes), modified-within presets, and max depth. Invalid input (malformed size/depth, uncompilable regex) SHALL surface inline and refuse to start. Submitting the form SHALL dispatch `find.start` with only non-default args on the wire; reopening the panel while a find session is live SHALL show that session's current results rather than discarding them.
+Executing `find.start`'s chord SHALL open a find panel containing a query form and a results area. The form SHALL present name pattern, optional content pattern, scope, maximum depth, location prefilled from the active pane with a current-pane refill affordance, and file type on Search. Advanced SHALL provide the full-width matching, entry-kind, size, date and exclusion controls. Invalid input (malformed size/depth, uncompilable regex) SHALL surface inline and refuse to start. Submitting the form SHALL dispatch the shared typed `find.start` criteria; reopening the panel while a find session is live SHALL show that session's current results rather than discarding them. Maximum depth SHALL remain on Search, directly after Search scope, as specified by the criteria-layout requirement.
 
 #### Scenario: Panel opens with prefilled root
 - **WHEN** Alt+F7 is pressed with the active pane on a directory
@@ -16,7 +16,7 @@ Executing `find.start`'s chord SHALL open a find panel containing a query form a
 
 #### Scenario: Advanced filters reach the wire
 - **WHEN** the user sets a size range, a modified preset, and a max depth and starts the search
-- **THEN** `find.start` is dispatched with `size_min`/`size_max` in bytes, `modified_within_days`, and `max_depth`
+- **THEN** `find.start` is dispatched with `size_min`/`size_max` in bytes, the typed modified criterion, and `max_depth`
 
 #### Scenario: Invalid input refuses to start
 - **WHEN** the user enters a malformed size value and submits
@@ -41,22 +41,96 @@ The results area SHALL render hits from bounded find-window queries in a virtual
 - **WHEN** hits are listed for a plain substring pattern
 - **THEN** the matched text in each entry name is visually highlighted
 
-### Requirement: Jump, feed-to-listbox, and cancel act through core commands
-Enter on a highlighted hit SHALL dispatch `find.jump` for that hit, close the panel, and focus the active pane on the jumped-to entry. The feed-to-listbox action SHALL dispatch `find.feed_to_listbox` and close. While a session is running, the primary start control SHALL become a stop control dispatching `find.stop` (results remain queryable). Esc SHALL dispatch `find.cancel` when a session is running and close the panel through the single close path. The panel SHALL register in the overlay suppression set. After a feed, the active pane SHALL present the find-results mode unmistakably: a header badge naming the mode and the query (pattern, root, hit total) distinct from ordinary directory chrome.
+### Requirement: Jump, show in pane, hide and discard act through core commands
+Enter on a highlighted hit SHALL dispatch `find.jump` for that hit, close the panel after success, and focus the active pane on the jumped-to entry. The **Show in pane** action SHALL dispatch `find.feed_to_listbox` and close after success. While a session is running, the search control SHALL become **Stop search**, dispatching `find.stop` while retaining queryable partial results. Close, the header X, Escape and repeated Alt+F7 SHALL hide the desktop dialog without cancelling the session; nested input surfaces SHALL consume Escape first. An explicit **Discard search** action SHALL dispatch `find.cancel` and explain that it removes the workspace search and fed views. Failed dispatch SHALL retain the dialog and report the error. The panel SHALL register in the overlay suppression set. A fed pane SHALL show dedicated search chrome naming its mode and submitted query, plus a directly reachable **Close results** action.
 
 #### Scenario: Enter jumps to the hit
 - **WHEN** the user highlights a hit and presses Enter
-- **THEN** `find.jump` is dispatched with that hit's index, the panel closes, and a fresh query confirms the pane cursor sits on the hit
+- **THEN** `find.jump` is dispatched with that hit's index, the panel closes after success, and a fresh query confirms the pane cursor sits on the hit
 
 #### Scenario: Stop keeps partial results
 - **WHEN** the user stops a running find
-- **THEN** `find.stop` is dispatched and the hits gathered so far remain listed and jumpable
+- **THEN** `find.stop` is dispatched and gathered hits remain listed and jumpable with a Stopped status
 
-#### Scenario: Esc cancels a running find
-- **WHEN** Esc is pressed while the walk is still running
-- **THEN** `find.cancel` is dispatched and the panel closes
+#### Scenario: Escape hides a running find
+- **WHEN** Escape is pressed while the walk is running and no nested surface owns it
+- **THEN** the dialog hides, the search remains queryable, and workspace status offers Reopen and Stop
+
+#### Scenario: Explicit discard removes the session
+- **WHEN** the user chooses Discard search
+- **THEN** the UI explains its workspace scope, dispatches `find.cancel`, and only reports discarded results after successful completion
 
 #### Scenario: Fed pane is badged
 - **WHEN** feed-to-listbox has run
-- **THEN** the active pane shows a "Find results" badge with the query summary instead of looking like an ordinary folder
+- **THEN** the pane shows Find results with the submitted query summary and Close results without crowding ordinary breadcrumbs
 
+### Requirement: Find criteria cannot collapse the results viewport
+The desktop Find dialog SHALL preserve every existing filter, validation rule and bounded result-window contract. The dialog SHALL provide Search, Advanced and Saved searches main tabs. Wide Search layouts SHALL keep name, content, scope, maximum depth, location and file type visible without expanding sections, beside an independently scrollable result region. Maximum depth SHALL appear immediately after Search scope and before Search in on the left. It SHALL retain the existing unlimited default and root-entries-only meaning of 0, and SHALL NOT contribute to the Advanced option count. Advanced and Saved SHALL use full-width pages. Narrow layouts SHALL provide explicit Criteria/Results navigation with retained drafts and result position. Tab changes SHALL preserve drafts, submitted criteria, result cursor, refinement, sort and scroll position without starting a search. The shared footer SHALL retain Search/Stop and current status on every tab. An active Advanced option count SHALL expose off-page criteria. Name, relative location and aligned metadata SHALL remain readable; full paths SHALL remain inspectable. Invalid drafts SHALL leave the previous successful query and results intact.
+
+#### Scenario: Depth is an everyday scope control
+- **WHEN** the user opens Search and sets Maximum depth to 0
+- **THEN** the control is directly after Search scope, only root entries are searched, the Advanced option count is unchanged, and invalid depth input is reported on Search
+
+#### Scenario: Advanced has room without losing results
+- **WHEN** the user opens Advanced and then returns to Search at 1280×800 or 1024×768 client size
+- **THEN** Advanced uses the full body width, all fields and the shared Search action stay reachable, and returning restores the same result viewport and selection
+
+#### Scenario: Keyboard navigation and validation cross pages
+- **WHEN** the user navigates main tabs by arrow keys or submits an invalid off-page field
+- **THEN** main tabs use one tab stop with arrow/Home/End navigation, and validation reveals and focuses the owning page without replacing results
+
+#### Scenario: Starting from Saved returns to results
+- **WHEN** the user submits valid criteria from Saved searches
+- **THEN** the search starts and the dialog returns to Search, showing Results on narrow layouts
+
+#### Scenario: Narrow dialog retains both tasks
+- **WHEN** available dialog width requires Criteria/Results tabs or text is enlarged
+- **THEN** users can edit every criterion and inspect bounded results without document-level horizontal overflow, lost drafts or hidden close/actions
+
+#### Scenario: Edited draft does not relabel results
+- **WHEN** the user changes the draft root or pattern without submitting
+- **THEN** existing results retain the submitted query's summary and relative-path basis
+
+### Requirement: Desktop results have a direct pane-local exit
+Fed results SHALL expose a labelled Close results button that dispatches `find.close_results` with the clicked pane's captured TabId. Narrow splits SHALL retain an accessible Close find results control and keyboard action-menu access. It SHALL be separate from tab closure. The desktop SHALL refresh resulting chrome, window and relevant quick view after success while retaining the underlying tab viewport with normal clamping. Failure SHALL keep honest visible state and an actionable local error. The command SHALL be discoverable in Commands/Help.
+
+#### Scenario: Close returns to the folder
+- **WHEN** the user activates Close results in a fed pane
+- **THEN** that exact tab returns to normal directory chrome and listing with its surviving cursor/selection/filter/sort/history and viewport, while the shared search remains queryable
+
+#### Scenario: Inactive pane can close its own results
+- **WHEN** the user clicks the inactive pane's Close results control and focus or tabs change before dispatch completes
+- **THEN** only the captured live tab is addressed, active-pane focus is not changed by the close command, and a missing tab yields an error without retargeting
+
+### Requirement: Desktop find has honest state and visual acceptance
+Ready, searching, stopped, complete, no-match, failed and stale-result states SHALL be distinct. Background searching SHALL offer Reopen/Stop using authoritative state and bounded metadata without polling hidden full result windows. The redesign SHALL be verified through the existing native harness for query, Advanced, stop/hide/reopen, jump, feed and close-results paths, including Daylight/Night, compact layouts and keyboard focus. Mockups SHALL NOT count as runtime evidence.
+
+#### Scenario: Reopen a stopped search
+- **WHEN** a stopped search is hidden and reopened
+- **THEN** its retained hits are labelled Stopped, not a completed full search
+
+#### Scenario: Failed refresh retains labelled useful context
+- **WHEN** refreshing prior results fails
+- **THEN** prior rows are labelled stale with a retry action, and the UI does not present them as a fresh successful search
+
+### Requirement: Advanced search remains understandable and reusable
+The dialog SHALL offer explicit matching modes and field-scoped flags, current/both/selected/custom locations, extension type groups, file/folder exclusions, hidden handling, date ranges/age and negative content rules. Selected-folder scope SHALL be unavailable with a reason when no folders are selected. Defaults SHALL preserve legacy behavior. Saved/recent criteria SHALL be accessible without replacing results; load SHALL only populate the draft. Save/rename/delete/reset and history clear/disable SHALL report actual outcomes. Invalid fields SHALL receive linked errors and focus without losing useful results. Active criteria SHALL be summarized from the submitted query, separately from changed drafts.
+
+#### Scenario: Loading a preset is safe on a remote location
+- **WHEN** a user loads criteria containing a remote root
+- **THEN** the draft shows that root and any unavailability, but no search starts until explicit submission
+
+#### Scenario: Conflicting size or date bounds
+- **WHEN** the draft has reversed bounds and the user searches
+- **THEN** the invalid field is identified and focused, and existing results keep their submitted label and identity
+
+### Requirement: Collected matches can be narrowed and inspected
+The dialog SHALL offer result name/path refinement, discovery/name/size/modified sorts and optional F3 context using bounded core queries, never frontend-only filtering of one page. It SHALL distinguish filtered and collected counts, preserve hit identity/focus and label incomplete coverage with paged reason details. Preview SHALL retain useful result space, full-path access and nested Escape ownership. Show in pane SHALL make its all-collected-matches scope discoverable and SHALL NOT imply unsupported fed-pane selection or sorting.
+
+#### Scenario: No collected matches satisfy refinement
+- **WHEN** a result filter hides all collected hits
+- **THEN** the UI offers Clear result filter and retains the original search session and total count
+
+#### Scenario: Preview closes before the search dialog
+- **WHEN** text context is open and Escape is pressed
+- **THEN** only the preview closes and focus returns to its trigger with search/results intact

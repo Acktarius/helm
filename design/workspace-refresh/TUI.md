@@ -207,8 +207,8 @@ these new controls and must not count as their acceptance evidence.
 
 ### What 8a delivered for order 9 — September 30, 2026
 
-Order 8a is implemented on branch `workspace-find-redesign` (acceptance and archive
-pending; reconcile against the synced specs once it is archived). Order 9 consumes these
+Order 8a is complete, synced and archived 2026-09-30 (ADR-0117, ADR-0118).
+Reconcile order 9 against the synced specs. Order 9 consumes these
 shared contracts; none needs a terminal-side reimplementation. Details:
 [running-helm](../../docs/running-helm.md) § Find files.
 

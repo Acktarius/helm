@@ -47,3 +47,19 @@ unchanged. Indexing, document extraction, archive members, duplicate detection,
 platform metadata plugins and general Boolean rule trees are explicitly deferred.
 No dependency is selected here. Product implementation and all acceptance tasks
 remain pending; this planning change is not ready to archive.
+
+## Completion — September 30, 2026
+
+Implementation, failed-first review fixes and scoped core/API/CLI/desktop/TUI
+verification are complete. Native Windows evidence and the recorded visual
+departures/limits were accepted by the user before archive. Linux and macOS
+coverage is limited to the runs explicitly recorded in the evidence.
+The desktop-find, find-files and frontend-api deltas are synced to main specs.
+See [review evidence](../../../../design/workspace-refresh/evidence/workspace-find-redesign/review/README.md).
+
+## Decision record
+
+This change is recorded as [ADR-0117](../../../../docs/adr/0117-find-dismissal-and-tab-overlay-exit-are-separate.md)
+(Find dismissal and tab overlay exit are separate) and
+[ADR-0118](../../../../docs/adr/0118-core-owns-reusable-find-criteria-and-result-identity.md)
+(Core owns reusable Find criteria and result identity).
