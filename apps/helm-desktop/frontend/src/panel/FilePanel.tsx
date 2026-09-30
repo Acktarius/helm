@@ -311,8 +311,15 @@ export function FilePanel(props: FilePanelProps) {
   const held = projectionState.held;
   /** Sort, quick filter and selection are off while the tab shows find results (4.5). */
   const fedPane = () => isFedPane(chrome());
-  /** The submitted search root a fed pane's rows are named relative to; null when not fed. */
-  const fedHitRoot = () => (fedPane() ? (chrome()?.find_results?.root ?? "") : null);
+  /**
+   * Every submitted search root a fed pane's rows are named relative to; null
+   * when not fed. A core that predates `roots` reports only the first root.
+   */
+  const fedHitRoots = (): readonly string[] | null => {
+    if (!fedPane()) return null;
+    const info = chrome()?.find_results;
+    return info?.roots != null && info.roots.length > 0 ? info.roots : [info?.root ?? ""];
+  };
   const [failure, setFailure] = createSignal<string | null>(null);
   const draft = projectionState.draft;
   const [filterOpen, setFilterOpen] = createSignal(false);
@@ -1417,7 +1424,7 @@ export function FilePanel(props: FilePanelProps) {
                           "row--cursor": displayedCursorIndex() === entry().index,
                           "row--hidden": entry().row.is_hidden,
                           "row--drop-target": dropTargetRow() === entry().index,
-                          "row--hit": fedHitRoot() != null,
+                          "row--hit": fedHitRoots() != null,
                         }}
                         style={{ height: `${rowHeight()}px` }}
                         onMouseDown={(event) => {
@@ -1539,8 +1546,8 @@ export function FilePanel(props: FilePanelProps) {
                               under the search root; the plain full-path name
                               above gives way to it (`.row--hit`). An open
                               rename editor always wins. */}
-                          <Show when={fedHitRoot() != null && !renamingThisRow(entry().index, entry().row)}>
-                            <FedHitName path={entry().row.name} root={fedHitRoot() ?? ""} />
+                          <Show when={fedHitRoots() != null && !renamingThisRow(entry().index, entry().row)}>
+                            <FedHitName path={entry().row.name} roots={fedHitRoots() ?? []} />
                           </Show>
                           {/* Its own appearance and its own words — never the
                               selected style and never the selected aria text.

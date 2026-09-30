@@ -97,21 +97,6 @@ impl Workspace {
             .map(|s| s.query_window(offset, len))
     }
 
-    /// Entries scanned by the active find walk so far (`None` without a
-    /// session) — progress feedback for the `Query::Find` handler.
-    pub fn find_scanned(&self) -> Option<u64> {
-        self.find_session.as_ref().map(FindSession::scanned)
-    }
-
-    /// Directory the active find walk is currently listing (`None` without a
-    /// session, or once the walk has settled) — live progress feedback for
-    /// the `Query::Find` handler.
-    pub fn find_current_dir(&self) -> Option<String> {
-        self.find_session
-            .as_ref()
-            .and_then(FindSession::current_dir)
-    }
-
     /// The active tab's find-view cursor paired with the live find session
     /// when it is in find-results mode — the pair every find-mode command
     /// consults. `None` when the tab is in plain directory mode OR the

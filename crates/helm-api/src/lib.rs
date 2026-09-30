@@ -317,6 +317,15 @@
 //!   sessions and unknown ids reuse [`ApiErrorKind::StaleFindSession`] /
 //!   [`ApiErrorKind::FindHitOutOfRange`]. An older core refuses the query as
 //!   an unknown variant.
+//! - **Every submitted root on a fed pane (additive field).**
+//!   [`FindResultsInfo`] (the pane chrome's `find_results`) gains `roots`:
+//!   every root the search was submitted with, in submitted order, next to
+//!   the existing `root` (the first, for the badge). A pane names each hit
+//!   relative to the root it was found under — the longest containing root
+//!   when they nest — instead of showing an absolute folder for a hit under
+//!   a later root. The field defaults to empty, so an older core's chrome
+//!   still parses; a newer frontend then falls back to `[root]`. An older
+//!   frontend ignores the field.
 
 mod catalogue;
 mod routes;
@@ -2752,9 +2761,10 @@ pub enum FindRootState {
 ///
 /// A stop therefore still reads Complete on the legacy fields, exactly as
 /// before this field existed; only `outcome` tells it from exhaustion.
-/// Outcome is terminal (not `running`) exactly when `complete` is true, and
-/// the first way the walk settled wins (a `find.stop` after exhaustion stays
-/// `exhausted`).
+/// `complete: true` implies a terminal outcome (`stopped`, `exhausted` or
+/// `failed`, never `running`); an observation from a peer that predates this
+/// field reports `unknown` whatever `complete` says. The first way the walk
+/// settled wins (a `find.stop` after exhaustion stays `exhausted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FindOutcome {
@@ -4100,8 +4110,14 @@ pub enum ListingKind {
 /// what a frontend needs to render a "find results" badge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FindResultsInfo {
-    /// Walk root as a display string.
+    /// Walk root as a display string — the first submitted root, for the badge.
     pub root: String,
+    /// Every root the search was submitted with, display form, in submitted
+    /// order (the first is [`Self::root`]). A pane names each hit relative to
+    /// the root it was found under, so it needs all of them. Absent (empty)
+    /// from an older core: use `root`.
+    #[serde(default)]
+    pub roots: Vec<String>,
     /// Name pattern as typed.
     pub pattern: String,
     /// Hit count so far (same value as the fed window's `total`).
@@ -6764,6 +6780,7 @@ mod tests {
                 listing_kind: ListingKind::FindResults,
                 find_results: Some(FindResultsInfo {
                     root: "/docs".into(),
+                    roots: vec!["/docs".into()],
                     pattern: "*.rs".into(),
                     total: 3,
                 }),

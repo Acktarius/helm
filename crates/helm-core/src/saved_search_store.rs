@@ -83,9 +83,14 @@
 //! length of one read-modify-write and removed after it. A writer that finds
 //! it held waits (polling, at most ten seconds, then fails
 //! [`SavedSearchError::Io`] naming the lock so the user can retry); a lock
-//! older than thirty seconds is a crashed writer's and is broken. Whoever
-//! holds the lock also deletes any `<file>.*.tmp` siblings, which can only be
-//! a crashed writer's leftovers. Reads take no lock — the rename is atomic,
+//! older than thirty seconds is a crashed writer's and is broken — by one
+//! waiter at a time, under a second exclusive file (`<file>.lock.break`),
+//! and only if it is still that old once the waiter holds it, so a waiter
+//! that lost the race never deletes the fresh lock the winner just took.
+//! Whoever holds the lock also deletes any `<file>.<pid>-<n>.tmp` siblings (exactly
+//! this file's own temporary names — never a neighbouring file's, whose
+//! writer holds a different lock), which can only be a crashed writer's
+//! leftovers. Reads take no lock — the rename is atomic,
 //! so a reader sees the old file or the new one. The recent-searches history
 //! has its own lock, `saved-searches.recent.json.lock`. A lock path that is a
 //! folder fails immediately.
@@ -563,9 +568,11 @@ impl WriteLock {
                                 SystemTime::now().duration_since(modified).ok()
                             });
                             if age.is_some_and(|age| age > LOCK_STALE) {
-                                // A crashed writer's; whoever removes it first wins.
-                                let _ = std::fs::remove_file(&lock);
-                                continue;
+                                // A crashed writer's. Only one waiter breaks
+                                // it, and only after looking again.
+                                if break_stale_lock(&lock) {
+                                    continue;
+                                }
                             }
                         }
                         // Not there: it was released (or is mid-delete on
@@ -605,22 +612,98 @@ impl WriteLock {
         } else {
             parent
         };
-        let prefix = format!("{}.", file.to_string_lossy());
+        let file = file.to_string_lossy();
         let Ok(entries) = std::fs::read_dir(parent) else {
             return;
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(&prefix) && name.ends_with(".tmp") {
+            if is_temporary_of(&name, &file) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
     }
 }
 
+/// Whether `name` is exactly one of `file`'s own write temporaries,
+/// `<file>.<pid>-<n>.tmp` (see [`next_temp_path`]) — both parts numeric. A
+/// looser `<file>.*.tmp` also matches a sibling file's temporaries whenever
+/// one file's name is a prefix of the other's (an extensionless store path
+/// `saved` and its history `saved.recent.json`), which would delete a live
+/// writer's temporary under a different lock.
+fn is_temporary_of(name: &str, file: &str) -> bool {
+    let Some(middle) = name
+        .strip_prefix(file)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    middle
+        .split_once('-')
+        .is_some_and(|(pid, sequence)| numeric(pid) && numeric(sequence))
+}
+
 impl Drop for WriteLock {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.lock);
+    }
+}
+
+/// Whether `lock` exists and was last written more than [`LOCK_STALE`] ago.
+/// `None` when it is not there (released, or broken by someone else).
+fn lock_is_stale(lock: &Path) -> Option<bool> {
+    let meta = std::fs::metadata(lock).ok()?;
+    let age = meta
+        .modified()
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok());
+    Some(age.is_some_and(|age| age > LOCK_STALE))
+}
+
+/// Break `lock`, which the caller saw was stale. Returns whether the caller
+/// should try to take the lock again at once (it is gone), rather than wait.
+///
+/// Two waiters can both see the same stale lock. "Look, then remove" would
+/// let the slower one delete the fresh lock the faster one has meanwhile
+/// created, and both would write. So breaking is itself serialized by a
+/// second exclusive file, `<lock>.break`, and the stale check is repeated
+/// once it is held: only a lock that is still stale under the breaker's own
+/// hold is removed, and a lock somebody has just taken is left alone.
+fn break_stale_lock(lock: &Path) -> bool {
+    #[cfg(test)]
+    tests::after_stale_detected();
+    let breaker = sibling(lock, ".break");
+    let taken = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&breaker);
+    if taken.is_err() {
+        // Another waiter is breaking it (they will be done in microseconds),
+        // or a breaker died holding this: that one is cleared once it is as
+        // old as a dead writer's lock.
+        if lock_is_stale(&breaker) == Some(true) {
+            let _ = std::fs::remove_file(&breaker);
+        }
+        return false;
+    }
+    let _breaking = BreakerHold(breaker);
+    match lock_is_stale(lock) {
+        // Released meanwhile: take it now.
+        None => true,
+        // Taken by another writer since the caller looked: leave it.
+        Some(false) => false,
+        Some(true) => std::fs::remove_file(lock).is_ok(),
+    }
+}
+
+/// Ownership of `<lock>.break` for one [`break_stale_lock`].
+struct BreakerHold(PathBuf);
+
+impl Drop for BreakerHold {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -778,4 +861,105 @@ struct RawRecentDocument {
 struct RawRecentDocumentOut<'a> {
     version: u32,
     recent: &'a [FindCriteriaDraft],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    thread_local! {
+        /// Runs once, on this thread only, at the moment a waiter has seen a
+        /// stale lock and has not yet broken it.
+        static AFTER_STALE_DETECTED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// The seam in [`WriteLock::acquire`] between "this lock is stale" and
+    /// breaking it (compiled for tests only).
+    pub(super) fn after_stale_detected() {
+        let hook = AFTER_STALE_DETECTED.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    fn age_lock(lock: &Path) {
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(lock)
+            .and_then(|file| file.set_modified(old))
+            .expect("age the lock");
+    }
+
+    /// A breaker that died holding `<lock>.break` must not wedge the store
+    /// forever: once that file is as old as a dead writer's lock it is cleared.
+    #[test]
+    fn a_dead_breakers_hold_is_cleared_and_the_stale_lock_is_still_broken() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("saved-searches.json");
+        let lock = sibling(&path, ".lock");
+        let breaker = sibling(&lock, ".break");
+        for stuck in [&lock, &breaker] {
+            std::fs::write(stuck, "crashed").expect("stuck file");
+            age_lock(stuck);
+        }
+
+        let started = std::time::Instant::now();
+        let held = WriteLock::acquire(&path).expect("acquire past a dead breaker");
+        assert!(started.elapsed() < Duration::from_secs(5), "not waited out");
+        drop(held);
+        assert!(
+            !lock.exists() && !breaker.exists(),
+            "nothing is left behind"
+        );
+    }
+
+    /// F40: two waiters see the same stale lock. The first breaks it and
+    /// takes the lock; the second, which had already decided to break, must
+    /// not remove that fresh lock and run beside the first. Deterministic:
+    /// the first writer runs inside the second's detect-to-break window.
+    #[test]
+    fn a_second_breaker_never_removes_the_lock_the_first_breaker_just_took() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("saved-searches.json");
+        let lock = sibling(&path, ".lock");
+        std::fs::write(&lock, "crashed").expect("stale lock");
+        age_lock(&lock);
+
+        // The first breaker holds the lock for a while, then releases it.
+        let first_released = Arc::new(AtomicBool::new(false));
+        let first_holder = Arc::new(std::sync::Mutex::new(None));
+        AFTER_STALE_DETECTED.with(|slot| {
+            let path = path.clone();
+            let released = Arc::clone(&first_released);
+            let holder = Arc::clone(&first_holder);
+            *slot.borrow_mut() = Some(Box::new(move || {
+                let first = WriteLock::acquire(&path).expect("the first breaker takes the lock");
+                let releaser = std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    released.store(true, Ordering::SeqCst);
+                    drop(first);
+                });
+                *holder.lock().expect("holder") = Some(releaser);
+            }));
+        });
+
+        let second = WriteLock::acquire(&path).expect("the second breaker gets the lock in turn");
+        assert!(
+            first_released.load(Ordering::SeqCst),
+            "the second breaker ran while the first still held the lock: both were in the critical section"
+        );
+        drop(second);
+        first_holder
+            .lock()
+            .expect("holder")
+            .take()
+            .expect("the first breaker ran")
+            .join()
+            .expect("releaser");
+        assert!(!lock.exists(), "no lock is left behind");
+    }
 }

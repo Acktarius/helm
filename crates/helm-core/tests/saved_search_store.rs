@@ -511,6 +511,77 @@ fn temporaries_left_by_a_crashed_writer_are_removed_by_the_next_save() {
     assert_eq!(litter(&path), Vec::<String>::new());
 }
 
+/// F39: with an extensionless store path (`saved`) the history is
+/// `saved.recent.json`, and its in-flight temporary
+/// (`saved.recent.json.<pid>-<n>.tmp`) also starts with the store's own
+/// `saved.` and ends in `.tmp`. A save's crash cleanup must remove only ITS
+/// file's temporaries (`saved.<pid>-<n>.tmp`), never the history writer's
+/// live one (which holds a different lock) or an unrelated `.tmp`.
+#[test]
+fn a_saves_temp_cleanup_touches_only_its_own_files_temporaries_on_an_extensionless_path() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("saved");
+    let store = SavedSearchStore::at(&path);
+    let history_name = store
+        .recent_path()
+        .file_name()
+        .expect("history file name")
+        .to_string_lossy()
+        .into_owned();
+    let own_leftover = dir.path().join("saved.4242-7.tmp");
+    let history_in_flight = dir.path().join(format!("{history_name}.4242-9.tmp"));
+    let unrelated = dir.path().join("saved.notes.tmp");
+    for planted in [&own_leftover, &history_in_flight, &unrelated] {
+        fs::write(planted, "partial").expect("planted temp");
+    }
+
+    store
+        .save("Rust", &criteria(simple_args("*.rs")), false)
+        .expect("save on an extensionless path");
+
+    assert!(
+        !own_leftover.exists(),
+        "the store's own crashed temporary is removed"
+    );
+    assert!(
+        history_in_flight.exists(),
+        "the history writer's in-flight temporary ({history_name}.<pid>-<n>.tmp) is not the store's"
+    );
+    assert!(unrelated.exists(), "a non-matching .tmp is not the store's");
+}
+
+/// The same collision under real concurrency: a history writer and a save
+/// loop on one extensionless path never fail each other.
+#[test]
+fn saves_and_history_writes_share_an_extensionless_path_without_failing_each_other() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("saved");
+    let rounds = 40;
+    let history = {
+        let path = path.clone();
+        std::thread::spawn(move || {
+            let store = SavedSearchStore::at(path);
+            for n in 0..rounds {
+                store
+                    .record_recent(&criteria(simple_args(&format!("*.h{n}"))))
+                    .unwrap_or_else(|error| panic!("history write {n}: {error}"));
+            }
+        })
+    };
+    let store = SavedSearchStore::at(&path);
+    for n in 0..rounds {
+        store
+            .save(
+                &format!("Search {n}"),
+                &criteria(simple_args("*.rs")),
+                false,
+            )
+            .unwrap_or_else(|error| panic!("save {n}: {error}"));
+    }
+    history.join().expect("history thread");
+    assert_eq!(names(&store).len(), rounds);
+}
+
 /// Names beside the store that are temporaries or locks (none may remain
 /// once a write is done).
 fn litter(path: &Path) -> Vec<String> {

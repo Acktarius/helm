@@ -211,7 +211,7 @@ optional `criteria` (`FindCriteriaDraft`), so the desktop Saved page summarizes 
 list from one query rather than one `Query::SavedSearch` per entry; a client treats
 an absent `criteria` as "load it to see". Store writes now take an advisory
 `<file>.lock` (created exclusively for one read-modify-write; waits up to 10 s, a
-lock older than 30 s is broken), write a unique `<file>.<pid>-<n>.tmp`, `sync_all`
+lock older than 30 s is broken, by one waiter at a time under `<file>.lock.break`), write a unique `<file>.<pid>-<n>.tmp`, `sync_all`
 it and rename, so two Helm processes sharing one file lose no save; the recent-history
 file has its own lock.
 
@@ -266,6 +266,15 @@ why a folder / binary / image / document has no text or why a read failed
 for a hit its cursor has left (request identity in `overlays/find.ts`); the
 CLI exposes `query find-preview --session S --hit H`. See the `helm-api` crate
 doc "Hit preview".
+
+**API compatibility note (2026-09-30, workspace-find-redesign — fed-pane roots):**
+additive — `FindResultsInfo` (the pane chrome's `find_results`) gains a defaulted
+`roots` list: every root the search was submitted with, in submitted order, beside
+`root` (the first, unchanged, for the badge). A fed pane names each hit relative to
+the root it was found under (longest containing root wins), as the Find dialog's rows
+do. An older core omits it (the desktop falls back to `[root]`); an older frontend
+ignores it. Schema snapshot and generated TS updated with it. See the `helm-api` crate
+doc "Every submitted root on a fed pane".
 
 **Topologies:** in-process today; **remote core over SSH stdio** (`helm serve --stdio`)
 is a committed post-MVP topology ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md))

@@ -1,7 +1,7 @@
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -9,6 +9,9 @@ const frontend = fileURLToPath(new URL("..", import.meta.url));
 const sourceRoot = join(frontend, "src");
 const audit = join(frontend, "scripts/core-command-boundary-audit.mjs");
 const expected = join(sourceRoot, "core-command-boundary.inventory.json");
+// Each test spawns the full TypeScript-AST audit as a child process (~2 s alone, 5 s+ under a
+// loaded full-suite run), so the default 5 s vitest timeout is sized for in-process tests only.
+vi.setConfig({ testTimeout: 60_000 });
 const temporary: string[] = [];
 
 function run(root = sourceRoot) {

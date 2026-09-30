@@ -5126,7 +5126,7 @@ expression: rendered
       ]
     },
     "FindOutcome": {
-      "description": "How a find session's walk ended — authoritative, set by core when the walk settles, never inferred by a frontend.\n\nMapping onto the legacy window fields, which keep their meaning for old consumers (`complete` = \"a poller may stop\"):\n\n| outcome     | `complete` | `enumeration_phase` | cause | | ----------- | ---------- | ------------------- | ----- | | `running`   | false      | Streaming / Slow    | — | | `exhausted` | true       | Complete            | — | | `stopped`   | true       | Complete            | — (`find.stop`; results are partial) | | `failed`    | true       | Failed              | `window.listing_error` / [`FindStatus::failure`] |\n\nA stop therefore still reads Complete on the legacy fields, exactly as before this field existed; only `outcome` tells it from exhaustion. Outcome is terminal (not `running`) exactly when `complete` is true, and the first way the walk settled wins (a `find.stop` after exhaustion stays `exhausted`).",
+      "description": "How a find session's walk ended — authoritative, set by core when the walk settles, never inferred by a frontend.\n\nMapping onto the legacy window fields, which keep their meaning for old consumers (`complete` = \"a poller may stop\"):\n\n| outcome     | `complete` | `enumeration_phase` | cause | | ----------- | ---------- | ------------------- | ----- | | `running`   | false      | Streaming / Slow    | — | | `exhausted` | true       | Complete            | — | | `stopped`   | true       | Complete            | — (`find.stop`; results are partial) | | `failed`    | true       | Failed              | `window.listing_error` / [`FindStatus::failure`] |\n\nA stop therefore still reads Complete on the legacy fields, exactly as before this field existed; only `outcome` tells it from exhaustion. `complete: true` implies a terminal outcome (`stopped`, `exhausted` or `failed`, never `running`); an observation from a peer that predates this field reports `unknown` whatever `complete` says. The first way the walk settled wins (a `find.stop` after exhaustion stays `exhausted`).",
       "oneOf": [
         {
           "description": "Not reported — an observation from a peer that predates this field. Treat as unknown, never as successful exhaustion.",
@@ -5869,8 +5869,16 @@ expression: rendered
           "type": "string"
         },
         "root": {
-          "description": "Walk root as a display string.",
+          "description": "Walk root as a display string — the first submitted root, for the badge.",
           "type": "string"
+        },
+        "roots": {
+          "description": "Every root the search was submitted with, display form, in submitted order (the first is [`Self::root`]). A pane names each hit relative to the root it was found under, so it needs all of them. Absent (empty) from an older core: use `root`.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "total": {
           "description": "Hit count so far (same value as the fed window's `total`).",

@@ -36,10 +36,10 @@ afterEach(() => {
 const ROOT = "/C/Users/irena/temp/search";
 const STEM = "web-server-with-a-rather-long-name";
 
-function mount(path: string, root = ROOT): HTMLElement {
+function mount(path: string, roots: readonly string[] = [ROOT]): HTMLElement {
   const host = document.createElement("div");
   document.body.append(host);
-  disposers.push(render(() => FedHitName({ path, root }), host));
+  disposers.push(render(() => FedHitName({ path, roots }), host));
   return host.querySelector<HTMLElement>(".row__hit")!;
 }
 const part = (hit: HTMLElement, cls: string) => hit.querySelector<HTMLElement>(`.${cls}`)?.textContent ?? null;
@@ -65,6 +65,30 @@ describe("fed pane row name", () => {
   it("keeps the absolute parent for a match outside the summarised root", () => {
     const hit = mount("/D/other/worker.log");
     expect(part(hit, "row__hit-location")).toBe("/D/other");
+  });
+
+  it("names a hit relative to the root it was found under when the search had several roots (F43)", () => {
+    const first = "/C/work/alpha";
+    const second = "/D/archive/beta";
+    const roots = [first, second];
+    // Under the SECOND root: with only the first root known this showed the
+    // absolute parent (/D/archive/beta/sub/dir).
+    expect(part(mount(`${second}/sub/dir/x.log`, roots), "row__hit-location")).toBe("sub/dir");
+    expect(part(mount(`${second}/y.log`, roots), "row__hit-location")).toBe(".");
+    expect(part(mount(`${first}/z/q.log`, roots), "row__hit-location")).toBe("z");
+    // Outside every root: the absolute parent, not an invented relative path.
+    expect(part(mount("/E/elsewhere/w.log", roots), "row__hit-location")).toBe("/E/elsewhere");
+  });
+
+  it("uses the longest containing root when the submitted roots nest", () => {
+    const outer = "/C/work";
+    const inner = "/C/work/alpha/deep";
+    const hit = mount(`${inner}/leaf/x.log`, [outer, inner]);
+    expect(part(hit, "row__hit-location")).toBe("leaf");
+    // Order of submission does not change which root wins.
+    expect(part(mount(`${inner}/leaf/x.log`, [inner, outer]), "row__hit-location")).toBe("leaf");
+    // A hit in the outer root only is relative to the outer root.
+    expect(part(mount(`${outer}/beta/x.log`, [inner, outer]), "row__hit-location")).toBe("beta");
   });
 
   it("has no separate tail for a name without an extension", () => {
@@ -99,17 +123,20 @@ describe("FilePanel renders fed rows with it", () => {
     expect(at, "FilePanel renders <FedHitName").toBeGreaterThan(0);
     const usage = panel.slice(at, panel.indexOf("/>", at));
     expect(usage).toMatch(/path=\{entry\(\)\.row\.name\}/);
-    expect(usage).toMatch(/root=\{/);
+    expect(usage).toMatch(/roots=\{/);
     // Only while fed, and never over an open inline rename editor.
     const guard = panel.slice(panel.lastIndexOf("<Show", at), at);
-    expect(guard).toMatch(/fedHitRoot\(\)/);
+    expect(guard).toMatch(/fedHitRoots\(\)/);
     expect(guard).toMatch(/!renamingThisRow\(entry\(\)\.index, entry\(\)\.row\)/);
-    const root = panel.slice(panel.indexOf("const fedHitRoot"), panel.indexOf("const fedHitRoot") + 200);
-    expect(root).toMatch(/find_results\?\.root/);
+    // Every submitted root (F43), the first only for a core that predates the field.
+    const roots = panel.slice(panel.indexOf("const fedHitRoots"), panel.indexOf("const fedHitRoots") + 400);
+    expect(roots).toMatch(/chrome\(\)\?\.find_results/);
+    expect(roots).toMatch(/\?\.roots/);
+    expect(roots).toMatch(/\?\.root(?!s)/);
   });
 
   it("marks fed rows so the plain full-path name gives way to it, and keeps the full path as the row title", () => {
-    expect(panel).toMatch(/"row--hit": fedHitRoot\(\) != null/);
+    expect(panel).toMatch(/"row--hit": fedHitRoots\(\) != null/);
     expect(panel).toContain("title={entry().row.name}");
     const css = stripCssComments(baseCss);
     expect(css).toMatch(/\.row--hit \.row__name\s*\{[^}]*display:\s*none/);

@@ -522,6 +522,45 @@ describe("Saved searches page — Save", () => {
     expect(feedback().dataset.tone).toBe("success");
   });
 
+  it("says an invalid criterion in the user's terms, never with core's find.start action (F38)", async () => {
+    // What core refuses a save with when its own validation of the stored
+    // criteria fails (a name regex that does not compile; a text over the
+    // byte limit). Core's action for both names the `find.start` command.
+    const refusals = [
+      {
+        error: apiError(
+          { InvalidFindCriteria: { field: "name", problem: { kind: "invalid_regex" } } },
+          "name pattern is not a valid regular expression",
+          "fix the name regex and retry find.start",
+        ),
+        said: "Not a valid regular expression",
+      },
+      {
+        error: apiError(
+          { InvalidFindCriteria: { field: "content", problem: { kind: "too_long", max: 4096 } } },
+          "content text is longer than 4096 bytes",
+          "fix this criterion and retry find.start",
+        ),
+        said: "content text is longer than 4096 bytes",
+      },
+    ];
+    for (const { error, said } of refusals) {
+      const { backend } = mountFind({ hits: HITS, activePanePath: "/search" });
+      await settle();
+      await openSaved();
+      await typeInto("find-saved-name", "Bad");
+      backend.setSavedFailure(error);
+
+      await clickTestId("find-saved-save");
+
+      expect(feedback().dataset.tone).toBe("error");
+      expect(feedback().textContent).toContain(said);
+      expect(feedback().textContent).not.toMatch(/find\.start|retry find/i);
+      expect(backend.savedNow()).toEqual([]);
+      unmountAll();
+    }
+  });
+
   it("names a bad name without sending anything", async () => {
     const { backend } = mountFind({ hits: HITS, activePanePath: "/search" });
     await settle();

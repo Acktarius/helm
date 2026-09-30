@@ -46,8 +46,23 @@ impl Workspace {
         };
         let find_results = find_session.map(|session| {
             let summary = session.summary();
+            // Every submitted root, as the dialog's own rows use them; a
+            // session started without `find.start` criteria has just its
+            // one walk root.
+            let roots: Vec<String> = session
+                .submitted()
+                .map(|submitted| {
+                    submitted
+                        .roots
+                        .iter()
+                        .map(|root| root.path.text.clone())
+                        .collect()
+                })
+                .filter(|roots: &Vec<String>| !roots.is_empty())
+                .unwrap_or_else(|| vec![summary.root.clone()]);
             FindResultsInfo {
                 root: summary.root.clone(),
+                roots,
                 pattern: summary.pattern.clone(),
                 total: session.query_window(0, 0).total,
             }

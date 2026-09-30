@@ -1698,7 +1698,9 @@ export function savedSearchProblem(err: unknown): SavedSearchProblem {
     if ("SavedSearchUnsupportedVersion" in kind) {
       return { kind: "unsupported_version", message: core() };
     }
-    if ("InvalidFindCriteria" in kind) return { kind: "invalid_criteria", message: core() };
+    // A criterion refusal is worded the way the Search page words it (core's
+    // reason without its command-shaped action: "… retry find.start").
+    if ("InvalidFindCriteria" in kind) return { kind: "invalid_criteria", message: findRefusalMessage(err) };
   }
   return { kind: "other", message: core() };
 }

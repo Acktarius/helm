@@ -5848,6 +5848,7 @@ mod dispatch_tests {
             chrome.find_results,
             Some(helm_api::FindResultsInfo {
                 root: "/".into(),
+                roots: vec!["/".into()],
                 pattern: "*.txt".into(),
                 total: 2,
             }),
@@ -5905,6 +5906,74 @@ mod dispatch_tests {
             "a fed tab's snapshot total is the find hit count, matching its window"
         );
         assert_eq!(right.listing_kind, Some(helm_api::ListingKind::Directory));
+    }
+
+    /// F43: a search over several roots feeds a pane whose chrome names EVERY
+    /// submitted root (`roots`, in submitted order), so the pane can show a
+    /// hit under the second root relative to that root; `root` stays the
+    /// first (the badge).
+    #[test]
+    fn pane_chrome_of_a_fed_multi_root_search_names_every_submitted_root() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/here")
+            .dir("/one")
+            .dir("/two")
+            .file("/one/a.txt", 1)
+            .file("/two/b.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/here", "/");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let submitted = ["/one", "/two"];
+
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "find.start".into(),
+                args: serde_json::json!({
+                    "name": "*.txt",
+                    "scope": "custom",
+                    "roots": submitted.iter().map(|path| serde_json::json!({ "path": path })).collect::<Vec<_>>(),
+                }),
+            },
+        )
+        .expect("find.start over two roots");
+        wait_find_session(ws.find_session().expect("find session"));
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "find.feed_to_listbox".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("feed");
+
+        let left_tab = ws.column(PaneSide::Left).active().id();
+        let chrome = match handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::PaneChrome { tab: left_tab },
+        )
+        .expect("PaneChrome for the fed tab")
+        {
+            QueryResult::PaneChrome(chrome) => chrome,
+            other => panic!("expected QueryResult::PaneChrome, got {other:?}"),
+        };
+        let info = chrome.find_results.expect("fed tab reports find results");
+        assert_eq!(
+            info.roots,
+            submitted
+                .iter()
+                .map(|path| (*path).to_owned())
+                .collect::<Vec<_>>(),
+            "every submitted root, in order"
+        );
+        assert_eq!(info.root, submitted[0], "the badge root stays the first");
+        assert_eq!(info.total, 2, "one hit under each root");
     }
 
     /// frontend-api: mid-walk find query reports incomplete (no wall-clock sleep —
