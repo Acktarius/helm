@@ -71,7 +71,7 @@ describe("advanced option count", () => {
     expect(advancedOptionCount(form({ maxDepth: "0" }))).toBe(0);
     expect(advancedOptionCount(form({ maxDepth: "7" }))).toBe(0);
     expect(
-      advancedOptionCount(form({ scope: "both_panes", fileType: "images", content: "needle" })),
+      advancedOptionCount(form({ scope: "both_panes", fileTypes: ["images"], content: "needle" })),
     ).toBe(0);
     expect(advancedOptionCount(form({ matchCase: true }))).toBe(1);
     expect(advancedOptionCount(form({ matchCase: true, maxDepth: "2" }))).toBe(1);
@@ -96,7 +96,7 @@ describe("search scope and file type", () => {
   it("defaults to the current folder and any type, sending neither", () => {
     const defaults = defaultFindForm("/search");
     expect(defaults.scope).toBe("current_pane");
-    expect(defaults.fileType).toBe("");
+    expect(defaults.fileTypes).toEqual([]);
     const sent = args({});
     expect(sent).toEqual({ name: "x", root: "/search" });
   });
@@ -115,7 +115,7 @@ describe("search scope and file type", () => {
   });
 
   it("sends a chosen file type as its extension group", () => {
-    expect(args({ fileType: "images" })).toMatchObject({ extension_groups: ["images"] });
+    expect(args({ fileTypes: ["images"] })).toMatchObject({ extension_groups: ["images"] });
   });
 
   it("loads the file types from core's extension-group table", async () => {

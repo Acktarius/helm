@@ -2,10 +2,10 @@
 //!
 //! # The bug this exists to prevent
 //!
-//! `ShellState::open` resolves six ambient paths from the environment, and
+//! `ShellState::open` resolves seven ambient paths from the environment, and
 //! falls back to the *platform data directory* for each one when the matching
 //! variable is unset (`session_file.rs`, `settings_file.rs`, `keymap_file.rs`,
-//! `hotlist_file.rs`, `queue_dir.rs`). A test that opens a shell without setting them therefore
+//! `hotlist_file.rs`, `saved_searches_file.rs`, `queue_dir.rs`). A test that opens a shell without setting them therefore
 //! attaches the developer's real `~/.local/share/helm/session.toml`,
 //! `Workspace::open_from_session` restores *their* tabs instead of opening on
 //! the fixture root, and the shell's `Drop` flushes the fixture's tempdir paths
@@ -14,7 +14,7 @@
 //! machine and then trips over its own poison (F62).
 //!
 //! So every open in this package's integration tests goes through
-//! [`open_isolated`] (or a sibling), which points all six variables at paths
+//! [`open_isolated`] (or a sibling), which points all seven variables at paths
 //! under a tempdir **owned by the returned handle**. Nothing this module opens
 //! reads or writes anything under the user's data directory.
 //!
@@ -54,6 +54,7 @@ use helm_desktop::connections_file::CONNECTIONS_FILE_ENV;
 use helm_desktop::hotlist_file::HOTLIST_FILE_ENV;
 use helm_desktop::keymap_file::KEYMAP_FILE_ENV;
 use helm_desktop::queue_dir::QUEUE_DIR_ENV;
+use helm_desktop::saved_searches_file::SAVED_SEARCHES_FILE_ENV;
 use helm_desktop::session_file::SESSION_FILE_ENV;
 use helm_desktop::settings_file::SETTINGS_FILE_ENV;
 use helm_desktop::ShellState;
@@ -127,6 +128,7 @@ fn open_isolated_inner(root: &Path, queue: QueueChoice<'_>) -> IsolatedShell {
     let settings = stores.path().join("settings.toml");
     let keymap = stores.path().join("keymap.toml");
     let hotlist = stores.path().join("hotlist.toml");
+    let saved_searches = stores.path().join("saved-searches.json");
     let private_queue = stores.path().join("queue");
 
     let guard = env_lock();
@@ -136,6 +138,7 @@ fn open_isolated_inner(root: &Path, queue: QueueChoice<'_>) -> IsolatedShell {
         SETTINGS_FILE_ENV,
         KEYMAP_FILE_ENV,
         HOTLIST_FILE_ENV,
+        SAVED_SEARCHES_FILE_ENV,
         QUEUE_DIR_ENV,
     ]
     .map(|key| (key, std::env::var_os(key)));
@@ -145,6 +148,7 @@ fn open_isolated_inner(root: &Path, queue: QueueChoice<'_>) -> IsolatedShell {
     std::env::set_var(SETTINGS_FILE_ENV, &settings);
     std::env::set_var(KEYMAP_FILE_ENV, &keymap);
     std::env::set_var(HOTLIST_FILE_ENV, &hotlist);
+    std::env::set_var(SAVED_SEARCHES_FILE_ENV, &saved_searches);
     match queue {
         QueueChoice::Private => std::env::set_var(QUEUE_DIR_ENV, &private_queue),
         QueueChoice::Exactly(Some(value)) => std::env::set_var(QUEUE_DIR_ENV, value),

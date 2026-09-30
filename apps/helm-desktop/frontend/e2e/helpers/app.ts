@@ -93,6 +93,10 @@ export async function startDesktopWithFixture(
   // override file is an empty override document.
   const keymapFile = join(fixture.isolation, "keymap.toml");
   const hotlistFile = join(fixture.isolation, "hotlist.toml");
+  // Saved find searches (and their recent-history sibling) stay in the
+  // fixture too: a save from the Saved page must never land in the real
+  // ~/.local/share/helm/saved-searches.json.
+  const savedSearchesFile = join(fixture.isolation, "saved-searches.json");
   const connectionsFile = join(fixture.isolation, "connections.toml");
   const queueDir = join(fixture.isolation, "queue");
 
@@ -104,6 +108,7 @@ export async function startDesktopWithFixture(
     HELM_SETTINGS_FILE: settingsFile,
     HELM_KEYMAP_FILE: keymapFile,
     HELM_HOTLIST_FILE: hotlistFile,
+    HELM_SAVED_SEARCHES_FILE: savedSearchesFile,
     HELM_CONNECTIONS_FILE: connectionsFile,
     HELM_QUEUE_DIR: queueDir,
   };

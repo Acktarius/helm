@@ -23,6 +23,7 @@ mod matching_tests;
 mod negative_content_tests;
 #[cfg(test)]
 mod outcome_tests;
+mod preview;
 mod results;
 #[cfg(test)]
 mod roots_tests;

@@ -32,20 +32,20 @@
     {
       "capability": "find-files: Search criteria can be saved without running (saved-searches.json, recent criteria)",
       "library": "helm-core saved-search store (7.1/7.2)",
-      "runtimeOwner": "saved-search commands — desktop Saved tab, helm-cli saved-search commands",
-      "writes": "saved-searches.json in the config root",
+      "runtimeOwner": "find.saved.save/rename/delete, find.recent.clear, Query::SavedSearches/SavedSearch/RecentSearches/RecentSearch — desktop Saved page (overlays/FindOverlay.tsx via find.ts controller; store attached by apps/helm-desktop/src/saved_searches_file.rs from ShellState::open), helm-cli workspace (exec find.saved.*, query saved-searches/recent-searches, settings set find.record_recent_searches), TUI attaches the store via HELM_SAVED_SEARCHES_FILE",
+      "writes": "saved-searches.json and saved-searches.recent.json in data_dir() (atomic temp+rename; unknown versions preserved)",
       "reads": "saved-searches.json",
       "uiConsumer": "desktop Saved page; helm-cli",
-      "evidence": "pending — 7.3"
+      "evidence": "crates/helm-core/tests/{saved_search_store,saved_search_workspace,recent_searches,recent_search_store}.rs (7.1/7.2); apps/helm-cli/tests/{saved_searches,recent_searches}.rs (7.3 round-trip + failure retention); apps/helm-desktop src/saved_searches_file.rs test; frontend findSaved.test.ts + FindOverlay.saved.dom.test.ts; native e2e/find-saved-searches.spec.ts (Linux, unrun); Windows CDP drive design/workspace-refresh/evidence/workspace-find-redesign/native-acceptance/ (F11, 150/150)"
     },
     {
       "capability": "find-files: Result refinement and inspection preserve hit identity",
-      "library": "helm-core find result view (7.4)",
-      "runtimeOwner": "find refine/sort/page/jump commands — desktop result toolbar, helm-cli, TUI",
+      "library": "crates/helm-core/src/find/results.rs (refined view) + find/preview.rs (bounded preview) (7.4/7.6)",
+      "runtimeOwner": "Query::FindResults/FindPreview, find.refine, find.set_cursor, find.jump {session, hit} — desktop result toolbar/pager/F3 preview (FindOverlay.tsx + find.ts), TUI search results (apps/helm-tui/src/{search,app}.rs), helm-cli query find-results / find-preview",
       "writes": "per-session refined view (filter/sort/generation)",
       "reads": "collected hits",
       "uiConsumer": "desktop Find results list and F3 context",
-      "evidence": "pending — 7.5/7.6"
+      "evidence": "crates/helm-core/tests/{find_results_view,find_preview}.rs; apps/helm-cli/tests/{find_results,find_preview}.rs; helm-tui find_redesign_7_5 tests; frontend FindOverlay.{refine,feedback}.dom.test.ts + viewports.source; native e2e/find-criteria-coverage.spec.ts + find-preview-layout.spec.ts (Linux, unrun); Windows CDP drive native-acceptance/ (F12, refinement, layouts; 150/150)"
     },
     {
       "capability": "desktop-find: dialog layout, hide/stop/discard, fed-pane exit and honest states",

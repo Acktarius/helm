@@ -89,6 +89,59 @@ impl ContentMatcher {
             kind: ContentKind::Regex(regex),
         })
     }
+
+    /// Whether one text line (no line break) matches, and where — at most
+    /// `max` non-empty `(start, end)` byte spans, left to right. The line's
+    /// edges count as word boundaries, as a line break does in the stream
+    /// scan, so a line matches here exactly when [`content_scan`] would
+    /// match it on its own (the result preview locates a hit's match with
+    /// this; `REGEX_LINE_MAX_BYTES` pieces never apply to its bounded
+    /// lines).
+    pub(crate) fn match_line(&self, line: &[u8], max: usize) -> (bool, Vec<(usize, usize)>) {
+        let mut spans = Vec::new();
+        match &self.kind {
+            ContentKind::Literal {
+                finder,
+                whole_words,
+            } => {
+                let len = finder.len();
+                if len == 0 {
+                    return (true, spans);
+                }
+                let mut matched = false;
+                let mut from = 0usize;
+                while let Some(pos) = finder.find_at(line, from) {
+                    let whole = !*whole_words
+                        || ((pos == 0 || !is_word_byte(line[pos - 1]))
+                            && line.get(pos + len).is_none_or(|&b| !is_word_byte(b)));
+                    if !whole {
+                        from = pos + 1;
+                        continue;
+                    }
+                    matched = true;
+                    if spans.len() >= max {
+                        break;
+                    }
+                    spans.push((pos, pos + len));
+                    from = pos + len;
+                }
+                (matched, spans)
+            }
+            ContentKind::Regex(regex) => {
+                let matched = regex.is_match(line);
+                if matched {
+                    spans.extend(
+                        regex
+                            .find_iter(line)
+                            .filter(|found| found.end() > found.start())
+                            .take(max)
+                            .map(|found| (found.start(), found.end())),
+                    );
+                }
+                (matched, spans)
+            }
+        }
+    }
 }
 
 /// Leading stream bytes checked for a NUL byte to tell binary from text —

@@ -258,6 +258,10 @@ describe("createFindController", () => {
     find.setOpen(true);
     find.setForm({ name: "*", root: "/search" });
     await find.start();
+    // 7.6: a page turn names the view generation it continues (a moved
+    // view is re-read at the same place instead of mixing pages).
+    const generation = find.snapshot().viewGeneration;
+    expect(generation, "the first page reported its view generation").not.toBeNull();
     await find.page(FIND_WINDOW_LEN);
 
     const pages = pageQueries(queries);
@@ -266,6 +270,7 @@ describe("createFindController", () => {
       session: fixture.status.session,
       offset: FIND_WINDOW_LEN,
       len: FIND_WINDOW_LEN,
+      view: generation,
     });
     assertEveryFindQueryBounded(queries);
 
@@ -1011,7 +1016,10 @@ describe("FindOverlay.tsx source shape", () => {
     expect(source).toContain('aria-label="Find pages"');
     expect(source).toContain('role="tab"');
     expect(source).toContain('aria-selected={page() === "advanced"}');
-    expect(source).not.toContain("aria-expanded");
+    // (The File type checklist is a disclosure of its own — task 7.7 — so the
+    // rule is about Advanced: no expanding section driven by advancedOpen.)
+    expect(source).not.toContain("aria-expanded={snap().advancedOpen}");
+    expect(source).not.toMatch(/aria-expanded=\{[^}]*advanced/i);
     expect(source).toContain('data-testid="find-size-min"');
     expect(source).toContain('data-testid="find-size-max"');
     expect(source).toContain('data-testid="find-modified"');

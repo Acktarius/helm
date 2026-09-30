@@ -196,14 +196,24 @@ searches):** additive — registry commands `find.saved.save` / `rename` /
 `delete` and `Query::SavedSearches` / `Query::SavedSearch` over a new core-owned,
 versioned `saved-searches.json` (`<data_dir>`; `helm_core::SavedSearchStore`,
 schema on its module doc, example `crates/helm-core/saved-searches.json.example`;
-`helm-cli workspace --saved-searches-store`, `HELM_SAVED_SEARCHES_FILE` in the
-TUI). ≤ 100 entries, names ≤ 120 UTF-8 bytes (trimmed, unique
+`helm-cli workspace --saved-searches-store`, `HELM_SAVED_SEARCHES_FILE` in the desktop and
+terminal shells; the desktop Find dialog's Saved searches page drives it). ≤ 100 entries, names ≤ 120 UTF-8 bytes (trimmed, unique
 case-insensitively); criteria are a `find.start` argument object validated as
 `find.start` validates it, stored in the canonical `FindCriteriaDraft` form, with
 custom remote roots as `RemoteRouteIdentity` (never a credential). Loading returns
 a draft and never touches the find session. Writes are atomic (temp sibling +
 rename); a failed write, a malformed file or a file of another schema version is a
 typed refusal that leaves the file unchanged — a newer file is never overwritten.
+
+**API compatibility note (2026-09-30, workspace-find-redesign — saved-search list and
+writes):** additive — `SavedSearchInfo` (the `Query::SavedSearches` answer) gains the
+optional `criteria` (`FindCriteriaDraft`), so the desktop Saved page summarizes the
+list from one query rather than one `Query::SavedSearch` per entry; a client treats
+an absent `criteria` as "load it to see". Store writes now take an advisory
+`<file>.lock` (created exclusively for one read-modify-write; waits up to 10 s, a
+lock older than 30 s is broken), write a unique `<file>.<pid>-<n>.tmp`, `sync_all`
+it and rename, so two Helm processes sharing one file lose no save; the recent-history
+file has its own lock.
 
 **API compatibility note (2026-09-29, workspace-find-redesign — recent
 criteria):** additive — a typed setting `[find] record_recent_searches`
@@ -238,6 +248,24 @@ still moves it, and feeding no longer resets it. Deliberate change: unknown
 `find.jump` keys are refused. `find.feed_to_listbox` feeds the collected
 session, never the refined view. See the `helm-api` crate doc "Find criteria
 and coverage (workspace-find-redesign)", "Hit identity and result refinement".
+
+**API compatibility note (2026-09-30, workspace-find-redesign — hit preview):**
+additive — new `Query::FindPreview {session, hit}` → `FindPreview`: one hit's
+bounded text context for the Find dialog's F3 preview, read lazily when asked.
+`helm_core::find::preview` opens the hit through the viewer's own session
+(`ViewerSession::open` mode detection, `read_text_prefix`), reads at most
+`FIND_PREVIEW_SCAN_MAX_BYTES` (256 KiB) past a BOM, locates the first line the
+search's own compiled content matcher (kept on the `FindSession` with the
+walked provider) matches, and returns `FIND_PREVIEW_CONTEXT_LINES` (3) lines on
+each side — or the first `FIND_PREVIEW_LEADING_LINES` (7) without a match —
+each clipped to `FIND_PREVIEW_LINE_MAX_BYTES` with byte spans. The answer echoes
+session and hit, sets `changed` when size/mtime differ from the hit, and says
+why a folder / binary / image / document has no text or why a read failed
+(typed `ApiError`). Nothing is listed; stale sessions and unknown ids reuse
+`StaleFindSession` / `FindHitOutOfRange`. The desktop dialog drops an answer
+for a hit its cursor has left (request identity in `overlays/find.ts`); the
+CLI exposes `query find-preview --session S --hit H`. See the `helm-api` crate
+doc "Hit preview".
 
 **Topologies:** in-process today; **remote core over SSH stdio** (`helm serve --stdio`)
 is a committed post-MVP topology ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md))

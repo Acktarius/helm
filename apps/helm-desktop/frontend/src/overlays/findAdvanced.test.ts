@@ -221,7 +221,7 @@ describe("validation on the owning field", () => {
 
 describe("off-page criteria are exposed", () => {
   it("counts every active Advanced option, never the everyday ones", () => {
-    expect(advancedOptionCount(form({ content: "c", maxDepth: "0", fileType: "images" }))).toBe(0);
+    expect(advancedOptionCount(form({ content: "c", maxDepth: "0", fileTypes: ["images"] }))).toBe(0);
     expect(
       advancedOptionCount(
         form({

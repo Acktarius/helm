@@ -393,7 +393,25 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
 ## Find, view, and rename
 
 - **Alt+F7** — find files by name (optional content search, which skips
-  binary files); jump to a hit or feed matches into the panel.
+  binary files); jump to a hit or feed matches into the panel. **Search in**
+  takes one folder, both panes' folders, the folders selected in the active
+  pane, or a **custom list** of up to 16 folders (type one and press
+  **Add folder**, or add either pane's folder); a folder listed twice, or
+  inside another listed folder, is flagged and searched once. **File type**
+  accepts several groups at once. **Show in pane** feeds every match the
+  search collected into the active pane, not only the rows listed in the
+  dialog; that view has no selection or sorting. Above the matches, **Filter
+  results** narrows the matches already collected by name or path (it does
+  not search again; **Clear result filter** brings them all back), the sort
+  list orders them by discovery, name, size or date either way, and the
+  count reads "N of M matches" while a filter is on. **‹ / ›** (or
+  **PgUp/PgDn**, or the arrows past the first or last row) move between pages
+  of 50. **F3** or **Preview** shows the highlighted match's text below the
+  list: its full path and the lines around the matched text (only the first
+  256 KB of a file are read), a notice when the file changed since the
+  search, or why a folder, binary file or image has no preview, with **Open
+  containing folder**. **Esc** closes the preview first; the next **Esc**
+  closes the dialog.
 - **F3** — internal viewer (text / hex / image metadata); does not load huge
   files into memory all at once. In text mode, **Ctrl+F** opens literal,
   single-line search, **Enter** finds next, **Shift+Enter** finds previous,

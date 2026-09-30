@@ -172,6 +172,7 @@ function isolatedShellEnv(envExtra) {
     HELM_SESSION_FILE: resolve(store, "session.toml"),
     HELM_SETTINGS_FILE: resolve(store, "settings.toml"),
     HELM_HOTLIST_FILE: resolve(store, "hotlist.toml"),
+    HELM_SAVED_SEARCHES_FILE: resolve(store, "saved-searches.json"),
     HELM_QUEUE_DIR: resolve(store, "queue"),
     HELM_CONNECTIONS_FILE: resolve(store, "connections.toml"),
     LIBGL_ALWAYS_SOFTWARE: process.env.LIBGL_ALWAYS_SOFTWARE || "1",

@@ -138,9 +138,10 @@ fn full_criteria_round_trip_through_a_fresh_store() {
         document["searches"][0]["criteria"],
         serde_json::to_value(saved.draft()).expect("draft json")
     );
-    assert!(
-        !path.with_file_name("saved-searches.json.tmp").exists(),
-        "the temporary sibling is renamed into place"
+    assert_eq!(
+        litter(&path),
+        Vec::<String>::new(),
+        "the temporary sibling is renamed into place and the lock is released"
     );
 }
 
@@ -390,8 +391,9 @@ fn a_failed_write_keeps_the_previous_file_and_reports_io() {
         .save("Kept", &criteria(simple_args("*.rs")), false)
         .expect("seed");
     let before = bytes(&path);
-    // Block the temporary sibling with a directory: the write cannot happen.
-    fs::create_dir(path.with_file_name("saved-searches.json.tmp")).expect("block temp");
+    // Put a folder where the write lock goes: no writer can take it, so the
+    // write cannot happen (the same injection the CLI and wire tests use).
+    fs::create_dir(path.with_file_name("saved-searches.json.lock")).expect("block the lock");
 
     for attempt in [
         store.save("Lost", &criteria(simple_args("*.md")), false),
@@ -497,15 +499,117 @@ fn malformed_files_are_typed_errors_and_are_left_alone() {
 }
 
 #[test]
-fn a_stale_temporary_sibling_is_replaced_by_the_next_save() {
+fn temporaries_left_by_a_crashed_writer_are_removed_by_the_next_save() {
     let dir = tempdir().expect("tempdir");
     let (path, store) = store_in(&dir);
-    fs::write(path.with_file_name("saved-searches.json.tmp"), "partial").expect("stale temp");
+    let leftover = path.with_file_name("saved-searches.json.4242-7.tmp");
+    fs::write(&leftover, "partial").expect("leftover temp");
     store
         .save("Rust", &criteria(simple_args("*.rs")), false)
-        .expect("save over a stale temp");
+        .expect("save beside a leftover temp");
     assert_eq!(names(&store), ["Rust"]);
-    assert!(!path.with_file_name("saved-searches.json.tmp").exists());
+    assert_eq!(litter(&path), Vec::<String>::new());
+}
+
+/// Names beside the store that are temporaries or locks (none may remain
+/// once a write is done).
+fn litter(path: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(path.parent().expect("parent"))
+        .expect("read dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp") || name.ends_with(".lock"))
+        .collect();
+    found.sort();
+    found
+}
+
+// ----------------------------------------------------- concurrent writers ---
+
+/// Two Helm processes (desktop, TUI, CLI) can share one file. Every writer
+/// re-reads inside a cross-process lock, so no save can overwrite another
+/// writer's and none fails: the file holds every entry afterwards.
+#[test]
+fn concurrent_saves_from_separate_store_instances_never_lose_an_entry() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("saved-searches.json");
+    let writers = 6;
+    let each = 6;
+    let handles: Vec<_> = (0..writers)
+        .map(|writer| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                // Its own instance, like a second process.
+                let store = SavedSearchStore::at(path);
+                for n in 0..each {
+                    store
+                        .save(
+                            &format!("writer {writer} search {n}"),
+                            &criteria(simple_args("*.rs")),
+                            false,
+                        )
+                        .unwrap_or_else(|error| panic!("writer {writer} save {n}: {error}"));
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().expect("writer thread");
+    }
+
+    let stored = names(&SavedSearchStore::at(&path));
+    let mut expected: Vec<String> = (0..writers)
+        .flat_map(|writer| (0..each).map(move |n| format!("writer {writer} search {n}")))
+        .collect();
+    let mut got = stored.clone();
+    got.sort();
+    expected.sort();
+    assert_eq!(got, expected, "no update was lost");
+    assert_eq!(stored.len(), writers * each, "and none was duplicated");
+    assert_eq!(litter(&path), Vec::<String>::new());
+}
+
+#[test]
+fn a_write_waits_for_a_held_lock_and_breaks_a_stale_one() {
+    let dir = tempdir().expect("tempdir");
+    let (path, store) = store_in(&dir);
+    let lock = path.with_file_name("saved-searches.json.lock");
+
+    // Held by someone right now: the save waits for it, then goes through.
+    fs::write(&lock, "held").expect("held lock");
+    let releaser = {
+        let lock = lock.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            fs::remove_file(lock).expect("release");
+        })
+    };
+    let started = std::time::Instant::now();
+    store
+        .save("Waited", &criteria(simple_args("*.rs")), false)
+        .expect("save after the lock is released");
+    releaser.join().expect("releaser");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(250),
+        "the save must have waited for the held lock"
+    );
+
+    // Left behind by a crashed writer long ago: broken, not waited for.
+    fs::write(&lock, "crashed").expect("stale lock");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(&lock)
+        .expect("open lock")
+        .set_modified(old)
+        .expect("age the lock");
+    let started = std::time::Instant::now();
+    store
+        .save("Broke it", &criteria(simple_args("*.md")), false)
+        .expect("save past a stale lock");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(names(&store), ["Waited", "Broke it"]);
+    assert_eq!(litter(&path), Vec::<String>::new());
 }
 
 // ------------------------------------------------------- example + paths ---

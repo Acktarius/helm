@@ -25,7 +25,7 @@
       "file": "api.ts",
       "local": "invoke",
       "command": "config_diagnostics",
-      "line": 65,
+      "line": 67,
       "column": 10
     },
     {
@@ -419,7 +419,7 @@
       "file": "overlays/FindOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 81,
+      "line": 114,
       "column": 10
     },
     {
@@ -1179,8 +1179,8 @@
       "file": "overlays/FindOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 270,
-      "column": 55
+      "line": 361,
+      "column": 7
     },
     {
       "file": "overlays/LocationsOverlay.tsx",

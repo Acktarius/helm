@@ -57,7 +57,8 @@ plus F5–F8 / Delete (trash) / Shift+Delete (permanent) / Shift+F4 (new empty f
 drawer, Details dialog, and conflict UI. The undo arrow is at
 the activity band's right edge, above the function-key bar and outside both panes. Queue and
 hotlist storage default to the platform
-data dir; override them with `HELM_QUEUE_DIR` and `HELM_HOTLIST_FILE` (see
+data dir; override them with `HELM_QUEUE_DIR` and `HELM_HOTLIST_FILE` (saved find
+searches: `HELM_SAVED_SEARCHES_FILE`; see
 `apps/helm-desktop/.env.example`).
 
 If the window says the frontend was not built, re-run the `npm` steps above. More detail:
@@ -598,6 +599,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query export <pane>` | Print `export: <json>` containing the coherent chosen set, exact names/VPaths and available native paths |
 | `query destination <pane>[ <row-name>]` | Print `destination: <json>` with pane, tab and path for a later explicit import; naming a row also captures its `source_id`/`row` identity |
 | `exec-nowait <command-id> [<json>]` | Run without waiting for listing completion (diagnostic scripts) |
+| `exec-refused <command-id> [<json>]` | Run a command the script expects core to refuse: prints `refused: {"id":…,"error":…}` (the error names the typed kind) and continues, so a later query can prove the refusal changed nothing; an accepted command fails the script |
 | `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
 | `wait` | Wait for all open-tab listings to complete |
 | `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result |
@@ -624,6 +626,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query saved-search <JSON name>` | Load one saved search (name as a JSON string, e.g. `"My search"`; trimmed, case-insensitive): print one `saved-search: <json>` `SavedSearchDraft` — `name`, `criteria` (a complete `find.start` argument object) and one `available`/`unavailable` state per custom root. Starts nothing and leaves the active search and its results alone; an unknown name fails `UnknownSavedSearch` |
 | `query find` | Print the active find-session hit window (full VPath per line); errors if no session |
 | `query find-skipped [--session N] [--offset N] [--len N]` | Print one `find-skipped: <json>` `FindSkippedPage` — the active find session's skipped entries in walk order, each with its typed `reason` (and provider `failure`), plus `total` / `retained` / `more_not_retained`; ≤ 200 per page, ≤ 10 000 retained |
+| `query find-preview --session S --hit H` | Print one `find-preview: <json>` `FindPreview` — hit `H` of session `S`: its path, `changed` (size/mtime differ from the search), and `content`: `text` (at most 7 lines around the first content match within the first 256 KiB, with `match_line`, byte spans, `scanned_bytes`, `scan_complete`), `unsupported` (folder / binary / image / document) or `unreadable` (typed failure). Reads only that file; a replaced session is `StaleFindSession`, an unknown id `FindHitOutOfRange` |
 | `query find-results [--session N] [--view G] [--offset N] [--len N]` | Print one `find-results: <json>` `FindResultsPage` — a page (default 50, at most 500 rows) of the find session's refined view: every collected hit filtered and sorted in core by `exec find.refine`, each with its stable `hit` id (its discovery number), plus `filtered` / `collected` counts, `view_generation`, the result `cursor` (`hit` + `position`) and `complete`. Nothing is walked or read again. `--view` pins a view generation: answered from that snapshot until a refine or a live read moves the view on, then refused with `StaleFindView`; `--session` refuses a replaced search with `StaleFindSession` |
 | `query find-status [--session N]` | Print one `find-status: <json>` `FindStatus` — session id, hit/scanned counts, phase, typed `outcome` (`running`/`stopped`/`exhausted`/`failed`), failure and the submitted criteria; never hit rows. `--session` names the session you are tracking: a replaced one fails with `StaleFindSession`; no session fails like `query find` |
 | `query view` | Print the active viewer window (text / hex / image meta); uses `view.goto` offset (default 0), length 50; text windows end with a `indexed_lines=… exhausted=… first_byte=…` meta line; errors if no session |
@@ -1453,6 +1456,7 @@ query find-skipped --len 50         # skipped entries + typed reasons, paged
 exec find.refine {"filter":"todo","sort":"size","descending":true}   # dialog view only
 query find-results --len 50         # refined page: hit ids, filtered/collected, cursor
 exec find.set_cursor {"session":S,"hit":H}   # result cursor by hit id
+query find-preview --session S --hit H       # one hit's text context (F3 preview)
 exec find.jump {"session":S,"hit":H}         # jump by hit id; a replaced S is refused
 exec find.close_results             # or {"tab":N}: back to the folder; search stays
 exec find.cancel
@@ -1470,6 +1474,18 @@ the `session` it came from: `find.set_cursor` keeps the result cursor on that
 hit through re-sorts, `find.jump` opens its folder with the pane cursor on
 it, and a session replaced by a newer `find.start` is refused with
 `StaleFindSession`. Product loop: `apps/helm-cli/tests/find_results.rs`.
+
+**Previewing a hit.** `query find-preview --session S --hit H` prints one
+`find-preview: <json>` `FindPreview`: the hit's full path, then — read now,
+at most the first 256 KiB of the file — the lines around the first line the
+search's own content criterion matches (3 on each side, match spans as byte
+offsets, `match_line` zero-based), or the file's first 7 lines for a name-only
+search or when no match lies within the bytes read. `changed: true` means the
+file's size or modified time differ from what the search saw: the lines are the
+file as it is now. A folder, binary file, image or document answers
+`{"kind":"unsupported","reason":…}`; a file that cannot be read answers
+`{"kind":"unreadable","failure":…}`. Nothing is walked again. Both flags are
+required. Product loop: `apps/helm-cli/tests/find_preview.rs`.
 
 **Legacy index compatibility.** `find.jump {"index":N}` and `query find` keep
 their old meaning while a refinement is active: `N` is the Nth hit in
@@ -1492,7 +1508,7 @@ none of these directives touches the active search or its results:
 ```bash
 exec find.saved.save {"name":"Rust TODOs","criteria":{"name":"*.rs","content":"TODO","roots":[{"path":"/vpath/src"}]}}
 exec find.saved.save {"name":"rust todos","criteria":{"name":"*.rs"},"overwrite":true}   # replace in place
-query saved-searches                # saved-searches: {"name":"rust todos","scope":"current_pane"}
+query saved-searches                # saved-searches: {"name":"rust todos","scope":"current_pane","criteria":{…}}
 query saved-search "Rust TODOs"     # saved-search: {"name":…,"criteria":{…},"roots":[…]}
 exec find.saved.rename {"name":"rust todos","new_name":"Rust sources"}
 exec find.saved.delete {"name":"Rust sources"}
@@ -1541,6 +1557,32 @@ writes, a newer file is never overwritten); a failed recording never fails the
 search and shows up as `record_error`. Turning recording off clears the history
 first (`settings set … false` prints `note: recent searches cleared`). Example:
 [saved-searches.recent.json.example](../crates/helm-core/saved-searches.recent.json.example).
+
+The product loop for a round trip (a saved search loaded while another search is
+active changes nothing until an explicit start; a refused write leaves the file
+and the active search alone) lives in `apps/helm-cli/tests/saved_searches.rs`.
+`exec-refused <id> <json>` is the script directive that makes the second half
+observable: it expects core to refuse the command, prints
+`refused: {"id":…,"error":…}` (the error names the typed kind, e.g.
+`SavedSearchIo`) and carries on, so a later `query find-status` shows the search
+was untouched.
+
+**Desktop:** the Find dialog's **Saved searches** page drives the same commands
+and queries. The desktop attaches the store at startup from
+`HELM_SAVED_SEARCHES_FILE` (a full file path; default
+`data_dir()/saved-searches.json`; see `apps/helm-desktop/.env.example`). The page
+lists each saved search with a compact summary and **Load** (fills the Search and
+Advanced pages — a remote folder keeps its saved identity and reads
+*unavailable* when its connection is gone; nothing starts and the results on
+screen stay), **Rename**, **Delete** (confirmed; a running search keeps
+running); **Save current criteria** stores the draft under a name (a taken name
+is refused until **Overwrite** is pressed; "Saved" appears only after core
+confirmed the write, a failed write keeps the name and the draft and says why);
+**Reset criteria** puts the draft back to the defaults without touching results.
+**Recent searches** appear only while recording is on (off by default; the page
+says so and offers **Remember recent searches**, which sets
+`[find] record_recent_searches`); they list the last ten, **Load** like a saved
+search, **Clear history**, and **Turn off** (which also forgets the history).
 
 MVP `feed_to_listbox` selects **same-directory** hits only; other hits remain
 listed for `find.jump`. Product loop:
@@ -2531,7 +2573,7 @@ HELM_UI_AUTORUN=overlays ./target/release/helm-desktop /some/directory
 STORE=$(mktemp -d)
 export HELM_SESSION_FILE=$STORE/session.toml HELM_SETTINGS_FILE=$STORE/settings.toml \
        HELM_HOTLIST_FILE=$STORE/hotlist.toml HELM_QUEUE_DIR=$STORE/queue \
-       HELM_CONNECTIONS_FILE=$STORE/connections.toml
+       HELM_CONNECTIONS_FILE=$STORE/connections.toml HELM_SAVED_SEARCHES_FILE=$STORE/saved-searches.json
 HELM_UI_AUTORUN=viewer ./target/release/helm-desktop /some/directory
 HELM_UI_AUTORUN=quick-view ./target/release/helm-desktop /some/directory
 HELM_UI_AUTORUN=find ./target/release/helm-desktop /tmp/helm-find-fixture

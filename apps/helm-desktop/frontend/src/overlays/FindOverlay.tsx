@@ -26,6 +26,16 @@
  * Results navigation; a started search shows Results, with an Edit criteria
  * route back.
  *
+ * Search in is one folder, or — for a custom location — a list: add the
+ * typed folder or either pane's (up to 16, `.`/`..` and relative paths
+ * refused on the field, a core refusal of `roots[i]` shown on row i), remove
+ * one, with repeats and nested folders flagged (core searches them once) and
+ * a remote folder read as its location with the real path to copy. Pane
+ * scopes stay scopes and are resolved by core when the search is submitted.
+ * File type ticks any number of core's extension groups. Show in pane
+ * (`find.feed_to_listbox`) says in its tooltip and accessible description
+ * that it feeds every collected match, not just the rows listed here.
+ *
  * Pages stay mounted and are only hidden, so drafts and the highlighted hit
  * survive a page change; the result list's scroll offset is remembered and
  * restored explicitly because the browser drops it while hidden. Changing
@@ -61,6 +71,25 @@
  * actual path in the tooltip and Copy location), marks a draft that no
  * longer matches it, and never repeats the status: that is the footer's.
  *
+ * Above the rows a result toolbar narrows and sorts the COLLECTED hits in
+ * core (`find.refine`, debounced; Enter applies at once) — never a filter of
+ * the 50 rows on screen — and shows the filtered count beside the collected
+ * one, a Clear result filter, and the page range with Previous / Next (also
+ * PageUp / PageDown, and the arrows past a page's edge). A page names the
+ * view generation it continues; when core's view has moved on the current
+ * view is read at the same place instead. A filter that hides every hit
+ * says so with Clear result filter; the search and its total stay.
+ *
+ * F3 (or Preview) opens the highlighted hit's text context below the rows
+ * (`Query::FindPreview`, read only while open, addressed by session + hit):
+ * its full path, the lines around the first content match with the match
+ * marked and located, and how much of the file was read. A late answer for
+ * a hit the cursor has left is dropped. A file that changed since the
+ * search is flagged as such; a folder, binary, image, document or unreadable
+ * file gets an explanation and Open containing folder. The cursor and the
+ * list's scroll are untouched; Escape closes the preview first and returns
+ * focus to what opened it, and only the next Escape is the dialog's.
+ *
  * Presentation rules: every colour/spacing comes from tokens (guarded by
  * `src/styles/no-color-literals.test.ts`), and exactly one visible button
  * carries `shell-overlay__btn--primary`: Jump while hits are on screen,
@@ -68,16 +97,20 @@
  * search — the action the dialog is currently about.
  */
 import {
+  createEffect,
   createMemo,
   createSignal,
   For,
+  Match,
+  on,
   onCleanup,
   onMount,
   Show,
+  Switch,
   type Accessor,
 } from "solid-js";
 
-import { query } from "../api";
+import { configDiagnostics, query } from "../api";
 import { dispatch } from "../coreCommandGateway";
 import type {
   FindAgeUnit,
@@ -85,6 +118,8 @@ import type {
   FindHidden,
   FindNameMode,
   FindNameTarget,
+  FindPreviewContent,
+  FindPreviewLine,
   FindQueryInfo,
   FindResultHit,
   FindScope,
@@ -98,12 +133,28 @@ import {
   advancedSummary,
   coverageReasons,
   createFindController,
+  exclusionSummary,
+  FIND_MAX_ROOTS,
+  FIND_REFINE_DEBOUNCE_MS,
   FIND_WINDOW_LEN,
+  fileTypeSummary,
   findFieldPage,
   findFooterLabel,
+  findRefusalMessage,
   findViewState,
+  locationsSummary,
   nameEllipsisParts,
+  PREVIEW_UNSUPPORTED_LABEL,
+  previewBounds,
+  previewLocation,
+  previewSegments,
   relativeHitLocation,
+  RESULT_SORT_CHOICES,
+  resultCounts,
+  rootLabel,
+  rootNotes,
+  rootParts,
+  showInPaneDescription,
   SKIP_REASON_LABEL,
   splitNameMatch,
   submittedLocations,
@@ -111,10 +162,14 @@ import {
   withCommonProjectExclusions,
   type FindController,
   type FindField,
+  type FindPreviewState,
+  type FindRefineSpec,
   type FindFormState,
+  type FindPaneFolder,
   type FindModifiedChoice,
   type NameSegment,
   type FindSnapshot,
+  type SavedPageState,
 } from "./find";
 import { Glyph } from "./Glyph";
 
@@ -133,6 +188,13 @@ export interface FindOverlayProps {
   onClose: (cancelled: boolean, refreshPanes?: boolean, returnFocus?: HTMLElement | null) => void;
   /** Active-pane path to prefill into the root field when empty. */
   activePanePath?: string;
+  /**
+   * Each pane's folder — the sources of "Add this pane" / "Add other pane"
+   * in the custom folder list, and what Both pane folders names. `null` is a
+   * pane that shows no folder (a catalogue, an unavailable place); omitted,
+   * the active pane is `activePanePath` and the other pane is unknown.
+   */
+  panes?: { active?: FindPaneFolder | null; other?: FindPaneFolder | null };
   /**
    * The active pane's tab id — its selection count decides whether the
    * Selected folders scope is available (`Query::SelectionSummary`).
@@ -221,6 +283,32 @@ function HitName(props: { hit: FindResultHit; submitted: FindQueryInfo | null })
   );
 }
 
+/** One line of the F3 text context: its number, then its text with the
+ *  search's matches marked. */
+function PreviewLine(props: { line: FindPreviewLine; matchLine: number | null }) {
+  return (
+    <li
+      class="find-overlay__preview-line"
+      classList={{ "find-overlay__preview-line--match": props.line.line === props.matchLine }}
+      data-line={props.line.line}
+    >
+      <span class="find-overlay__preview-num" aria-hidden="true">
+        {props.line.line + 1}
+      </span>
+      <span class="find-overlay__preview-text">
+        {props.line.clipped_start ? "…" : ""}
+        <Segments parts={previewSegments(props.line.text, props.line.matches ?? [])} />
+        {props.line.clipped_end ? "…" : ""}
+      </span>
+    </li>
+  );
+}
+
+/** A text preview's content, or null for an unsupported / unreadable one. */
+function textOf(content: FindPreviewContent) {
+  return content.kind === "text" ? content : null;
+}
+
 const SCOPE_CHOICES: { value: FindScope; label: string }[] = [
   { value: "current_pane", label: "Current folder" },
   { value: "both_panes", label: "Both pane folders" },
@@ -267,7 +355,12 @@ const AGE_UNITS: { value: FindAgeUnit; label: string }[] = [
 
 export function FindOverlay(props: FindOverlayProps) {
   const controller =
-    props.controller ?? createFindController({ query, dispatch });
+    props.controller ??
+    createFindController({
+      query,
+      dispatch,
+      storeStatus: async () => (await configDiagnostics()).savedSearchesError ?? null,
+    });
 
   const [tick, setTick] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
@@ -275,8 +368,16 @@ export function FindOverlay(props: FindOverlayProps) {
   const [view, setView] = createSignal<SearchView>("criteria");
   const [typesError, setTypesError] = createSignal<string | null>(null);
   const [skippedOpen, setSkippedOpen] = createSignal(false);
+  /** The File type checklist is expanded. */
+  const [typesOpen, setTypesOpen] = createSignal(false);
+  /** The Saved page's name field, and which row is being renamed / deleted. */
+  const [savedName, setSavedName] = createSignal("");
+  const [renaming, setRenaming] = createSignal<string | null>(null);
+  const [renameDraft, setRenameDraft] = createSignal("");
+  const [deleting, setDeleting] = createSignal<string | null>(null);
   let dialogRef: HTMLDialogElement | undefined;
   let nameInputRef: HTMLInputElement | undefined;
+  let typesToggleRef: HTMLButtonElement | undefined;
   let listRef: HTMLUListElement | undefined;
   const tabRefs: Partial<Record<FindPage, HTMLButtonElement>> = {};
   /** Set before `.close()` so onClose knows Esc/Cancel vs hide-without-cancel. */
@@ -292,6 +393,24 @@ export function FindOverlay(props: FindOverlayProps) {
     tick();
     return controller.snapshot();
   });
+
+  /** The Saved page's controller state (list, recent history, feedback, notice). */
+  const saved: Accessor<SavedPageState> = createMemo(() => {
+    tick();
+    return controller.saved();
+  });
+
+  /** The F3 text context's state (controller-held, request-scoped). */
+  const preview: Accessor<FindPreviewState> = createMemo(() => {
+    tick();
+    return controller.preview();
+  });
+  /** What opened the text context — focus goes back there when it closes. */
+  let previewTrigger: HTMLElement | null = null;
+  /** The result filter as typed; core's applied filter is `snap().resultFilter`. */
+  const [refineText, setRefineText] = createSignal(controller.snapshot().resultFilter);
+  let refineTimer: ReturnType<typeof setTimeout> | null = null;
+  let refineInputRef: HTMLInputElement | undefined;
 
   onMount(() => {
     // Repaint on every controller state change — the background poll loop
@@ -351,6 +470,8 @@ export function FindOverlay(props: FindOverlayProps) {
   });
 
   onCleanup(() => {
+    if (refineTimer != null) clearTimeout(refineTimer);
+    controller.hidePreview();
     controller.stopPolling();
     controller.setOpen(false);
   });
@@ -390,6 +511,10 @@ export function FindOverlay(props: FindOverlayProps) {
 
   function selectPage(next: FindPage, focusTab = false) {
     if (next !== page()) showSearchState(next, view());
+    // The list is core's, not a copy from when the dialog opened.
+    if (next === "saved") {
+      void controller.refreshSaved().catch((err) => console.error("saved searches refresh failed", err));
+    }
     if (focusTab) tabRefs[next]?.focus();
   }
 
@@ -417,6 +542,44 @@ export function FindOverlay(props: FindOverlayProps) {
       event.key === "Home" ? "criteria" : event.key === "End" ? "results" : view() === "criteria" ? "results" : "criteria";
     showSearchState("search", next);
     dialogRef?.querySelector<HTMLElement>(`#find-view-${next}`)?.focus();
+  }
+
+  /**
+   * Load stored criteria into the draft and, when it worked, go to Search
+   * with the name field focused. Never starts a search; on a refusal the
+   * Saved page stays in front with the reason.
+   */
+  async function loadInto(op: () => Promise<boolean>) {
+    const loaded = await op();
+    setTick((n) => n + 1);
+    if (!loaded) return;
+    showSearchState("search", "criteria");
+    queueMicrotask(() => nameInputRef?.focus());
+  }
+
+  /** The Overwrite button is offered for the name that was just refused as taken. */
+  const overwriteOffered = () => {
+    const taken = saved().overwriteName;
+    return taken != null && taken === savedName().trim();
+  };
+
+  async function saveNamed(overwrite: boolean) {
+    const name = overwrite ? (saved().overwriteName ?? "") : savedName();
+    if (await controller.saveCurrent(name, overwrite)) setSavedName("");
+  }
+
+  async function renameNamed(from: string) {
+    if (await controller.renameSaved(from, renameDraft())) setRenaming(null);
+  }
+
+  async function deleteNamed(name: string) {
+    await controller.deleteSaved(name);
+    setDeleting(null);
+  }
+
+  function resetCriteria() {
+    controller.resetCriteria(props.activePanePath);
+    setTick((n) => n + 1);
   }
 
   function editCriteria() {
@@ -449,9 +612,15 @@ export function FindOverlay(props: FindOverlayProps) {
     if (after.errorField != null) {
       const owner = findFieldPage(after.errorField);
       showSearchState(owner, owner === "search" ? "criteria" : view());
-      dialogRef
-        ?.querySelector<HTMLElement>(`[data-testid="${FIELD_CONTROL[after.errorField]}"]`)
-        ?.focus();
+      // A refusal of one listed folder is that row's: focus its Remove.
+      const row =
+        after.errorField === "root" && after.errorRoot != null
+          ? dialogRef?.querySelectorAll<HTMLElement>('[data-testid="find-loaded-roots"] > li')[after.errorRoot]
+          : undefined;
+      (
+        row?.querySelector<HTMLElement>('[data-testid="find-root-remove"]') ??
+        dialogRef?.querySelector<HTMLElement>(`[data-testid="${FIELD_CONTROL[after.errorField]}"]`)
+      )?.focus();
       return;
     }
     if (after.error == null) showSearchState("search", "results");
@@ -506,11 +675,86 @@ export function FindOverlay(props: FindOverlayProps) {
   /** Scope change: the current folder is the active pane's, refilled. */
   function chooseScope(scope: FindScope) {
     if (scope === "current_pane" && props.activePanePath != null) {
-      controller.setForm({ scope, root: props.activePanePath });
+      controller.setForm({ scope, root: props.activePanePath, roots: [] });
     } else {
-      controller.setForm({ scope });
+      controller.setForm({ scope, roots: [] });
     }
     setTick((n) => n + 1);
+  }
+
+  /**
+   * A custom folder list is in the draft (added one by one, or loaded): it
+   * is the search's location, and Search in holds only the next folder to add.
+   */
+  const loadedRoots = () => form().scope === "custom" && form().roots.length > 0;
+
+  /** The list is full: nothing more can be added until a folder is removed. */
+  const atRootLimit = () => form().roots.length >= FIND_MAX_ROOTS;
+
+  /** Each pane's folder, when it shows one. */
+  const activeFolder = (): FindPaneFolder | null =>
+    props.panes != null
+      ? (props.panes.active ?? null)
+      : props.activePanePath != null
+        ? { path: props.activePanePath }
+        : null;
+  const otherFolder = (): FindPaneFolder | null => props.panes?.other ?? null;
+
+  /** Add a folder to the list; refusals appear on the Search in field. */
+  function addFolder(entry: FindPaneFolder | null) {
+    controller.addRoot(entry);
+    setTick((n) => n + 1);
+  }
+
+  function removeFolder(index: number) {
+    controller.removeRoot(index);
+    setTick((n) => n + 1);
+  }
+
+  /** Notes for repeated / nested folders, one per listed row. */
+  const notes = () => rootNotes(form().roots);
+
+  /** The row a core or dialog refusal is about, if it is one row's. */
+  const rowRefusal = (index: number): string | null =>
+    snap().errorField === "root" && snap().errorRoot === index ? snap().error : null;
+
+  /** The Search in field's own refusal — not a row's. */
+  const rootFieldError = (): string | null =>
+    snap().errorField === "root" && snap().errorRoot == null ? snap().error : null;
+
+  /** File types: core's groups, then any chosen id core no longer offers. */
+  const typeChoices = () => {
+    const groups = snap().extensionGroups;
+    const known = new Set(groups.map((group) => group.id));
+    return [
+      ...groups.map((group) => ({ id: group.id, label: group.label, offered: true })),
+      ...form()
+        .fileTypes.filter((id) => !known.has(id))
+        // Until the table has loaded nothing can be called unknown.
+        .map((id) => ({ id, label: id, offered: groups.length === 0 })),
+    ];
+  };
+
+  function chooseFileType(id: string, checked: boolean) {
+    const current = form().fileTypes;
+    edit({ fileTypes: checked ? [...current.filter((entry) => entry !== id), id] : current.filter((entry) => entry !== id) });
+  }
+
+  /** Escape closes an open File type list before the dialog sees it. */
+  function onTypesKeyDown(event: KeyboardEvent) {
+    if (event.key !== "Escape" || !typesOpen()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setTypesOpen(false);
+    typesToggleRef?.focus();
+  }
+
+  /** Enter beside a list adds the typed folder instead of searching. */
+  function onRootKeyDown(event: KeyboardEvent) {
+    if (event.key !== "Enter" || !loadedRoots() || form().root.trim() === "") return;
+    event.preventDefault();
+    event.stopPropagation();
+    addFolder(null);
   }
 
   /** Search in shows the folder only for scopes that search one typed folder. */
@@ -554,8 +798,177 @@ export function FindOverlay(props: FindOverlayProps) {
     const current = highlighted();
     if (current == null) return;
     const at = hits.indexOf(current);
+    // Past a page's edge the arrows turn the page, landing on its near row.
+    if (at + delta >= hits.length && hasNextPage()) {
+      void turnPage(1, "first");
+      return;
+    }
+    if (at + delta < 0 && hasPreviousPage()) {
+      void turnPage(-1, "last");
+      return;
+    }
     const next = hits[Math.min(hits.length - 1, Math.max(0, at + delta))];
     if (next != null && next.hit !== snap().cursorHit) moveCursor(next.hit);
+  }
+
+  const hasPreviousPage = () => snap().offset > 0;
+  const hasNextPage = () => snap().offset + snap().hits.length < snap().filtered;
+
+  /**
+   * Show the previous / next page of the refined view (core's, by view
+   * generation). `land` puts the cursor on the new page's first or last row
+   * (the arrows); the buttons leave the cursor on its hit.
+   */
+  async function turnPage(direction: 1 | -1, land: "first" | "last" | null = null) {
+    const s = snap();
+    if (s.loading || busy() || s.failed) return;
+    if (direction > 0 ? !hasNextPage() : !hasPreviousPage()) return;
+    const offset = Math.max(0, s.offset + direction * FIND_WINDOW_LEN);
+    try {
+      await run(() => controller.page(offset));
+    } catch (err) {
+      console.error("find result page failed", err);
+      return;
+    }
+    const hits = snap().hits;
+    const target = land === "first" ? hits[0] : land === "last" ? hits.at(-1) : null;
+    if (target != null) moveCursor(target.hit);
+    if (listRef) listRef.scrollTop = land === "last" ? listRef.scrollHeight : 0;
+  }
+
+  // ------------------------------------------------ result refinement ---
+
+  /** Core's refined view differs from the plain collected set. */
+  const filterActive = () => snap().resultFilter !== "";
+
+  /** The toolbar belongs to a search with collected hits on the Search page. */
+  const toolbarShown = () => snap().session != null && !snap().failed && snap().collected > 0;
+
+  /** A filter hides every collected hit: say so instead of an empty list. */
+  const refineEmpty = () => toolbarShown() && filterActive() && snap().filtered === 0;
+
+  /** Why core refused the last filter / sort, next to the field; null once one is accepted or the text changes. */
+  const [refineError, setRefineError] = createSignal<string | null>(null);
+
+  async function refineResults(spec: FindRefineSpec) {
+    try {
+      await run(() => controller.refine(spec));
+      setRefineError(null);
+    } catch (err) {
+      console.error("find.refine failed", err);
+      // What is on screen is core's last answer; say the text was not applied.
+      setRefineError(findRefusalMessage(err));
+    }
+  }
+
+  function cancelPendingRefine() {
+    if (refineTimer != null) {
+      clearTimeout(refineTimer);
+      refineTimer = null;
+    }
+  }
+
+  /** Typing narrows after a pause; Enter (below) applies at once. */
+  function onRefineInput(event: InputEvent & { currentTarget: HTMLInputElement }) {
+    const text = event.currentTarget.value;
+    setRefineText(text);
+    setRefineError(null);
+    cancelPendingRefine();
+    refineTimer = setTimeout(() => {
+      refineTimer = null;
+      void refineResults({ filter: text });
+    }, FIND_REFINE_DEBOUNCE_MS);
+  }
+
+  function onRefineKeyDown(event: KeyboardEvent) {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelPendingRefine();
+    void refineResults({ filter: refineText() });
+  }
+
+  function clearResultFilter() {
+    cancelPendingRefine();
+    setRefineText("");
+    setRefineError(null);
+    void refineResults({ filter: "" });
+    refineInputRef?.focus();
+  }
+
+  function chooseSort(value: string) {
+    const choice = RESULT_SORT_CHOICES.find((entry) => entry.value === value);
+    if (choice == null) return;
+    void refineResults({ sort: choice.sort, descending: choice.descending });
+  }
+
+  /** The sort choice core applied. */
+  const sortValue = () => `${snap().resultSort}:${snap().resultDescending ? "desc" : "asc"}`;
+
+  // Core's applied filter is what the field shows unless the user is typing
+  // (a new search resets it; a reopened dialog shows the live one).
+  // Only when core's filter CHANGED: a refused filter leaves it as it was and
+  // the typed text stays (marked as not applied).
+  let lastApplied = snap().resultFilter;
+  createEffect(
+    on(
+      () => snap().resultFilter,
+      (applied) => {
+        if (applied === lastApplied) return;
+        lastApplied = applied;
+        if (refineTimer == null) setRefineText(applied);
+      },
+    ),
+  );
+
+  // ------------------------------------------------------ text context ---
+
+  const previewOpen = () => preview().open;
+
+  /** The hit the text context is for, as the rows on screen show it. */
+  const previewHit = (): FindResultHit | null => {
+    const id = preview().hit;
+    return id == null ? null : (snap().hits.find((hit) => hit.hit === id) ?? null);
+  };
+
+  function openPreview(trigger: HTMLElement | null) {
+    const hit = highlighted();
+    if (hit == null || snap().failed) return;
+    previewTrigger = trigger;
+    void controller.showPreview(hit.hit).catch((err) => console.error("find preview failed", err));
+    setTick((n) => n + 1);
+  }
+
+  /** Close the text context and give focus back to what opened it. */
+  function closePreview() {
+    controller.hidePreview();
+    setTick((n) => n + 1);
+    const trigger = previewTrigger;
+    previewTrigger = null;
+    const target = trigger != null && trigger.isConnected ? trigger : listRef;
+    target?.focus();
+  }
+
+  function togglePreview(trigger: HTMLElement | null) {
+    if (previewOpen()) closePreview();
+    else openPreview(trigger);
+  }
+
+  // The context follows the highlighted hit (arrows, clicks, a new page).
+  createEffect(
+    on(
+      () => highlighted()?.hit,
+      (hit) => {
+        if (!previewOpen() || hit == null || hit === preview().hit) return;
+        void controller.showPreview(hit).catch((err) => console.error("find preview failed", err));
+      },
+    ),
+  );
+
+  function openContainingFolder() {
+    const id = preview().hit;
+    const hit = previewHit() ?? (id == null ? null : ({ hit: id } as FindResultHit));
+    void jumpTo(hit);
   }
 
   /** A walk the backend still owns: started, not complete, not failed. */
@@ -568,7 +981,7 @@ export function FindOverlay(props: FindOverlayProps) {
   const viewState = () => findViewState(snap());
 
   /** The hit list is on screen unless a state panel speaks for it. */
-  const listShown = () => !["ready", "empty", "failed", "error"].includes(viewState());
+  const listShown = () => !["ready", "empty", "failed", "error"].includes(viewState()) && !refineEmpty();
 
   /** Gaps in what the search covered, one label per reason — none for a
    *  failed search, whose failure is its own state. */
@@ -647,6 +1060,15 @@ export function FindOverlay(props: FindOverlayProps) {
     void run(() => controller.page(s.offset + FIND_WINDOW_LEN));
   }
 
+  /** "51–100 of 121" — where the page on screen sits in the refined view. */
+  const pageRange = () => {
+    const s = snap();
+    // Clamped: while a page turn is in flight the offset has moved ahead of
+    // the rows still on screen.
+    const last = Math.min(s.offset + s.hits.length, s.filtered);
+    return `${Math.min(s.offset + 1, last)}–${last} of ${s.filtered}`;
+  };
+
   function onKeyDown(event: KeyboardEvent) {
     // Re-Alt+F7 while open: chords are suppressed; close without cancel so
     // a later reopen can resume the live session.
@@ -657,12 +1079,33 @@ export function FindOverlay(props: FindOverlayProps) {
       return;
     }
     if (event.key === "Escape") {
+      // Nested Escape: an open text context closes first (focus back to
+      // what opened it); the dialog keeps its search, results and cursor.
+      if (previewOpen() && page() === "search") {
+        event.preventDefault();
+        event.stopPropagation();
+        closePreview();
+        return;
+      }
       // Native dialog also fires cancel→close; mark cancel so parent
       // dispatches find.cancel. preventDefault is fine — close still runs.
       closeCancelled = true;
       return;
     }
     const target = event.target as HTMLElement | null;
+    if (event.key === "F3") {
+      // F3 previews the highlighted hit from anywhere in the results.
+      if (!resultsShown(page(), view()) || !target?.closest("#find-results-region")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      togglePreview(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      return;
+    }
+    if ((event.key === "PageDown" || event.key === "PageUp") && target?.closest("[data-testid='find-results']")) {
+      event.preventDefault();
+      void turnPage(event.key === "PageDown" ? 1 : -1);
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       // Hits move only while the results are on screen (the Search page, and
       // its Results view in the narrow layout) — never a hidden cursor. Tabs
@@ -835,6 +1278,15 @@ export function FindOverlay(props: FindOverlayProps) {
               onSubmit={onFormSubmit}
             >
               <div class="find-overlay__field">
+                {/* What a load left in the draft; part of the first field so
+                    the column stays fields + the Advanced summary. */}
+                <Show when={saved().notice}>
+                  {(notice) => (
+                    <p class="find-overlay__notice" data-testid="find-draft-notice" role="status">
+                      {notice()}
+                    </p>
+                  )}
+                </Show>
                 <label class="find-overlay__label" for="find-name-input">
                   File name
                 </label>
@@ -963,15 +1415,23 @@ export function FindOverlay(props: FindOverlayProps) {
                         ? "Both pane folders — resolved when you search"
                         : form().scope === "selected_folders"
                           ? "Selected folders — resolved when you search"
-                          : "Folder to search"
+                          : loadedRoots()
+                            ? "Folder to add to the list"
+                            : "Folder to search"
                     }
                     data-testid="find-root-input"
                     disabled={busy()}
-                    aria-invalid={fieldError("root") != null}
-                    aria-describedby={fieldError("root") != null ? "find-root-error" : undefined}
+                    aria-invalid={rootFieldError() != null}
+                    aria-describedby={rootFieldError() != null ? "find-root-error" : undefined}
+                    onKeyDown={onRootKeyDown}
                     onInput={(e) => {
-                      // Typing a folder is choosing a custom location.
-                      controller.setForm({ root: e.currentTarget.value, scope: "custom" });
+                      if (loadedRoots()) {
+                        // Beside a list, typing is the next folder to add.
+                        controller.setForm({ root: e.currentTarget.value });
+                      } else {
+                        // Typing a folder is choosing a custom location.
+                        controller.setForm({ root: e.currentTarget.value, scope: "custom", roots: [] });
+                      }
                       setTick((n) => n + 1);
                     }}
                   />
@@ -986,7 +1446,134 @@ export function FindOverlay(props: FindOverlayProps) {
                     Current pane
                   </button>
                 </div>
-                <Show when={fieldError("root")}>
+                {/* A custom search is a list: add the typed folder, or either
+                    pane's; core resolves pane scopes when the search is sent. */}
+                <Show when={form().scope === "custom"}>
+                  <div class="find-overlay__root-actions" role="group" aria-label="Add a folder to the search">
+                    <button
+                      type="button"
+                      class="find-overlay__quiet-btn"
+                      data-testid="find-root-add"
+                      disabled={busy() || atRootLimit()}
+                      title="Add the folder typed above to the list"
+                      onClick={() => addFolder(null)}
+                    >
+                      Add folder
+                    </button>
+                    <button
+                      type="button"
+                      class="find-overlay__quiet-btn"
+                      data-testid="find-root-add-active"
+                      disabled={busy() || atRootLimit() || activeFolder() == null}
+                      title={
+                        activeFolder() == null
+                          ? "The active pane shows no folder to add"
+                          : `Add the active pane's folder: ${activeFolder()!.path}`
+                      }
+                      onClick={() => addFolder(activeFolder())}
+                    >
+                      Add this pane
+                    </button>
+                    <button
+                      type="button"
+                      class="find-overlay__quiet-btn"
+                      data-testid="find-root-add-other"
+                      disabled={busy() || atRootLimit() || otherFolder() == null}
+                      title={
+                        otherFolder() == null
+                          ? "The other pane shows no folder to add"
+                          : `Add the other pane's folder: ${otherFolder()!.path}`
+                      }
+                      onClick={() => addFolder(otherFolder())}
+                    >
+                      Add other pane
+                    </button>
+                  </div>
+                </Show>
+                <Show when={paneResolvedScope()}>
+                  <p class="find-overlay__hint" data-testid="find-scope-folders">
+                    {form().scope === "both_panes"
+                      ? `Searches ${
+                          [activeFolder(), otherFolder()]
+                            .filter((folder): folder is FindPaneFolder => folder != null)
+                            .map(rootLabel)
+                            .join(" and ") || "both pane folders"
+                        } — resolved when you search.`
+                      : "Searches the folders selected in the active pane — resolved when you search."}
+                  </p>
+                </Show>
+                <Show when={loadedRoots()}>
+                  <p class="find-overlay__roots-count" data-testid="find-roots-count">
+                    {`${form().roots.length} folder${form().roots.length === 1 ? "" : "s"}`}
+                  </p>
+                  <ul class="find-overlay__loaded-roots" data-testid="find-loaded-roots" aria-label="Folders to search">
+                    <For each={form().roots}>
+                      {(root, index) => (
+                        <li
+                          class="find-overlay__loaded-root"
+                          data-testid="find-root-row"
+                          data-path={root.path}
+                          data-state={root.unavailable ? "unavailable" : "available"}
+                          title={root.path}
+                        >
+                          <span class="find-overlay__loaded-path">
+                            <Show when={root.remote == null} fallback={rootLabel(root)}>
+                              <bdi class="find-overlay__loaded-name">{rootParts(root.path).name}</bdi>{" "}
+                              <span class="find-overlay__loaded-parent">{rootParts(root.path).parent}</span>
+                            </Show>
+                          </span>
+                          <Show when={root.unavailable}>
+                            <span class="find-overlay__loaded-tag find-overlay__loaded-tag--unavailable">
+                              unavailable — reconnect it first
+                            </span>
+                          </Show>
+                          <Show when={notes()[index()]}>
+                            {(note) => (
+                              <span class="find-overlay__loaded-tag" data-testid="find-root-note" title={note()}>
+                                {note()}
+                              </span>
+                            )}
+                          </Show>
+                          <button
+                            type="button"
+                            class="find-overlay__quiet-btn find-overlay__root-btn"
+                            data-testid="find-root-copy"
+                            aria-label={`Copy path of ${root.path}`}
+                            title={`Copy ${root.path}`}
+                            onClick={() =>
+                              void copyDisplayedPath(root.path).catch((err) => console.error("copy path failed", err))
+                            }
+                          >
+                            Copy
+                          </button>
+                          <button
+                            type="button"
+                            class="find-overlay__quiet-btn find-overlay__root-btn"
+                            data-testid="find-root-remove"
+                            aria-label={`Remove ${root.path}`}
+                            disabled={busy()}
+                            onClick={() => removeFolder(index())}
+                          >
+                            Remove
+                          </button>
+                          <Show when={rowRefusal(index())}>
+                            {(message) => (
+                              <p class="find-overlay__field-error find-overlay__root-error" data-testid="find-root-row-error" role="alert">
+                                {message()}
+                              </p>
+                            )}
+                          </Show>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                  <Show when={atRootLimit()}>
+                    <p class="find-overlay__hint" data-testid="find-roots-limit" role="status">
+                      {`A search can cover at most ${FIND_MAX_ROOTS} folders — remove one to add another.`}
+                    </p>
+                  </Show>
+                </Show>
+                <Show when={rootFieldError()}>
                   {(message) => (
                     <p class="find-overlay__field-error" id="find-root-error" data-testid="find-root-error" role="alert">
                       {message()}
@@ -995,29 +1582,60 @@ export function FindOverlay(props: FindOverlayProps) {
                 </Show>
               </div>
 
-              <div class="find-overlay__field">
+              <div class="find-overlay__field" onKeyDown={onTypesKeyDown}>
                 <label class="find-overlay__label" for="find-file-type">
                   File type
                 </label>
-                <select
+                <button
+                  type="button"
                   id="find-file-type"
-                  class="find-overlay__select"
+                  class="find-overlay__select find-overlay__type-toggle"
                   data-testid="find-file-type"
-                  value={form().fileType}
+                  ref={typesToggleRef}
                   disabled={busy()}
-                  title={typesError() != null ? `File types could not be loaded: ${typesError()}` : undefined}
+                  aria-expanded={typesOpen()}
+                  aria-controls="find-file-type-options"
+                  title={typesError() != null ? `File types could not be loaded: ${typesError()}` : "Choose one or more file types"}
                   aria-invalid={fieldError("fileType") != null}
                   aria-describedby={fieldError("fileType") != null ? "find-file-type-error" : undefined}
-                  onChange={(e) => {
-                    controller.setForm({ fileType: e.currentTarget.value });
-                    setTick((n) => n + 1);
-                  }}
+                  onClick={() => setTypesOpen(!typesOpen())}
                 >
-                  <option value="">Any type</option>
-                  <For each={snap().extensionGroups}>
-                    {(group) => <option value={group.id}>{group.label}</option>}
-                  </For>
-                </select>
+                  {fileTypeSummary(form().fileTypes, snap().extensionGroups)}
+                </button>
+                <Show when={typesOpen()}>
+                  <div
+                    id="find-file-type-options"
+                    class="find-overlay__type-list"
+                    role="group"
+                    aria-label="File types"
+                    data-testid="find-file-type-options"
+                  >
+                    <For each={typeChoices()}>
+                      {(choice) => (
+                        <label class="find-overlay__check">
+                          <input
+                            type="checkbox"
+                            value={choice.id}
+                            data-testid={`find-file-type-option-${choice.id}`}
+                            checked={form().fileTypes.includes(choice.id)}
+                            disabled={busy()}
+                            onChange={(e) => chooseFileType(choice.id, e.currentTarget.checked)}
+                          />
+                          {choice.offered ? choice.label : `${choice.label} (not offered by this version)`}
+                        </label>
+                      )}
+                    </For>
+                    <button
+                      type="button"
+                      class="find-overlay__quiet-btn"
+                      data-testid="find-file-type-clear"
+                      disabled={busy() || form().fileTypes.length === 0}
+                      onClick={() => edit({ fileTypes: [] })}
+                    >
+                      Any type
+                    </button>
+                  </div>
+                </Show>
                 <Show when={fieldError("fileType")}>
                   {(message) => (
                     <p class="find-overlay__field-error" id="find-file-type-error" data-testid="find-file-type-error" role="alert">
@@ -1061,7 +1679,7 @@ export function FindOverlay(props: FindOverlayProps) {
                 >
                   {(submitted) => {
                     const locations = () => submittedLocations(submitted());
-                    const first = () => locations()[0]!;
+                    const where = () => locationsSummary(submitted());
                     return (
                       <>
                         <p
@@ -1072,20 +1690,14 @@ export function FindOverlay(props: FindOverlayProps) {
                           {" in "}
                           <span
                             class="find-overlay__location"
-                            classList={{ "find-overlay__location--remote": first().remote }}
+                            classList={{
+                              "find-overlay__location--remote": locations().length === 1 && locations()[0]!.remote,
+                            }}
                             data-testid="find-submitted-location"
-                            title={first().path}
+                            title={where().title}
                           >
-                            {first().label}
+                            {where().text}
                           </span>
-                          <Show when={locations().length > 1}>
-                            <span
-                              class="find-overlay__location-more"
-                              title={locations().map((location) => location.path).join("\n")}
-                            >
-                              {` + ${locations().length - 1} more`}
-                            </span>
-                          </Show>
                         </p>
                         <button
                           type="button"
@@ -1230,6 +1842,117 @@ export function FindOverlay(props: FindOverlayProps) {
                 </Show>
               </Show>
 
+              {/* Narrow / sort the COLLECTED hits in core; counts and paging. */}
+              <div
+                class="find-overlay__toolbar"
+                role="toolbar"
+                aria-label="Refine collected matches"
+                hidden={!toolbarShown()}
+              >
+                <input
+                  ref={refineInputRef}
+                  class="shell-overlay__filter find-overlay__refine-input"
+                  type="text"
+                  data-testid="find-refine-input"
+                  aria-label="Filter collected matches by name or path"
+                  title="Narrows the matches this search already collected, by name or path. It does not search again."
+                  placeholder="Filter results by name or path"
+                  value={refineText()}
+                  aria-invalid={refineError() != null}
+                  aria-describedby={refineError() != null ? "find-refine-error" : undefined}
+                  onInput={onRefineInput}
+                  onKeyDown={onRefineKeyDown}
+                />
+                <Show when={refineText() !== "" || filterActive()}>
+                  <button
+                    type="button"
+                    class="find-overlay__quiet-btn"
+                    data-testid="find-refine-clear"
+                    onClick={clearResultFilter}
+                  >
+                    Clear result filter
+                  </button>
+                </Show>
+                <select
+                  class="shell-overlay__filter find-overlay__sort"
+                  data-testid="find-refine-sort"
+                  aria-label="Sort collected matches"
+                  value={sortValue()}
+                  onChange={(event) => chooseSort(event.currentTarget.value)}
+                >
+                  <For each={RESULT_SORT_CHOICES}>
+                    {(choice) => (
+                      <option value={choice.value} selected={choice.value === sortValue()}>
+                        {choice.label}
+                      </option>
+                    )}
+                  </For>
+                </select>
+                <span class="find-overlay__counts" data-testid="find-result-counts" role="status">
+                  {resultCounts(snap())}
+                </span>
+                <span class="find-overlay__pager" hidden={snap().filtered === 0}>
+                  <button
+                    type="button"
+                    class="find-overlay__quiet-btn find-overlay__page-btn"
+                    data-testid="find-page-prev"
+                    aria-label="Previous page of matches"
+                    title="Previous page (PageUp)"
+                    disabled={busy() || !hasPreviousPage()}
+                    onClick={() => void turnPage(-1)}
+                  >
+                    ‹
+                  </button>
+                  <span class="find-overlay__page-range" data-testid="find-page-range">
+                    {pageRange()}
+                  </span>
+                  <button
+                    type="button"
+                    class="find-overlay__quiet-btn find-overlay__page-btn"
+                    data-testid="find-page-next"
+                    aria-label="Next page of matches"
+                    title="Next page (PageDown)"
+                    disabled={busy() || !hasNextPage()}
+                    onClick={() => void turnPage(1)}
+                  >
+                    ›
+                  </button>
+                </span>
+              </div>
+
+              {/* Core refused the filter / sort: the field keeps the typed text,
+                  marked, and the rows are core's last answer. */}
+              <Show when={toolbarShown() ? refineError() : null}>
+                {(message) => (
+                  <p
+                    class="find-overlay__field-error find-overlay__refine-error"
+                    id="find-refine-error"
+                    data-testid="find-refine-error"
+                    role="alert"
+                  >
+                    {`Not applied: ${message()}`}
+                  </p>
+                )}
+              </Show>
+
+              {/* A filter that hides every collected hit: the search and its
+                  total stay; clearing the filter brings them back. */}
+              <Show when={refineEmpty()}>
+                <div class="find-overlay__state" data-testid="find-refine-empty" role="status">
+                  <p class="find-overlay__state-text">
+                    {`None of the ${snap().collected} collected matches fit “${snap().resultFilter}”.`}
+                  </p>
+                  <button
+                    type="button"
+                    class="find-overlay__quiet-btn"
+                    data-testid="find-refine-empty-clear"
+                    onClick={clearResultFilter}
+                  >
+                    Clear result filter
+                  </button>
+                </div>
+              </Show>
+
               <Show when={viewState() === "ready"}>
                 <p class="find-overlay__state" data-testid="find-state-ready">
                   Enter what to look for and press Search.
@@ -1238,7 +1961,7 @@ export function FindOverlay(props: FindOverlayProps) {
               <Show when={viewState() === "empty"}>
                 <div class="find-overlay__state" data-testid="find-state-empty">
                   <p class="find-overlay__state-text">
-                    {`No matches in ${snap().query != null ? submittedLocations(snap().query!).map((l) => l.label).join(", ") : "the searched folders"}.`}
+                    {`No matches in ${snap().query != null ? locationsSummary(snap().query!).text : "the searched folders"}.`}
                   </p>
                   <button
                     type="button"
@@ -1263,6 +1986,7 @@ export function FindOverlay(props: FindOverlayProps) {
               <ul
                 ref={listRef}
                 class="shell-overlay__list find-overlay__list"
+                classList={{ "find-overlay__list--preview": previewOpen() }}
                 role="listbox"
                 aria-label={snap().stale ? "Matches (not refreshed)" : "Matches"}
                 data-testid="find-results"
@@ -1309,29 +2033,152 @@ export function FindOverlay(props: FindOverlayProps) {
                 </For>
               </ul>
 
+              {/* F3 text context: one hit's bounded, lazily read lines. */}
+              <Show when={previewOpen() && listShown()}>
+                <section
+                  id="find-preview"
+                  class="find-overlay__preview"
+                  data-testid="find-preview"
+                  aria-label="Text context of the highlighted match"
+                  aria-busy={preview().loading}
+                >
+                  <div class="find-overlay__preview-head">
+                    <span
+                      class="find-overlay__preview-path"
+                      data-testid="find-preview-path"
+                      title={preview().result?.path ?? previewHit()?.path ?? ""}
+                    >
+                      {/* Ellipsis at the start: the file name stays in view. */}
+                      <bdi>{preview().result?.path ?? previewHit()?.path ?? ""}</bdi>
+                    </span>
+                    <Show when={preview().result != null ? previewLocation(preview().result!.content) : null}>
+                      {(location) => (
+                        <span class="find-overlay__preview-location" data-testid="find-preview-location">
+                          {location()}
+                        </span>
+                      )}
+                    </Show>
+                    <button
+                      type="button"
+                      class="find-overlay__quiet-btn"
+                      data-testid="find-preview-close"
+                      onClick={closePreview}
+                    >
+                      Hide preview
+                    </button>
+                  </div>
+                  <Show when={preview().loading}>
+                    <p class="find-overlay__hint" data-testid="find-preview-loading" role="status">
+                      Reading…
+                    </p>
+                  </Show>
+                  <Show when={preview().error}>
+                    <p class="find-overlay__field-error" data-testid="find-preview-error" role="alert">
+                      {`Couldn't show this match: ${preview().error}`}
+                    </p>
+                  </Show>
+                  <Show when={preview().loading ? null : preview().result}>
+                    {(result) => (
+                      <>
+                        <Show when={result().changed}>
+                          <p class="find-overlay__preview-changed" data-testid="find-preview-changed" role="note">
+                            This file changed since the search. It is shown as it is now and may no longer match.
+                          </p>
+                        </Show>
+                        <Switch>
+                          <Match when={textOf(result().content)}>
+                            {(content) => (
+                              <>
+                                <ol class="find-overlay__preview-lines" data-testid="find-preview-lines">
+                                  <For each={content().lines}>
+                                    {(line) => <PreviewLine line={line} matchLine={content().match_line ?? null} />}
+                                  </For>
+                                </ol>
+                                <p class="find-overlay__hint" data-testid="find-preview-bounds">
+                                  {previewBounds(content())}
+                                </p>
+                              </>
+                            )}
+                          </Match>
+                          <Match when={result().content.kind !== "text"}>
+                            <div
+                              class="find-overlay__preview-none"
+                              data-testid={result().content.kind === "unreadable" ? "find-preview-unreadable" : "find-preview-unsupported"}
+                            >
+                              <p class="find-overlay__state-text">
+                                {(() => {
+                                  const content = result().content;
+                                  if (content.kind === "unsupported") return PREVIEW_UNSUPPORTED_LABEL[content.reason];
+                                  if (content.kind === "unreadable") {
+                                    return `This file couldn't be read: ${content.failure.reason}`;
+                                  }
+                                  return "";
+                                })()}
+                              </p>
+                              <button
+                                type="button"
+                                class="find-overlay__quiet-btn"
+                                data-testid="find-preview-open-folder"
+                                disabled={busy()}
+                                onClick={openContainingFolder}
+                              >
+                                Open containing folder
+                              </button>
+                            </div>
+                          </Match>
+                        </Switch>
+                      </>
+                    )}
+                  </Show>
+                </section>
+              </Show>
+
               <div class="find-overlay__result-actions">
+                {/* Everything but Jump: a group that scrolls sideways on its
+                    own when the row is narrower than its content (enlarged
+                    text), so no action spills where it cannot be reached. */}
+                <div class="find-overlay__result-more">
+                  <button
+                    type="button"
+                    class="shell-overlay__btn"
+                    data-testid="find-preview-toggle"
+                    aria-expanded={previewOpen()}
+                    aria-controls="find-preview"
+                    aria-keyshortcuts="F3"
+                    title="Show the highlighted match's text (F3)"
+                    disabled={!hasHits()}
+                    onClick={(event) => togglePreview(event.currentTarget)}
+                  >
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    class="shell-overlay__btn"
+                    data-testid="find-copy-path"
+                    disabled={!hasHits()}
+                    title={highlighted()?.path ?? ""}
+                    onClick={copyHighlightedPath}
+                  >
+                    Copy path
+                  </button>
+                  <button
+                    type="button"
+                    class="shell-overlay__btn"
+                    data-testid="find-feed"
+                    disabled={busy() || snap().failed || snap().total === 0}
+                    title={showInPaneDescription(snap().total)}
+                    aria-describedby="find-feed-description"
+                    onClick={() => void feedHits()}
+                  >
+                    Show in pane
+                  </button>
+                  <span id="find-feed-description" hidden>
+                    {showInPaneDescription(snap().total)}
+                  </span>
+                </div>
                 <button
                   type="button"
-                  class="shell-overlay__btn"
-                  data-testid="find-copy-path"
-                  disabled={!hasHits()}
-                  title={highlighted()?.path ?? ""}
-                  onClick={copyHighlightedPath}
-                >
-                  Copy path
-                </button>
-                <button
-                  type="button"
-                  class="shell-overlay__btn"
-                  data-testid="find-feed"
-                  disabled={busy() || !hasHits()}
-                  onClick={() => void feedHits()}
-                >
-                  Feed to listbox
-                </button>
-                <button
-                  type="button"
-                  class="shell-overlay__btn"
+                  class="shell-overlay__btn find-overlay__jump"
                   classList={{
                     "shell-overlay__btn--primary": jumpIsPrimary(),
                   }}
@@ -1778,12 +2625,349 @@ export function FindOverlay(props: FindOverlayProps) {
           hidden={page() !== "saved"}
         >
           <div class="find-overlay__saved" data-testid="find-saved-page">
-            <h3 class="find-overlay__page-title">Saved searches</h3>
-            <p class="find-overlay__page-intro">
-              Saving and loading criteria is not available in this dialog yet.
-              Searching from here uses the criteria on the Search and Advanced
-              pages; your current results stay as they are.
-            </p>
+            <div class="find-overlay__saved-head">
+              <div>
+                <h3 class="find-overlay__page-title">Saved searches</h3>
+                <p class="find-overlay__page-intro">
+                  Saving keeps criteria under a name; loading only fills the
+                  Search and Advanced pages. Nothing here starts a search or
+                  changes the results you have.
+                </p>
+              </div>
+              <button
+                type="button"
+                class="find-overlay__quiet-btn"
+                data-testid="find-reset-criteria"
+                title="Put every criterion back to its default — results are kept"
+                onClick={() => resetCriteria()}
+              >
+                Reset criteria
+              </button>
+            </div>
+
+            <Show when={saved().storeError}>
+              {(reason) => (
+                <p class="find-overlay__field-error" data-testid="find-saved-store-error" role="alert">
+                  {`Saved searches are unavailable: ${reason()} Saving and loading will fail until this is fixed — check the saved-searches location (HELM_SAVED_SEARCHES_FILE) and restart Helm.`}
+                </p>
+              )}
+            </Show>
+
+            <Show when={saved().feedback}>
+              {(feedback) => (
+                <p
+                  class="find-overlay__saved-feedback"
+                  data-testid="find-saved-feedback"
+                  data-tone={feedback().tone}
+                  role={feedback().tone === "error" ? "alert" : "status"}
+                >
+                  {feedback().text}
+                </p>
+              )}
+            </Show>
+
+            <fieldset class="find-overlay__group">
+              <legend class="find-overlay__group-title">Save current criteria</legend>
+              <div class="find-overlay__root-row">
+                <input
+                  id="find-saved-name"
+                  aria-label="Name for the saved search"
+                  class="shell-overlay__filter find-overlay__control"
+                  type="text"
+                  placeholder="Name, e.g. Project sources"
+                  value={savedName()}
+                  data-testid="find-saved-name"
+                  onInput={(e) => setSavedName(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter") return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void saveNamed(false);
+                  }}
+                />
+                <button
+                  type="button"
+                  class="shell-overlay__btn"
+                  data-testid="find-saved-save"
+                  disabled={saved().pending}
+                  onClick={() => void saveNamed(false)}
+                >
+                  Save current criteria
+                </button>
+                <Show when={overwriteOffered()}>
+                  <button
+                    type="button"
+                    class="shell-overlay__btn"
+                    data-testid="find-saved-overwrite"
+                    disabled={saved().pending}
+                    title="Replace the saved search of that name with the current criteria"
+                    onClick={() => void saveNamed(true)}
+                  >
+                    Overwrite
+                  </button>
+                </Show>
+              </div>
+            </fieldset>
+
+            <fieldset class="find-overlay__group">
+              <legend class="find-overlay__group-title">Your saved searches</legend>
+              <Show when={saved().listError}>
+                {(problem) => (
+                  <p class="find-overlay__field-error" data-testid="find-saved-list-error" role="alert">
+                    {problem()}
+                  </p>
+                )}
+              </Show>
+              <Show
+                when={saved().entries.length > 0}
+                fallback={
+                  <Show when={saved().listed && saved().listError == null}>
+                    <p class="find-overlay__hint" data-testid="find-saved-empty">
+                      No saved searches yet. Fill in the criteria, name them
+                      above and save.
+                    </p>
+                  </Show>
+                }
+              >
+                <ul class="find-overlay__saved-list" data-testid="find-saved-list">
+                  <For each={saved().entries}>
+                    {(entry) => (
+                      <li
+                        class="find-overlay__saved-row"
+                        data-testid="find-saved-row"
+                        data-name={entry.name}
+                      >
+                        <div class="find-overlay__saved-main">
+                          <Show
+                            when={renaming() === entry.name}
+                            fallback={<span class="find-overlay__saved-name">{entry.name}</span>}
+                          >
+                            <input
+                              id="find-saved-rename-input"
+                              aria-label={`New name for ${entry.name}`}
+                              class="shell-overlay__filter find-overlay__control"
+                              type="text"
+                              value={renameDraft()}
+                              data-testid="find-saved-rename-input"
+                              ref={(el) => queueMicrotask(() => el.focus())}
+                              onInput={(e) => setRenameDraft(e.currentTarget.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  void renameNamed(entry.name);
+                                } else if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setRenaming(null);
+                                }
+                              }}
+                            />
+                          </Show>
+                          <Show
+                            when={entry.unreadable == null}
+                            fallback={
+                              <span class="find-overlay__field-error">
+                                Cannot be read: {entry.unreadable}
+                              </span>
+                            }
+                          >
+                            <span class="find-overlay__saved-summary" title={entry.summary}>
+                              {entry.summary}
+                            </span>
+                          </Show>
+                        </div>
+                        <div class="find-overlay__saved-actions">
+                          <Show
+                            when={renaming() === entry.name}
+                            fallback={
+                              <Show
+                                when={deleting() === entry.name}
+                                fallback={
+                                  <>
+                                    <button
+                                      type="button"
+                                      class="shell-overlay__btn"
+                                      data-testid="find-saved-load"
+                                      disabled={saved().pending}
+                                      title="Fill the Search and Advanced pages with these criteria — nothing is run"
+                                      onClick={() => void loadInto(() => controller.loadSaved(entry.name))}
+                                    >
+                                      Load
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="find-overlay__quiet-btn"
+                                      data-testid="find-saved-rename"
+                                      disabled={saved().pending}
+                                      onClick={() => {
+                                        setDeleting(null);
+                                        setRenameDraft(entry.name);
+                                        setRenaming(entry.name);
+                                      }}
+                                    >
+                                      Rename
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="find-overlay__quiet-btn"
+                                      data-testid="find-saved-delete"
+                                      disabled={saved().pending}
+                                      onClick={() => {
+                                        setRenaming(null);
+                                        setDeleting(entry.name);
+                                      }}
+                                    >
+                                      Delete
+                                    </button>
+                                  </>
+                                }
+                              >
+                                <span class="find-overlay__saved-confirm">
+                                  Delete “{entry.name}”? A running search is not affected.
+                                </span>
+                                <button
+                                  type="button"
+                                  class="shell-overlay__btn"
+                                  data-testid="find-saved-delete-confirm"
+                                  disabled={saved().pending}
+                                  onClick={() => void deleteNamed(entry.name)}
+                                >
+                                  Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  class="find-overlay__quiet-btn"
+                                  data-testid="find-saved-delete-cancel"
+                                  onClick={() => setDeleting(null)}
+                                >
+                                  Keep
+                                </button>
+                              </Show>
+                            }
+                          >
+                            <button
+                              type="button"
+                              class="shell-overlay__btn"
+                              data-testid="find-saved-rename-confirm"
+                              disabled={saved().pending}
+                              onClick={() => void renameNamed(entry.name)}
+                            >
+                              Rename
+                            </button>
+                            <button
+                              type="button"
+                              class="find-overlay__quiet-btn"
+                              data-testid="find-saved-rename-cancel"
+                              onClick={() => setRenaming(null)}
+                            >
+                              Cancel
+                            </button>
+                          </Show>
+                        </div>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </fieldset>
+
+            <fieldset class="find-overlay__group" data-testid="find-recent-section">
+              <legend class="find-overlay__group-title">Recent searches</legend>
+              <Show when={saved().recentError}>
+                {(problem) => (
+                  <p class="find-overlay__field-error" data-testid="find-recent-error" role="alert">
+                    {problem()}
+                  </p>
+                )}
+              </Show>
+              <Show
+                when={saved().recording === true}
+                fallback={
+                  <Show when={saved().recording === false}>
+                    <p class="find-overlay__hint" data-testid="find-recent-off">
+                      Recent searches are off. The last ten searches you run
+                      would be remembered here, including the content text you
+                      search for, so it stays off unless you turn it on.
+                    </p>
+                    <div>
+                      <button
+                        type="button"
+                        class="shell-overlay__btn"
+                        data-testid="find-recent-enable"
+                        disabled={saved().pending}
+                        onClick={() => void controller.setRecording(true)}
+                      >
+                        Remember recent searches
+                      </button>
+                    </div>
+                  </Show>
+                }
+              >
+                <Show
+                  when={saved().recent.length > 0}
+                  fallback={
+                    <p class="find-overlay__hint" data-testid="find-recent-empty">
+                      No recent searches yet. The last ten you run are kept here.
+                    </p>
+                  }
+                >
+                  <ul class="find-overlay__saved-list" data-testid="find-recent-list">
+                    <For each={saved().recent}>
+                      {(entry) => (
+                        <li class="find-overlay__saved-row" data-testid="find-recent-row">
+                          <div class="find-overlay__saved-main">
+                            <span class="find-overlay__saved-summary" title={entry.summary}>
+                              {entry.summary}
+                            </span>
+                          </div>
+                          <div class="find-overlay__saved-actions">
+                            <button
+                              type="button"
+                              class="shell-overlay__btn"
+                              data-testid="find-recent-load"
+                              disabled={saved().pending}
+                              title="Fill the Search and Advanced pages with these criteria — nothing is run"
+                              onClick={() => void loadInto(() => controller.loadRecent(entry.index))}
+                            >
+                              Load
+                            </button>
+                          </div>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
+                <Show when={saved().recordError}>
+                  {(problem) => (
+                    <p class="find-overlay__field-error" data-testid="find-recent-record-error" role="alert">
+                      The last search could not be recorded: {problem()}
+                    </p>
+                  )}
+                </Show>
+                <div class="find-overlay__saved-actions">
+                  <button
+                    type="button"
+                    class="shell-overlay__btn"
+                    data-testid="find-recent-clear"
+                    disabled={saved().pending || saved().recent.length === 0}
+                    onClick={() => void controller.clearRecent()}
+                  >
+                    Clear history
+                  </button>
+                  <button
+                    type="button"
+                    class="find-overlay__quiet-btn"
+                    data-testid="find-recent-disable"
+                    disabled={saved().pending}
+                    title="Stop remembering searches and forget the history"
+                    onClick={() => void controller.setRecording(false)}
+                  >
+                    Turn off
+                  </button>
+                </div>
+              </Show>
+            </fieldset>
           </div>
         </section>
       </div>
@@ -1806,6 +2990,16 @@ export function FindOverlay(props: FindOverlayProps) {
               <span class="find-overlay__footer-dir">
                 {" · "}
                 {dir()}
+              </span>
+            )}
+          </Show>
+          {/* Intentional exclusions: counted, never a coverage gap. */}
+          <Show when={snap().failed ? null : exclusionSummary(snap().coverage)}>
+            {(text) => (
+              <span class="find-overlay__footer-exclusions" data-testid="find-exclusions">
+                {/* A flex item drops its leading space: keep it unbreakable. */}
+                {" · "}
+                {text()}
               </span>
             )}
           </Show>

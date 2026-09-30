@@ -51,7 +51,7 @@ Optional: point at a prebuilt binary with `HELM_DESKTOP_BIN=/path/to/helm-deskto
 
 The smoke creates a temp fixture directory (≥3 files), isolates
 `HELM_SESSION_FILE` / `HELM_QUEUE_DIR` / `HELM_SETTINGS_FILE` /
-`HELM_HOTLIST_FILE`, waits up to ~45s for `/tmp/helm-playwright.sock`, attaches
+`HELM_HOTLIST_FILE` / `HELM_SAVED_SEARCHES_FILE`, waits up to ~45s for `/tmp/helm-playwright.sock`, attaches
 in tauri mode, asserts dual panes + rows, presses Tab, and kills the process in
 `afterAll`.
 

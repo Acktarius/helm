@@ -1,8 +1,8 @@
 //! Store-path isolation for this crate's own unit tests.
 //!
-//! `ShellState::open` resolves six ambient paths from the environment and
+//! `ShellState::open` resolves seven ambient paths from the environment and
 //! falls back to the *platform data directory* for each one that is unset:
-//! connections, session, settings, keymap, hotlist and queue. A unit test that pins only some of
+//! connections, session, settings, keymap, hotlist, saved searches and queue. A unit test that pins only some of
 //! them still reaches the developer's real `~/.local/share/helm` for the rest
 //! — which is how the lib suite came to create and delete a write probe in the
 //! user's real queue directory, and to replay their real `queue.jsonl`, on
@@ -23,18 +23,20 @@ use crate::connections_file::CONNECTIONS_FILE_ENV;
 use crate::hotlist_file::HOTLIST_FILE_ENV;
 use crate::keymap_file::KEYMAP_FILE_ENV;
 use crate::queue_dir::QUEUE_DIR_ENV;
+use crate::saved_searches_file::SAVED_SEARCHES_FILE_ENV;
 use crate::session_file::SESSION_FILE_ENV;
 use crate::settings_file::SETTINGS_FILE_ENV;
 
 /// Every store path `ShellState::open` reads, and where it lives under a
 /// pinned directory.
-fn store_paths(dir: &Path) -> [(&'static str, std::path::PathBuf); 6] {
+fn store_paths(dir: &Path) -> [(&'static str, std::path::PathBuf); 7] {
     [
         (CONNECTIONS_FILE_ENV, dir.join("connections.toml")),
         (SESSION_FILE_ENV, dir.join("session.toml")),
         (SETTINGS_FILE_ENV, dir.join("settings.toml")),
         (KEYMAP_FILE_ENV, dir.join("keymap.toml")),
         (HOTLIST_FILE_ENV, dir.join("hotlist.toml")),
+        (SAVED_SEARCHES_FILE_ENV, dir.join("saved-searches.json")),
         (QUEUE_DIR_ENV, dir.join("queue")),
     ]
 }
@@ -47,7 +49,7 @@ fn store_paths(dir: &Path) -> [(&'static str, std::path::PathBuf); 6] {
 #[must_use]
 pub(crate) struct PinnedStores(#[allow(dead_code)] Vec<ScopedVar>);
 
-/// Point all six store paths inside `dir`, whatever they were set to.
+/// Point all seven store paths inside `dir`, whatever they were set to.
 ///
 /// Call while holding `helm_testkit::env::env_lock`.
 pub(crate) fn pin_stores_in(dir: &Path) -> PinnedStores {

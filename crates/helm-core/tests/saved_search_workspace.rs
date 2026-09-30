@@ -211,6 +211,9 @@ fn save_load_rename_and_delete_leave_the_active_search_and_results_alone() {
         [SavedSearchInfo {
             name: "Docs here".to_owned(),
             scope: FindScope::Custom,
+            // The list carries what the Saved page summarizes, so it needs no
+            // per-entry query (and no per-entry read of the file).
+            criteria: Some(expected_draft(saved_args())),
         }]
     );
     let loaded = wire.load("docs HERE").expect("load");
@@ -358,8 +361,8 @@ fn a_failed_write_or_future_schema_keeps_prior_data_and_the_search() {
     wire.save("Kept", saved_args()).expect("seed");
     let before_file = fs::read(&wire.store_path).expect("seeded file");
 
-    fs::create_dir(wire.store_path.with_file_name("saved-searches.json.tmp"))
-        .expect("block the temporary sibling");
+    fs::create_dir(wire.store_path.with_file_name("saved-searches.json.lock"))
+        .expect("block the write lock");
     assert_eq!(
         kind(wire.save("Lost", json!({ "name": "*.rs" }))),
         ApiErrorKind::SavedSearchIo
@@ -370,10 +373,13 @@ fn a_failed_write_or_future_schema_keeps_prior_data_and_the_search() {
         [SavedSearchInfo {
             name: "Kept".to_owned(),
             scope: FindScope::Custom,
+            criteria: Some(expected_draft(saved_args())),
         }]
     );
     assert_eq!(wire.search_state(), before_search);
 
+    // The cause is fixed; now the file itself is what is wrong.
+    fs::remove_dir(wire.store_path.with_file_name("saved-searches.json.lock")).expect("unblock");
     let future = r#"{"version": 9, "searches": []}"#;
     fs::write(&wire.store_path, future).expect("future file");
     let expected = ApiErrorKind::SavedSearchUnsupportedVersion {
@@ -446,4 +452,134 @@ fn saved_search_commands_are_catalogued() {
             "`{id}` must be catalogued"
         );
     }
+}
+
+/// The counterpart of the test above: a root of a **connected** saved
+/// connection, saved with the identity it was captured with, loads
+/// `Available` — so an implementation that reports every remote root as
+/// unavailable fails here — and turns `Unavailable` only once the
+/// connection is gone. A root whose saved identity names some other place
+/// (same path, other host) is unavailable even while the connection is up.
+#[test]
+fn a_connected_remote_root_loads_available_until_its_connection_goes() {
+    use helm_core::{AutoReconnectOptions, ConnectionKind, ConnectionStore, SavedConnection};
+    use helm_platform::credentials::{
+        sftp_account, CredentialStore, FakeCredentialStore, SFTP_SERVICE,
+    };
+    use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+    use helm_vfs::{LocalProvider, VfsProvider};
+
+    let server = FixtureServer::start(&[(
+        "team",
+        FixtureNode::Dir(&[("report.log", FixtureNode::File(b"remote"))]),
+    )]);
+    let local = tempfile::tempdir().expect("local root");
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(LocalProvider::new(local.path().to_path_buf()))
+            as Arc<dyn VfsProvider + Send + Sync>,
+    );
+    let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
+    let store_dir = tempfile::tempdir().expect("store dir");
+    let store_path = store_dir.path().join("saved-searches.json");
+    ws.attach_saved_search_store(SavedSearchStore::at(&store_path));
+
+    let host = server.addr().ip().to_string();
+    let port = server.addr().port();
+    let connections = tempfile::tempdir().expect("connections");
+    let connection_store = ConnectionStore::at(connections.path().join("connections.toml"));
+    connection_store
+        .save(SavedConnection {
+            id: String::new(),
+            nickname: "Team Vault".to_owned(),
+            kind: ConnectionKind::Sftp,
+            host: host.clone(),
+            port,
+            username: FIXTURE_USER.to_owned(),
+            remote_root: Some("/".to_owned()),
+            share: None,
+            auto_reconnect: false,
+        })
+        .expect("save connection");
+    ws.set_connection_store(connection_store);
+    let credentials = Arc::new(FakeCredentialStore::new());
+    credentials
+        .set(
+            SFTP_SERVICE,
+            &sftp_account(FIXTURE_USER, &host, port),
+            FIXTURE_PASS,
+        )
+        .expect("seed credential");
+    ws.set_credential_store(credentials);
+    let location = ws
+        .connect_saved(
+            "Team Vault",
+            &AutoReconnectOptions {
+                insecure_accept_any_host_key: true,
+                ..AutoReconnectOptions::default()
+            },
+        )
+        .expect("connect saved connection");
+    let root = ws
+        .list_locations(false)
+        .into_iter()
+        .find(|candidate| candidate.id == location)
+        .expect("registered location")
+        .root;
+    let team = format!(
+        "{}/team",
+        VPath::from_os_path(&root).expect("remote root").display()
+    );
+
+    let identity = |host: &str| {
+        json!({
+            "protocol": "sftp",
+            "host": host,
+            "port": port,
+            "username": FIXTURE_USER,
+            "root": "/",
+            "relative_path": "team"
+        })
+    };
+    let mut wire = Wire {
+        ws,
+        registry: build_registry().expect("registry"),
+        keymap: default_keymap().expect("keymap"),
+        _store_dir: store_dir,
+        store_path,
+    };
+    wire.save(
+        "Vault",
+        json!({
+            "scope": "custom",
+            "roots": [
+                { "path": team, "remote": identity(&host) },
+                { "path": team, "remote": identity("someone-else.example") }
+            ],
+            "name": "*.log"
+        }),
+    )
+    .expect("save");
+
+    assert_eq!(
+        wire.load("Vault").expect("load while connected").roots,
+        [
+            SavedSearchRootState::Available,
+            SavedSearchRootState::Unavailable
+        ],
+        "the connected root is available; a root naming another host is not"
+    );
+
+    wire.ws
+        .disconnect_location(&location)
+        .expect("disconnect the connection");
+    assert_eq!(
+        wire.load("Vault").expect("load after disconnect").roots,
+        [
+            SavedSearchRootState::Unavailable,
+            SavedSearchRootState::Unavailable
+        ]
+    );
+    drop(server);
 }

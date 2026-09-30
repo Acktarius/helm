@@ -365,8 +365,18 @@ impl ViewerSession {
         self.preview_max
     }
 
-    pub(super) fn content_start(&self) -> u64 {
+    /// Byte offset of the first content byte (0, or 3 after a UTF-8 BOM).
+    pub(crate) fn content_start(&self) -> u64 {
         self.content_start
+    }
+
+    /// At most `max` bytes of the text from its first content byte (after a
+    /// UTF-8 BOM), read in `chunk_size` reads through this session's own
+    /// handle — the bounded read behind the find result preview.
+    pub(crate) fn read_text_prefix(&self, max: u64) -> Result<Vec<u8>> {
+        let mut handle = self.open_handle()?;
+        self.skip_bytes(&mut handle, self.content_start)?;
+        self.read_prefix(&mut handle, usize::try_from(max).unwrap_or(usize::MAX))
     }
 
     pub(super) fn line_index(&self) -> &[u64] {

@@ -22,6 +22,7 @@
 //! | [`settings_file`] | settings file path policy (`HELM_SETTINGS_FILE` / platform default) |
 //! | [`connections_file`] | connections file path policy (`HELM_CONNECTIONS_FILE` / platform default) |
 //! | [`hotlist_file`] | hotlist file path policy (`HELM_HOTLIST_FILE` / platform default) |
+//! | [`saved_searches_file`] | saved find searches file path policy (`HELM_SAVED_SEARCHES_FILE` / platform default) |
 //! | [`keymap_file`] | keymap override file path policy (`HELM_KEYMAP_FILE` / platform default) |
 //! | [`session_file`] | session file path policy (`HELM_SESSION_FILE` / platform default) |
 //! | [`bridge`] | the only place the renderer meets `helm-api` — forwards, never decides |
@@ -53,6 +54,7 @@ mod listing_stall_autorun;
 mod networking_autorun;
 pub mod queue_dir;
 mod queue_loop;
+pub mod saved_searches_file;
 pub mod session_file;
 pub mod settings_file;
 mod state;

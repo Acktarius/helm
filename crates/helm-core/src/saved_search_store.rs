@@ -65,12 +65,30 @@
 //!
 //! # Writes
 //!
-//! Every mutation re-reads the file first — so an unsupported or malformed
-//! file refuses the mutation and stays as it is — then writes the complete
-//! document to the sibling `saved-searches.json.tmp` and renames it over the
-//! target. A failed write is [`SavedSearchError::Io`] and leaves the previous
-//! file intact. Nothing is cached: every read goes to the file, so no
-//! caller can observe a change before it is on disk.
+//! Every mutation takes the file's write lock, re-reads the file inside it —
+//! so an unsupported or malformed file refuses the mutation and stays as it
+//! is, and a save another process made a moment ago is never overwritten —
+//! then writes the complete document to a temporary sibling
+//! (`saved-searches.json.<pid>-<n>.tmp`, unique per write), `sync_all`s it
+//! (as `connections.rs` and `session_store.rs` do, so a power loss cannot
+//! publish a rename ahead of its data) and renames it over the target. A
+//! failed write is [`SavedSearchError::Io`], removes its temporary and leaves
+//! the previous file intact. Nothing is cached: every read goes to the file,
+//! so no caller can observe a change before it is on disk.
+//!
+//! **Concurrent writers.** The desktop, the terminal shell and the CLI can
+//! share one file, and no other store in this crate has a cross-process
+//! lock to reuse, so this one has a small advisory one: the sibling
+//! `saved-searches.json.lock`, created exclusively (`create_new`) for the
+//! length of one read-modify-write and removed after it. A writer that finds
+//! it held waits (polling, at most ten seconds, then fails
+//! [`SavedSearchError::Io`] naming the lock so the user can retry); a lock
+//! older than thirty seconds is a crashed writer's and is broken. Whoever
+//! holds the lock also deletes any `<file>.*.tmp` siblings, which can only be
+//! a crashed writer's leftovers. Reads take no lock — the rename is atomic,
+//! so a reader sees the old file or the new one. The recent-searches history
+//! has its own lock, `saved-searches.recent.json.lock`. A lock path that is a
+//! folder fails immediately.
 //!
 //! # Recent searches
 //!
@@ -104,7 +122,10 @@
 //! (`Workspace::start_find`); this store only keeps the list.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use helm_api::{
     FindCriteriaDraft, SavedSearchNameProblem, RECENT_SEARCHES_MAX, SAVED_SEARCHES_MAX,
@@ -257,6 +278,7 @@ impl SavedSearchStore {
         overwrite: bool,
     ) -> Result<Vec<SavedSearch>, SavedSearchError> {
         let name = valid_name(name)?;
+        let _lock = WriteLock::acquire(&self.path)?;
         let mut searches = self.read()?;
         let entry = SavedSearch {
             name,
@@ -284,6 +306,7 @@ impl SavedSearchStore {
     /// and criteria; returns the stored list.
     pub fn rename(&self, name: &str, new_name: &str) -> Result<Vec<SavedSearch>, SavedSearchError> {
         let new_name = valid_name(new_name)?;
+        let _lock = WriteLock::acquire(&self.path)?;
         let mut searches = self.read()?;
         let index = position(&searches, name)?;
         if let Some(other) = find(&searches, &new_name).filter(|other| *other != index) {
@@ -298,6 +321,7 @@ impl SavedSearchStore {
 
     /// Delete the entry `name` addresses; returns the stored list.
     pub fn delete(&self, name: &str) -> Result<Vec<SavedSearch>, SavedSearchError> {
+        let _lock = WriteLock::acquire(&self.path)?;
         let mut searches = self.read()?;
         let index = position(&searches, name)?;
         searches.remove(index);
@@ -355,6 +379,7 @@ impl SavedSearchStore {
         criteria: &FindCriteria,
     ) -> Result<Vec<FindCriteriaDraft>, SavedSearchError> {
         let entry = criteria.draft();
+        let _lock = WriteLock::acquire(&self.recent_path())?;
         let mut recent = self.recent()?;
         recent.retain(|existing| *existing != entry);
         recent.insert(0, entry);
@@ -367,11 +392,15 @@ impl SavedSearchStore {
     /// cannot read is refused and left as it is, like any other mutation.
     pub fn clear_recent(&self) -> Result<(), SavedSearchError> {
         let path = self.recent_path();
-        // Read first: a newer or malformed history refuses the clear.
-        self.recent()?;
+        // A missing history stays missing (and takes no lock: nothing to
+        // write); a newer or malformed one refuses the clear below.
         if !path.exists() {
+            self.recent()?;
             return Ok(());
         }
+        let _lock = WriteLock::acquire(&path)?;
+        // Read first, inside the lock: a newer or malformed history refuses.
+        self.recent()?;
         self.write_recent(&[])
     }
 
@@ -475,9 +504,140 @@ fn read_versioned(
     }
 }
 
-/// Write `document` to the sibling `<file name>.tmp` and rename it over
-/// `path`, creating the parent folder first. A failure leaves `path` as it
-/// was.
+/// Longest a writer waits for another writer's lock.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// A lock older than this belongs to a writer that died holding it.
+const LOCK_STALE: Duration = Duration::from_secs(30);
+/// Polling interval while a lock is held.
+const LOCK_POLL: Duration = Duration::from_millis(20);
+
+/// Process-wide counter that makes each write's temporary name unique.
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// The advisory lock of one file (see the module's *Concurrent writers*),
+/// held until dropped.
+struct WriteLock {
+    lock: PathBuf,
+}
+
+impl WriteLock {
+    /// Take `<path>.lock`, waiting up to [`LOCK_WAIT`], then remove the
+    /// temporaries a crashed writer left beside `path`.
+    fn acquire(path: &Path) -> Result<Self, SavedSearchError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|error| io_error(parent, &error))?;
+            }
+        }
+        let lock = sibling(path, ".lock");
+        let started = std::time::Instant::now();
+        let mut refused_without_a_lock = 0_u32;
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock)
+            {
+                Ok(mut file) => {
+                    // Who holds it, for a human looking at a stuck lock.
+                    let _ = writeln!(file, "{}", std::process::id());
+                    let held = Self { lock };
+                    held.remove_leftover_temporaries(path);
+                    return Ok(held);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    match std::fs::metadata(&lock) {
+                        Ok(meta) if meta.is_dir() => {
+                            return Err(io_error_text(
+                                &lock,
+                                "the lock path is a folder; remove it and retry".to_owned(),
+                            ));
+                        }
+                        Ok(meta) => {
+                            let age = meta.modified().ok().and_then(|modified| {
+                                SystemTime::now().duration_since(modified).ok()
+                            });
+                            if age.is_some_and(|age| age > LOCK_STALE) {
+                                // A crashed writer's; whoever removes it first wins.
+                                let _ = std::fs::remove_file(&lock);
+                                continue;
+                            }
+                        }
+                        // Not there: it was released (or is mid-delete on
+                        // Windows). A real permission problem never shows a
+                        // lock, so give up on it after a few looks.
+                        Err(_) => {
+                            refused_without_a_lock += 1;
+                            if refused_without_a_lock > 50 {
+                                return Err(io_error(&lock, &error));
+                            }
+                        }
+                    }
+                }
+                Err(error) => return Err(io_error(&lock, &error)),
+            }
+            if started.elapsed() > LOCK_WAIT {
+                return Err(io_error_text(
+                    &lock,
+                    format!(
+                        "another Helm process is still writing this file after {} s; retry in a moment",
+                        LOCK_WAIT.as_secs()
+                    ),
+                ));
+            }
+            std::thread::sleep(LOCK_POLL);
+        }
+    }
+
+    /// Delete `<file>.<pid>-<n>.tmp` siblings: only a writer holding the
+    /// lock has one, so under the lock they are a dead writer's.
+    fn remove_leftover_temporaries(&self, path: &Path) {
+        let (Some(parent), Some(file)) = (path.parent(), path.file_name()) else {
+            return;
+        };
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let prefix = format!("{}.", file.to_string_lossy());
+        let Ok(entries) = std::fs::read_dir(parent) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&prefix) && name.ends_with(".tmp") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.lock);
+    }
+}
+
+/// `path` with `suffix` appended to its file name.
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Write `document` to a unique temporary sibling, `sync_all` it and rename
+/// it over `path`, creating the parent folder first. The caller holds the
+/// [`WriteLock`]. A failure leaves `path` as it was and removes the
+/// temporary.
 fn write_atomically(path: &Path, document: &impl Serialize) -> Result<(), SavedSearchError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -487,19 +647,35 @@ fn write_atomically(path: &Path, document: &impl Serialize) -> Result<(), SavedS
     let mut body =
         serde_json::to_string_pretty(document).map_err(|error| syntax(path, error.to_string()))?;
     body.push('\n');
-    let mut name = path
-        .file_name()
-        .map(|name| name.to_os_string())
-        .unwrap_or_default();
-    name.push(".tmp");
-    let temp_path = path.with_file_name(name);
-    std::fs::write(&temp_path, body).map_err(|error| io_error(&temp_path, &error))?;
+    let temp_path = next_temp_path(path);
+    let staged = std::fs::File::create(&temp_path).and_then(|mut file| {
+        file.write_all(body.as_bytes())?;
+        // Data on disk before the rename can publish it.
+        file.sync_all()
+    });
+    if let Err(error) = staged {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(io_error(&temp_path, &error));
+    }
     std::fs::rename(&temp_path, path).map_err(|error| {
         // The target is untouched; do not leave the new document behind as
         // if it were in effect.
         let _ = std::fs::remove_file(&temp_path);
         io_error(path, &error)
     })
+}
+
+/// The temporary name the next write of `path` uses.
+fn next_temp_path(path: &Path) -> PathBuf {
+    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    sibling(path, &format!(".{}-{sequence}.tmp", std::process::id()))
+}
+
+fn io_error_text(path: &Path, reason: String) -> SavedSearchError {
+    SavedSearchError::Io {
+        path: path.display().to_string(),
+        reason,
+    }
 }
 
 fn syntax(path: &Path, reason: String) -> SavedSearchError {

@@ -5165,6 +5165,233 @@ expression: rendered
         }
       ]
     },
+    "FindPreview": {
+      "description": "Answer of [`Query::FindPreview`]: bounded text context for one hit, read lazily when asked. It names the session and hit it was cut for, so a caller can drop an answer that arrives after its cursor moved on.",
+      "type": "object",
+      "required": [
+        "changed",
+        "content",
+        "hit",
+        "path",
+        "session"
+      ],
+      "properties": {
+        "changed": {
+          "description": "The file's size or modified time now differ from what the search saw: the content below is the file as it is now, which may no longer be what matched. `false` for a folder (not compared).",
+          "type": "boolean"
+        },
+        "content": {
+          "$ref": "#/definitions/FindPreviewContent"
+        },
+        "hit": {
+          "description": "The hit's stable id ([`FindResultHit::hit`]).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "path": {
+          "description": "The hit's full path (display string).",
+          "type": "string"
+        },
+        "session": {
+          "description": "The session the hit belongs to ([`FindResultsPage::session`]).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FindPreviewContent": {
+      "description": "What a [`FindPreview`] could show for its hit.",
+      "oneOf": [
+        {
+          "description": "Text lines around the first content match — or from the top of the file when the search had no positive content criterion, or no match lies within the scan bound.",
+          "type": "object",
+          "required": [
+            "content_searched",
+            "kind",
+            "lines",
+            "scan_complete",
+            "scanned_bytes"
+          ],
+          "properties": {
+            "content_searched": {
+              "description": "The search had a positive content criterion (`contains` / `regex`), matched here with the search's own rules. A `not_contains` or name-only search has no match to locate.",
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "text"
+              ]
+            },
+            "lines": {
+              "description": "At most [`FIND_PREVIEW_LEADING_LINES`] consecutive lines.",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FindPreviewLine"
+              }
+            },
+            "match_line": {
+              "description": "Zero-based line of the first line the search's content criterion matches within the scanned bytes; `None` when there is none (or nothing was searched for).",
+              "default": null,
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "scan_complete": {
+              "description": "The scan reached the end of the file.",
+              "type": "boolean"
+            },
+            "scanned_bytes": {
+              "description": "Bytes of the file this preview scanned (at most [`FIND_PREVIEW_SCAN_MAX_BYTES`]).",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "description": "Not previewable as text; the hit is still openable.",
+          "type": "object",
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unsupported"
+              ]
+            },
+            "reason": {
+              "$ref": "#/definitions/FindPreviewUnsupported"
+            }
+          }
+        },
+        {
+          "description": "The file could not be read now (removed, locked, permission, …).",
+          "type": "object",
+          "required": [
+            "failure",
+            "kind"
+          ],
+          "properties": {
+            "failure": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unreadable"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "FindPreviewLine": {
+      "description": "One line of a [`FindPreviewContent::Text`] preview.",
+      "type": "object",
+      "required": [
+        "byte_offset",
+        "clipped_end",
+        "clipped_start",
+        "line",
+        "text"
+      ],
+      "properties": {
+        "byte_offset": {
+          "description": "Byte offset in the file of `text`'s first byte.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "clipped_end": {
+          "description": "Bytes of the line follow `text`.",
+          "type": "boolean"
+        },
+        "clipped_start": {
+          "description": "Bytes of the line precede `text`.",
+          "type": "boolean"
+        },
+        "line": {
+          "description": "Zero-based line number in the file.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "matches": {
+          "description": "Where the search's content criterion matches inside `text` (UTF-8 byte offsets into `text`; at most [`FIND_PREVIEW_LINE_SPANS_MAX`]).",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FindPreviewSpan"
+          }
+        },
+        "text": {
+          "description": "The line (without its line break), at most [`FIND_PREVIEW_LINE_MAX_BYTES`]; invalid UTF-8 is shown lossily.",
+          "type": "string"
+        }
+      }
+    },
+    "FindPreviewSpan": {
+      "description": "One match inside a [`FindPreviewLine`]: `text[start..end]`.",
+      "type": "object",
+      "required": [
+        "end",
+        "start"
+      ],
+      "properties": {
+        "end": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "start": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FindPreviewUnsupported": {
+      "description": "Why a hit has no text preview ([`FindPreviewContent::Unsupported`]).",
+      "oneOf": [
+        {
+          "description": "The hit is a folder.",
+          "type": "string",
+          "enum": [
+            "folder"
+          ]
+        },
+        {
+          "description": "Binary content (the viewer's hex mode, or a NUL byte where find's binary probe looks).",
+          "type": "string",
+          "enum": [
+            "binary"
+          ]
+        },
+        {
+          "description": "An image the viewer shows as a picture, not text.",
+          "type": "string",
+          "enum": [
+            "image"
+          ]
+        },
+        {
+          "description": "A document format (PDF, office, e-book) whose text is not plain.",
+          "type": "string",
+          "enum": [
+            "document"
+          ]
+        }
+      ]
+    },
     "FindQueryInfo": {
       "description": "Bounded summary of the criteria a find session was started with, as core resolved them at `find.start` (an omitted root is the pane path the walk used; empty content is no content criterion). Field names match `find.start`'s arguments so a frontend can reopen the search from it.\n\nBounded: every free text is a [`FindQueryText`] (at most [`FIND_QUERY_TEXT_MAX_BYTES`] each); `roots` holds at most [`FIND_MAX_ROOTS`]; each exclusion list at most [`FIND_MAX_EXCLUDE_PATTERNS`] patterns of at most [`FIND_EXCLUDE_PATTERN_MAX_BYTES`]; `extension_groups` at most [`FIND_MAX_EXTENSION_GROUPS`] ids of at most [`FIND_EXTENSION_GROUP_ID_MAX_BYTES`]; a date range's zone at most [`FIND_TIMEZONE_MAX_BYTES`]. Everything else is fixed-size.\n\nThe legacy fields (`root`, `match_case`, `regex`, `whole_words`, `modified_within_days`) keep being reported for older readers: `root` is the first resolved root, `match_case` the name case flag, `regex` whether the name mode is regex, `whole_words` the content whole-word flag, and `modified_within_days` the day count of a `within … days` age. The fields after them are the full typed model; every one is defaulted, so a summary from an older core reads as today's defaults.",
       "type": "object",
@@ -8304,6 +8531,35 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Bounded text context for one hit of the active find session ([`FindPreview`]) — the Find dialog's F3 preview. `session` and `hit` are required: a replaced session is refused with [`ApiErrorKind::StaleFindSession`] and an id past the collected hits with [`ApiErrorKind::FindHitOutOfRange`], never answered for another hit. Reads at most [`FIND_PREVIEW_SCAN_MAX_BYTES`] of the hit's file through the viewer's text seam, lazily (only when asked) and never lists anything. Refused with [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`] like [`Self::Find`].",
+          "type": "object",
+          "required": [
+            "FindPreview"
+          ],
+          "properties": {
+            "FindPreview": {
+              "type": "object",
+              "required": [
+                "hit",
+                "session"
+              ],
+              "properties": {
+                "hit": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "session": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Every saved search, in saved order (at most [`SAVED_SEARCHES_MAX`]), read from the attached store at the time of the query. Refused with [`ApiErrorKind::NoWorkspace`] without a workspace, and with the store's typed error ([`ApiErrorKind::SavedSearchSyntax`], [`ApiErrorKind::SavedSearchUnsupportedVersion`], [`ApiErrorKind::SavedSearchIo`]) when the file cannot be read as this build's schema — never as an empty list.",
           "type": "string",
           "enum": [
@@ -9167,6 +9423,19 @@ expression: rendered
           "properties": {
             "FindResults": {
               "$ref": "#/definitions/FindResultsPage"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::FindPreview`] — one hit's bounded text context.",
+          "type": "object",
+          "required": [
+            "FindPreview"
+          ],
+          "properties": {
+            "FindPreview": {
+              "$ref": "#/definitions/FindPreview"
             }
           },
           "additionalProperties": false
@@ -10288,6 +10557,17 @@ expression: rendered
         "scope"
       ],
       "properties": {
+        "criteria": {
+          "description": "The complete criteria, so a list (the Saved page) can summarize every entry from this one answer instead of loading each with [`Query::SavedSearch`]. Additive: absent from an older core's answer and treated as \"load it to see\" by a client that needs it.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindCriteriaDraft"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "description": "The name, as saved (trimmed; at most [`SAVED_SEARCH_NAME_MAX_BYTES`]).",
           "type": "string"

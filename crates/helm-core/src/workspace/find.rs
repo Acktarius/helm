@@ -287,6 +287,13 @@ impl Workspace {
         Ok(session)
     }
 
+    /// `Query::FindPreview`: bounded text context for hit `hit` of
+    /// `session` — a replaced session is [`CoreError::StaleFindSession`],
+    /// never answered for the replacement.
+    pub fn find_preview(&mut self, session: u64, hit: u64) -> Result<helm_api::FindPreview> {
+        self.checked_find_session(Some(session))?.preview(hit)
+    }
+
     /// `find.refine`: replace the session's refined result view. Rebuilds
     /// over every collected hit; nothing is listed, stat'ed or read.
     pub fn refine_find_results(&mut self, args: FindRefineArgs) -> Result<()> {

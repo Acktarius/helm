@@ -23,6 +23,7 @@ use super::extension_groups::has_extension;
 use super::results::ResultView;
 
 use super::content::{content_scan, ContentMatchOptions, ContentMatcher, ContentScan};
+use super::preview::{preview_hit, PreviewSource};
 
 fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -670,6 +671,9 @@ pub struct FindSession {
     /// The refined result view and the result cursor (by hit id) — see
     /// [`super::results`]. Owned by the session, so both go with it.
     view: ResultView,
+    /// The provider walked and the compiled content matcher, kept so a hit
+    /// can be previewed with the search's own rules ([`Self::preview`]).
+    preview: PreviewSource,
 }
 
 impl std::fmt::Debug for FindSession {
@@ -745,9 +749,17 @@ impl FindSession {
         let content_matcher = match query.content_pattern.as_deref() {
             None => None,
             Some(pattern) if query.filters.content_regex => {
-                Some(ContentMatcher::regex(pattern, content_options)?)
+                Some(Arc::new(ContentMatcher::regex(pattern, content_options)?))
             }
-            Some(needle) => Some(ContentMatcher::new(needle, content_options)),
+            Some(needle) => Some(Arc::new(ContentMatcher::new(needle, content_options))),
+        };
+        // A `not_contains` hit has no match to locate in its preview.
+        let preview = PreviewSource {
+            provider: Arc::clone(&provider),
+            matcher: content_matcher
+                .as_ref()
+                .filter(|_| !query.filters.content_negated)
+                .map(Arc::clone),
         };
         let RootPlan {
             walked,
@@ -834,6 +846,7 @@ impl FindSession {
             summary,
             submitted: None,
             view: ResultView::new(),
+            preview,
         })
     }
 
@@ -1023,6 +1036,19 @@ impl FindSession {
             .ok_or(CoreError::FindHitOutOfRange { index: hit, total })?;
         self.view.set_cursor(id);
         Ok(())
+    }
+
+    /// Bounded text context for hit `hit` (`Query::FindPreview`): reads the
+    /// hit's file through the viewer seam (see [`super::preview`]), never
+    /// lists. An id past the collected hits is
+    /// [`CoreError::FindHitOutOfRange`], never another hit's context.
+    pub fn preview(&self, hit: u64) -> Result<helm_api::FindPreview> {
+        let total = self.hit_count();
+        let found = usize::try_from(hit)
+            .ok()
+            .and_then(|index| self.hit_at(index))
+            .ok_or(CoreError::FindHitOutOfRange { index: hit, total })?;
+        Ok(preview_hit(&self.preview, self.source_id(), hit, &found))
     }
 
     /// Replace the refined view's filter and sort (`find.refine`) and
@@ -1383,7 +1409,7 @@ struct WalkContext {
     root_folds: Vec<bool>,
     /// Cloned per worker (see [`Matchers`]).
     matchers: Matchers,
-    content_matcher: Option<ContentMatcher>,
+    content_matcher: Option<Arc<ContentMatcher>>,
     chunk_size: usize,
     content_scan_limit: u64,
     max_workers: usize,

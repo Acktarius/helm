@@ -26,6 +26,7 @@ use crate::error::ShellError;
 use crate::hotlist_file::resolve_hotlist_store;
 use crate::keymap_file::resolve_keymap_store;
 use crate::queue_dir::prepare_queue_dir;
+use crate::saved_searches_file::resolve_saved_searches_store;
 use crate::session_file::resolve_session_store;
 use crate::settings_file::resolve_settings_store;
 
@@ -52,6 +53,12 @@ pub struct ShellState {
     /// Non-fatal: directory browsing still opens. The store stays detached,
     /// so hotlist mutations fail closed instead of reporting a false success.
     hotlist_error: Option<String>,
+    /// Actionable reason the saved-searches store could not be resolved.
+    ///
+    /// Non-fatal: browsing and searching still work. The store stays
+    /// detached, so `find.saved.*` fail closed with a typed error instead of
+    /// reporting a save that went nowhere.
+    saved_searches_error: Option<String>,
     /// Actionable reason the settings store failed — either the path could
     /// not be resolved, or the path resolved but `settings.toml` failed to
     /// *parse*, including a parse failure discovered while composing the
@@ -344,6 +351,21 @@ impl ShellState {
             eprintln!("helm-desktop: hotlist: {reason}");
         }
 
+        // Saved find searches: attaching reads nothing (every operation reads
+        // the file it uses), so only an unresolvable platform data directory
+        // can fail here — reported, and `find.saved.*` then fail closed with a
+        // typed error rather than saving into a store that does not exist.
+        let saved_searches_error = match resolve_saved_searches_store() {
+            Ok(store) => {
+                workspace.attach_saved_search_store(store);
+                None
+            }
+            Err(reason) => Some(reason),
+        };
+        if let Some(reason) = &saved_searches_error {
+            eprintln!("helm-desktop: saved searches: {reason}");
+        }
+
         let (queue_dir, queue_error) = match prepare_queue_dir() {
             Ok(dir) => match attach_queue_engine(&mut workspace, &dir) {
                 Ok(()) => (Some(dir), None),
@@ -453,6 +475,7 @@ impl ShellState {
             queue_dir,
             queue_error,
             hotlist_error,
+            saved_searches_error,
             settings_error,
             session_error,
             session_load_error,
@@ -485,6 +508,11 @@ impl ShellState {
     /// Non-fatal hotlist resolution/load failure from startup, if any.
     pub fn hotlist_error(&self) -> Option<&str> {
         self.hotlist_error.as_deref()
+    }
+
+    /// Non-fatal saved-searches resolution failure from startup, if any.
+    pub fn saved_searches_error(&self) -> Option<&str> {
+        self.saved_searches_error.as_deref()
     }
 
     /// Actionable reason a configured keymap.toml overrides layer was
@@ -1079,6 +1107,58 @@ mod tests {
             other => panic!("expected a hotlist snapshot, got {other:?}"),
         }
         assert_eq!(state.hotlist_error(), None);
+    }
+
+    /// workspace-find-redesign 7.3: the desktop attaches the saved-search
+    /// store `HELM_SAVED_SEARCHES_FILE` names before the renderer can query
+    /// it. The renderer's Saved page reads `Query::SavedSearches` and saves
+    /// through `find.saved.save`, both through the bridge — so a seeded file
+    /// must be listed, and a save must land in that same file (never the
+    /// platform default). The variable name is spelled out on purpose: it is
+    /// the documented contract.
+    #[test]
+    fn startup_attaches_the_saved_searches_file_the_environment_names() {
+        let _guard = helm_testkit::env::env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).expect("root");
+        let saved_file = dir.path().join("seeded-saved-searches.json");
+        std::fs::write(
+            &saved_file,
+            r#"{"version": 1, "searches": [{"name": "Seeded", "criteria": {"name": "*.rs"}}]}"#,
+        )
+        .expect("seed saved-searches.json");
+        let _override =
+            helm_testkit::env::scoped_var("HELM_SAVED_SEARCHES_FILE", Some(saved_file.as_os_str()));
+        let _pinned = crate::test_support::fill_unset_stores_in(dir.path());
+
+        let state = ShellState::open(&root).expect("saved searches must not block startup");
+
+        let names = |state: &ShellState| match crate::bridge::ask(state, Query::SavedSearches)
+            .expect("saved searches query")
+        {
+            QueryResult::SavedSearches(entries) => entries
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>(),
+            other => panic!("expected saved searches, got {other:?}"),
+        };
+        assert_eq!(names(&state), ["Seeded"]);
+        assert_eq!(state.saved_searches_error(), None);
+
+        crate::bridge::dispatch(
+            &state,
+            helm_api::Command::Execute {
+                id: "find.saved.save".to_owned(),
+                args: serde_json::json!({ "name": "Added", "criteria": { "name": "*.md" } }),
+            },
+        )
+        .expect("save through the bridge");
+        assert_eq!(names(&state), ["Seeded", "Added"]);
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&saved_file).expect("file"))
+                .expect("JSON");
+        assert_eq!(written["searches"][1]["name"], "Added");
     }
 
     /// A malformed hotlist is a config problem, not a reason to lose the

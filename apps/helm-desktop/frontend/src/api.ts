@@ -59,6 +59,8 @@ export interface ConfigDiagnostics {
   keymapError: string | null;
   hotlistError: string | null;
   discoveryError: string | null;
+  /** Why the saved find searches store could not be attached (shown on the Find dialog's Saved page). */
+  savedSearchesError?: string | null;
 }
 
 export async function configDiagnostics(): Promise<ConfigDiagnostics> {

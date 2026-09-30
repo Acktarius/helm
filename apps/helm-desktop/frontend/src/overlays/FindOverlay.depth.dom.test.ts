@@ -76,9 +76,16 @@ describe("everyday criteria", () => {
   it("offers core's file types and the four search scopes", async () => {
     mountFind({ hits: [], groups: GROUPS, activePanePath: "/search" });
     await settle();
-    const types = [...byTestId<HTMLSelectElement>("find-file-type").options].map((o) => [o.value, o.text]);
+    // Several types can be ticked (task 7.7): the field is a toggle that
+    // opens core's checklist, and says "Any type" while nothing is ticked.
+    const toggle = byTestId("find-file-type");
+    expect(toggle.textContent?.trim()).toBe("Any type");
+    toggle.click();
+    await settle();
+    const types = [
+      ...byTestId("find-file-type-options").querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    ].map((box) => [box.value, box.closest("label")?.textContent?.trim()]);
     expect(types).toEqual([
-      ["", "Any type"],
       ["images", "Images"],
       ["code", "Source code"],
     ]);
@@ -163,7 +170,10 @@ describe("search scope", () => {
     const { backend } = mountFind({ hits: [], groups: GROUPS, activePanePath: "/search" });
     await settle();
     await typeInto("find-name-input", "x");
-    await change("find-file-type", "code");
+    byTestId("find-file-type").click();
+    await settle();
+    byTestId<HTMLInputElement>("find-file-type-option-code").click();
+    await settle();
     await clickTestId("find-start");
     expect(starts(backend).at(-1)).toEqual({
       name: "x",

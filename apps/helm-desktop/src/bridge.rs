@@ -105,6 +105,10 @@ pub struct ConfigDiagnostics {
     /// was malformed, unsupported, or unreadable. Browsing remains available
     /// while hotlist mutation fails closed.
     pub hotlist_error: Option<String>,
+    /// Actionable reason the saved find searches path could not be resolved.
+    /// The Find dialog's Saved page shows it; saved-search commands fail
+    /// closed with a typed error meanwhile.
+    pub saved_searches_error: Option<String>,
     /// Actionable reason the desktop-lifetime discovery worker could not
     /// start. Explicit one-shot discovery and normal browsing remain usable.
     pub discovery_error: Option<String>,
@@ -126,6 +130,7 @@ impl ConfigDiagnostics {
             connections_error: state.connections_error().map(str::to_owned),
             keymap_error: state.keymap_error().map(str::to_owned),
             hotlist_error: state.hotlist_error().map(str::to_owned),
+            saved_searches_error: state.saved_searches_error().map(str::to_owned),
             discovery_error: state.discovery_error().map(str::to_owned),
         }
     }
@@ -526,12 +531,14 @@ mod tests {
             connections_error: None,
             keymap_error: None,
             hotlist_error: Some("hotlist file is malformed".to_owned()),
+            saved_searches_error: Some("no data directory".to_owned()),
             discovery_error: None,
         };
 
         let json = serde_json::to_value(&diagnostics).expect("serialise");
 
         assert_eq!(json["hotlistError"], "hotlist file is malformed");
+        assert_eq!(json["savedSearchesError"], "no data directory");
     }
 }
 

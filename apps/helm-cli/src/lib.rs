@@ -1190,6 +1190,7 @@ Stdin grammar:
   exec <command-id>
   exec <command-id> <JSON argument object>
   exec-nowait <command-id> [<JSON argument object>]
+  exec-refused <command-id> [<JSON argument object>]   # must be refused; prints a refused: record and continues
   navigate <JSON-encoded VPathRepr string>
   wait                         # listings and viewer searches
   flush-session
@@ -1214,6 +1215,7 @@ Stdin grammar:
   query find-status [--session N]   # find counts/outcome/criteria, no hit rows
   query find-skipped [--session N] [--offset N] [--len N]   # skipped entries + reasons
   query find-results [--session N] [--view G] [--offset N] [--len N]   # refined hits (find.refine)
+  query find-preview --session N --hit H   # one hit's bounded text context (F3 preview)
   query-api <JSON-encoded Query>   # any Query variant, e.g. RecoverySnapshot/RestoreSnapshot
   command <JSON-encoded Command>   # any Command variant, e.g. StopRecoveryAttempt
 
@@ -4258,6 +4260,12 @@ enum Directive {
     /// Like [`Self::Exec`], but does **not** wait for listings — used to
     /// probe Slow / mid-hang `query window` before first-batch timeout.
     ExecNoWait { id: String, args: serde_json::Value },
+    /// `exec-refused <command-id> [<json>]`: dispatch a command that the
+    /// script expects core to refuse. The refusal is printed as
+    /// `refused: {"id":…,"error":…}` and the script goes on, so a later
+    /// query can prove the refusal left state alone; a command that is
+    /// accepted fails the script.
+    ExecRefused { id: String, args: serde_json::Value },
     /// `navigate <JSON-encoded VPathRepr string>`: dispatch typed navigation
     /// through the same frontend command surface, then wait for its listing.
     Navigate { path: VPathRepr },
@@ -4382,6 +4390,10 @@ enum Directive {
         offset: u64,
         len: Option<u32>,
     },
+    /// `query find-preview --session N --hit H`: print one hit's bounded
+    /// text context (match line, context lines, changed / unsupported /
+    /// unreadable) via [`Query::FindPreview`].
+    QueryFindPreview { session: u64, hit: u64 },
     /// `query view`: print the active viewer window (text / hex / image meta)
     /// at the current `view.goto` offset, or fail when no session is attached.
     QueryView,
@@ -4580,6 +4592,37 @@ fn parse_find_results(rest: &str) -> Result<Directive, CliError> {
         view,
         offset,
         len,
+    })
+}
+
+/// `--session N --hit H` — both required: a preview names the session and
+/// the stable hit id it is for (core refuses a replaced session).
+fn parse_find_preview(rest: &str) -> Result<Directive, CliError> {
+    let mut tokens = rest.split_whitespace();
+    let (mut session, mut hit) = (None, None);
+    while let Some(flag) = tokens.next() {
+        let value = tokens
+            .next()
+            .ok_or_else(|| CliError::Msg(format!("query find-preview: `{flag}` needs a value")))?;
+        let number = value.parse::<u64>().map_err(|_| {
+            CliError::Msg(format!(
+                "query find-preview: `{flag}` needs a number (got `{value}`)"
+            ))
+        });
+        match flag {
+            "--session" => session = Some(number?),
+            "--hit" => hit = Some(number?),
+            other => {
+                return Err(CliError::Msg(format!(
+                    "query find-preview: unknown flag `{other}` (expected `--session` or `--hit`)"
+                )))
+            }
+        }
+    }
+    let required = |flag: &str| CliError::Msg(format!("query find-preview: `{flag}` is required"));
+    Ok(Directive::QueryFindPreview {
+        session: session.ok_or_else(|| required("--session"))?,
+        hit: hit.ok_or_else(|| required("--hit"))?,
     })
 }
 
@@ -4782,7 +4825,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
             Ok(Directive::FlushSession)
         }
-        "exec" | "exec-nowait" => {
+        "exec" | "exec-nowait" | "exec-refused" => {
             let mut it = rest.splitn(2, char::is_whitespace);
             let id = it.next().unwrap_or("").trim().to_string();
             if id.is_empty() {
@@ -4800,7 +4843,9 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     ))
                 })?
             };
-            if keyword == "exec-nowait" {
+            if keyword == "exec-refused" {
+                Ok(Directive::ExecRefused { id, args })
+            } else if keyword == "exec-nowait" {
                 Ok(Directive::ExecNoWait { id, args })
             } else {
                 Ok(Directive::Exec { id, args })
@@ -4864,6 +4909,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                 "find-status" => parse_find_status(it.next().unwrap_or("").trim()),
                 "find-skipped" => parse_find_skipped(it.next().unwrap_or("").trim()),
                 "find-results" => parse_find_results(it.next().unwrap_or("").trim()),
+                "find-preview" => parse_find_preview(it.next().unwrap_or("").trim()),
                 "find" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
                         return Err(CliError::Msg(
@@ -4934,12 +4980,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -5594,6 +5640,11 @@ fn format_location_line(loc: &helm_core::Location) -> String {
 /// - `exec-nowait <command-id>` — same dispatch, but skips the listing wait
 ///   (and queue settle). Used with `query listing-status` / `query window`
 ///   to prove mid-hang queries stay non-blocking under `--hang-list`.
+/// - `exec-refused <command-id> [<json>]` — dispatch a command the script
+///   expects core to refuse: the refusal is printed as
+///   `refused: {"id":…,"error":…}` (the error text names the typed kind) and
+///   the script continues, so a following `query` can show the refusal left
+///   state alone. A command that is accepted fails the script.
 /// - `navigate <JSON-encoded VPathRepr string>` — dispatch typed
 ///   [`Command::Navigate`] and wait for its listing to complete.
 /// - `wait` — block until every open tab's listing is `complete` and any F3
@@ -5644,6 +5695,11 @@ fn format_location_line(loc: &helm_core::Location) -> String {
 ///   [`Query::FindResults`] (default 50 rows, at most 500). Nothing is
 ///   walked again. `exec find.set_cursor {"session":S,"hit":H}` and
 ///   `exec find.jump {"session":S,"hit":H}` act on a hit by id.
+/// - `query find-preview --session S --hit H` — one `find-preview: <json>`
+///   [`helm_api::FindPreview`]: the hit's bounded text context (at most
+///   [`helm_api::FIND_PREVIEW_SCAN_MAX_BYTES`] read; the first content match's
+///   line with context lines and spans), whether the file changed since the
+///   search, or why it has no text; via [`Query::FindPreview`].
 /// - `query view` — text / hex / image meta from the active viewer session via
 ///   [`Query::View`] (uses the offset last set by `exec view.goto`, default 0;
 ///   window length 50)
@@ -6074,6 +6130,28 @@ pub fn run_workspace_with_queue(
                     print!("{}", format_exec_result(&result)?);
                 }
             }
+            Directive::ExecRefused { id, args } => {
+                match execute_workspace_command(
+                    &mut ws,
+                    Command::Execute {
+                        id: id.clone(),
+                        args,
+                    },
+                ) {
+                    Err(error) => print!(
+                        "{}",
+                        json_record(
+                            "refused",
+                            &serde_json::json!({ "id": id, "error": error.to_string() })
+                        )?
+                    ),
+                    Ok(_) => {
+                        return Err(CliError::Msg(format!(
+                        "`exec-refused {id}` was accepted; the script expected core to refuse it"
+                    )))
+                    }
+                }
+            }
             Directive::Navigate { path } => {
                 handle_command(&mut ws, &ctx.registry, Command::Navigate { path })
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -6419,6 +6497,28 @@ pub fn run_workspace_with_queue(
                     unreachable!("Query::FindResults answers FindResults")
                 };
                 print!("{}", json_record("find-results", &page)?);
+            }
+            Directive::QueryFindPreview { session, hit } => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::FindPreview { session, hit },
+                )
+                .map_err(|e| {
+                    if matches!(e.kind, ApiErrorKind::NoFindSession) {
+                        CliError::Msg(
+                            "query find-preview: no active find session (start one with exec find.start)"
+                                .into(),
+                        )
+                    } else {
+                        CliError::Msg(describe_api_error(&e))
+                    }
+                })?;
+                let QueryResult::FindPreview(preview) = result else {
+                    unreachable!("Query::FindPreview answers FindPreview")
+                };
+                print!("{}", json_record("find-preview", &preview)?);
             }
             Directive::QueryView => {
                 let offset = ws.viewer_offset();

@@ -568,7 +568,7 @@ fn a_failed_history_write_is_reported_and_keeps_the_previous_history() {
     let before = fs::read(&wire.recent_path).expect("history file");
 
     let mut temp = wire.recent_path.clone().into_os_string();
-    temp.push(".tmp");
+    temp.push(".lock");
     fs::create_dir(PathBuf::from(temp)).expect("block the temporary sibling");
     wire.search(&logs_in("/here"));
     assert_eq!(wire.search_state().1.len(), 0, "the search itself ran");

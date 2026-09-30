@@ -219,8 +219,8 @@ fn a_failed_history_write_keeps_the_previous_file_and_reports_io() {
         .expect("record");
     let before = bytes(&store.recent_path());
     let mut temp = store.recent_path().into_os_string();
-    temp.push(".tmp");
-    fs::create_dir(PathBuf::from(temp)).expect("block the temporary sibling");
+    temp.push(".lock");
+    fs::create_dir(PathBuf::from(temp)).expect("block the history write lock");
     assert!(matches!(
         store.record_recent(&criteria(named("*.b"))),
         Err(SavedSearchError::Io { .. })

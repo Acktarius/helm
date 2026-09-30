@@ -1246,6 +1246,14 @@ fn handle_query_core(
                 workspace.find_results_page(session, view, offset, len)?,
             ))
         }
+        // workspace-find-redesign 7.6: one hit's bounded text context — a
+        // lazy read of that hit's file, never a walk.
+        Query::FindPreview { session, hit } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::FindPreview(
+                workspace.find_preview(session, hit)?,
+            ))
+        }
         // The versioned table `find.start` `extension_groups` names — no
         // workspace needed.
         Query::FindExtensionGroups => Ok(QueryResult::FindExtensionGroups(

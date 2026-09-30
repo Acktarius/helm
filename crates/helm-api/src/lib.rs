@@ -229,6 +229,14 @@
 //!   reported and never overwritten — an older core refuses every mutation of
 //!   a newer file rather than downgrading it. An older core refuses the new
 //!   queries as unknown variants and the new command ids as unknown commands.
+//!   **List answer carries the criteria (additive, 7.3 follow-up):**
+//!   [`SavedSearchInfo`] gains the optional `criteria` ([`FindCriteriaDraft`]),
+//!   so the Saved page summarizes the whole list from one
+//!   [`Query::SavedSearches`] instead of one [`Query::SavedSearch`] per entry
+//!   (each of which re-reads and re-validates the file). A client must treat
+//!   an absent `criteria` (an older core) as "load the entry to see it";
+//!   [`Query::SavedSearch`] is still how a draft with its root states is
+//!   loaded.
 //! - **Recent criteria (additions only).** A typed setting
 //!   `[find] record_recent_searches` (default `false`: criteria can hold
 //!   private content text) — [`Command::UpdateSettings`] gains the optional
@@ -292,6 +300,23 @@
 //!   cursor". An older core refuses the new query as an unknown variant,
 //!   the new command ids as unknown commands, and ignores `find.jump`'s new
 //!   keys (a newer frontend must not send them to one).
+//! - **Hit preview (additions only).** New: [`Query::FindPreview`]
+//!   (`{session, hit}`, both required) → [`QueryResult::FindPreview`]
+//!   ([`FindPreview`]): bounded text context for one hit, read lazily when
+//!   asked through the viewer's text seam — at most
+//!   [`FIND_PREVIEW_SCAN_MAX_BYTES`] scanned for the search's first content
+//!   match (its own case / whole-word / regex rules), then
+//!   [`FIND_PREVIEW_CONTEXT_LINES`] lines on each side (or the first
+//!   [`FIND_PREVIEW_LEADING_LINES`] lines when there is no match to centre
+//!   on), each line clipped to [`FIND_PREVIEW_LINE_MAX_BYTES`]. The answer
+//!   echoes `session` and `hit`, flags a file whose size or modified time
+//!   changed since the search (`changed` — the content is then the file as
+//!   it is now), and says why a folder, binary file, image or document has
+//!   no text ([`FindPreviewUnsupported`]) or why a read failed (the typed
+//!   [`ApiError`]). It never lists anything or starts a walk; stale
+//!   sessions and unknown ids reuse [`ApiErrorKind::StaleFindSession`] /
+//!   [`ApiErrorKind::FindHitOutOfRange`]. An older core refuses the query as
+//!   an unknown variant.
 
 mod catalogue;
 mod routes;
@@ -1314,6 +1339,16 @@ pub enum Query {
         #[serde(default)]
         len: Option<u32>,
     },
+    /// Bounded text context for one hit of the active find session
+    /// ([`FindPreview`]) — the Find dialog's F3 preview. `session` and `hit`
+    /// are required: a replaced session is refused with
+    /// [`ApiErrorKind::StaleFindSession`] and an id past the collected hits
+    /// with [`ApiErrorKind::FindHitOutOfRange`], never answered for another
+    /// hit. Reads at most [`FIND_PREVIEW_SCAN_MAX_BYTES`] of the hit's file
+    /// through the viewer's text seam, lazily (only when asked) and never
+    /// lists anything. Refused with [`ApiErrorKind::NoWorkspace`] /
+    /// [`ApiErrorKind::NoFindSession`] like [`Self::Find`].
+    FindPreview { session: u64, hit: u64 },
     /// Every saved search, in saved order (at most [`SAVED_SEARCHES_MAX`]),
     /// read from the attached store at the time of the query. Refused with
     /// [`ApiErrorKind::NoWorkspace`] without a workspace, and with the
@@ -1654,6 +1689,8 @@ pub enum QueryResult {
     FindSkipped(FindSkippedPage),
     /// Answers [`Query::FindResults`] — one page of the refined view.
     FindResults(FindResultsPage),
+    /// Answers [`Query::FindPreview`] — one hit's bounded text context.
+    FindPreview(FindPreview),
     /// Answers [`Query::SavedSearches`] — saved searches in saved order.
     SavedSearches(Vec<SavedSearchInfo>),
     /// Answers [`Query::SavedSearch`] — one saved search as a draft.
@@ -3235,6 +3272,112 @@ pub struct FindResultsPage {
     pub outcome: FindOutcome,
 }
 
+/// Most leading bytes of a hit's file one [`Query::FindPreview`] reads and
+/// scans for the search's first content match (after a UTF-8 BOM).
+pub const FIND_PREVIEW_SCAN_MAX_BYTES: u64 = 256 * 1024;
+/// Lines of context a [`Query::FindPreview`] shows on each side of the first
+/// matching line (fewer at the file's edges or the scan bound).
+pub const FIND_PREVIEW_CONTEXT_LINES: u32 = 3;
+/// Lines a [`Query::FindPreview`] shows from the top of the file when there
+/// is no matching line to centre on.
+pub const FIND_PREVIEW_LEADING_LINES: u32 = 2 * FIND_PREVIEW_CONTEXT_LINES + 1;
+/// Longest text one [`FindPreviewLine`] carries, in UTF-8 bytes; a longer
+/// line is clipped around its first match (or from its start).
+pub const FIND_PREVIEW_LINE_MAX_BYTES: u32 = 512;
+/// Most match spans one [`FindPreviewLine`] carries.
+pub const FIND_PREVIEW_LINE_SPANS_MAX: u32 = 16;
+
+/// Answer of [`Query::FindPreview`]: bounded text context for one hit,
+/// read lazily when asked. It names the session and hit it was cut for, so
+/// a caller can drop an answer that arrives after its cursor moved on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindPreview {
+    /// The session the hit belongs to ([`FindResultsPage::session`]).
+    pub session: u64,
+    /// The hit's stable id ([`FindResultHit::hit`]).
+    pub hit: u64,
+    /// The hit's full path (display string).
+    pub path: String,
+    /// The file's size or modified time now differ from what the search
+    /// saw: the content below is the file as it is now, which may no longer
+    /// be what matched. `false` for a folder (not compared).
+    pub changed: bool,
+    pub content: FindPreviewContent,
+}
+
+/// What a [`FindPreview`] could show for its hit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FindPreviewContent {
+    /// Text lines around the first content match — or from the top of the
+    /// file when the search had no positive content criterion, or no match
+    /// lies within the scan bound.
+    Text {
+        /// At most [`FIND_PREVIEW_LEADING_LINES`] consecutive lines.
+        lines: Vec<FindPreviewLine>,
+        /// Zero-based line of the first line the search's content criterion
+        /// matches within the scanned bytes; `None` when there is none (or
+        /// nothing was searched for).
+        #[serde(default)]
+        match_line: Option<u64>,
+        /// The search had a positive content criterion (`contains` /
+        /// `regex`), matched here with the search's own rules. A
+        /// `not_contains` or name-only search has no match to locate.
+        content_searched: bool,
+        /// Bytes of the file this preview scanned (at most
+        /// [`FIND_PREVIEW_SCAN_MAX_BYTES`]).
+        scanned_bytes: u64,
+        /// The scan reached the end of the file.
+        scan_complete: bool,
+    },
+    /// Not previewable as text; the hit is still openable.
+    Unsupported { reason: FindPreviewUnsupported },
+    /// The file could not be read now (removed, locked, permission, …).
+    Unreadable { failure: ApiError },
+}
+
+/// Why a hit has no text preview ([`FindPreviewContent::Unsupported`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindPreviewUnsupported {
+    /// The hit is a folder.
+    Folder,
+    /// Binary content (the viewer's hex mode, or a NUL byte where find's
+    /// binary probe looks).
+    Binary,
+    /// An image the viewer shows as a picture, not text.
+    Image,
+    /// A document format (PDF, office, e-book) whose text is not plain.
+    Document,
+}
+
+/// One line of a [`FindPreviewContent::Text`] preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindPreviewLine {
+    /// Zero-based line number in the file.
+    pub line: u64,
+    /// Byte offset in the file of `text`'s first byte.
+    pub byte_offset: u64,
+    /// The line (without its line break), at most
+    /// [`FIND_PREVIEW_LINE_MAX_BYTES`]; invalid UTF-8 is shown lossily.
+    pub text: String,
+    /// Bytes of the line precede `text`.
+    pub clipped_start: bool,
+    /// Bytes of the line follow `text`.
+    pub clipped_end: bool,
+    /// Where the search's content criterion matches inside `text` (UTF-8
+    /// byte offsets into `text`; at most [`FIND_PREVIEW_LINE_SPANS_MAX`]).
+    #[serde(default)]
+    pub matches: Vec<FindPreviewSpan>,
+}
+
+/// One match inside a [`FindPreviewLine`]: `text[start..end]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FindPreviewSpan {
+    pub start: u64,
+    pub end: u64,
+}
+
 /// Most saved searches one store holds (`find.saved.save`).
 pub const SAVED_SEARCHES_MAX: usize = 100;
 /// Longest saved-search name, in UTF-8 bytes, after trimming.
@@ -3310,6 +3453,12 @@ pub struct SavedSearchInfo {
     pub name: String,
     /// Where the saved criteria search.
     pub scope: FindScope,
+    /// The complete criteria, so a list (the Saved page) can summarize every
+    /// entry from this one answer instead of loading each with
+    /// [`Query::SavedSearch`]. Additive: absent from an older core's answer
+    /// and treated as "load it to see" by a client that needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<FindCriteriaDraft>,
 }
 
 /// Whether a saved `custom` root can be searched as it was saved.
@@ -7049,6 +7198,7 @@ mod tests {
             query_result_saved_searches: QueryResult::SavedSearches(vec![SavedSearchInfo {
                 name: "Rust sources".to_owned(),
                 scope: FindScope::Custom,
+                criteria: None,
             }]),
             query_result_saved_search: QueryResult::SavedSearch(SavedSearchDraft {
                 name: "Rust sources".to_owned(),

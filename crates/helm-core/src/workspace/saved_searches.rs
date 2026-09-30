@@ -56,7 +56,8 @@ impl Workspace {
         })
     }
 
-    /// `Query::SavedSearches`: every saved search, in saved order.
+    /// `Query::SavedSearches`: every saved search, in saved order, each with
+    /// its criteria — one read of the file for the whole list.
     pub fn saved_searches(&self) -> Result<Vec<SavedSearchInfo>> {
         Ok(self
             .require_saved_search_store()?
@@ -65,6 +66,7 @@ impl Workspace {
             .map(|saved| SavedSearchInfo {
                 name: saved.name,
                 scope: saved.criteria.scope,
+                criteria: Some(saved.criteria),
             })
             .collect())
     }

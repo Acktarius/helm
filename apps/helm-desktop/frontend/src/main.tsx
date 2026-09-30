@@ -127,7 +127,7 @@ import {
   routeQuickViewLocalShortcut,
 } from "./overlays/quickview";
 import type { FilePreviewController } from "./overlays/filePreview";
-import { dismissFind, returnFindFocus } from "./overlays/find";
+import { dismissFind, findPaneFolder, returnFindFocus } from "./overlays/find";
 import { dismissMultiRename } from "./overlays/multirename";
 import {
   canAcceptHostKey,
@@ -5421,6 +5421,18 @@ function App(props: AppProps) {
             return activePanePath(ws, resolveActiveSide()) ?? undefined;
           })()}
           activeTab={activeTabId() ?? undefined}
+          panes={(() => {
+            // Each pane's folder, for the custom folder list's "Add this pane"
+            // / "Add other pane" (and the remote identity its route carries).
+            if (workspace.error != null) return undefined;
+            const ws = workspace();
+            if (!ws) return undefined;
+            const side = resolveActiveSide();
+            return {
+              active: findPaneFolder(ws, side),
+              other: findPaneFolder(ws, side === "left" ? "right" : "left"),
+            };
+          })()}
           resumeOnMount
           onClose={(cancelled, refreshPanes, returnFocus) =>
             closeFindOverlay(cancelled, refreshPanes, returnFocus)

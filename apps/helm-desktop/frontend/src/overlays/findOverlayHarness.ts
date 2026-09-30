@@ -46,6 +46,8 @@ export function mountFind(
     activePanePath?: string;
     /** The active tab id handed to the dialog (selection lookups). */
     activeTab?: number;
+    /** Both panes' folders (the Add-from-pane sources of the custom list). */
+    panes?: FindOverlayProps["panes"];
     onClose?: FindOverlayProps["onClose"];
     resumeOnMount?: boolean;
   },
@@ -54,6 +56,7 @@ export function mountFind(
   const controller = createFindController({
     query: backend.query,
     dispatch: backend.dispatch,
+    storeStatus: backend.storeStatus,
     pollMs: 60_000,
   });
   const host = document.createElement("div");
@@ -65,6 +68,7 @@ export function mountFind(
           controller,
           activePanePath: options.activePanePath,
           activeTab: options.activeTab,
+          panes: options.panes,
           resumeOnMount: options.resumeOnMount,
           onClose: options.onClose ?? (() => undefined),
         }),

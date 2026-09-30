@@ -20,14 +20,19 @@ import type {
   FindAgeUnit,
   FindContentMode,
   FindCoverage,
+  FindCriteriaDraft,
   FindExtensionGroup,
   FindHidden,
   FindModified,
   FindNameMode,
   FindNameTarget,
   FindOutcome,
+  FindPreview,
+  FindPreviewContent,
+  FindPreviewUnsupported,
   FindQueryInfo,
   FindResultHit,
+  FindResultSort,
   FindResultsPage,
   FindScope,
   FindSkippedPage,
@@ -35,6 +40,10 @@ import type {
   FindStatus,
   Query,
   QueryResult,
+  RemoteRouteIdentity,
+  SavedSearchInfo,
+  SavedSearchRootState,
+  WorkspaceSnapshot,
 } from "../generated/api";
 import { formatBytes } from "../panel/format";
 import { remoteEndpointLabel, remoteProtocolLabel } from "../panel/recoveryPane";
@@ -49,6 +58,12 @@ export const FIND_WINDOW_LEN = 50;
 
 /** Poll interval while the panel is open and the find session is incomplete. */
 export const FIND_POLL_MS = 250;
+
+/**
+ * How long the result filter waits for typing to pause before asking core
+ * to refine (`find.refine`); Enter applies it at once.
+ */
+export const FIND_REFINE_DEBOUNCE_MS = 200;
 
 /** Skipped-entry details per page (core allows up to `FIND_SKIPPED_PAGE_MAX`). */
 export const FIND_SKIPPED_PAGE_LEN = 50;
@@ -105,8 +120,12 @@ export interface FindFormState {
   scope: FindScope;
   /** The Search in location (one folder). */
   root: string;
-  /** Extension group id from core's table (`Query::FindExtensionGroups`); `""` = any type. */
-  fileType: string;
+  /**
+   * Extension group ids from core's table (`Query::FindExtensionGroups`), in
+   * the order they were chosen; empty = any type. Several groups are ORed by
+   * core (a hit has any of them).
+   */
+  fileTypes: string[];
   matchCase: boolean;
   regex: boolean;
   wholeWords: boolean;
@@ -146,6 +165,28 @@ export interface FindFormState {
   modifiedFrom: string;
   /** Last included local day (`YYYY-MM-DD`) for `modified: range`. */
   modifiedTo: string;
+  /**
+   * Time zone of `modified: range` — `local` unless a loaded saved search
+   * named one (kept, so loading and saving again does not change its meaning).
+   */
+  modifiedTimezone: string;
+  /**
+   * The custom folder list: folders added one by one (typed, or from either
+   * pane), or named by a loaded saved search — several folders, or a remote
+   * one with its saved identity. While the scope is `custom` and this is not
+   * empty it is the search's location, in place of `root` (which is then
+   * only the text of the next folder to add); choosing another scope drops it.
+   */
+  roots: FindFormRoot[];
+}
+
+/** One loaded custom folder (see {@link FindFormState.roots}). */
+export interface FindFormRoot {
+  path: string;
+  /** The remote identity it was saved or picked with; sent back verbatim. */
+  remote?: RemoteRouteIdentity | null;
+  /** Its saved connection is not available now (`SavedSearchRootState`). */
+  unavailable: boolean;
 }
 
 /** A criterion a validation error can be attributed to. */
@@ -189,6 +230,20 @@ export interface FindSnapshot {
   total: number;
   /** Hits in the result view the page was cut from (paging bound). */
   filtered: number;
+  /**
+   * Hits the result view has collected (`FindResultsPage.collected`) — the
+   * "of M" beside the filtered count, kept distinct from it.
+   */
+  collected: number;
+  /** The result filter core applied (`find.refine`); empty = every hit. */
+  resultFilter: string;
+  /** The result sort core applied (`find.refine`); discovery by default. */
+  resultSort: FindResultSort;
+  resultDescending: boolean;
+  /** The view generation the hits on screen were cut from; null before a page. */
+  viewGeneration: number | null;
+  /** The cursor's index in the refined view; null while unknown or filtered out. */
+  cursorPosition: number | null;
   /** The session the hits belong to; `null` before the first answer. */
   session: number | null;
   /** The criteria core recorded at `find.start` — labels and location basis. */
@@ -208,6 +263,11 @@ export interface FindSnapshot {
   error: string | null;
   /** The field `error` is about, when it is one criterion's problem. */
   errorField: FindField | null;
+  /**
+   * With `errorField: "root"`: the custom-list row the problem is about
+   * (core's `roots[i]`), or null when it is the Search in field's own.
+   */
+  errorRoot: number | null;
   /** File types core offers (`Query::FindExtensionGroups`), in display order. */
   extensionGroups: FindExtensionGroup[];
   /** True when enumeration_phase is Failed (honest failure, not "0 hits"). */
@@ -238,8 +298,126 @@ export interface FindSnapshot {
   retryable: boolean;
 }
 
+/** One saved search as the Saved page lists it. */
+export interface SavedEntryView {
+  name: string;
+  scope: FindScope;
+  /** {@link criteriaSummary}, or empty when the entry could not be read. */
+  summary: string;
+  /** Why the entry could not be read (its criteria are not shown), if so. */
+  unreadable: string | null;
+}
+
+/** One recent search as the Saved page lists it (`index` addresses it in core). */
+export interface RecentEntryView {
+  index: number;
+  summary: string;
+}
+
+/** The outcome of the last Saved-page action — said only once core answered. */
+export interface SavedFeedback {
+  /** `progress` while core has not answered yet; never a claim of success. */
+  tone: "success" | "error" | "progress";
+  text: string;
+}
+
+/**
+ * What the Saved searches page shows. Held beside the search state, not in
+ * it: nothing here starts, stops or replaces a search.
+ */
+export interface SavedPageState {
+  /** The saved list was asked for at least once. */
+  listed: boolean;
+  entries: SavedEntryView[];
+  /** Why the saved list could not be read (unreadable store), if so. */
+  listError: string | null;
+  feedback: SavedFeedback | null;
+  /** A save was refused as a duplicate of this name and awaits Overwrite. */
+  overwriteName: string | null;
+  /** A write is in flight (buttons wait; nothing is claimed yet). */
+  pending: boolean;
+  /** What a load / reset left in the draft, shown on the Search page until it is submitted. */
+  notice: string | null;
+  /** `[find] record_recent_searches`; null until the history was read. */
+  recording: boolean | null;
+  recent: RecentEntryView[];
+  /** Why the history could not be read, if so. */
+  recentError: string | null;
+  /** Why the last recording failed (core's `record_error`), if so. */
+  recordError: string | null;
+  /**
+   * Why the shell could not attach the saved-searches store at startup, if
+   * so — every saved-search operation then fails, and this says why.
+   */
+  storeError: string | null;
+}
+
+/**
+ * The F3 text context (`Query::FindPreview`) — held beside the search state:
+ * it reads one hit's file only while open and never changes the results.
+ */
+export interface FindPreviewState {
+  open: boolean;
+  /** The session and hit the preview is for (what was last asked). */
+  session: number | null;
+  hit: number | null;
+  /** A read for `hit` is in flight; `result` is null until it answers. */
+  loading: boolean;
+  /** Core's answer for exactly this session + hit, never another's. */
+  result: FindPreview | null;
+  /** Why the preview could not be read (a refused query), if so. */
+  error: string | null;
+}
+
+/** What a result refinement changes; omitted parts keep what core applied. */
+export interface FindRefineSpec {
+  filter?: string;
+  sort?: FindResultSort;
+  descending?: boolean;
+}
+
 export interface FindController {
   snapshot: () => FindSnapshot;
+  /** The F3 text context's state. */
+  preview: () => FindPreviewState;
+  /**
+   * Show the text context of `hit` (`Query::FindPreview {session, hit}`),
+   * read now. An answer that lands after a later request (another hit, or a
+   * close) is dropped: it can never replace the current hit's context.
+   */
+  showPreview: (hit: number) => Promise<void>;
+  /** Close the text context; a read still in flight is ignored when it lands. */
+  hidePreview: () => void;
+  /**
+   * Narrow / sort the collected hits in core (`find.refine`) and read the
+   * page that holds the result cursor (the first page when it is filtered
+   * out). Nothing is searched again and nothing is filtered here.
+   */
+  refine: (spec: FindRefineSpec) => Promise<void>;
+  /** The Saved searches page's state (list, recent history, feedback, draft notice). */
+  saved: () => SavedPageState;
+  /** Read the saved list and the recent history (and summarize each entry). */
+  refreshSaved: () => Promise<void>;
+  /**
+   * Save the draft's criteria under `name` (`find.saved.save`). Success is
+   * reported only after core confirmed the write; a taken name is refused
+   * unless `overwrite`. Resolves whether it was saved. The draft, the search
+   * and its results are untouched either way.
+   */
+  saveCurrent: (name: string, overwrite?: boolean) => Promise<boolean>;
+  /** Load a saved search into the draft only (`Query::SavedSearch`); never starts a search. */
+  loadSaved: (name: string) => Promise<boolean>;
+  /** Load a recent search into the draft only (`Query::RecentSearch`); never starts a search. */
+  loadRecent: (index: number) => Promise<boolean>;
+  renameSaved: (name: string, newName: string) => Promise<boolean>;
+  /** `find.saved.delete` — a running search is unaffected. */
+  deleteSaved: (name: string) => Promise<boolean>;
+  /** `find.recent.clear`. */
+  clearRecent: () => Promise<boolean>;
+  /** Turn recording of recent searches on or off (off also forgets the history). */
+  setRecording: (enabled: boolean) => Promise<boolean>;
+  /** Draft back to the defaults (the folder a pane scope resolves against kept); results untouched. */
+  resetCriteria: (root?: string) => void;
   /**
    * Be told after every state change — including each background poll
    * application. The overlay renders from `snapshot()` behind a manual
@@ -255,6 +433,14 @@ export interface FindController {
   /** Read how many entries the active tab has selected (Selected folders scope). */
   loadSelection: (tab: number) => Promise<void>;
   prefillRoot: (root: string) => void;
+  /**
+   * Add a folder to the custom list: a pane's folder, or (null) the text in
+   * Search in. True when added; refused with the reason on the Search in
+   * field (limit, `.`/`..`, not a full path) and the draft untouched.
+   */
+  addRoot: (entry: FindPaneFolder | null) => boolean;
+  /** Drop one folder from the custom list. */
+  removeRoot: (index: number) => void;
   setAdvancedOpen: (open: boolean) => void;
   setOpen: (open: boolean) => void;
   /** Dispatch `find.start` from the form, fetch the first window, then poll. */
@@ -269,6 +455,11 @@ export interface FindController {
   loadSkipped: (offset: number) => Promise<void>;
   /** Re-query / resume polling for a live session without re-dispatching start. */
   resume: () => Promise<void>;
+  /**
+   * Read the page at `offset` of the view on screen (named by its
+   * generation); if core's view has moved on, the current view is read at
+   * the same place instead — never a page of one view beside another's.
+   */
   page: (offset: number) => Promise<void>;
   stopPolling: () => void;
   /** Dispatch `find.cancel` and stop polling. */
@@ -288,7 +479,7 @@ export function defaultFindForm(root = ""): FindFormState {
     content: "",
     scope: "current_pane",
     root,
-    fileType: "",
+    fileTypes: [],
     matchCase: false,
     regex: false,
     wholeWords: false,
@@ -308,6 +499,8 @@ export function defaultFindForm(root = ""): FindFormState {
     modifiedUnit: "days",
     modifiedFrom: "",
     modifiedTo: "",
+    modifiedTimezone: "local",
+    roots: [],
   };
 }
 
@@ -343,6 +536,139 @@ export function parseSizeInput(raw: string): number | null | undefined {
 /** Largest `max_depth` the wire accepts (`u32`). */
 const MAX_DEPTH_LIMIT = 4294967295;
 
+/** Most folders one search covers (`helm_api::FIND_MAX_ROOTS`; `findLocations.test.ts` reads the Rust constant). */
+export const FIND_MAX_ROOTS = 16;
+
+/** Longest root path in UTF-8 bytes (`helm_api::FIND_ROOT_PATH_MAX_BYTES`, kept in step by test). */
+export const FIND_ROOT_PATH_MAX_BYTES = 4096;
+
+function rootLimitMessage(): string {
+  return `A search can cover at most ${FIND_MAX_ROOTS} folders`;
+}
+
+/**
+ * Why `path` cannot be a search folder, or null. Core refuses the same
+ * things on `roots[i].path` (an absolute virtual path, no `.` / `..`
+ * segments, bounded length); saying so before anything is sent keeps the
+ * reason next to the row.
+ */
+export function validateRootPath(path: string): string | null {
+  const text = path.trim();
+  if (text === "") return "Enter a folder to add";
+  if (text.includes("\u0000")) return "The path contains an invalid character";
+  if (new TextEncoder().encode(text).length > FIND_ROOT_PATH_MAX_BYTES) {
+    return `The path is too long (at most ${FIND_ROOT_PATH_MAX_BYTES} bytes)`;
+  }
+  if (!text.startsWith("/")) {
+    return `“${text}” is not a full path — it must begin with / (a Windows drive looks like /C/Users/me)`;
+  }
+  if (text.split("/").some((segment) => segment === "." || segment === "..")) {
+    return "A folder path cannot contain . or .. segments";
+  }
+  return null;
+}
+
+/** The canonical form core reads a path as: doubled and trailing slashes gone. */
+function normalizeRootPath(path: string): string {
+  const text = path.trim();
+  if (!text.startsWith("/")) return text;
+  return `/${text.split("/").filter((part) => part !== "").join("/")}`;
+}
+
+/** A folder to add to the custom list — a pane's, with the identity its route carries. */
+export interface FindPaneFolder {
+  path: string;
+  remote?: RemoteRouteIdentity | null;
+}
+
+/** What adding or removing a list folder changes in the draft. */
+export interface RootsEdit {
+  scope: "custom";
+  root: string;
+  roots: FindFormRoot[];
+}
+
+/**
+ * The draft after adding a folder to the custom list: `entry` (a pane's
+ * folder), or — null — the text typed in Search in, which then empties for
+ * the next one. The single folder already in Search in joins the list first,
+ * so adding a pane's folder never loses it. Refused (`error`) past the
+ * limit or for a path core would refuse; repeats are allowed (and flagged by
+ * {@link rootNotes}) because core searches a repeated folder once.
+ */
+export function withRootAdded(
+  form: FindFormState,
+  entry: FindPaneFolder | null,
+): RootsEdit | { error: string } {
+  const typed = entry == null;
+  const problem = validateRootPath(typed ? form.root : entry.path);
+  if (problem != null) return { error: problem };
+  let base = form.roots;
+  if (base.length === 0 && !typed && form.scope === "custom" && form.root.trim() !== "") {
+    const single = validateRootPath(form.root);
+    if (single != null) return { error: single };
+    base = [{ path: normalizeRootPath(form.root), unavailable: false }];
+  }
+  if (base.length >= FIND_MAX_ROOTS) return { error: rootLimitMessage() };
+  const added: FindFormRoot = {
+    path: normalizeRootPath(typed ? form.root : entry.path),
+    ...(entry?.remote != null ? { remote: entry.remote } : {}),
+    unavailable: false,
+  };
+  return {
+    scope: "custom",
+    root: typed || form.roots.length === 0 ? "" : form.root,
+    roots: [...base, added],
+  };
+}
+
+/** The draft after removing the list folder at `index`. */
+export function withRootRemoved(form: FindFormState, index: number): RootsEdit {
+  return {
+    scope: "custom",
+    root: form.root,
+    roots: form.roots.filter((_, at) => at !== index),
+  };
+}
+
+/**
+ * A folder path as its own name plus where it lives — the name is what tells
+ * listed folders apart in a narrow column, so it is shown first and whole
+ * while the parent path gives way.
+ */
+export function rootParts(path: string): { name: string; parent: string } {
+  const name = pathSegments(path).at(-1);
+  if (name == null) return { name: path, parent: "" };
+  const stripped = path.replace(/[/\\]+$/, "");
+  const parent = stripped.slice(0, stripped.length - name.length).replace(/[/\\]+$/, "");
+  return { name, parent: parent === "" ? "/" : parent };
+}
+
+function pathSegments(path: string): string[] {
+  return path.split(/[/\\]+/).filter((part) => part !== "");
+}
+
+/**
+ * A short note per listed folder that is a repeat of an earlier one, or lies
+ * inside another listed folder (compared by whole path segments, so
+ * `/ab` is not inside `/a`); null when the folder stands on its own. Core
+ * searches such places once — the note tells the user why nothing more turns up.
+ */
+export function rootNotes(roots: readonly FindFormRoot[]): (string | null)[] {
+  const segments = roots.map((root) => pathSegments(root.path));
+  const isPrefix = (outer: string[], inner: string[]) =>
+    outer.length <= inner.length && outer.every((part, at) => part === inner[at]);
+  return roots.map((_, index) => {
+    const mine = segments[index]!;
+    const repeat = segments.findIndex((other, at) => at < index && isPrefix(other, mine) && other.length === mine.length);
+    if (repeat >= 0) return "already listed above";
+    const container = segments.findIndex(
+      (other, at) => at !== index && other.length < mine.length && isPrefix(other, mine),
+    );
+    return container >= 0 ? `searched once — inside ${roots[container]!.path}` : null;
+  });
+}
+
 /**
  * The first malformed criterion, in page order — Search's fields before
  * Advanced's, so the error that is revealed is the one nearest the user —
@@ -351,7 +677,7 @@ const MAX_DEPTH_LIMIT = 4294967295;
 export function validateFindForm(
   form: FindFormState,
   context: { selectedCount?: number | null } = {},
-): { field: FindField; message: string } | null {
+): { field: FindField; message: string; rootIndex?: number } | null {
   const depthText = form.maxDepth.trim();
   if (depthText !== "") {
     const depth = Number(depthText);
@@ -359,8 +685,27 @@ export function validateFindForm(
       return { field: "maxDepth", message: `Invalid max depth: ${form.maxDepth}` };
     }
   }
-  if (form.scope === "custom" && form.root.trim() === "") {
+  if (form.scope === "custom" && form.roots.length === 0 && form.root.trim() === "") {
     return { field: "root", message: "Enter a folder to search in" };
+  }
+  if (form.scope === "custom" && form.roots.length > 0) {
+    // A list is the search's location: text left beside it is refused, not
+    // silently ignored, and every listed folder must be one core can take.
+    if (form.roots.length > FIND_MAX_ROOTS) {
+      return { field: "root", message: rootLimitMessage() };
+    }
+    if (form.root.trim() !== "") {
+      return {
+        field: "root",
+        message: `“${form.root.trim()}” is typed in Search in but not on the list — add it, or clear the field`,
+      };
+    }
+    for (const [rootIndex, root] of form.roots.entries()) {
+      // A remote folder's path is core's or a saved identity's, not typed.
+      if (root.remote != null) continue;
+      const problem = validateRootPath(root.path);
+      if (problem != null) return { field: "root", message: problem, rootIndex };
+    }
   }
   if (form.scope === "selected_folders" && context.selectedCount === 0) {
     return { field: "scope", message: "No folders are selected in the active pane" };
@@ -499,7 +844,7 @@ function draftModified(form: FindFormState): FindModified | null {
     return { kind: form.modified, amount: Number(form.modifiedAmount.trim()), unit: form.modifiedUnit };
   }
   if (form.modified === "range") {
-    const range: FindModified = { kind: "range", timezone: "local" };
+    const range: FindModified = { kind: "range", timezone: form.modifiedTimezone || "local" };
     if (form.modifiedFrom.trim() !== "") range.from = form.modifiedFrom.trim();
     if (form.modifiedTo.trim() !== "") range.to = form.modifiedTo.trim();
     return range;
@@ -624,14 +969,72 @@ function lastSegment(path: string): string {
 export function submittedLocations(query: FindQueryInfo): SubmittedLocation[] {
   const roots = (query.roots ?? []).length > 0 ? query.roots! : [{ path: query.root }];
   return roots.map((root) => {
-    const path = root.path.text;
     const remote = "remote" in root ? (root.remote ?? null) : null;
-    if (remote == null) return { label: path, path, remote: false };
-    const folder = lastSegment(remote.relative_path);
-    const parts = [remoteProtocolLabel(remote), remoteEndpointLabel(remote)];
-    if (folder !== "") parts.push(folder);
-    return { label: parts.join(" · "), path, remote: true };
+    return {
+      label: rootLabel({ path: root.path.text, remote }),
+      path: root.path.text,
+      remote: remote != null,
+    };
   });
+}
+
+/**
+ * How a folder reads to people: its path when local, its location (protocol,
+ * endpoint, trailing folder — the identity core recorded) when remote. The
+ * real path stays for inspection and copying.
+ */
+export function rootLabel(root: { path: string; remote?: RemoteRouteIdentity | null }): string {
+  if (root.remote == null) return root.path;
+  const folder = lastSegment(root.remote.relative_path);
+  const parts = [remoteProtocolLabel(root.remote), remoteEndpointLabel(root.remote)];
+  if (folder !== "") parts.push(folder);
+  return parts.join(" · ");
+}
+
+/**
+ * The searched places in one compact phrase for the results header — a single
+ * folder by name, a custom search as "3 folders", a pane scope by its name —
+ * with every real path as the tooltip. From the SUBMITTED query only.
+ */
+export function locationsSummary(query: FindQueryInfo): { text: string; title: string; count: number } {
+  const locations = submittedLocations(query);
+  const count = locations.length;
+  const title = locations.map((location) => location.path).join("\n");
+  if (query.scope === "both_panes") return { text: "Both pane folders", title, count };
+  if (query.scope === "selected_folders") {
+    return { text: `${count} selected folder${count === 1 ? "" : "s"}`, title, count };
+  }
+  return { text: count === 1 ? locations[0]!.label : `${count} folders`, title, count };
+}
+
+/** What the File type field shows: Any type, the label(s), or a count from three. */
+export function fileTypeSummary(fileTypes: readonly string[], groups: readonly FindExtensionGroup[]): string {
+  if (fileTypes.length === 0) return "Any type";
+  if (fileTypes.length > 2) return `${fileTypes.length} types`;
+  return fileTypes.map((id) => groups.find((group) => group.id === id)?.label ?? id).join(", ");
+}
+
+/**
+ * What Show in pane (`find.feed_to_listbox`) does, for its tooltip and
+ * accessible description: it feeds every collected match — the whole session,
+ * not just the rows listed here or a narrowed view — and the fed pane keeps
+ * its own restrictions, which the wording does not contradict.
+ */
+export function showInPaneDescription(total: number): string {
+  if (total <= 0) return "There are no collected matches to show in the pane yet.";
+  const which = total === 1 ? "the 1 collected match" : `all ${total} collected matches`;
+  return (
+    `Shows ${which} in the active pane, not only the rows listed here. ` +
+    "Selection and sorting are not offered in that view."
+  );
+}
+
+/** A pane's folder for the custom list — its active tab's file route, else null. */
+export function findPaneFolder(workspace: WorkspaceSnapshot, side: "left" | "right"): FindPaneFolder | null {
+  const column = side === "left" ? workspace.left : workspace.right;
+  const route = column.tabs.find((tab) => tab.tab === column.active_tab)?.route;
+  if (route == null || route.kind !== "file") return null;
+  return route.remote != null ? { path: route.path, remote: route.remote } : { path: route.path };
 }
 
 /**
@@ -645,10 +1048,11 @@ export function submittedLocations(query: FindQueryInfo): SubmittedLocation[] {
  * `exclude_folders`), so no contradicting pair core refuses is ever sent.
  *
  * The location: a pane scope (`both_panes`, `selected_folders`) is sent as
- * `scope` and resolved by core at submission; the current folder and a
- * custom location are sent as the one `root` in the Search in field (the
- * current folder's is the active pane's path, prefilled). A file type is its
- * extension group.
+ * `scope` and resolved by core at submission; the current folder and one
+ * typed location are sent as the one `root` in the Search in field (the
+ * current folder's is the active pane's path, prefilled); a custom list is
+ * sent as `scope: custom` with its `roots`, in order. File types are their
+ * extension groups.
  *
  * Malformed size/depth input short-circuits to an error string the caller
  * surfaces inline — no dispatch leaves the shell with half-parsed criteria.
@@ -667,6 +1071,13 @@ export function buildFindStartArgs(
   }
   if (form.scope === "both_panes" || form.scope === "selected_folders") {
     args.scope = form.scope;
+  } else if (form.scope === "custom" && form.roots.length > 0) {
+    // Loaded folders go back exactly as they were saved — a remote one with
+    // its identity, never re-derived from its display path.
+    args.scope = "custom";
+    args.roots = form.roots.map((root) =>
+      root.remote != null ? { path: root.path, remote: root.remote } : { path: root.path },
+    );
   } else if (form.root !== "") {
     args.root = form.root;
   }
@@ -719,8 +1130,9 @@ export function buildFindStartArgs(
   if (depthText !== "") {
     args.max_depth = Number(depthText);
   }
-  if (form.fileType !== "") {
-    args.extension_groups = [form.fileType];
+  const fileTypes = [...new Set(form.fileTypes)];
+  if (fileTypes.length > 0) {
+    args.extension_groups = fileTypes;
   }
   if (form.hidden !== "include") {
     args.hidden = form.hidden;
@@ -970,6 +1382,248 @@ export function argsFromQuery(query: FindQueryInfo): Record<string, unknown> | n
   return args;
 }
 
+// --------------------------------------------- saved and recent criteria ---
+
+/** `500K`, `3G`, or plain bytes — the largest exact unit {@link parseSizeInput} reads back. */
+function sizeText(bytes: number): string {
+  for (const [unit, size] of [
+    ["T", 1024 ** 4],
+    ["G", 1024 ** 3],
+    ["M", 1024 ** 2],
+    ["K", 1024],
+  ] as const) {
+    if (bytes >= size && bytes % size === 0) return `${bytes / size}${unit}`;
+  }
+  return String(bytes);
+}
+
+/**
+ * The dialog draft for stored criteria — every field replaced, nothing kept
+ * from the draft it replaces except the folder a pane scope resolves
+ * against (`root`).
+ */
+function formOfCriteria(
+  criteria: FindCriteriaDraft,
+  rootStates: readonly SavedSearchRootState[],
+  root: string,
+): FindFormState {
+  const form = defaultFindForm(root);
+  form.name = criteria.name;
+  form.content = criteria.content ?? "";
+  form.scope = criteria.scope;
+  if (criteria.scope === "custom") {
+    const roots = criteria.roots ?? [];
+    const single = roots[0];
+    if (roots.length === 1 && single != null && single.remote == null && rootStates[0] !== "unavailable") {
+      form.root = single.path;
+    } else {
+      form.root = "";
+      form.roots = roots.map((entry, index) => ({
+        path: entry.path,
+        ...(entry.remote != null ? { remote: entry.remote } : {}),
+        unavailable: rootStates[index] === "unavailable",
+      }));
+    }
+  }
+  form.nameMode = criteria.name_mode;
+  form.regex = criteria.name_mode === "regex";
+  form.nameTarget = criteria.name_target;
+  form.matchCase = criteria.name_match_case;
+  form.contentMatchCase = criteria.content_match_case;
+  form.contentMode = criteria.content_mode;
+  form.wholeWords = criteria.content_whole_word;
+  form.target = criteria.target;
+  form.sizeMin = criteria.size_min != null ? sizeText(criteria.size_min) : "";
+  form.sizeMax = criteria.size_max != null ? sizeText(criteria.size_max) : "";
+  const modified = criteria.modified ?? null;
+  if (modified != null) {
+    if (modified.kind === "range") {
+      form.modified = "range";
+      form.modifiedFrom = modified.from ?? "";
+      form.modifiedTo = modified.to ?? "";
+      form.modifiedTimezone = modified.timezone;
+    } else {
+      form.modified = modified.kind;
+      form.modifiedAmount = String(modified.amount);
+      form.modifiedUnit = modified.unit;
+    }
+  }
+  form.maxDepth = criteria.max_depth != null ? String(criteria.max_depth) : "";
+  form.fileTypes = [...(criteria.extension_groups ?? [])];
+  form.hidden = criteria.hidden;
+  form.excludeFiles = (criteria.exclude_files ?? []).join("; ");
+  form.excludeFolders = (criteria.exclude_folders ?? []).join("; ");
+  return form;
+}
+
+/**
+ * Turn stored criteria (a saved search, a recent entry) into the draft the
+ * dialog edits: the draft only — submitting it is the user's next, explicit
+ * step. `rootStates` is core's availability per custom folder; `base`
+ * supplies the folder a pane scope resolves against (the pane the dialog was
+ * opened for). The dialog holds every criterion a search can store (several
+ * folders, several file types), so a load never changes what a later save
+ * would store; the `error` arm stays for a criteria shape it could not hold.
+ */
+export function formFromCriteria(
+  criteria: FindCriteriaDraft,
+  rootStates: readonly SavedSearchRootState[],
+  base: FindFormState,
+): { form: FindFormState } | { error: string } {
+  return { form: formOfCriteria(criteria, rootStates, base.root) };
+}
+
+/**
+ * The `find.start`-shaped criteria to save for the current draft, or the
+ * first malformed field's message. The current folder is saved as the scope
+ * `current_pane` — "the folder the dialog is opened on when it is loaded" —
+ * not as whichever folder happened to be active; a typed folder, loaded
+ * folders and pane scopes are saved as they stand. A selection is not needed
+ * to save a Selected folders search.
+ */
+export function savedCriteriaArgs(
+  form: FindFormState,
+): { args: Record<string, unknown> } | { error: string } {
+  const built = buildFindStartArgs(form);
+  if ("error" in built) return built;
+  const args = { ...built.args };
+  if (form.scope === "current_pane") {
+    delete args.root;
+    args.scope = "current_pane";
+  }
+  return { args };
+}
+
+/** A compact one-line description of stored criteria, for the Saved page. */
+export function criteriaSummary(criteria: FindCriteriaDraft): string {
+  const form = formOfCriteria(criteria, [], "");
+  const out: string[] = [criteria.name === "" ? "Any name" : `“${criteria.name}”`];
+  const content = criteria.content ?? null;
+  if (content != null && content !== "") {
+    out.push(
+      criteria.content_mode === "not_contains"
+        ? `without “${content}”`
+        : criteria.content_mode === "regex"
+          ? `content regex “${content}”`
+          : `containing “${content}”`,
+    );
+  }
+  // The content mode is already said above.
+  out.push(
+    ...advancedSummary(form).filter(
+      (label) => label !== CONTENT_MODE_LABEL.not_contains && label !== CONTENT_MODE_LABEL.regex,
+    ),
+  );
+  const groups = criteria.extension_groups ?? [];
+  if (groups.length > 0) out.push(`Types: ${groups.join(", ")}`);
+  if (criteria.max_depth != null) out.push(`Depth ${criteria.max_depth}`);
+  const roots = criteria.roots ?? [];
+  const first = roots[0];
+  if (criteria.scope === "custom") {
+    out.push(
+      first == null
+        ? "Custom location"
+        : roots.length > 1
+          ? `${first.path} + ${roots.length - 1} more`
+          : first.path,
+    );
+  } else {
+    out.push(SCOPE_LABEL[criteria.scope]);
+  }
+  return out.join(" · ");
+}
+
+const SCOPE_LABEL: Record<FindScope, string> = {
+  current_pane: "Current folder",
+  both_panes: "Both pane folders",
+  selected_folders: "Selected folders",
+  custom: "Custom location",
+};
+
+/** How a saved-search or history operation was refused, in words for the UI. */
+export interface SavedSearchProblem {
+  kind:
+    | "name_taken"
+    | "name_invalid"
+    | "limit"
+    | "unsupported_version"
+    | "syntax"
+    | "io"
+    | "unknown_saved"
+    | "unknown_recent"
+    | "invalid_criteria"
+    | "other";
+  /** Actionable text: core's reason and action, or a plainer sentence for name rules. */
+  message: string;
+}
+
+/** The core `ApiError` inside a rejection: the bridge's wrapper or the bare object. */
+function apiErrorOf(err: unknown): { kind?: unknown; reason?: unknown; action?: unknown } | null {
+  if (typeof err !== "object" || err === null) return null;
+  const wrapped = (err as { api?: unknown }).api;
+  if (typeof wrapped === "object" && wrapped !== null) return wrapped;
+  return "kind" in err || "reason" in err ? (err as { kind?: unknown; reason?: unknown; action?: unknown }) : null;
+}
+
+/**
+ * Read one of core's typed saved-search refusals (`SavedSearchNameTaken`,
+ * `SavedSearchNameInvalid`, `SavedSearchLimitReached`,
+ * `SavedSearchUnsupportedVersion`, `SavedSearchSyntax`, `SavedSearchIo`,
+ * `UnknownSavedSearch`, `UnknownRecentSearch`, `InvalidFindCriteria`) — the
+ * kind lets the page react (offer Overwrite), the message says what to do.
+ * Anything else keeps core's own reason, or the error's text.
+ */
+export function savedSearchProblem(err: unknown): SavedSearchProblem {
+  const api = apiErrorOf(err);
+  const core = (): string => {
+    if (api != null && typeof api.reason === "string") {
+      return typeof api.action === "string" && api.action !== "" ? `${api.reason} — ${api.action}` : api.reason;
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
+  const kind = api?.kind;
+  if (kind === "SavedSearchNameTaken") {
+    return { kind: "name_taken", message: "A saved search with that name already exists." };
+  }
+  // Core's own action for these two names an API query; the user gets words.
+  if (kind === "UnknownSavedSearch") {
+    return {
+      kind: "unknown_saved",
+      message: "That saved search is no longer in the list — it may have been deleted or renamed elsewhere.",
+    };
+  }
+  if (kind === "UnknownRecentSearch") {
+    return { kind: "unknown_recent", message: "That recent search is no longer in the history." };
+  }
+  if (kind === "SavedSearchSyntax") return { kind: "syntax", message: core() };
+  if (kind === "SavedSearchIo") return { kind: "io", message: core() };
+  if (typeof kind === "object" && kind !== null) {
+    if ("SavedSearchNameInvalid" in kind) {
+      const problem = (kind as { SavedSearchNameInvalid: { problem?: { kind?: string; max_bytes?: number } } })
+        .SavedSearchNameInvalid.problem;
+      const message =
+        problem?.kind === "too_long"
+          ? `Use a name of at most ${problem.max_bytes ?? 120} bytes.`
+          : problem?.kind === "control_character"
+            ? "The name cannot contain control characters."
+            : "Enter a name for the saved search.";
+      return { kind: "name_invalid", message };
+    }
+    if ("SavedSearchLimitReached" in kind) {
+      const max = (kind as { SavedSearchLimitReached: { max?: number } }).SavedSearchLimitReached.max;
+      return {
+        kind: "limit",
+        message: `The saved-search list is full (${max ?? 100}). Delete one to save another.`,
+      };
+    }
+    if ("SavedSearchUnsupportedVersion" in kind) {
+      return { kind: "unsupported_version", message: core() };
+    }
+    if ("InvalidFindCriteria" in kind) return { kind: "invalid_criteria", message: core() };
+  }
+  return { kind: "other", message: core() };
+}
+
 /** Split a hit's full path into leaf name and parent path. */
 function splitHitPath(path: string): { name: string; parent: string } {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -1115,6 +1769,12 @@ function emptySnapshot(
     hits: [],
     total: 0,
     filtered: 0,
+    collected: 0,
+    resultFilter: "",
+    resultSort: "discovery",
+    resultDescending: false,
+    viewGeneration: null,
+    cursorPosition: null,
     session: null,
     query: null,
     outcome: null,
@@ -1127,6 +1787,7 @@ function emptySnapshot(
     loading: false,
     error: null,
     errorField: null,
+    errorRoot: null,
     extensionGroups,
     failed: false,
     open: false,
@@ -1159,12 +1820,8 @@ function errorMessage(err: unknown): string {
  * `size_min`, …). Null for anything else, so the error stays a general one.
  */
 export function refusedFindField(err: unknown): FindField | null {
-  if (typeof err !== "object" || err === null) return null;
-  const api = (err as { api?: { kind?: unknown } | null }).api;
-  const kind = api?.kind ?? (err as { kind?: unknown }).kind;
-  if (typeof kind !== "object" || kind === null || !("InvalidFindCriteria" in kind)) return null;
-  const field = (kind as { InvalidFindCriteria: { field?: unknown } }).InvalidFindCriteria.field;
-  if (typeof field !== "string") return null;
+  const field = refusedFieldName(err);
+  if (field == null) return null;
   const head = field.split(/[.[]/)[0];
   switch (head) {
     case "name":
@@ -1211,6 +1868,90 @@ export function refusedFindField(err: unknown): FindField | null {
   }
 }
 
+/** Core's `InvalidFindCriteria` refusal (raw or wrapped by the bridge), if that is what `err` is. */
+function criteriaRefusal(
+  err: unknown,
+): { field: string; problem: { kind?: unknown } | null; reason: string } | null {
+  if (typeof err !== "object" || err === null) return null;
+  const api = (err as { api?: { kind?: unknown; reason?: unknown } | null }).api ?? (err as { kind?: unknown; reason?: unknown });
+  const kind = api.kind;
+  if (typeof kind !== "object" || kind === null || !("InvalidFindCriteria" in kind)) return null;
+  const criteria = (kind as { InvalidFindCriteria: { field?: unknown; problem?: unknown } }).InvalidFindCriteria;
+  return {
+    field: typeof criteria.field === "string" ? criteria.field : "",
+    problem: typeof criteria.problem === "object" ? (criteria.problem as { kind?: unknown } | null) : null,
+    reason: typeof api.reason === "string" ? api.reason : "",
+  };
+}
+
+/**
+ * What the dialog says about a refused search. A criterion refusal is shown
+ * on its field in the user's terms: core's reason without the
+ * command-shaped action ("… retry find.start"), and a pattern that is not a
+ * regular expression says so, keeps the regex engine's own diagnosis (its
+ * last `error:` line) and names the setting that turns regex matching off.
+ * Anything else keeps its full message.
+ */
+export function findRefusalMessage(err: unknown): string {
+  const refusal = criteriaRefusal(err);
+  if (refusal == null) return errorMessage(err);
+  if (refusal.problem?.kind === "invalid_regex") {
+    // The engine's own diagnosis is its LAST "error: …" (core collapses the
+    // multi-line report, so "regex parse error:" and the pattern come first).
+    const segments = refusal.reason.split(/\berror:\s*/);
+    const last = segments.length > 1 ? segments.at(-1)!.trim() : "";
+    const detail = last !== "" ? last : null;
+    const fix = refusal.field.startsWith("content")
+      ? "Fix the pattern, or choose “Contain the text” under Content matching on the Advanced tab."
+      : "Fix the pattern, or choose Text under Name matching on the Advanced tab.";
+    return `Not a valid regular expression${detail != null ? ` (${detail})` : ""}. ${fix}`;
+  }
+  return refusal.reason !== "" ? refusal.reason : errorMessage(err);
+}
+
+/**
+ * Intentional exclusions (the Skip criteria) as the dialog states them —
+ * "Excluded on purpose: 2 folders, 1 file" — or null when nothing was
+ * excluded. Never a coverage gap: see {@link coverageReasons}.
+ */
+export function exclusionSummary(coverage: FindCoverage | null): string | null {
+  if (coverage == null) return null;
+  const parts: string[] = [];
+  const folders = coverage.excluded_folders ?? 0;
+  const files = coverage.excluded_files ?? 0;
+  if (folders > 0) parts.push(`${folders} folder${folders === 1 ? "" : "s"}`);
+  if (files > 0) parts.push(`${files} file${files === 1 ? "" : "s"}`);
+  return parts.length === 0 ? null : `Excluded on purpose: ${parts.join(", ")}`;
+}
+
+/** The `find.start` argument core's `InvalidFindCriteria` names, if that is what `err` is. */
+function refusedFieldName(err: unknown): string | null {
+  if (typeof err !== "object" || err === null) return null;
+  const api = (err as { api?: { kind?: unknown } | null }).api;
+  const kind = api?.kind ?? (err as { kind?: unknown }).kind;
+  if (typeof kind !== "object" || kind === null || !("InvalidFindCriteria" in kind)) return null;
+  const field = (kind as { InvalidFindCriteria: { field?: unknown } }).InvalidFindCriteria.field;
+  return typeof field === "string" ? field : null;
+}
+
+/**
+ * The custom-list row a core refusal is about (`roots[2].path` /
+ * `roots[2].remote` → 2) — null for anything that is not one row's problem
+ * (the list as a whole, another argument, another error).
+ */
+export function refusedRootIndex(err: unknown): number | null {
+  const match = /^roots\[(\d+)\]/.exec(refusedFieldName(err) ?? "");
+  return match == null ? null : Number(match[1]);
+}
+
+/** Core refused a page pinned to a view generation it has moved past. */
+function isStaleFindView(err: unknown): boolean {
+  const kindOf = (value: unknown): unknown =>
+    typeof value === "object" && value !== null ? (value as { kind?: unknown }).kind : undefined;
+  const kind = kindOf(err) ?? kindOf((err as { api?: unknown } | null)?.api);
+  return typeof kind === "object" && kind !== null && "StaleFindView" in kind;
+}
+
 function isNoFindSession(err: unknown): boolean {
   if (typeof err !== "object" || err === null) return false;
   if ((err as { kind?: unknown }).kind === "NoFindSession") return true;
@@ -1240,12 +1981,26 @@ function applyFindPage(
       ? prev.error
       : null;
   const coreCursor = page.cursor?.hit ?? null;
+  const cursorHit = sameSession ? (prev.cursorHit ?? coreCursor) : coreCursor;
+  const onPage = page.hits.findIndex((hit) => hit.hit === cursorHit);
+  const cursorPosition =
+    page.cursor != null && page.cursor.hit === cursorHit
+      ? (page.cursor.position ?? null)
+      : onPage >= 0
+        ? page.offset + onPage
+        : null;
   return {
     form: { ...prev.form },
     advancedOpen: prev.advancedOpen,
     hits: page.hits,
     total: status.total,
     filtered: page.filtered,
+    collected: page.collected,
+    resultFilter: page.filter,
+    resultSort: page.sort,
+    resultDescending: page.descending,
+    viewGeneration: page.view_generation,
+    cursorPosition,
     session: status.session,
     query: status.query ?? null,
     outcome: status.outcome ?? null,
@@ -1253,11 +2008,12 @@ function applyFindPage(
     currentDir: status.current_dir ?? null,
     phase: status.enumeration_phase,
     complete: status.complete && page.complete,
-    cursorHit: sameSession ? (prev.cursorHit ?? coreCursor) : coreCursor,
+    cursorHit,
     offset: page.offset,
     loading: false,
     error,
     errorField: keepRefusal ? prev.errorField : null,
+    errorRoot: keepRefusal ? prev.errorRoot : null,
     extensionGroups: prev.extensionGroups,
     failed,
     open: prev.open,
@@ -1278,6 +2034,11 @@ function applyFindPage(
 export function createFindController(deps: {
   query: FindQueryFn;
   dispatch: FindDispatchFn;
+  /**
+   * The shell's own report on the saved-searches store — why it could not
+   * be attached at startup, or null. Read when the Saved page opens.
+   */
+  storeStatus?: () => Promise<string | null>;
   pollMs?: number;
   setInterval?: typeof setInterval;
   clearInterval?: typeof clearInterval;
@@ -1322,7 +2083,61 @@ export function createFindController(deps: {
       draftChanged: differsFromSubmitted(next.form),
       retryable: retryArgs(next) != null,
     };
+    notify();
+  }
+
+  function notify(): void {
     for (const listener of listeners) listener();
+  }
+
+  const closedPreview: FindPreviewState = {
+    open: false,
+    session: null,
+    hit: null,
+    loading: false,
+    result: null,
+    error: null,
+  };
+  let previewState: FindPreviewState = closedPreview;
+  /** Identity of the latest preview request; older answers are dropped. */
+  let previewRequest = 0;
+
+  async function showPreview(hit: number): Promise<void> {
+    const session = requireSession();
+    const request = ++previewRequest;
+    const same =
+      previewState.result != null && previewState.result.session === session && previewState.result.hit === hit;
+    previewState = {
+      open: true,
+      session,
+      hit,
+      loading: true,
+      result: same ? previewState.result : null,
+      error: null,
+    };
+    notify();
+    try {
+      const answer = await deps.query({ FindPreview: { session, hit } });
+      if (request !== previewRequest) return;
+      if (!("FindPreview" in answer)) {
+        throw new Error(`expected FindPreview, got ${Object.keys(answer)[0]}`);
+      }
+      // Core names what it answered for; anything else is not this hit's.
+      if (answer.FindPreview.session !== session || answer.FindPreview.hit !== hit) return;
+      previewState = { ...previewState, loading: false, result: answer.FindPreview, error: null };
+    } catch (err) {
+      if (request !== previewRequest) return;
+      previewState = { ...previewState, loading: false, result: null, error: errorMessage(err) };
+    }
+    notify();
+  }
+
+  function hidePreview(): void {
+    previewRequest += 1;
+    if (previewState.open || previewState.loading) {
+      previewState = closedPreview;
+      notify();
+    }
   }
 
   function stopPolling(): void {
@@ -1361,7 +2176,7 @@ export function createFindController(deps: {
 
   async function fetchWindow(
     offset: number,
-    opts: { fromPoll?: boolean } = {},
+    opts: { fromPoll?: boolean; pinned?: boolean } = {},
   ): Promise<void> {
     const gen = ++fetchGeneration;
     if (!opts.fromPoll) {
@@ -1385,10 +2200,29 @@ export function createFindController(deps: {
       }
       const status = statusResult.FindStatus;
       // Name the session the status came from: a search that replaced it in
-      // between is refused (StaleFindSession) instead of mixed in.
-      const pageResult = await deps.query({
-        FindResults: { session: status.session, offset, len: FIND_WINDOW_LEN },
-      });
+      // between is refused (StaleFindSession) instead of mixed in. A page
+      // turn also names the view it continues; once core's view has moved
+      // on (a refine, newly absorbed hits) the current view is read at the
+      // same place instead of one page of each.
+      const view =
+        opts.pinned === true && state.session === status.session ? state.viewGeneration : null;
+      let pageResult: QueryResult;
+      try {
+        pageResult = await deps.query({
+          FindResults: {
+            session: status.session,
+            offset,
+            len: FIND_WINDOW_LEN,
+            ...(view != null ? { view } : {}),
+          },
+        });
+      } catch (err) {
+        if (view == null || !isStaleFindView(err)) throw err;
+        if (gen !== fetchGeneration) return;
+        pageResult = await deps.query({
+          FindResults: { session: status.session, offset, len: FIND_WINDOW_LEN },
+        });
+      }
       if (gen !== fetchGeneration) return;
       if (!("FindResults" in pageResult)) {
         throw new Error(`expected a FindResults result, got ${Object.keys(pageResult)[0]}`);
@@ -1425,6 +2259,7 @@ export function createFindController(deps: {
           loading: false,
           error: errorMessage(err),
           errorField: null,
+          errorRoot: null,
           polling: false,
           stale: true,
         });
@@ -1454,6 +2289,7 @@ export function createFindController(deps: {
         loading: false,
         error: invalid?.message ?? ("error" in built ? built.error : null),
         errorField: invalid?.field ?? null,
+        errorRoot: invalid?.rootIndex ?? null,
         failed: false,
       });
       resumeObserving();
@@ -1473,7 +2309,15 @@ export function createFindController(deps: {
    * reported (on its field when core names one) and false is returned.
    */
   async function dispatchStart(args: Record<string, unknown>): Promise<boolean> {
-    commit({ ...state, open: true, loading: true, error: null, errorField: null, failed: false });
+    commit({
+      ...state,
+      open: true,
+      loading: true,
+      error: null,
+      errorField: null,
+      errorRoot: null,
+      failed: false,
+    });
     try {
       await deps.dispatch({
         Execute: { id: "find.start", args },
@@ -1486,15 +2330,20 @@ export function createFindController(deps: {
       commit({
         ...state,
         loading: false,
-        error: errorMessage(err),
+        error: findRefusalMessage(err),
         errorField: refusedFindField(err),
+        errorRoot: refusedRootIndex(err),
         failed: false,
       });
       resumeObserving();
       return false;
     }
     lastStartArgs = args;
-    // Accepted: a new session replaced the old one — drop its results.
+    // The draft is submitted now: what a load said about it is spent.
+    savedState = { ...savedState, notice: null };
+    // Accepted: a new session replaced the old one — drop its results, its
+    // refinement and the old hit's text context.
+    hidePreview();
     commit({
       ...state,
       complete: false,
@@ -1502,6 +2351,12 @@ export function createFindController(deps: {
       hits: [],
       total: 0,
       filtered: 0,
+      collected: 0,
+      resultFilter: "",
+      resultSort: "discovery",
+      resultDescending: false,
+      viewGeneration: null,
+      cursorPosition: null,
       session: null,
       query: null,
       outcome: null,
@@ -1589,7 +2444,29 @@ export function createFindController(deps: {
   }
 
   async function page(offset: number): Promise<void> {
-    await fetchWindow(offset);
+    await fetchWindow(offset, { pinned: true });
+  }
+
+  async function refine(spec: FindRefineSpec): Promise<void> {
+    const session = requireSession();
+    await deps.dispatch({
+      Execute: {
+        id: "find.refine",
+        args: {
+          session,
+          filter: spec.filter ?? state.resultFilter,
+          sort: spec.sort ?? state.resultSort,
+          descending: spec.descending ?? state.resultDescending,
+        },
+      },
+    });
+    await fetchWindow(0);
+    // The cursor keeps its hit (core holds it by id): show the page that
+    // holds it now, when the filter still keeps it.
+    const at = state.cursorPosition;
+    if (state.session === session && at != null && (at < state.offset || at >= state.offset + FIND_WINDOW_LEN)) {
+      await fetchWindow(Math.floor(at / FIND_WINDOW_LEN) * FIND_WINDOW_LEN, { pinned: true });
+    }
   }
 
   async function cancel(): Promise<void> {
@@ -1627,6 +2504,334 @@ export function createFindController(deps: {
     });
   }
 
+  // ------------------------------------------- saved and recent criteria ---
+
+  let savedState: SavedPageState = {
+    listed: false,
+    entries: [],
+    listError: null,
+    feedback: null,
+    overwriteName: null,
+    pending: false,
+    notice: null,
+    recording: null,
+    recent: [],
+    recentError: null,
+    recordError: null,
+    storeError: null,
+  };
+
+  function setSaved(partial: Partial<SavedPageState>): void {
+    savedState = { ...savedState, ...partial };
+    for (const listener of listeners) listener();
+  }
+
+  const success = (text: string): SavedFeedback => ({ tone: "success", text });
+  const failure = (text: string): SavedFeedback => ({ tone: "error", text });
+
+  /** Read the saved list, then each entry's criteria for its summary. */
+  async function readSaved(): Promise<Pick<SavedPageState, "entries" | "listError">> {
+    let infos: SavedSearchInfo[];
+    try {
+      const result = await deps.query("SavedSearches");
+      if (!("SavedSearches" in result)) {
+        throw new Error(`expected SavedSearches, got ${Object.keys(result)[0]}`);
+      }
+      infos = result.SavedSearches;
+    } catch (err) {
+      return { entries: [], listError: savedSearchProblem(err).message };
+    }
+    const entries = await Promise.all(
+      infos.map(async (info): Promise<SavedEntryView> => {
+        // One answer lists every criteria; only a core that predates that
+        // field (no `criteria`) needs each entry loaded to be summarized.
+        if (info.criteria != null) {
+          return {
+            name: info.name,
+            scope: info.scope,
+            summary: criteriaSummary(info.criteria),
+            unreadable: null,
+          };
+        }
+        try {
+          const result = await deps.query({ SavedSearch: { name: info.name } });
+          if (!("SavedSearch" in result)) throw new Error("expected SavedSearch");
+          return {
+            name: info.name,
+            scope: info.scope,
+            summary: criteriaSummary(result.SavedSearch.criteria),
+            unreadable: null,
+          };
+        } catch (err) {
+          return {
+            name: info.name,
+            scope: info.scope,
+            summary: "",
+            unreadable: savedSearchProblem(err).message,
+          };
+        }
+      }),
+    );
+    return { entries, listError: null };
+  }
+
+  /** Read the recent history and whether it is being recorded. */
+  async function readRecent(): Promise<
+    Pick<SavedPageState, "recording" | "recent" | "recentError" | "recordError">
+  > {
+    try {
+      const result = await deps.query("RecentSearches");
+      if (!("RecentSearches" in result)) {
+        throw new Error(`expected RecentSearches, got ${Object.keys(result)[0]}`);
+      }
+      const list = result.RecentSearches;
+      return {
+        recording: list.recording,
+        recent: list.entries.map((entry, index) => ({ index, summary: criteriaSummary(entry) })),
+        recentError: null,
+        recordError: list.record_error ?? null,
+      };
+    } catch (err) {
+      return {
+        recording: savedState.recording,
+        recent: [],
+        recentError: savedSearchProblem(err).message,
+        recordError: null,
+      };
+    }
+  }
+
+  async function refreshSaved(): Promise<void> {
+    const [saved, recent, storeError] = await Promise.all([
+      readSaved(),
+      readRecent(),
+      deps.storeStatus != null ? deps.storeStatus().catch(() => null) : Promise.resolve(null),
+    ]);
+    setSaved({ ...saved, ...recent, storeError, listed: true });
+  }
+
+  /** Put stored criteria into the draft — the draft only. */
+  function adoptCriteria(
+    criteria: FindCriteriaDraft,
+    rootStates: readonly SavedSearchRootState[],
+    label: string,
+  ): boolean {
+    const loaded = formFromCriteria(criteria, rootStates, state.form);
+    if ("error" in loaded) {
+      setSaved({ feedback: failure(loaded.error), overwriteName: null });
+      return false;
+    }
+    const unavailable = loaded.form.roots.filter((root) => root.unavailable);
+    const gap =
+      unavailable.length === 0
+        ? ""
+        : unavailable.length === 1
+          ? ` The saved location ${unavailable[0]!.path} is unavailable — reconnect it before searching.`
+          : ` ${unavailable.length} saved locations are unavailable (${unavailable
+              .map((root) => root.path)
+              .join(", ")}) — reconnect them before searching.`;
+    // A field refusal belonged to the draft being replaced; a search's own
+    // failure stays.
+    commit({
+      ...state,
+      form: loaded.form,
+      error: state.errorField != null ? null : state.error,
+      errorField: null,
+      errorRoot: null,
+    });
+    setSaved({
+      feedback: null,
+      overwriteName: null,
+      notice: `Loaded ${label} as a draft — nothing has run. Review the criteria, then Search.${gap}`,
+    });
+    return true;
+  }
+
+  async function loadSaved(name: string): Promise<boolean> {
+    try {
+      const result = await deps.query({ SavedSearch: { name } });
+      if (!("SavedSearch" in result)) throw new Error("expected SavedSearch");
+      const draft = result.SavedSearch;
+      return adoptCriteria(draft.criteria, draft.roots, `“${draft.name}”`);
+    } catch (err) {
+      const problem = savedSearchProblem(err);
+      setSaved({ feedback: failure(`Not loaded: ${problem.message}`), overwriteName: null });
+      // The list on screen is older than the store: read it again.
+      if (problem.kind === "unknown_saved") void refreshSaved();
+      return false;
+    }
+  }
+
+  async function loadRecent(index: number): Promise<boolean> {
+    try {
+      const result = await deps.query({ RecentSearch: { index } });
+      if (!("RecentSearch" in result)) throw new Error("expected RecentSearch");
+      const draft = result.RecentSearch;
+      return adoptCriteria(draft.criteria, draft.roots, "a recent search");
+    } catch (err) {
+      setSaved({ feedback: failure(`Not loaded: ${savedSearchProblem(err).message}`), overwriteName: null });
+      return false;
+    }
+  }
+
+  /**
+   * Run one saved-search / history command, say "working" while core has not
+   * answered, and report the outcome only from core's answer. `done` words a
+   * confirmed write, `refused` a refusal (given the typed problem).
+   */
+  async function savedWrite(
+    working: string,
+    send: () => Promise<unknown>,
+    done: string,
+    refused: (problem: SavedSearchProblem) => Partial<SavedPageState>,
+    reload: "saved" | "recent" | "both",
+  ): Promise<boolean> {
+    setSaved({ pending: true, feedback: { tone: "progress", text: working }, overwriteName: null });
+    try {
+      await send();
+    } catch (err) {
+      setSaved({ pending: false, ...refused(savedSearchProblem(err)) });
+      return false;
+    }
+    const [saved, recent] = await Promise.all([
+      reload === "recent" ? null : readSaved(),
+      reload === "saved" ? null : readRecent(),
+    ]);
+    setSaved({ ...(saved ?? {}), ...(recent ?? {}), pending: false, feedback: success(done) });
+    return true;
+  }
+
+  async function saveCurrent(name: string, overwrite = false): Promise<boolean> {
+    const trimmed = name.trim();
+    if (trimmed === "") {
+      setSaved({ feedback: failure("Enter a name for the saved search."), overwriteName: null });
+      return false;
+    }
+    const built = savedCriteriaArgs(state.form);
+    if ("error" in built) {
+      setSaved({ feedback: failure(`Not saved: ${built.error}`), overwriteName: null });
+      return false;
+    }
+    return savedWrite(
+      `Saving “${trimmed}”…`,
+      () =>
+        deps.dispatch({
+          Execute: {
+            id: "find.saved.save",
+            args: { name: trimmed, criteria: built.args, ...(overwrite ? { overwrite: true } : {}) },
+          },
+        }),
+      overwrite
+        ? `Replaced “${trimmed}” with the current criteria. Your results are unchanged.`
+        : `Saved “${trimmed}”. Your results are unchanged.`,
+      (problem) =>
+        problem.kind === "name_taken"
+          ? {
+              feedback: failure(`A saved search named “${trimmed}” already exists.`),
+              overwriteName: trimmed,
+            }
+          : { feedback: failure(`Not saved: ${problem.message}`) },
+      "saved",
+    );
+  }
+
+  function renameSaved(name: string, newName: string): Promise<boolean> {
+    const next = newName.trim();
+    if (next === "") {
+      setSaved({ feedback: failure("Enter a name for the saved search."), overwriteName: null });
+      return Promise.resolve(false);
+    }
+    return savedWrite(
+      `Renaming “${name}”…`,
+      () => deps.dispatch({ Execute: { id: "find.saved.rename", args: { name, new_name: next } } }),
+      `Renamed “${name}” to “${next}”.`,
+      (problem) => ({
+        feedback: failure(
+          problem.kind === "name_taken"
+            ? `A saved search named “${next}” already exists.`
+            : `Not renamed: ${problem.message}`,
+        ),
+      }),
+      "saved",
+    );
+  }
+
+  function deleteSaved(name: string): Promise<boolean> {
+    return savedWrite(
+      `Deleting “${name}”…`,
+      () => deps.dispatch({ Execute: { id: "find.saved.delete", args: { name } } }),
+      `Deleted “${name}”. Your current search and results are unchanged.`,
+      (problem) => ({ feedback: failure(`Not deleted: ${problem.message}`) }),
+      "saved",
+    );
+  }
+
+  function clearRecent(): Promise<boolean> {
+    return savedWrite(
+      "Clearing recent searches…",
+      () => deps.dispatch({ Execute: { id: "find.recent.clear" } }),
+      "Recent searches cleared.",
+      (problem) => ({ feedback: failure(`Not cleared: ${problem.message}`) }),
+      "recent",
+    );
+  }
+
+  function setRecording(enabled: boolean): Promise<boolean> {
+    return savedWrite(
+      enabled ? "Turning on recent searches…" : "Turning off recent searches…",
+      () => deps.dispatch({ UpdateSettings: { record_recent_searches: enabled } }),
+      enabled
+        ? "Recent searches are on. Searches you run from now on are remembered here."
+        : "Recent searches are off, and the history was cleared.",
+      (problem) => ({
+        feedback: failure(
+          `Could not turn recent searches ${enabled ? "on" : "off"}: ${problem.message}`,
+        ),
+      }),
+      "recent",
+    );
+  }
+
+  function resetCriteria(root?: string): void {
+    commit({
+      ...state,
+      form: defaultFindForm(root ?? state.form.root),
+      error: state.errorField != null ? null : state.error,
+      errorField: null,
+      errorRoot: null,
+    });
+    setSaved({
+      notice: null,
+      overwriteName: null,
+      feedback: success("Criteria reset to the defaults. Your results are unchanged."),
+    });
+  }
+
+  /** A refusal that belonged to the folder list is spent once the list changes. */
+  function withoutRootRefusal(): Pick<FindSnapshot, "error" | "errorField" | "errorRoot"> {
+    return state.errorField === "root"
+      ? { error: null, errorField: null, errorRoot: null }
+      : { error: state.error, errorField: state.errorField, errorRoot: state.errorRoot };
+  }
+
+  function addRoot(entry: FindPaneFolder | null): boolean {
+    const edit = withRootAdded(state.form, entry);
+    if ("error" in edit) {
+      commit({ ...state, error: edit.error, errorField: "root", errorRoot: null });
+      return false;
+    }
+    commit({ ...state, form: { ...state.form, ...edit }, ...withoutRootRefusal() });
+    return true;
+  }
+
+  function removeRoot(index: number): void {
+    commit({
+      ...state,
+      form: { ...state.form, ...withRootRemoved(state.form, index) },
+      ...withoutRootRefusal(),
+    });
+  }
+
   function setOpen(open: boolean): void {
     commit({ ...state, open });
     if (!open) {
@@ -1635,6 +2840,16 @@ export function createFindController(deps: {
   }
 
   return {
+    saved: () => ({ ...savedState, entries: [...savedState.entries], recent: [...savedState.recent] }),
+    refreshSaved,
+    saveCurrent,
+    loadSaved,
+    loadRecent,
+    renameSaved,
+    deleteSaved,
+    clearRecent,
+    setRecording,
+    resetCriteria,
     snapshot: () => ({
       ...state,
       form: { ...state.form },
@@ -1657,6 +2872,8 @@ export function createFindController(deps: {
     prefillRoot: (root) => {
       commit({ ...state, form: { ...state.form, root } });
     },
+    addRoot,
+    removeRoot,
     setAdvancedOpen: (open) => {
       commit({ ...state, advancedOpen: open });
     },
@@ -1665,6 +2882,10 @@ export function createFindController(deps: {
     stop,
     resume,
     page,
+    refine,
+    preview: () => ({ ...previewState }),
+    showPreview,
+    hidePreview,
     stopPolling,
     cancel,
     setCursor,
@@ -1672,6 +2893,106 @@ export function createFindController(deps: {
     feedToListbox,
   };
 }
+
+// ------------------------------------------------------ F3 text context ---
+
+/** Why a hit has no text context, in the dialog's words. */
+export const PREVIEW_UNSUPPORTED_LABEL: Record<FindPreviewUnsupported, string> = {
+  folder: "This is a folder, so there is no text to preview.",
+  binary: "This file looks binary, so it has no text preview.",
+  image: "This is an image, so it has no text preview.",
+  document: "Documents such as PDF or office files have no plain-text preview.",
+};
+
+/**
+ * A preview line's text cut into plain and matched runs. Core's spans are
+ * UTF-8 byte offsets into the line; they are mapped onto the string's own
+ * (UTF-16) indices here, and a span that does not land on a character
+ * boundary is left unmarked rather than mis-marked.
+ */
+export function previewSegments(
+  text: string,
+  matches: readonly { start: number; end: number }[],
+): NameSegment[] {
+  if (matches.length === 0) return text === "" ? [] : [{ text, mark: false }];
+  // Byte offset of every character boundary → its string index.
+  const indexOfByte = new Map<number, number>();
+  let byte = 0;
+  let index = 0;
+  for (const char of text) {
+    indexOfByte.set(byte, index);
+    byte += new TextEncoder().encode(char).length;
+    index += char.length;
+  }
+  indexOfByte.set(byte, index);
+  const segments: NameSegment[] = [];
+  let at = 0;
+  for (const span of [...matches].sort((a, b) => a.start - b.start)) {
+    const start = indexOfByte.get(span.start);
+    const end = indexOfByte.get(span.end);
+    if (start == null || end == null || start < at || end <= start) continue;
+    if (start > at) segments.push({ text: text.slice(at, start), mark: false });
+    segments.push({ text: text.slice(start, end), mark: true });
+    at = end;
+  }
+  if (at < text.length) segments.push({ text: text.slice(at), mark: false });
+  return segments;
+}
+
+/** "Line N, column C" of a text preview's first match, or null without one. */
+export function previewLocation(content: FindPreviewContent): string | null {
+  if (content.kind !== "text" || content.match_line == null) return null;
+  const line = content.lines.find((entry) => entry.line === content.match_line);
+  const span = line?.matches?.[0];
+  if (line == null || span == null) return `Line ${content.match_line + 1}`;
+  const before = previewSegments(line.text, [span])[0];
+  const column = before != null && !before.mark ? before.text.length + 1 : 1;
+  return `Line ${content.match_line + 1}, column ${column}`;
+}
+
+/** Which lines a text preview shows and how much of the file was read. */
+export function previewBounds(content: FindPreviewContent): string {
+  if (content.kind !== "text") return "";
+  const parts: string[] = [];
+  if (content.content_searched && content.match_line == null) {
+    parts.push("No match in the text read");
+  }
+  const first = content.lines[0];
+  const last = content.lines.at(-1);
+  parts.push(
+    first == null || last == null
+      ? "No text"
+      : first.line === last.line
+        ? `Line ${first.line + 1}`
+        : `Lines ${first.line + 1}–${last.line + 1}`,
+  );
+  parts.push(
+    content.scan_complete
+      ? "whole file read"
+      : `only the first ${formatBytes(content.scanned_bytes)} read`,
+  );
+  return parts.join(" · ");
+}
+
+/** "N of M matches" while a filter narrows the collected hits, else "M matches". */
+export function resultCounts(snap: Pick<FindSnapshot, "filtered" | "collected" | "resultFilter">): string {
+  const noun = (n: number) => (n === 1 ? "match" : "matches");
+  return snap.resultFilter !== ""
+    ? `${snap.filtered} of ${snap.collected} ${noun(snap.collected)}`
+    : `${snap.collected} ${noun(snap.collected)}`;
+}
+
+/** The sort choices of the result toolbar: key and direction in one value. */
+export const RESULT_SORT_CHOICES: { value: string; label: string; sort: FindResultSort; descending: boolean }[] = [
+  { value: "discovery:asc", label: "Discovery order", sort: "discovery", descending: false },
+  { value: "discovery:desc", label: "Last found first", sort: "discovery", descending: true },
+  { value: "name:asc", label: "Name A–Z", sort: "name", descending: false },
+  { value: "name:desc", label: "Name Z–A", sort: "name", descending: true },
+  { value: "size:asc", label: "Smallest first", sort: "size", descending: false },
+  { value: "size:desc", label: "Largest first", sort: "size", descending: true },
+  { value: "modified:asc", label: "Oldest first", sort: "modified", descending: false },
+  { value: "modified:desc", label: "Newest first", sort: "modified", descending: true },
+];
 
 /**
  * Give focus back to whatever opened the dialog (the toolbar's Find files

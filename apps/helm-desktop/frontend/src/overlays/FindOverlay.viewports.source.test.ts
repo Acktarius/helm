@@ -13,12 +13,35 @@
  * keep at least its declared minimum — four rows or more — at every case.
  * Every content region scrolls on its own, the results region included as
  * a last resort, and the dialog never outgrows the client width.
+ *
+ * Task 7.6 adds the result toolbar (filter, sort, counts, paging) to that
+ * fixed budget, and budgets the open F3 text context: the preview panel
+ * keeps its declared minimum while the hit list keeps at least three rows,
+ * at every case but the narrow dialog at enlarged text — there the results
+ * region's last-resort scroll carries both.
+ *
+ * KF6 (7.8 native acceptance, 1280x800 at 200% text): the right-aligned
+ * result actions row, wider than the results column, spilled past its START
+ * where no scroller can reach, and Preview could not be reached. So a row
+ * narrower than its content must overflow somewhere a user can go: the
+ * result actions keep the primary action (Jump) in place and put the rest
+ * in a group that scrolls sideways on its own; the toolbar wraps onto a
+ * second line. Its one-line height is a minimum, and the wide layouts are
+ * budgeted with it wrapped.
  */
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { topLevelDeclarations } from "../jsxSourceTree";
+import {
+  ancestors,
+  classNames,
+  descendants,
+  literalAttr,
+  renderSourceTree,
+  topLevelDeclarations,
+  type JsxNode,
+} from "../jsxSourceTree";
 
 const CSS = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8").replace(
   /\/\*[\s\S]*?\*\//g,
@@ -117,10 +140,30 @@ function layout(at: Client) {
   const fixed =
     (narrow ? px(decl("find-overlay__views", "height"), at) : 0) +
     px(decl("find-overlay__summary", "height"), at) +
+    px(decl("find-overlay__toolbar", "min-height"), at) +
     px(decl("find-overlay__head", "height"), at) +
     px(decl("find-overlay__result-actions", "height"), at);
   const list = px(decl("find-overlay__list", "min-height"), at);
-  return { dialogWidth, page, narrow, fixed, list };
+  const previewList = px(decl("find-overlay__list--preview", "min-height"), at);
+  const preview = px(decl("find-overlay__preview", "min-height"), at);
+  const toolbarLine = px(decl("find-overlay__toolbar", "min-height"), at);
+  const criteria = px(decl("find-overlay", "--find-criteria-width"), at);
+  return { dialogWidth, page, narrow, fixed, list, previewList, preview, toolbarLine, criteria };
+}
+
+const DIALOG = descendants(renderSourceTree(new URL("./FindOverlay.tsx", import.meta.url), "FindOverlay"));
+
+function node(testId: string): JsxNode {
+  const found = DIALOG.filter((entry) => literalAttr(entry, "data-testid") === testId);
+  expect(found, `exactly one data-testid="${testId}"`).toHaveLength(1);
+  return found[0]!;
+}
+
+/** The nearest ancestor of `child` carrying class `cls`, and the path to it. */
+function withinClass(child: JsxNode, cls: string): { holder: JsxNode | undefined; depth: number } {
+  const chain = ancestors(child);
+  const at = chain.findIndex((entry) => classNames(entry).includes(cls));
+  return { holder: at < 0 ? undefined : chain[at], depth: at };
 }
 
 describe("results keep usable height", () => {
@@ -136,6 +179,70 @@ describe("results keep usable height", () => {
       expect(dialogWidth, "the dialog fits the client width").toBeLessThanOrEqual(at.width - 2 * 16);
       if (name.startsWith("narrow")) expect(narrow, "the narrow case really is narrow").toBe(true);
       expect(fixed + list, `results need ${fixed + list}px of ${page}px`).toBeLessThanOrEqual(page);
+    });
+  }
+});
+
+describe("with the F3 text context open", () => {
+  it("keeps at least three hit rows and a bounded preview that scrolls on its own", () => {
+    const at: Client = { width: 1280, height: 800, font: 16 };
+    const row = px(token("row-height"), at);
+    expect(px(decl("find-overlay__list--preview", "min-height"), at)).toBeGreaterThanOrEqual(3 * row);
+    expect(decl("find-overlay__preview", "overflow-y")).toBe("auto");
+    expect(decl("find-overlay__preview", "flex"), "the preview gives way before the list").toMatch(/^0 1 /);
+  });
+
+  for (const [name, at] of CASES) {
+    if (name === "narrow 860×700, text ×1.5") continue;
+    it(`at ${name}`, () => {
+      const { page, fixed, previewList, preview } = layout(at);
+      expect(
+        fixed + previewList + preview,
+        `results and preview need ${fixed + previewList + preview}px of ${page}px`,
+      ).toBeLessThanOrEqual(page);
+    });
+  }
+});
+
+describe("a row narrower than its content stays reachable (KF6: 1280×800, text ×2)", () => {
+  const kf6: Client = { width: 1280, height: 800, font: 32 };
+
+  it("is a real case: at 1280×800 and text ×2 the results column is under 500px wide", () => {
+    const { dialogWidth, criteria } = layout(kf6);
+    expect(dialogWidth - criteria, "results column at KF6").toBeLessThan(500);
+  });
+
+  it("never end-aligns the result actions so that overflow spills past their start", () => {
+    const justify = topLevelDeclarations(CSS, "find-overlay__result-actions")["justify-content"] ?? "normal";
+    expect(justify, "flex-end/end overflow goes to the unreachable start side").not.toMatch(/^(flex-end|end|right)$/);
+  });
+
+  it("keeps Jump in place and scrolls the other result actions sideways on their own", () => {
+    const jump = withinClass(node("find-jump"), "find-overlay__result-actions");
+    expect(jump.depth, "Jump is a direct child of the actions row").toBe(0);
+    expect(decl("find-overlay__jump", "flex"), "Jump never shrinks").toBe("none");
+    for (const id of ["find-preview-toggle", "find-copy-path", "find-feed"]) {
+      const group = withinClass(node(id), "find-overlay__result-more");
+      expect(group.depth, `${id} sits in the scrolling group`).toBe(0);
+      const row = withinClass(group.holder!, "find-overlay__result-actions");
+      expect(row.depth, "the group is a direct child of the actions row").toBe(0);
+    }
+    expect(decl("find-overlay__result-more", "overflow-x")).toBe("auto");
+    expect(decl("find-overlay__result-more", "min-width")).toBe("0");
+    expect(decl("find-overlay__result-more", "flex"), "the group gives way, Jump does not").toMatch(/^0 1 /);
+  });
+
+  it("wraps the toolbar onto another line instead of spilling past the column", () => {
+    const toolbar = topLevelDeclarations(CSS, "find-overlay__toolbar");
+    expect(toolbar["flex-wrap"]).toBe("wrap");
+    expect(toolbar["height"], "a fixed height would clip the second line").toBeUndefined();
+  });
+
+  for (const [name, at] of CASES) {
+    if (name.startsWith("narrow")) continue;
+    it(`keeps the list its minimum with the toolbar wrapped at ${name}`, () => {
+      const { page, fixed, list, toolbarLine } = layout(at);
+      expect(fixed + toolbarLine + list, `${fixed + toolbarLine + list}px of ${page}px`).toBeLessThanOrEqual(page);
     });
   }
 });
@@ -159,6 +266,7 @@ describe("title, status and actions stay reachable", () => {
       "find-overlay__tabs",
       "find-overlay__footer-bar",
       "find-overlay__summary",
+      "find-overlay__toolbar",
       "find-overlay__head",
       "find-overlay__result-actions",
     ]) {
@@ -167,7 +275,8 @@ describe("title, status and actions stay reachable", () => {
     for (const cls of ["find-overlay__criteria", "find-overlay__settings", "find-overlay__list", "find-overlay__results"]) {
       expect(decl(cls, "overflow-y"), `${cls} scrolls on its own`).toBe("auto");
     }
-    // Local actions never wrap into a second, unbudgeted line.
+    // Local actions never wrap into a second, unbudgeted line (the toolbar's
+    // second line is budgeted above).
     expect(decl("find-overlay__result-actions", "flex-wrap")).toBe("nowrap");
     // The dialog clips; nothing inside it can widen the document.
     expect(topLevelDeclarations(CSS, "shell-overlay")["overflow"]).toBe("hidden");
