@@ -1167,7 +1167,8 @@ body {
   color: var(--danger);
 }
 
-.statusbar__reconnect-notice {
+.statusbar__reconnect-notice,
+.statusbar__find {
   display: flex;
   flex: 1 1 32rem;
   flex-wrap: wrap;
@@ -1177,19 +1178,22 @@ body {
   color: var(--text-secondary);
 }
 
-.statusbar__reconnect-reason {
+.statusbar__reconnect-reason,
+.statusbar__find-label {
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.statusbar__reconnect-actions {
+.statusbar__reconnect-actions,
+.statusbar__find-actions {
   display: inline-flex;
   flex: 0 0 auto;
   gap: var(--space-1);
 }
 
-.statusbar__reconnect-actions button {
+.statusbar__reconnect-actions button,
+.statusbar__find-actions button {
   padding: var(--space-1) var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
@@ -1201,7 +1205,9 @@ body {
 }
 
 .statusbar__reconnect-actions button:hover,
-.statusbar__reconnect-actions button:focus-visible {
+.statusbar__reconnect-actions button:focus-visible,
+.statusbar__find-actions button:hover,
+.statusbar__find-actions button:focus-visible {
   background: var(--row-hover);
 }
 
@@ -1460,6 +1466,159 @@ body {
   white-space: nowrap;
   color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+/* The fed pane's own search strip under the tab bar (workspace-find-redesign
+   4.3; FIND.md "The results-pane exit"): the accent chip and query summary,
+   Edit search and Close results at the trailing edge, and the searched
+   location on its own line. Same surface, rule and compact bordered buttons
+   as the path strip and the pane's recovery controls — no new tokens. */
+.panel__find-strip {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-base);
+}
+
+.panel__find-strip-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.panel__find-strip .panel__find-badge {
+  flex: 1 1 auto;
+}
+
+.panel__find-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.panel__find-strip-icon {
+  width: var(--chrome-icon);
+  height: var(--chrome-icon);
+  flex: 0 0 auto;
+  fill: currentColor;
+}
+
+.panel__find-edit,
+.panel__find-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  /* Reduced to its glyph at a narrow split, the control keeps at least the
+     compact control size as its target. */
+  min-width: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  margin: 0;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.panel__find-edit:hover,
+.panel__find-edit:focus-visible,
+.panel__find-close:hover,
+.panel__find-close:focus-visible {
+  color: var(--accent);
+  background: var(--row-hover);
+}
+
+.panel__find-close:disabled {
+  color: var(--text-secondary);
+  cursor: progress;
+}
+
+.panel__find-location {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.panel__find-restrictions {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* Sort headers, the filter toggle and row checkboxes are disabled while a
+   pane shows find results; their tooltips say why. */
+.panel__sort-button:disabled,
+.panel__filter-toggle:disabled {
+  cursor: not-allowed;
+}
+
+/* A refused Close results, in the pane it was clicked in: the pane's own
+   error colour and the same compact bordered button for Dismiss. */
+.panel__find-close-error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-base);
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+.panel__find-close-error > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.panel__find-close-dismiss {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.panel__find-close-dismiss:hover,
+.panel__find-close-dismiss:focus-visible {
+  color: var(--accent);
+  background: var(--row-hover);
+}
+
+/* A narrow split keeps both strip controls: only their words go. Close keeps
+   its X, named "Close find results" by its title (also its tooltip) once the
+   visible words are gone. */
+@container file-pane (max-width: 30rem) {
+  .panel__find-edit-label,
+  .panel__find-close-label {
+    display: none;
+  }
+
+  .panel__find-edit,
+  .panel__find-close {
+    padding: 0;
+  }
 }
 
 .panel__filter {
@@ -1889,6 +2048,51 @@ img.row__icon {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A fed pane's row (workspace-find-redesign 4.3): the hit's file name, then
+   its location under the search root in the secondary role, instead of the
+   core row's full path cut off from the right. The name truncates in the
+   middle and keeps its extension (as the Find dialog's rows do); the location
+   has a zero basis, so it only takes what the name leaves and goes first. */
+.row--hit .row__name {
+  display: none;
+}
+
+.row__hit {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.row__hit-name {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.row__hit-name-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.row__hit-name-tail {
+  flex: none;
+  white-space: pre;
+}
+
+.row__hit-location {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
 }
 
 /* Inline rename editor (change `pane-inline-rename`).
@@ -6623,8 +6827,33 @@ img.row__icon {
   color: var(--attention);
 }
 
-/* Shared footer: status on the left, Discard/Search on the right — on every
-   page, never scrolled away. */
+/* What a dialog action came to (the Discard confirmation, a refused
+   action with Try again, "discarded"): a strip above the footer bar, shown
+   only while there is something to say. */
+.find-overlay__feedback {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+}
+
+.find-overlay__feedback-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+}
+
+.find-overlay__feedback-text {
+  flex: 1 1 20rem;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Shared footer: status on the left; Discard search, Close and Search / Stop
+   search on the right — on every page, never scrolled away. */
 .find-overlay__footer-bar {
   flex: none;
   height: 3.5rem;

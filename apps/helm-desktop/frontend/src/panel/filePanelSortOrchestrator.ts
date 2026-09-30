@@ -1,6 +1,6 @@
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import type { PaneChromeSnapshot, PaneSide, SortKey, WindowResult, WorkspaceSnapshot } from "../generated/api";
-import { cancelPaneListing, fetchPaneChrome, fetchPanelProjection, fetchPanelWindow, historyBackPane, navigatePaneBreadcrumb, refreshPane, sortPaneByHeader, type CoreQuery } from "./paneChromeController";
+import { cancelPaneListing, fetchPaneChrome, fetchPanelProjection, fetchPanelWindow, historyBackPane, navigatePaneBreadcrumb, refreshPane, sortPaneByHeader, type CoreQuery, type PaneChromeActionIntent } from "./paneChromeController";
 import type { WindowRequest } from "./window";
 
 export interface PanelProjection {
@@ -232,6 +232,38 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       } catch (error) {
         fail(seq, tab, error);
         return "failed";
+      }
+    },
+
+    /**
+     * Close results for `tab`, the tab this pane showed when the user
+     * clicked (workspace-find-redesign 4.3). `close` is the pane-chrome
+     * action (`closeFindResults`), which names the tab itself and never
+     * activates it. Sequenced like every other chrome-changing action, so an
+     * older in-flight fetch cannot repaint the fed view over the restored
+     * folder; published only while the pane still shows `tab`. A refusal
+     * rejects to the caller (who reports it locally) instead of turning the
+     * pane into a failed listing — the fed view it shows is still true.
+     */
+    async exitFindResults(
+      tab: number,
+      request: WindowRequest,
+      close: (intent: PaneChromeActionIntent) => Promise<AddressedOutcome>,
+    ): Promise<AddressedOutcome> {
+      if (tab !== options.tab()) return "stale";
+      const seq = ++sequence;
+      try {
+        return await close({
+          pane: options.pane(), tab, refreshWorkspace: options.refreshWorkspace,
+          refetch: () => fetchPanelProjection(options.queryCore, tab, request),
+          publish: (projection) => publish(seq, tab, request, projection),
+        });
+      } catch (error) {
+        // A refused close changed nothing, so it must not strand a fetch
+        // that was already reading this pane: when nothing newer started,
+        // hand the sequence back to it.
+        if (sequence === seq) sequence = seq - 1;
+        throw error;
       }
     },
 

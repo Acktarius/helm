@@ -2,6 +2,8 @@ import { createReconciledPaneRefresh, observeClipboardOwnership } from "./clipbo
 import { ClipboardController, isClipboardCommand } from "./clipboard/controller";
 import { clipboardNative } from "./clipboard/native";
 import { renderedFileSource } from "./panel/fileSource";
+import { closedTabIsActive } from "./panel/findResultsExit";
+import { fedPaneRestrictionFor } from "./panel/fedPaneRestrictions";
 import type { FileSource, FileDestination, FileToolPurpose, ProviderKind } from "./generated/api";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -115,7 +117,8 @@ import { createShellCommandActivator } from "./shellCommandRoute";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
 import type { SettingsSectionId } from "./overlays/settings";
-import { FindOverlay } from "./overlays/FindOverlay";
+import { FindBackgroundStatus } from "./overlays/FindBackgroundStatus";
+import { createWorkspaceFindController, FindOverlay } from "./overlays/FindOverlay";
 import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
 import { QuickView } from "./overlays/QuickViewPane";
@@ -446,6 +449,10 @@ function Pane(props: {
   onQuickViewBarClosed: () => void;
   /** Refresh Workspace after addressed activation so the gateway can confirm it. */
   refreshWorkspace: () => Promise<WorkspaceSnapshot>;
+  /** Edit search in a fed pane's strip: reopen the Find dialog on its Search page. */
+  onEditSearch: () => void;
+  /** Core accepted a fed pane's Close results for this tab. */
+  onFindResultsClosed: (tab: number) => void;
   /** Tab label — activates the named tab by opaque id. */
   onActivateTab: (tab: number) => void;
   /** Tabstrip ✕ — closes the named tab (by opaque id), active or not. */
@@ -714,6 +721,8 @@ function Pane(props: {
                 registerDropTargetResolver={props.registerDropTargetResolver}
                 dropTarget={props.dropTarget}
                 onCursorRow={props.onCursorRow}
+                onEditSearch={props.onEditSearch}
+                onFindResultsClosed={props.onFindResultsClosed}
               />
             }
           >
@@ -1191,10 +1200,14 @@ function App(props: AppProps) {
   // F3 viewer modal (phase-7-iii). Opened after `view.open` executes; closed
   // via dismissViewer (Esc / Close / re-F3) which also runs `view.close`.
   const [viewerOpen, setViewerOpen] = createSignal(false);
-  // Alt+F7 find panel (phase-7-iii). Opened after `find.start` executes;
-  // Esc cancels via dismissFind(cancel:true); Close hides without cancel
-  // so a later reopen can resume().
+  // Alt+F7 find panel (phase-7-iii). Opened after `find.start` executes.
+  // Every close route (Close, X, Escape, re-Alt+F7, jump, feed) hides it
+  // without cancelling (workspace-find-redesign 4.1): ONE controller for the
+  // workspace session keeps the draft, results and the dialog's place, and
+  // while hidden the statusbar watches a running search through it
+  // (`FindBackgroundStatus`, rows-free `Query::FindStatus` reads).
   const [findOpen, setFindOpen] = createSignal(false);
+  const findController = createWorkspaceFindController();
   // Ctrl+M multi-rename dialog (phase-7-iii). Opened after
   // `file.multi_rename.preview` executes; Close dismisses without a domain
   // cancel (preview is read-only until Apply).
@@ -2247,7 +2260,13 @@ function App(props: AppProps) {
     }
 
     // --- cancel + require NoFindSession ---
-    closeFindOverlay(true);
+    // Closing only hides the dialog now; the session is dropped explicitly.
+    try {
+      await findController.cancel();
+    } catch (err) {
+      console.error("find autorun: find.cancel failed", err);
+    }
+    closeFindOverlay();
     while (findOpen() && performance.now() < deadline) {
       await sleep(50);
     }
@@ -4035,6 +4054,15 @@ function App(props: AppProps) {
   }
 
   /** Active pane side for focus restore after modal dismiss. */
+  /** What the active pane's shown tab lists (`find_results` while fed), from the Workspace snapshot. */
+  function activeListingKind(): string | null {
+    if (workspace.error != null) return null;
+    const ws = workspace();
+    if (ws == null) return null;
+    const pane = ws.active_side === "left" ? ws.left : ws.right;
+    return pane.tabs.find((tab) => tab.tab === pane.active_tab)?.listing_kind ?? null;
+  }
+
   function resolveActiveSide(): ExecutedPane {
     if (workspace.error == null) {
       const ws = workspace();
@@ -4055,27 +4083,55 @@ function App(props: AppProps) {
   }
 
   /**
-   * Find panel dismiss. Esc/Cancel → find.cancel; Close/jump/feed/re-Alt+F7
-   * → hide without cancel so resume() can show a live session. Jump and feed
+   * Find panel dismiss — every route hides without `find.cancel`
+   * (workspace-find-redesign 4.1): the controller keeps the search and
+   * watches it for the statusbar while the dialog is hidden. Jump and feed
    * move pane-visible state (navigation, find-results mode) while the dialog
    * was open, so the workspace snapshot must catch up — otherwise the pane
    * keeps rendering the pre-jump/pre-feed projection.
    */
-  function closeFindOverlay(
-    cancelled: boolean,
-    refreshPanes = false,
-    returnFocus: HTMLElement | null = null,
-  ) {
+  function closeFindOverlay(refreshPanes = false, returnFocus: HTMLElement | null = null) {
     void dismissFind({
       execute,
-      clearOpen: () => setFindOpen(false),
+      clearOpen: () => {
+        setFindOpen(false);
+        findController.hide();
+      },
       // Back to whatever opened Find (toolbar button, pane rows); the active
       // pane when that element is gone or after jump/feed moved the panes.
       focusPane: () => returnFindFocus(returnFocus, () => focusPaneRows(resolveActiveSide())),
-      cancel: cancelled,
+      cancel: false,
     });
     if (refreshPanes) {
       void refetch();
+    }
+  }
+
+  /**
+   * Edit search from a fed pane's strip (workspace-find-redesign 4.3): the
+   * workspace's one Find dialog, back on its Search page with the search,
+   * draft and results the controller kept. Nothing starts until the user
+   * submits, and the fed pane keeps its results.
+   */
+  function editFindSearch() {
+    findController.rememberDialog({ page: "search", view: "criteria" });
+    setFindOpen(true);
+  }
+
+  /**
+   * A fed pane's Close results was accepted by core (4.4). The gateway
+   * already refreshed the workspace and that pane; what is left is quick
+   * view, which previews the ACTIVE pane's cursor (core moved it from the
+   * hit back to the folder entry), and keyboard focus, which the removed
+   * Close button may have held. Nothing here activates a pane.
+   */
+  function findResultsClosed(tab: number) {
+    const ws = workspace.error == null ? workspace() : undefined;
+    if (quickViewEnabled() && ws != null && closedTabIsActive(ws, tab)) {
+      setQuickViewRevision((n) => n + 1);
+    }
+    if (document.activeElement == null || document.activeElement === document.body) {
+      focusPaneRows(resolveActiveSide());
     }
   }
 
@@ -4168,6 +4224,14 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
+    // Sort, quick filter and selection do nothing in a pane showing find
+    // results (core keeps them as no-ops over the overlay): say so rather
+    // than swallow the key (workspace-find-redesign 4.5).
+    const restricted = fedPaneRestrictionFor(id, activeListingKind());
+    if (restricted != null) {
+      setMessage(restricted);
+      return;
+    }
     if (id === "ui.quick_filter_open") {
       focusQuickFilter(resolveActiveSide());
       return;
@@ -5135,6 +5199,8 @@ function App(props: AppProps) {
                   quickViewRevision={quickViewRevision()}
                   onQuickViewControllerReady={(controller) => (quickViewController = controller)}
                   onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
+                  onEditSearch={editFindSearch}
+                  onFindResultsClosed={findResultsClosed}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
                   onNewTab={(tab) => void newTab(tab)}
@@ -5185,6 +5251,8 @@ function App(props: AppProps) {
                   quickViewRevision={quickViewRevision()}
                   onQuickViewControllerReady={(controller) => (quickViewController = controller)}
                   onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
+                  onEditSearch={editFindSearch}
+                  onFindResultsClosed={findResultsClosed}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
                   onNewTab={(tab) => void newTab(tab)}
@@ -5433,10 +5501,13 @@ function App(props: AppProps) {
               other: findPaneFolder(ws, side === "left" ? "right" : "left"),
             };
           })()}
+          controller={findController}
           resumeOnMount
-          onClose={(cancelled, refreshPanes, returnFocus) =>
-            closeFindOverlay(cancelled, refreshPanes, returnFocus)
-          }
+          onClose={(refreshPanes, returnFocus) => closeFindOverlay(refreshPanes, returnFocus)}
+          // Core dropped every pane's fed results with the search.
+          onDiscarded={() => void refetch()}
+          // A Jump / Show in pane that landed after the dialog was hidden.
+          onPanesChanged={() => void refetch()}
         />
       </Show>
       <Show when={multiRenameOpen()}>
@@ -5725,6 +5796,10 @@ function App(props: AppProps) {
               onDismiss={() => setReconnectNotice(dismissReconnectNotice)}
             />
           )}
+        </Show>
+        {/* A hidden Find dialog's search: where it stands, Reopen, Stop. */}
+        <Show when={!findOpen()}>
+          <FindBackgroundStatus controller={findController} onReopen={() => setFindOpen(true)} />
         </Show>
         <Show when={diagnosticsError()}>
           {(text) => (

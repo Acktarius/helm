@@ -10,7 +10,7 @@
 import { expect } from "vitest";
 import { render } from "solid-js/web";
 
-import { createFindController } from "./find";
+import { createFindController, type FindController } from "./find";
 import { FindOverlay, type FindOverlayProps } from "./FindOverlay";
 import { findBackend, type FindBackendOptions } from "./findTestBackend";
 
@@ -41,16 +41,12 @@ export async function settle(): Promise<void> {
   for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
 }
 
+export type FindMountProps = Omit<FindOverlayProps, "controller" | "onClose"> & {
+  onClose?: FindOverlayProps["onClose"];
+};
+
 export function mountFind(
-  options: FindBackendOptions & {
-    activePanePath?: string;
-    /** The active tab id handed to the dialog (selection lookups). */
-    activeTab?: number;
-    /** Both panes' folders (the Add-from-pane sources of the custom list). */
-    panes?: FindOverlayProps["panes"];
-    onClose?: FindOverlayProps["onClose"];
-    resumeOnMount?: boolean;
-  },
+  options: FindBackendOptions & FindMountProps,
 ) {
   const backend = findBackend(options);
   const controller = createFindController({
@@ -59,23 +55,41 @@ export function mountFind(
     storeStatus: backend.storeStatus,
     pollMs: 60_000,
   });
+  const unmount = mountWith(controller, options);
+  return { backend, controller, unmount };
+}
+
+/**
+ * Mount the dialog over an existing controller — how the shell reopens a
+ * hidden Find dialog (one controller per workspace session). Returns the
+ * unmount (the shell's `<Show>` dropping the hidden dialog).
+ */
+export function mountWith(controller: FindController, props: FindMountProps): () => void {
   const host = document.createElement("div");
   document.body.append(host);
-  mounted.push(
-    render(
-      () =>
-        FindOverlay({
-          controller,
-          activePanePath: options.activePanePath,
-          activeTab: options.activeTab,
-          panes: options.panes,
-          resumeOnMount: options.resumeOnMount,
-          onClose: options.onClose ?? (() => undefined),
-        }),
-      host,
-    ),
+  const dispose = render(
+    () =>
+      FindOverlay({
+        controller,
+        activePanePath: props.activePanePath,
+        activeTab: props.activeTab,
+        panes: props.panes,
+        resumeOnMount: props.resumeOnMount,
+        onClose: props.onClose ?? (() => undefined),
+        onDiscarded: props.onDiscarded,
+        onPanesChanged: props.onPanesChanged,
+      }),
+    host,
   );
-  return { backend, controller, host };
+  let disposed = false;
+  const unmount = () => {
+    if (disposed) return;
+    disposed = true;
+    dispose();
+    host.remove();
+  };
+  mounted.push(unmount);
+  return unmount;
 }
 
 export function byTestId<T extends HTMLElement = HTMLElement>(id: string): T {

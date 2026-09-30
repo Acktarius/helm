@@ -95,7 +95,7 @@ describe("narrow Criteria / Results navigation", () => {
 describe("focus return", () => {
   it("is wired by the shell: the dialog's returned element goes through returnFindFocus", () => {
     const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
-    expect(main).toMatch(/onClose=\{\(cancelled, refreshPanes, returnFocus\) =>/);
+    expect(main).toMatch(/onClose=\{\(refreshPanes, returnFocus\) =>/);
     expect(main).toMatch(/returnFindFocus\(returnFocus, \(\) => focusPaneRows\(/);
   });
 });

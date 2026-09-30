@@ -411,7 +411,43 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
   256 KB of a file are read), a notice when the file changed since the
   search, or why a folder, binary file or image has no preview, with **Open
   containing folder**. **Esc** closes the preview first; the next **Esc**
-  closes the dialog.
+  hides the dialog.
+
+  **Leaving the dialog never ends the search.** **Close**, the **×** in the
+  header, **Esc** and **Alt+F7** again all hide the dialog: the search keeps
+  running, and its criteria, results, highlighted match and scroll position
+  stay. While a search is hidden the status bar shows where it stands (for
+  example "Find: Searching… 12 hits · 340 scanned") with **Reopen** and, while
+  it runs, **Stop**; **Alt+F7** or the toolbar's **Find files** reopens it
+  too. A search stopped this way reopens labelled **Stopped**, with the
+  matches it found so far. To end a search for good, use **Discard search…**
+  in the dialog's footer: it first says what goes — the search and its
+  results in every pane that shows them — and only removes them after you
+  confirm. Your criteria stay for a new search. If Jump, Show in pane, Stop
+  or Discard fails, the dialog stays open with the reason and **Try again**.
+  (The terminal UI is unchanged: **Esc** there still cancels the search.)
+
+  **A pane showing find results** gets its own strip under the tab bar:
+  "Find results · *query* · N matches", the searched folder on the line
+  below, **Edit search** (reopens the dialog on its Search page with the
+  search, criteria and results it kept) and **Close results**. Close results
+  returns that tab to its own folder — same folder, highlighted file,
+  selection, filter, sort and Back/Forward history as before — without
+  closing the tab or ending the search (another pane can still show it, and
+  Reopen still has it). It works on the pane you click even when the other
+  pane is active, and leaves the active pane where it is. In a narrow pane it
+  shrinks to an **×** named "Close find results"; **Commands** also has
+  **Close Find Results** for the active tab. If it cannot close (for example
+  the tab was closed first), the pane says why, with **Dismiss**. Find
+  results keep the order they were found in and cannot be filtered or
+  selected: the sort headers, filter button and row checkboxes are disabled
+  with the reason in their tooltips, and sort, filter or selection keys show
+  the reason in the status bar. The pane footer counts the listed matches as
+  items ("5 items") and shows no selection; the folder's own selection waits
+  underneath and is back after Close results.
+  File actions (F3, copy, Properties, Open
+  With) act on the highlighted match while results show and on the folder's
+  files after Close results.
 - **F3** — internal viewer (text / hex / image metadata); does not load huge
   files into memory all at once. In text mode, **Ctrl+F** opens literal,
   single-line search, **Enter** finds next, **Shift+Enter** finds previous,

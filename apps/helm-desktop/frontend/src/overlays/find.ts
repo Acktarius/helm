@@ -60,6 +60,20 @@ export const FIND_WINDOW_LEN = 50;
 export const FIND_POLL_MS = 250;
 
 /**
+ * Poll interval while the dialog is hidden and its search still runs: one
+ * rows-free `Query::FindStatus` read per tick (never a result window), for
+ * the workspace's background-search status. Stops once the walk settles.
+ */
+export const FIND_BACKGROUND_POLL_MS = 1000;
+
+/**
+ * Consecutive failed background status reads after which the hidden
+ * dialog's watch gives up (the counts stay, labelled not refreshed; Reopen
+ * reads again). One transient failure never ends the watch.
+ */
+export const FIND_BACKGROUND_MAX_FAILURES = 5;
+
+/**
  * How long the result filter waits for typing to pause before asking core
  * to refine (`find.refine`); Enter applies it at once.
  */
@@ -220,6 +234,20 @@ export function findFieldPage(field: FindField): "search" | "advanced" {
   return SEARCH_PAGE_FIELDS.has(field) ? "search" : "advanced";
 }
 
+/**
+ * A dialog action core refused: which one, core's reason, and what it
+ * addressed — enough for any later mount of the dialog (the controller
+ * outlives a hide) to offer Try again for exactly that action.
+ */
+export interface FindActionError {
+  action: "jump" | "feed" | "stop" | "discard";
+  message: string;
+  /** The hit a refused Jump was for (by stable id); null for the others. */
+  hit: number | null;
+  /** The session the action was sent for. */
+  session: number | null;
+}
+
 export interface FindSnapshot {
   form: FindFormState;
   /** Whether the Advanced (size / modified / depth) section is expanded. */
@@ -296,6 +324,17 @@ export interface FindSnapshot {
   skipped: FindSkippedPage | null;
   /** {@link FindController.retry} can repeat the submitted search exactly. */
   retryable: boolean;
+  /**
+   * The last Jump / Show in pane / Stop / Discard core refused, until the
+   * next action or search — shown in the dialog, never only logged; the
+   * search and its rows are what they were.
+   */
+  actionError: FindActionError | null;
+  /**
+   * Core accepted Discard search (`find.cancel`): the workspace search and
+   * every pane's fed results are gone. Cleared by the next search.
+   */
+  discarded: boolean;
 }
 
 /** One saved search as the Saved page lists it. */
@@ -376,8 +415,30 @@ export interface FindRefineSpec {
   descending?: boolean;
 }
 
+/** The dialog's own place, kept by the controller while the dialog is hidden. */
+export interface FindDialogMemory {
+  /** The main tab the dialog was on. */
+  page: "search" | "advanced" | "saved";
+  /** The narrow layout's Criteria / Results choice. */
+  view: "criteria" | "results";
+  /** The result list's scroll offset. */
+  scrollTop: number;
+}
+
 export interface FindController {
   snapshot: () => FindSnapshot;
+  /** Where the dialog was when it was last hidden (page, view, result scroll). */
+  dialogMemory: () => FindDialogMemory;
+  /** Record where the dialog is, for the next time it is shown. */
+  rememberDialog: (memory: Partial<FindDialogMemory>) => void;
+  /**
+   * Hide the dialog without touching the search (no `find.cancel`): the
+   * dialog's result polling stops, and while the walk runs it is watched
+   * with bounded `Query::FindStatus` reads only (every
+   * {@link FIND_BACKGROUND_POLL_MS}) until it settles — what the workspace's
+   * background status shows. Showing the dialog again ends the watch.
+   */
+  hide: () => void;
   /** The F3 text context's state. */
   preview: () => FindPreviewState;
   /**
@@ -445,8 +506,14 @@ export interface FindController {
   setOpen: (open: boolean) => void;
   /** Dispatch `find.start` from the form, fetch the first window, then poll. */
   start: () => Promise<void>;
-  /** Dispatch `find.stop` — halt the walk, keep results queryable — then observe it. */
-  stop: () => Promise<void>;
+  /**
+   * Dispatch `find.stop` — halt the walk, keep results queryable — then
+   * observe it: the result window while the dialog is open, the rows-free
+   * status alone while it is hidden. Resolves whether core accepted the
+   * stop; a refusal is recorded in `actionError` and the walk is still
+   * observed.
+   */
+  stop: () => Promise<boolean>;
   /** Re-read the current window (after a failed refresh); polls again while running. */
   refresh: () => Promise<void>;
   /** Start the submitted search again (a failed search's Retry) — not the draft. */
@@ -464,12 +531,24 @@ export interface FindController {
   stopPolling: () => void;
   /** Dispatch `find.cancel` and stop polling. */
   cancel: () => Promise<void>;
+  /**
+   * Discard search: dispatch `find.cancel`, which removes the workspace
+   * search and every pane's fed results. Only once core accepted it are the
+   * results dropped and `discarded` set (the draft is kept); a refusal keeps
+   * everything, records `actionError` and keeps observing. Resolves whether
+   * it was discarded.
+   */
+  discard: () => Promise<boolean>;
   /** Move the result cursor to a hit (`find.set_cursor {session, hit}`). */
   setCursor: (hit: number) => Promise<void>;
-  /** Dispatch `find.jump {session, hit}` for a hit by its stable id. */
-  jump: (hit: number) => Promise<void>;
-  /** Dispatch `find.feed_to_listbox`. */
-  feedToListbox: () => Promise<void>;
+  /**
+   * Dispatch `find.jump {session, hit}` for a hit by its stable id.
+   * Resolves whether core accepted it; a refusal is recorded in
+   * `actionError` and the search is still observed.
+   */
+  jump: (hit: number) => Promise<boolean>;
+  /** Dispatch `find.feed_to_listbox`; resolves and records like {@link jump}. */
+  feedToListbox: () => Promise<boolean>;
 }
 
 /** Empty form with an optional root prefill (Alt+F7 active-pane path). */
@@ -1625,7 +1704,7 @@ export function savedSearchProblem(err: unknown): SavedSearchProblem {
 }
 
 /** Split a hit's full path into leaf name and parent path. */
-function splitHitPath(path: string): { name: string; parent: string } {
+export function splitHitPath(path: string): { name: string; parent: string } {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   if (cut < 0) return { name: path, parent: "" };
   return { name: path.slice(cut + 1), parent: path.slice(0, cut) };
@@ -1798,6 +1877,8 @@ function emptySnapshot(
     stale: false,
     skipped: null,
     retryable: false,
+    actionError: null,
+    discarded: false,
   };
 }
 
@@ -2024,6 +2105,50 @@ function applyFindPage(
     stale: false,
     skipped: sameSession ? prev.skipped : null,
     retryable: prev.retryable,
+    actionError: prev.actionError,
+    discarded: prev.discarded,
+  };
+}
+
+/**
+ * A status read while the dialog is hidden, folded into the snapshot: the
+ * counts, progress and outcome move; the rows stay as last read (nobody sees
+ * them until the dialog is shown, which reads the window again). A search
+ * that replaced this one drops the old rows and cursor.
+ */
+function applyFindStatus(status: FindStatus, prev: FindSnapshot): FindSnapshot {
+  const failed = status.enumeration_phase === "Failed";
+  const sameSession = prev.session === status.session;
+  const keepRefusal = !failed && sameSession && prev.errorField != null;
+  return {
+    ...prev,
+    ...(sameSession
+      ? {}
+      : {
+          hits: [],
+          filtered: 0,
+          collected: 0,
+          viewGeneration: null,
+          cursorHit: null,
+          cursorPosition: null,
+          offset: 0,
+          skipped: null,
+        }),
+    total: status.total,
+    session: status.session,
+    query: status.query ?? null,
+    outcome: status.outcome ?? null,
+    scanned: status.scanned,
+    currentDir: status.current_dir ?? null,
+    phase: status.enumeration_phase,
+    complete: status.complete,
+    loading: false,
+    error: failed ? (status.failure?.reason ?? null) : keepRefusal ? prev.error : null,
+    errorField: keepRefusal ? prev.errorField : null,
+    errorRoot: keepRefusal ? prev.errorRoot : null,
+    failed,
+    coverage: status.coverage ?? null,
+    stale: false,
   };
 }
 
@@ -2040,15 +2165,25 @@ export function createFindController(deps: {
    */
   storeStatus?: () => Promise<string | null>;
   pollMs?: number;
+  /** The hidden dialog's status cadence (default {@link FIND_BACKGROUND_POLL_MS}). */
+  backgroundPollMs?: number;
   setInterval?: typeof setInterval;
   clearInterval?: typeof clearInterval;
 }): FindController {
   const pollMs = deps.pollMs ?? FIND_POLL_MS;
+  const backgroundPollMs = deps.backgroundPollMs ?? FIND_BACKGROUND_POLL_MS;
   const schedule = deps.setInterval ?? setInterval;
   const unschedule = deps.clearInterval ?? clearInterval;
 
   let state = emptySnapshot();
   let timer: ReturnType<typeof setInterval> | null = null;
+  /** The hidden dialog's status watch (see {@link FindController.hide}). */
+  let backgroundTimer: ReturnType<typeof setInterval> | null = null;
+  /** The dialog was hidden (not just closed): a still-running search is watched. */
+  let hiddenWatch = false;
+  /** Background status reads that failed in a row. */
+  let backgroundFailures = 0;
+  let dialogMemory: FindDialogMemory = { page: "search", view: "criteria", scrollTop: 0 };
   let fetchGeneration = 0;
   const listeners = new Set<() => void>();
   /**
@@ -2174,6 +2309,63 @@ export function createFindController(deps: {
     }, pollMs);
   }
 
+  function stopBackground(): void {
+    if (backgroundTimer != null) {
+      unschedule(backgroundTimer);
+      backgroundTimer = null;
+    }
+  }
+
+  /** Watch a hidden, still-running search with status reads alone. */
+  function watchInBackground(): void {
+    stopBackground();
+    backgroundFailures = 0;
+    if (state.open || state.session == null || state.complete) return;
+    backgroundTimer = schedule(() => {
+      void readStatus();
+    }, backgroundPollMs);
+  }
+
+  /**
+   * One rows-free `Query::FindStatus` read for the hidden dialog. A settled
+   * walk ends the watch; a search that is gone (NoFindSession) clears the
+   * results; any other failure keeps them, labelled not refreshed.
+   */
+  async function readStatus(): Promise<void> {
+    const gen = ++fetchGeneration;
+    try {
+      const result = await deps.query({ FindStatus: {} });
+      if (gen !== fetchGeneration) return;
+      if (!("FindStatus" in result)) {
+        throw new Error(`expected a FindStatus result, got ${Object.keys(result)[0]}`);
+      }
+      backgroundFailures = 0;
+      commit(applyFindStatus(result.FindStatus, state));
+      if (state.open || state.complete) stopBackground();
+    } catch (err) {
+      if (gen !== fetchGeneration) return;
+      if (isNoFindSession(err)) {
+        stopBackground();
+        commit({
+          ...emptySnapshot(state.form, state.advancedOpen, state.extensionGroups, state.selectedCount),
+          open: state.open,
+        });
+        return;
+      }
+      // Transient until proven otherwise: the counts stay, labelled not
+      // refreshed, and the next tick reads again — up to a bounded run.
+      backgroundFailures += 1;
+      if (backgroundFailures >= FIND_BACKGROUND_MAX_FAILURES) stopBackground();
+      commit({ ...state, loading: false, error: errorMessage(err), errorField: null, errorRoot: null, stale: true });
+    }
+  }
+
+  function hide(): void {
+    setOpen(false);
+    hiddenWatch = true;
+    watchInBackground();
+  }
+
   async function fetchWindow(
     offset: number,
     opts: { fromPoll?: boolean; pinned?: boolean } = {},
@@ -2235,6 +2427,9 @@ export function createFindController(deps: {
       commit({ ...next, polling: willPoll });
       if (!willPoll) {
         stopPolling();
+        // Hidden while this window was in flight (the first one of a new
+        // search has no session before it lands): watch it from here.
+        if (!state.open && hiddenWatch) watchInBackground();
       } else if (timer == null) {
         beginPolling();
       }
@@ -2339,6 +2534,7 @@ export function createFindController(deps: {
       return false;
     }
     lastStartArgs = args;
+    commit({ ...state, actionError: null, discarded: false });
     // The draft is submitted now: what a load said about it is spent.
     savedState = { ...savedState, notice: null };
     // Accepted: a new session replaced the old one — drop its results, its
@@ -2377,7 +2573,30 @@ export function createFindController(deps: {
    * it). A settled or absent session needs nothing.
    */
   function resumeObserving(): void {
-    if (state.session != null && !state.complete) beginPolling();
+    if (state.session == null || state.complete) return;
+    if (state.open) beginPolling();
+    else watchInBackground();
+  }
+
+  /**
+   * Send one dialog action. Refused: core's reason goes to `actionError`
+   * (the dialog shows it), the walk is observed again, false. Accepted: true.
+   */
+  async function act(
+    action: FindActionError["action"],
+    send: () => Promise<unknown>,
+    hit: number | null = null,
+  ): Promise<boolean> {
+    const session = state.session;
+    commit({ ...state, actionError: null, discarded: false });
+    try {
+      await send();
+    } catch (err) {
+      commit({ ...state, actionError: { action, message: errorMessage(err), hit, session } });
+      resumeObserving();
+      return false;
+    }
+    return true;
   }
 
   async function retry(): Promise<void> {
@@ -2425,20 +2644,32 @@ export function createFindController(deps: {
     commit({ ...state, selectedCount: result.SelectionSummary.selected_count });
   }
 
-  async function stop(): Promise<void> {
+  async function stop(): Promise<boolean> {
     // Polling continues: the walk halts but results stay queryable, and the
     // next poll picks up the final scanned/hit counts and complete flag.
     // NoArgs commands must omit `args` — `{}` is a map and fails the
     // command-registry's unit-struct validation (same as find.cancel/feed).
-    await deps.dispatch({
-      Execute: { id: "find.stop" },
-    });
+    const accepted = await act("stop", () =>
+      deps.dispatch({
+        Execute: { id: "find.stop" },
+      }),
+    );
+    if (!accepted) return false;
     // Observe the halt now rather than a poll later, so Stop reads Stopped
-    // at once (a walk that is still settling keeps polling).
-    await fetchWindow(state.offset, { fromPoll: true });
+    // at once (a walk that is still settling keeps polling). A hidden dialog
+    // reads the status alone — its rows are read when it is shown.
+    if (state.open) {
+      await fetchWindow(state.offset, { fromPoll: true });
+    } else {
+      await readStatus();
+      watchInBackground();
+    }
+    return true;
   }
 
   async function resume(): Promise<void> {
+    hiddenWatch = false;
+    stopBackground();
     commit({ ...state, open: true });
     await fetchWindow(state.offset);
   }
@@ -2476,6 +2707,22 @@ export function createFindController(deps: {
     });
   }
 
+  async function discard(): Promise<boolean> {
+    if (!(await act("discard", cancel))) return false;
+    // Core dropped the search: its results, refinement, text context and
+    // what Retry would repeat go with it. The draft stays for a new search.
+    stopBackground();
+    hidePreview();
+    submittedDraft = null;
+    lastStartArgs = null;
+    commit({
+      ...emptySnapshot(state.form, state.advancedOpen, state.extensionGroups, state.selectedCount),
+      open: state.open,
+      discarded: true,
+    });
+    return true;
+  }
+
   function requireSession(): number {
     if (state.session == null) throw new Error("no find session to address");
     return state.session;
@@ -2489,19 +2736,26 @@ export function createFindController(deps: {
     });
   }
 
-  async function jump(hit: number): Promise<void> {
+  async function jump(hit: number): Promise<boolean> {
     const session = requireSession();
     stopPolling();
-    await deps.dispatch({
-      Execute: { id: "find.jump", args: { session, hit } },
-    });
+    return act(
+      "jump",
+      () =>
+        deps.dispatch({
+          Execute: { id: "find.jump", args: { session, hit } },
+        }),
+      hit,
+    );
   }
 
-  async function feedToListbox(): Promise<void> {
+  async function feedToListbox(): Promise<boolean> {
     stopPolling();
-    await deps.dispatch({
-      Execute: { id: "find.feed_to_listbox" },
-    });
+    return act("feed", () =>
+      deps.dispatch({
+        Execute: { id: "find.feed_to_listbox" },
+      }),
+    );
   }
 
   // ------------------------------------------- saved and recent criteria ---
@@ -2833,6 +3087,10 @@ export function createFindController(deps: {
   }
 
   function setOpen(open: boolean): void {
+    if (open) {
+      hiddenWatch = false;
+      stopBackground();
+    }
     commit({ ...state, open });
     if (!open) {
       stopPolling();
@@ -2855,6 +3113,11 @@ export function createFindController(deps: {
       form: { ...state.form },
       hits: [...state.hits],
     }),
+    dialogMemory: () => ({ ...dialogMemory }),
+    rememberDialog: (memory) => {
+      dialogMemory = { ...dialogMemory, ...memory };
+    },
+    hide,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -2888,6 +3151,7 @@ export function createFindController(deps: {
     hidePreview,
     stopPolling,
     cancel,
+    discard,
     setCursor,
     jump,
     feedToListbox,

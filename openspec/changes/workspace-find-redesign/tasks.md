@@ -23,11 +23,11 @@
 
 ## 4. Make dismissal and pane exit explicit
 
-- [ ] 4.1 Unify desktop Close/X/Escape/Alt+F7 hide behavior, retain drafts/session and expose bounded background Reopen/Stop; preserve nested Escape ownership and TUI cancellation semantics.
-- [ ] 4.2 Provide Stop search, scoped Discard search, Open containing folder and Show in pane; retain actionable state on failure and close only after successful core acceptance.
-- [ ] 4.3 Add dedicated results chrome with Edit search and Close results, separate from tab close; capture exact TabId and retain accessible narrow controls and command-menu access.
-- [ ] 4.4 Restore ordinary chrome/viewport; test inactive clicks, focus/tab races, late responses, repeated close, quick view and local refusal errors.
-- [ ] 4.5 Keep fed-overlay sort/selection/filter restrictions truthful; prove file tools use full hit paths before close and restored real paths afterward.
+- [x] 4.1 Unify desktop Close/X/Escape/Alt+F7 hide behavior, retain drafts/session and expose bounded background Reopen/Stop; preserve nested Escape ownership and TUI cancellation semantics.
+- [x] 4.2 Provide Stop search, scoped Discard search, Open containing folder and Show in pane; retain actionable state on failure and close only after successful core acceptance.
+- [x] 4.3 Add dedicated results chrome with Edit search and Close results, separate from tab close; capture exact TabId and retain accessible narrow controls and command-menu access.
+- [x] 4.4 Restore ordinary chrome/viewport; test inactive clicks, focus/tab races, late responses, repeated close, quick view and local refusal errors.
+- [x] 4.5 Keep fed-overlay sort/selection/filter restrictions truthful; prove file tools use full hit paths before close and restored real paths afterward.
 
 ## 5. Verify and finish
 

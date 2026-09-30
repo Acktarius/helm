@@ -1,4 +1,4 @@
-import { registerFileSource } from "./fileSource";
+import { fileSourceOf, registerFileSource } from "./fileSource";
 /**
  * The virtualized file panel.
  *
@@ -24,10 +24,15 @@ import {
   deriveKeyboardContextMenuIntent,
   type ContextMenuIntent,
 } from "../context-menu/contextMenuOrchestration";
-import type { CoreCommandGateway } from "../coreCommandGateway";
+import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
 import type { FileSource, ProviderKind, PaneSide, Row, SelectionSummary, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
+import { closeFindResults } from "./paneChromeController";
+import { FindResultsStrip, matchCount } from "./FindResultsStrip";
+import { FedHitName } from "./FedHitName";
+import { createFindResultsExit } from "./findResultsExit";
+import { FED_FILTER_REASON, FED_SELECTION_REASON, FED_SORT_REASON, isFedPane } from "./fedPaneRestrictions";
 import { createFilePanelForcedRefreshEffect } from "./filePanelForcedRefresh";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
@@ -285,6 +290,17 @@ export interface FilePanelProps {
    * chord; this panel is the only place the rendered window lives.
    */
   onCursorRow: (target: RenameTarget) => void;
+  /**
+   * Edit search in the fed pane's strip: the shell shows its one Find dialog
+   * again, on the Search page, with the search it already holds.
+   */
+  onEditSearch?: () => void;
+  /**
+   * Core accepted this pane's Close results for `tab` (the gateway already
+   * refreshed the workspace and this pane); the shell refreshes what else
+   * follows the active cursor — quick view — and keeps keyboard focus.
+   */
+  onFindResultsClosed?: (tab: number, outcome: AddressedOutcome) => void;
 }
 
 export function FilePanel(props: FilePanelProps) {
@@ -293,6 +309,10 @@ export function FilePanel(props: FilePanelProps) {
   const window_ = projectionState.window;
   const chrome = projectionState.chrome;
   const held = projectionState.held;
+  /** Sort, quick filter and selection are off while the tab shows find results (4.5). */
+  const fedPane = () => isFedPane(chrome());
+  /** The submitted search root a fed pane's rows are named relative to; null when not fed. */
+  const fedHitRoot = () => (fedPane() ? (chrome()?.find_results?.root ?? "") : null);
   const [failure, setFailure] = createSignal<string | null>(null);
   const draft = projectionState.draft;
   const [filterOpen, setFilterOpen] = createSignal(false);
@@ -310,6 +330,7 @@ export function FilePanel(props: FilePanelProps) {
   let scroller: HTMLDivElement | undefined;
   let filterInput: HTMLInputElement | undefined;
   function focusFilter() {
+    if (isFedPane(chrome())) return;
     setFilterOpen(true);
     queueMicrotask(() => filterInput?.focus());
   }
@@ -809,7 +830,8 @@ export function FilePanel(props: FilePanelProps) {
   const selectionSummary = createMemo(() =>
     paneSelectionSummary({
       listingTotal: listingTotal(),
-      summary: coreSelectionSummary(),
+      // A fed pane shows hits; the folder's marks wait underneath it.
+      summary: fedPane() ? null : coreSelectionSummary(),
     }),
   );
   const renderedCursorOptionId = () => {
@@ -827,10 +849,7 @@ export function FilePanel(props: FilePanelProps) {
     }
   });
   onMount(() => {
-    onCleanup(registerFileSource(props.side, () => {
-      const window = window_();
-      return window == null ? null : { pane: props.side, tab: props.tab, source_id: window.source_id ?? 0, generation: window.generation, fallback_index: null };
-    }));
+    onCleanup(registerFileSource(props.side, () => fileSourceOf(props.side, props.tab, window_())));
     publish();
     // A resize keeps a visible cursor row visible and re-reads the window the
     // new height needs (`pane-mouse-actions`). The scroller's own size is the
@@ -986,6 +1005,41 @@ export function FilePanel(props: FilePanelProps) {
     if (outcome === "published") scroller?.focus();
   }
 
+  /**
+   * Close results: return THIS tab (captured now, at the click) to its own
+   * folder through `find.close_results` — never the tab's ✕, never a
+   * search cancel, and no activation, so an inactive pane's close leaves the
+   * active pane where it is.
+   */
+  const findResultsExit = createFindResultsExit({
+    tab: () => props.tab,
+    close: (tab) => sortOrchestrator.exitFindResults(
+      tab,
+      held() ?? windowFor(currentViewport(), listingTotal()),
+      (intent) => closeFindResults(props.commandGateway, intent),
+    ),
+    closed: (tab, outcome) => props.onFindResultsClosed?.(tab, outcome),
+    refused: () => restoreCloseResultsFocus(),
+  });
+  function closeResults() {
+    return findResultsExit.close();
+  }
+
+  /**
+   * After a refused Close results: the button was disabled while core
+   * answered, which can drop focus. Give it back — to Close results while
+   * the results still show, else to the rows — but only when focus was lost
+   * (to the page, or it is still on the control); never steal it from where
+   * the user moved on to.
+   */
+  function restoreCloseResultsFocus() {
+    const control = document.querySelector<HTMLElement>(`[data-testid="pane-${props.side}-find-close"]`);
+    const active = document.activeElement;
+    if (active != null && active !== document.body && active !== control) return;
+    if (control != null) control.focus();
+    else scroller?.focus();
+  }
+
   async function navigateBreadcrumb(target: string) {
     const request = held() ?? windowFor(currentViewport(), listingTotal());
     await sortOrchestrator.navigate(target, request);
@@ -1090,6 +1144,48 @@ export function FilePanel(props: FilePanelProps) {
 
   return (
     <div class="panel">
+      {/* Fed find results are not a folder: the pane gets its own search
+          strip under the tab bar — the accent chip names what produced the
+          results, with Edit search and Close results beside it and the
+          searched location on its own line. The breadcrumb row below still
+          names the real folder underneath, which Close results returns to. */}
+      <Show when={chrome()}>
+        {(snapshot) => (
+          <Show when={snapshot().listing_kind === "find_results" ? (snapshot().find_results ?? null) : null}>
+            {(info) => (
+              <FindResultsStrip
+                side={props.side}
+                location={info().root}
+                closing={findResultsExit.closing()}
+                onClose={() => void closeResults()}
+                onEditSearch={() => props.onEditSearch?.()}
+              >
+                <span
+                  class="panel__find-badge"
+                  data-testid={`pane-${props.side}-find-badge`}
+                  title={`${info().pattern} · ${matchCount(info().total)} · in ${info().root}`}
+                >
+                  <span class="panel__find-badge-label">Find results</span>
+                  <span class="panel__find-badge-query">{info().pattern} · {matchCount(info().total)}</span>
+                </span>
+              </FindResultsStrip>
+            )}
+          </Show>
+        )}
+      </Show>
+      {/* A refused Close results, said in this pane. Outside the fed-only
+          strip on purpose: when the tab closed first, the pane already shows
+          another tab by the time core answers. */}
+      <Show when={findResultsExit.error()}>
+        {(message) => (
+          <p class="panel__find-close-error" role="alert" data-testid={`pane-${props.side}-find-close-error`}>
+            <span>{message()}</span>
+            <button type="button" class="panel__find-close-dismiss" onClick={() => findResultsExit.dismissError()}>
+              Dismiss
+            </button>
+          </p>
+        )}
+      </Show>
       <div class="panel__path-filter">
       <Show when={chrome()}>
         {(snapshot) => {
@@ -1107,24 +1203,6 @@ export function FilePanel(props: FilePanelProps) {
                 <path d={phosphorPaths.driveMenu} />
               </svg>
             </button>
-            {/* Fed find results are not a folder: the accent chip makes the
-                state unmistakable at a glance, and the query summary names
-                what produced it. Breadcrumbs stay — they still show the real
-                directory underneath and remain the way out. */}
-            <Show when={snapshot().listing_kind === "find_results" ? (snapshot().find_results ?? null) : null}>
-              {(info) => (
-                <span
-                  class="panel__find-badge"
-                  data-testid={`pane-${props.side}-find-badge`}
-                  title={`${info().pattern} in ${info().root} · ${info().total} hits`}
-                >
-                  <span class="panel__find-badge-label">Find results</span>
-                  <span class="panel__find-badge-query">
-                    {info().pattern} in {info().root} · {info().total} hits
-                  </span>
-                </span>
-              )}
-            </Show>
             <nav class="panel__breadcrumbs" aria-label={`${paneLabel()} location`} data-testid={`pane-${props.side}-breadcrumbs`}>
               <For each={snapshot().breadcrumbs}>{(crumb, index) =>
                 <>
@@ -1165,7 +1243,8 @@ export function FilePanel(props: FilePanelProps) {
               aria-controls={`pane-${props.side}-quick-filter`}
               aria-expanded={filterExpanded()}
               aria-label={`${paneLabel()} quick filter`}
-              title="Filter files"
+              title={fedPane() ? FED_FILTER_REASON : "Filter files"}
+              disabled={fedPane()}
               onClick={() => focusFilter()}
             >
               <svg class="panel__filter-toggle-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
@@ -1198,6 +1277,7 @@ export function FilePanel(props: FilePanelProps) {
             value={draft()}
             placeholder="Filter files..."
             aria-label={`${paneLabel()} quick filter`}
+            disabled={fedPane()}
             onInput={(event) => {
               projectionState.editDraft(event.currentTarget.value);
               void applyFilter(event.currentTarget.value);
@@ -1237,6 +1317,8 @@ export function FilePanel(props: FilePanelProps) {
               data-testid={paneSortTestId(props.side, header.key)}
               aria-label={header.accessibleName}
               aria-pressed={header.pressed}
+              disabled={fedPane()}
+              title={fedPane() ? FED_SORT_REASON : undefined}
               onClick={() => void sortByHeader(header.key)}
             >
               <span>{header.visibleLabel}</span>
@@ -1335,6 +1417,7 @@ export function FilePanel(props: FilePanelProps) {
                           "row--cursor": displayedCursorIndex() === entry().index,
                           "row--hidden": entry().row.is_hidden,
                           "row--drop-target": dropTargetRow() === entry().index,
+                          "row--hit": fedHitRoot() != null,
                         }}
                         style={{ height: `${rowHeight()}px` }}
                         onMouseDown={(event) => {
@@ -1375,6 +1458,8 @@ export function FilePanel(props: FilePanelProps) {
                             classList={{ "row__check--on": entry().row.selected }}
                             name={`pane-${props.side}-select-${entry().index}`}
                             checked={entry().row.selected}
+                            disabled={fedPane()}
+                            title={fedPane() ? FED_SELECTION_REASON : undefined}
                             tabindex={-1}
                             aria-label={`Select ${entry().row.name}`}
                             onClick={(event) => {
@@ -1449,6 +1534,13 @@ export function FilePanel(props: FilePanelProps) {
                               onMouseDown={(event) => event.stopPropagation()}
                               onDblClick={(event) => event.preventDefault()}
                             />
+                          </Show>
+                          {/* A fed row names the hit's file with its location
+                              under the search root; the plain full-path name
+                              above gives way to it (`.row--hit`). An open
+                              rename editor always wins. */}
+                          <Show when={fedHitRoot() != null && !renamingThisRow(entry().index, entry().row)}>
+                            <FedHitName path={entry().row.name} root={fedHitRoot() ?? ""} />
                           </Show>
                           {/* Its own appearance and its own words — never the
                               selected style and never the selected aria text.

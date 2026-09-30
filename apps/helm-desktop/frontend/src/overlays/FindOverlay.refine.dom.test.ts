@@ -369,7 +369,7 @@ describe("F3 text context", () => {
       return call?.id === "find.jump" ? [call.args] : [];
     });
     expect(jump).toEqual([{ session: backend.session, hit: 0 }]);
-    expect(onClose).toHaveBeenCalledWith(false, true, null);
+    expect(onClose).toHaveBeenCalledWith(true, null);
   });
 
   it("names why an unreadable file has no text, keeping Open containing folder", async () => {

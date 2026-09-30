@@ -50,12 +50,27 @@
  * independent of the match highlight, and is kept in core by hit id
  * (`find.set_cursor`); Enter or double-click jumps to that hit
  * (`find.jump {session, hit}` + close + focus). Feed-to-listbox closes after
- * dispatch; Esc cancels via the parent close path (`dismissFind` with
- * cancel). Search becomes Stop while a search runs.
+ * dispatch. Search becomes Stop while a search runs.
  *
- * Re-Alt+F7 while open closes without cancel so a later reopen can `resume()`.
- * On close the element that opened the dialog is handed back to the parent
- * (`onClose`'s `returnFocus`) unless jump/feed moved the panes.
+ * Leaving never cancels (FIND.md "Four different ways to leave or stop"):
+ * the footer's Close, the header X, Escape and a repeated Alt+F7 all HIDE
+ * the dialog — no `find.cancel` — and the controller (one per workspace
+ * session, owned by the shell) keeps the draft, results, cursor and the
+ * edited-draft marker, and remembers the page, the narrow view and the
+ * result scroll, so reopening shows the same dialog. A nested surface takes
+ * Escape first: the text context, the File type list, a saved search's
+ * rename or delete confirmation, the Discard confirmation. On close the
+ * element that opened the dialog is handed back to the parent (`onClose`'s
+ * `returnFocus`) unless jump/feed moved the panes.
+ *
+ * Discard search is the one way to end the search from here: a secondary
+ * footer action that first says its workspace scope (the search and every
+ * pane's Find results go) and only then dispatches `find.cancel`; the
+ * dialog says "discarded" once core accepted it and keeps the draft. Jump,
+ * Show in pane and Open containing folder close the dialog only after core
+ * accepted them. A refused Jump / Show in pane / Stop search / Discard is
+ * said in the dialog with Try again — never only logged — and the search,
+ * its rows and the dialog stay as they were.
  *
  * States (`findViewState`, from core's outcome and coverage — never the
  * legacy `complete` flag alone) are distinct on screen: Ready invites a
@@ -175,9 +190,9 @@ import { Glyph } from "./Glyph";
 
 export interface FindOverlayProps {
   /**
-   * Dialog closed. `cancelled` is true for Esc / Cancel (parent runs
-   * `dismissFind` with cancel); false for Close / jump / feed / re-Alt+F7
-   * (hide without `find.cancel` so a live session can resume).
+   * Dialog hidden — every route (Close, the header X, Escape, re-Alt+F7,
+   * jump, feed); the search is never cancelled here, so the parent keeps
+   * watching it (`FindController.hide`) and a reopen shows it again.
    * `refreshPanes` is true for jump / feed — the commands moved pane-visible
    * state (navigation, fed find-results mode), so the parent must refetch
    * the workspace instead of relying on a stale projection.
@@ -185,7 +200,7 @@ export interface FindOverlayProps {
    * where focus goes back to — or null after jump / feed (focus belongs to
    * the pane those moved).
    */
-  onClose: (cancelled: boolean, refreshPanes?: boolean, returnFocus?: HTMLElement | null) => void;
+  onClose: (refreshPanes: boolean, returnFocus: HTMLElement | null) => void;
   /** Active-pane path to prefill into the root field when empty. */
   activePanePath?: string;
   /**
@@ -207,6 +222,17 @@ export interface FindOverlayProps {
    * submit alone — set after `find.start` executed (Alt+F7 chord path).
    */
   resumeOnMount?: boolean;
+  /**
+   * Core accepted Discard search: the workspace search and every pane's fed
+   * results are gone, so the parent refreshes the panes.
+   */
+  onDiscarded?: () => void;
+  /**
+   * Core accepted a Jump / Show in pane after the dialog was already hidden
+   * (Escape while it was in flight): the panes moved, so the parent
+   * refreshes them. While the dialog shows, `onClose(true, …)` says it.
+   */
+  onPanesChanged?: () => void;
 }
 
 /** The dialog's main pages, in tab order. */
@@ -316,6 +342,14 @@ const SCOPE_CHOICES: { value: FindScope; label: string }[] = [
   { value: "custom", label: "Custom location" },
 ];
 
+/** How a refused dialog action is said (core's reason follows). */
+const ACTION_FAILURE: Record<NonNullable<FindSnapshot["actionError"]>["action"], string> = {
+  jump: "Could not go to the match",
+  feed: "Could not show the matches in the pane",
+  stop: "Could not stop the search",
+  discard: "The search was not discarded",
+};
+
 /** The control each validated field focuses when its error is revealed. */
 const FIELD_CONTROL: Record<FindField, string> = {
   name: "find-name-input",
@@ -353,19 +387,28 @@ const AGE_UNITS: { value: FindAgeUnit; label: string }[] = [
   { value: "years", label: "years" },
 ];
 
+/**
+ * The Find controller over the live core. The shell builds ONE per workspace
+ * session and hands it to every mount of the dialog, so hiding keeps the
+ * search, draft and place, and the statusbar can watch a hidden search.
+ */
+export function createWorkspaceFindController(): FindController {
+  return createFindController({
+    query,
+    dispatch,
+    storeStatus: async () => (await configDiagnostics()).savedSearchesError ?? null,
+  });
+}
+
 export function FindOverlay(props: FindOverlayProps) {
-  const controller =
-    props.controller ??
-    createFindController({
-      query,
-      dispatch,
-      storeStatus: async () => (await configDiagnostics()).savedSearchesError ?? null,
-    });
+  const controller = props.controller ?? createWorkspaceFindController();
 
   const [tick, setTick] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
-  const [page, setPage] = createSignal<FindPage>("search");
-  const [view, setView] = createSignal<SearchView>("criteria");
+  /** Where the dialog was when it was hidden: it reopens there. */
+  const remembered = controller.dialogMemory();
+  const [page, setPage] = createSignal<FindPage>(remembered.page);
+  const [view, setView] = createSignal<SearchView>(remembered.view);
   const [typesError, setTypesError] = createSignal<string | null>(null);
   const [skippedOpen, setSkippedOpen] = createSignal(false);
   /** The File type checklist is expanded. */
@@ -375,19 +418,20 @@ export function FindOverlay(props: FindOverlayProps) {
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [renameDraft, setRenameDraft] = createSignal("");
   const [deleting, setDeleting] = createSignal<string | null>(null);
+  /** The Discard search confirmation (its scope said) is showing. */
+  const [discardOpen, setDiscardOpen] = createSignal(false);
   let dialogRef: HTMLDialogElement | undefined;
   let nameInputRef: HTMLInputElement | undefined;
   let typesToggleRef: HTMLButtonElement | undefined;
+  let discardRef: HTMLButtonElement | undefined;
   let listRef: HTMLUListElement | undefined;
   const tabRefs: Partial<Record<FindPage, HTMLButtonElement>> = {};
-  /** Set before `.close()` so onClose knows Esc/Cancel vs hide-without-cancel. */
-  let closeCancelled = false;
   /** True when the close follows jump/feed — panes must refetch (see props). */
   let closeRefreshPanes = false;
   /** Focus owner when the dialog opened — handed back on close. */
   let invoker: HTMLElement | null = null;
   /** The result list's offset while it is hidden (the browser drops it). */
-  let resultsScrollTop = 0;
+  let resultsScrollTop = remembered.scrollTop;
 
   const snap: Accessor<FindSnapshot> = createMemo(() => {
     tick();
@@ -420,6 +464,8 @@ export function FindOverlay(props: FindOverlayProps) {
     const active = document.activeElement;
     invoker = active instanceof HTMLElement && active !== document.body ? active : null;
     dialogRef?.showModal();
+    // Reopened: the result list is back where it was when the dialog hid.
+    if (listRef && resultsShown(page(), view())) listRef.scrollTop = resultsScrollTop;
     // Whatever the modal focused by itself (its first control, the header's
     // Close) is not a user's choice — the name field still gets focus.
     const modalFocus = document.activeElement;
@@ -587,18 +633,27 @@ export function FindOverlay(props: FindOverlayProps) {
     nameInputRef?.focus();
   }
 
-  function requestClose(cancelled: boolean, refreshPanes = false) {
-    closeCancelled = cancelled;
+  /**
+   * Record the page, the narrow view and the result scroll in the
+   * controller before the dialog hides — while the list still has its
+   * offset (a closed dialog's list has none in the browser).
+   */
+  function rememberPlace() {
+    if (resultsShown(page(), view()) && listRef) resultsScrollTop = listRef.scrollTop;
+    controller.rememberDialog({ page: page(), view: view(), scrollTop: resultsScrollTop });
+  }
+
+  /** Hide the dialog (never a cancel — see the component doc). */
+  function requestClose(refreshPanes = false) {
     closeRefreshPanes = refreshPanes;
+    rememberPlace();
     closeShellDialog(dialogRef);
   }
 
   function onDialogClose() {
-    const cancelled = closeCancelled;
     const refreshPanes = closeRefreshPanes;
-    closeCancelled = false;
     closeRefreshPanes = false;
-    props.onClose(cancelled, refreshPanes, refreshPanes ? null : invoker);
+    props.onClose(refreshPanes, refreshPanes ? null : invoker);
   }
 
   /**
@@ -967,8 +1022,7 @@ export function FindOverlay(props: FindOverlayProps) {
 
   function openContainingFolder() {
     const id = preview().hit;
-    const hit = previewHit() ?? (id == null ? null : ({ hit: id } as FindResultHit));
-    void jumpTo(hit);
+    if (id != null) void jumpToHit(previewHit()?.hit ?? id);
   }
 
   /** A walk the backend still owns: started, not complete, not failed. */
@@ -1020,17 +1074,61 @@ export function FindOverlay(props: FindOverlayProps) {
     return !snap().failed && snap().hits.length > 0;
   }
 
-  async function jumpTo(hit: FindResultHit | null) {
-    if (hit == null || snap().failed) return;
+  /**
+   * Run one dialog action with the form busy; core's refusal lands in the
+   * snapshot's `actionError` (shown with Try again). Resolves whether core
+   * accepted it.
+   */
+  async function perform(op: () => Promise<boolean>): Promise<boolean> {
     setBusy(true);
     try {
-      await controller.jump(hit.hit);
-      requestClose(false, true);
-    } catch (err) {
+      return await op();
+    } finally {
       setTick((n) => n + 1);
       setBusy(false);
-      console.error("find.jump failed", err);
     }
+  }
+
+  /**
+   * Core accepted a Jump / Show in pane, which moved a pane. Still showing:
+   * close (the parent refetches). Hidden while the command was in flight
+   * (Escape, Close): the dialog is already gone, so only ask the parent to
+   * refresh the panes.
+   */
+  function panesMoved() {
+    if (dialogRef?.open) requestClose(true);
+    else props.onPanesChanged?.();
+  }
+
+  /**
+   * Try again repeats the refused action the controller recorded — derived
+   * from its state, so it works in whichever mount shows the alert (a
+   * refusal outlives hide and reopen). A Jump is retried for the same hit,
+   * and only while the same search is on screen.
+   */
+  const actionRetryable = (): boolean => {
+    const problem = snap().actionError;
+    if (problem == null) return false;
+    return problem.action !== "jump" || (problem.hit != null && problem.session === snap().session);
+  };
+
+  function retryAction() {
+    const problem = snap().actionError;
+    if (problem == null || !actionRetryable()) return;
+    if (problem.action === "jump") void jumpToHit(problem.hit!);
+    else if (problem.action === "feed") void feedHits();
+    else if (problem.action === "stop") void stopSearch();
+    else void confirmDiscard();
+  }
+
+  async function jumpTo(hit: FindResultHit | null) {
+    if (hit == null) return;
+    await jumpToHit(hit.hit);
+  }
+
+  async function jumpToHit(hit: number) {
+    if (snap().failed) return;
+    if (await perform(() => controller.jump(hit))) panesMoved();
   }
 
   function copyHighlightedPath() {
@@ -1040,14 +1138,30 @@ export function FindOverlay(props: FindOverlayProps) {
   }
 
   async function feedHits() {
-    setBusy(true);
-    try {
-      await controller.feedToListbox();
-      requestClose(false, true);
-    } catch (err) {
-      setTick((n) => n + 1);
-      setBusy(false);
-      console.error("find.feed_to_listbox failed", err);
+    if (await perform(() => controller.feedToListbox())) panesMoved();
+  }
+
+  async function stopSearch() {
+    await perform(() => controller.stop());
+  }
+
+  function openDiscard() {
+    setDiscardOpen(true);
+    // Keep is the safe default under the keyboard.
+    queueMicrotask(() => dialogRef?.querySelector<HTMLElement>('[data-testid="find-discard-keep"]')?.focus());
+  }
+
+  function closeDiscard() {
+    setDiscardOpen(false);
+    discardRef?.focus();
+  }
+
+  async function confirmDiscard() {
+    setDiscardOpen(false);
+    if (await perform(() => controller.discard())) {
+      props.onDiscarded?.();
+      showSearchState("search", "criteria");
+      nameInputRef?.focus();
     }
   }
 
@@ -1070,12 +1184,12 @@ export function FindOverlay(props: FindOverlayProps) {
   };
 
   function onKeyDown(event: KeyboardEvent) {
-    // Re-Alt+F7 while open: chords are suppressed; close without cancel so
-    // a later reopen can resume the live session.
+    // Re-Alt+F7 while open: chords are suppressed; hide (never cancel) so
+    // a later reopen shows the same search.
     if (event.key === "F7" && event.altKey) {
       event.preventDefault();
       event.stopPropagation();
-      requestClose(false);
+      requestClose();
       return;
     }
     if (event.key === "Escape") {
@@ -1087,9 +1201,24 @@ export function FindOverlay(props: FindOverlayProps) {
         closePreview();
         return;
       }
-      // Native dialog also fires cancel→close; mark cancel so parent
-      // dispatches find.cancel. preventDefault is fine — close still runs.
-      closeCancelled = true;
+      // The Discard confirmation is answered with Keep.
+      if (discardOpen()) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeDiscard();
+        return;
+      }
+      // A saved search's delete confirmation is the next nested surface.
+      if (deleting() != null && page() === "saved") {
+        event.preventDefault();
+        event.stopPropagation();
+        setDeleting(null);
+        return;
+      }
+      // Nothing nested owns it: the native dialog runs cancel→close, which
+      // hides (never cancels) the search. Record where the dialog is while
+      // the result list still has its offset.
+      rememberPlace();
       return;
     }
     const target = event.target as HTMLElement | null;
@@ -1150,10 +1279,6 @@ export function FindOverlay(props: FindOverlayProps) {
       aria-label="Find files"
       onClose={onDialogClose}
       onKeyDown={onKeyDown}
-      onCancel={() => {
-        // Native Esc → cancel event → close. Mark so onClose cancels the find.
-        closeCancelled = true;
-      }}
     >
       <header class="shell-overlay__header find-overlay__header">
         <h2 class="shell-overlay__title">Find files</h2>
@@ -1163,7 +1288,7 @@ export function FindOverlay(props: FindOverlayProps) {
           data-testid="find-close"
           aria-label="Close Find dialog"
           title="Close — the search and its results are kept"
-          onClick={() => requestClose(false)}
+          onClick={() => requestClose()}
         >
           <Glyph name="close" class="find-overlay__close-icon" />
         </button>
@@ -2972,6 +3097,74 @@ export function FindOverlay(props: FindOverlayProps) {
         </section>
       </div>
 
+      {/* What an action came to — only while there is something to say. */}
+      <Show when={discardOpen() || snap().actionError != null || snap().discarded}>
+        <div class="find-overlay__feedback">
+          <Switch>
+            <Match when={discardOpen()}>
+              <div
+                class="find-overlay__feedback-row"
+                data-testid="find-discard-confirmation"
+                role="group"
+                aria-labelledby="find-discard-scope"
+              >
+                <span id="find-discard-scope" class="find-overlay__feedback-text">
+                  Discard this search? Its results are removed here and from every pane
+                  showing them as Find results. Your criteria stay.
+                </span>
+                <button
+                  type="button"
+                  class="shell-overlay__btn"
+                  data-testid="find-discard-confirm"
+                  disabled={busy()}
+                  onClick={() => void confirmDiscard()}
+                >
+                  Discard search
+                </button>
+                <button
+                  type="button"
+                  class="find-overlay__quiet-btn"
+                  data-testid="find-discard-keep"
+                  onClick={closeDiscard}
+                >
+                  Keep search
+                </button>
+              </div>
+            </Match>
+            <Match when={snap().actionError}>
+              {(problem) => (
+                <div
+                  class="shell-overlay__error find-overlay__feedback-row"
+                  data-testid="find-action-error"
+                  role="alert"
+                >
+                  <span class="find-overlay__feedback-text">
+                    {ACTION_FAILURE[problem().action]}: {problem().message}
+                  </span>
+                  <Show when={actionRetryable()}>
+                    <button
+                      type="button"
+                      class="shell-overlay__btn"
+                      data-testid="find-action-retry"
+                      disabled={busy()}
+                      onClick={retryAction}
+                    >
+                      Try again
+                    </button>
+                  </Show>
+                </div>
+              )}
+            </Match>
+            <Match when={snap().discarded}>
+              <p class="find-overlay__feedback-text" data-testid="find-discarded" role="status">
+                Search discarded. Its results were removed here and from every pane that showed
+                them. Your criteria are kept.
+              </p>
+            </Match>
+          </Switch>
+        </div>
+      </Show>
+
       <div class="shell-overlay__actions find-overlay__footer-bar">
         {/* One line, always: the label stays put and the in-progress
             directory truncates (leading ellipsis keeps the visible end — the
@@ -3007,11 +3200,26 @@ export function FindOverlay(props: FindOverlayProps) {
         <div class="find-overlay__footer-actions">
           <button
             type="button"
+            class="find-overlay__quiet-btn"
+            data-testid="find-discard"
+            ref={discardRef}
+            disabled={busy() || snap().session == null}
+            aria-expanded={discardOpen()}
+            title="Remove this search and its results from every pane — asks first"
+            onClick={openDiscard}
+          >
+            Discard search…
+          </button>
+          {/* Hides the dialog like the header X and Escape (the test id is
+              historical — nothing here cancels the search). */}
+          <button
+            type="button"
             class="shell-overlay__btn"
             data-testid="find-cancel"
-            onClick={() => requestClose(true)}
+            title="Close — the search and its results are kept"
+            onClick={() => requestClose()}
           >
-            Cancel
+            Close
           </button>
           <button
             type="button"
@@ -3021,11 +3229,7 @@ export function FindOverlay(props: FindOverlayProps) {
             }}
             data-testid="find-start"
             disabled={busy()}
-            onClick={() =>
-              searching()
-                ? void run(() => controller.stop())
-                : void startSearch()
-            }
+            onClick={() => (searching() ? void stopSearch() : void startSearch())}
           >
             {searching() ? "Stop search" : "Search"}
           </button>

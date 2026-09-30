@@ -292,7 +292,7 @@ describe("focus return", () => {
     await settle();
     await clickTestId("find-close");
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onClose.mock.calls[0]).toEqual([false, false, invoker]);
+    expect(onClose.mock.calls[0]).toEqual([false, invoker]);
   });
 
   it("returnFindFocus focuses a connected invoker, else falls back to the pane", () => {

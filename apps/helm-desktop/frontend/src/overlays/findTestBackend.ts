@@ -233,6 +233,10 @@ export function findBackend(options: FindBackendOptions) {
   let viewGeneration = 1;
   /** While set, every `Query::FindPreview` waits to be released. */
   let previewGate: PreviewGate | null = null;
+  /** Commands core refuses (by id) with the given error, while set. */
+  const commandFailures = new Map<string, unknown>();
+  /** Commands (by id) that wait on a gate before core answers them. */
+  const commandGates = new Map<string, Promise<void>>();
 
   const resultHits: FindResultHit[] = options.hits.map((hit, index) => ({
     hit: index,
@@ -548,6 +552,16 @@ export function findBackend(options: FindBackendOptions) {
   async function dispatch(command: Command): Promise<QueryResult | null> {
     commands.push(command);
     const call = (command as { Execute?: { id: string; args?: Record<string, unknown> } }).Execute;
+    if (call != null) {
+      const gate = commandGates.get(call.id);
+      if (gate != null) await gate;
+      if (commandFailures.has(call.id)) throw commandFailures.get(call.id);
+    }
+    if (call?.id === "find.cancel") {
+      // Core drops the workspace search (and its fed views): every session
+      // query is NoFindSession from now on.
+      started = false;
+    }
     if (call?.id === "find.start") {
       const refusal = options.refuse?.(call.args ?? {});
       if (refusal != null) throw refusal;
@@ -705,6 +719,28 @@ export function findBackend(options: FindBackendOptions) {
     holdPreviews: (): PreviewGate => {
       previewGate = new PreviewGate();
       return previewGate;
+    },
+    /** Make core refuse the command `id` with `error` (null accepts it again). */
+    failCommand: (id: string, error: unknown) => {
+      if (error == null) commandFailures.delete(id);
+      else commandFailures.set(id, error);
+    },
+    /**
+     * Hold the command `id` until the returned function is called — the
+     * window in which core has not answered it yet.
+     */
+    holdCommand: (id: string): (() => void) => {
+      let release: () => void = () => undefined;
+      commandGates.set(
+        id,
+        new Promise<void>((resolve) => {
+          release = () => {
+            commandGates.delete(id);
+            resolve();
+          };
+        }),
+      );
+      return release;
     },
     /** Settle a running walk the way it would on its own. */
     settleAs: (next: FindOutcome) => {
