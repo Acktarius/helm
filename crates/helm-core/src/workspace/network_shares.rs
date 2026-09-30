@@ -449,8 +449,7 @@ impl Workspace {
         if self
             .find_session
             .as_ref()
-            .and_then(|f| VPath::parse(&f.summary().root).ok())
-            .is_some_and(|path| uses(&path) || root.segments().starts_with(path.segments()))
+            .is_some_and(|find| find.overlaps_path(&root))
         {
             if let Some(find) = self.find_session.take() {
                 find.cancel();

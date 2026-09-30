@@ -472,24 +472,39 @@ impl Workspace {
                 let tab = self.column(self.active_side()).active().file()?;
                 let selection: Vec<crate::listing::EntryId> =
                     tab.selection().iter().copied().collect();
-                let rows = tab.rows_within_epoch(&selection).ok_or_else(|| {
-                    none_selected("the folder changed since the selection was made; select again")
-                })?;
-                let mut names: Vec<String> = rows
-                    .into_iter()
-                    .filter(|row| row.is_dir)
-                    .map(|row| row.name)
-                    .collect();
+                // One extra name proves overflow without cloning every
+                // selected name or losing native path identity.
+                let mut names = tab
+                    .session()
+                    .folder_names_within_epoch(
+                        tab.enumeration_epoch(),
+                        &selection,
+                        helm_api::FIND_MAX_ROOTS + 1,
+                    )
+                    .ok_or_else(|| {
+                        none_selected(
+                            "the folder changed since the selection was made; select again",
+                        )
+                    })?;
                 if names.is_empty() {
                     return Err(none_selected("no folder is selected in the active pane"));
                 }
-                names.sort_unstable_by(|a, b| std::ffi::OsStr::new(a).cmp(std::ffi::OsStr::new(b)));
+                if names.len() > helm_api::FIND_MAX_ROOTS {
+                    return Err(CoreError::InvalidFindCriteria {
+                        field: "roots".to_owned(),
+                        problem: helm_api::FindCriteriaProblem::TooMany {
+                            max: u32::try_from(helm_api::FIND_MAX_ROOTS).unwrap_or(u32::MAX),
+                        },
+                        reason: format!("select at most {} folders", helm_api::FIND_MAX_ROOTS),
+                    });
+                }
+                names.sort_unstable();
                 let folder = tab.path();
                 Ok(names
                     .into_iter()
                     .map(|name| {
                         let mut path = folder.clone();
-                        path.push(helm_vfs::VfsName::from(name));
+                        path.push(name);
                         let remote = self.remote_identity_at(&path);
                         (path, remote)
                     })

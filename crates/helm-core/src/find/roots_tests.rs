@@ -474,6 +474,67 @@ fn find_roots_selected_folder_scope_is_fixed_at_submission() {
 }
 
 #[test]
+fn find_roots_review_rust_001_selected_folders_enforce_the_root_limit_before_replacing_results() {
+    let mut tree = FakeVfs::builder().dir("/").dir("/s");
+    for index in 0..17 {
+        tree = tree
+            .dir(&format!("/s/d{index:02}"))
+            .file(&format!("/s/d{index:02}/hit.txt"), 1);
+    }
+    let vfs = CountingVfs::new(tree.build());
+    let mut wire = Wire::new(single(&vfs), "/s", "/");
+    wire.search(json!({ "root": "/s/d00", "name": "hit" }));
+    let previous = wire.status()["session"].clone();
+    wire.exec("select.all", Value::Null)
+        .expect("select folders");
+    vfs.reset();
+
+    assert_eq!(
+        wire.refusal(json!({ "scope": "selected_folders", "name": "hit" })),
+        json!({ "InvalidFindCriteria": { "field": "roots", "problem": { "kind": "too_many", "max": 16 } } })
+    );
+    assert_eq!(wire.status()["session"], previous);
+    assert_eq!(wire.hits(), ["/s/d00/hit.txt"]);
+    assert!(vfs.listings().is_empty(), "refusal must launch no walk");
+
+    wire.exec("select.clear", Value::Null).expect("clear");
+    for index in 0..16 {
+        wire.exec(
+            "select.pattern",
+            json!({ "pattern": format!("d{index:02}") }),
+        )
+        .expect("select folder");
+    }
+    let (hits, status) = wire.search(json!({ "scope": "selected_folders", "name": "hit" }));
+    assert_eq!(hits.len(), 16);
+    assert_eq!(root_states(&status), vec!["complete"; 16]);
+}
+
+#[test]
+fn find_roots_review_rust_002_selected_folders_keep_native_names() {
+    let name = helm_testkit::fixtures()
+        .into_iter()
+        .find(|fixture| fixture.name.as_os_str().to_str().is_none())
+        .expect("native name with invalid encoding")
+        .name;
+    let vfs = CountingVfs::new(
+        FakeVfs::builder()
+            .dir("/")
+            .dir("/s")
+            .dir_named("/s", name)
+            .build(),
+    );
+    let mut wire = Wire::new(single(&vfs), "/s", "/");
+    wire.exec("select.all", Value::Null)
+        .expect("select native folder");
+
+    let (hits, status) = wire.search(json!({ "scope": "selected_folders" }));
+    assert!(hits.is_empty());
+    assert_eq!(root_states(&status), ["complete"], "{status}");
+    assert_eq!(status["coverage"]["skipped_listing_failures"], 0);
+}
+
+#[test]
 fn find_roots_selected_folder_scope_without_selected_folders_is_refused() {
     let vfs = CountingVfs::new(scope_tree());
     let mut wire = Wire::new(single(&vfs), "/s", "/");

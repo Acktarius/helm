@@ -24,7 +24,8 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 Changes 0–8 are archived. Change 6 finished on September 13, 2026 (ADR-0112).
 Change 7 archived 2026-09-14 (ADR-0113, ADR-0114). Change 8 archived 2026-09-19
 (ADR-0115) with native evidence recorded the same day. Find (8a) is implemented on branch
-`workspace-find-redesign`; visual captures, review and archive are pending.
+`workspace-find-redesign`; visual captures are recorded, review fixes are
+verified, and user visual acceptance and archive are pending.
 Predecessor contracts are synced. Route-safety regressions are in the archived
 change.
 Changes 6–9 (including 8a and 8b) have complete proposals, designs,
@@ -107,7 +108,9 @@ design checks, not native product acceptance.
 pending. Native Windows drives of the running app (CDP, not Playwright) are recorded
 under [native-acceptance](evidence/workspace-find-redesign/native-acceptance/README.md);
 the Playwright find specs run on Linux only and macOS is not covered. Remaining:
-task 5.3 captures, then 5.5 review and archive. Do not archive 8a until product and
+task 5.5 user visual acceptance and archive. Task 5.3 captures are recorded;
+the [review evidence](evidence/workspace-find-redesign/review/README.md) records
+four confirmed defects and their verified fixes. Do not archive 8a until product and
 visual acceptance pass. Shipped on the way: desktop Escape, Close, **×** and a
 repeated Alt+F7 now **hide** the dialog instead of cancelling the search (an intentional
 TC deviation, recorded in [tc-migration](../../docs/tc-migration.md); the TUI still

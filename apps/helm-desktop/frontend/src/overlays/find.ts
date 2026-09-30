@@ -2772,6 +2772,10 @@ export function createFindController(deps: {
 
   async function discard(): Promise<boolean> {
     if (!(await act("discard", cancel))) return false;
+    // Timer cancellation cannot stop a status/page response already in flight.
+    ++fetchGeneration;
+    // A response landing while cancel was pending may have restarted polling.
+    stopPolling();
     // Core dropped the search: its results, refinement, text context and
     // what Retry would repeat go with it. The draft stays for a new search.
     stopBackground();

@@ -1297,6 +1297,32 @@ impl ListingSession {
         )
     }
 
+    /// Capture at most `limit` selected directory names without converting
+    /// native path components to display strings. The epoch check and name
+    /// reads share the table lock, just like [`Self::rows_within_epoch`].
+    pub(crate) fn folder_names_within_epoch(
+        &self,
+        expected_epoch: u64,
+        ids: &[EntryId],
+        limit: usize,
+    ) -> Option<Vec<VfsName>> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != expected_epoch {
+            return None;
+        }
+        Some(
+            ids.iter()
+                .filter_map(|id| {
+                    table
+                        .get(*id)
+                        .filter(|row| row.is_dir())
+                        .and_then(|_| table.raw_name(*id).cloned())
+                })
+                .take(limit)
+                .collect(),
+        )
+    }
+
     /// [`Self::rows_within_epoch`], keeping each row paired with the id it
     /// came from and that slot's insert stamp.
     ///

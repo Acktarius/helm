@@ -450,6 +450,43 @@ impl Session {
 }
 
 #[test]
+fn workspace_review_rust_001_selected_folder_limit_reaches_the_product_entry_point() {
+    for count in [16, 17] {
+        let dir = tempfile::tempdir().expect("fixture");
+        for index in 0..count {
+            let folder = dir.path().join(format!("folder{index:02}"));
+            fs::create_dir(&folder).expect("folder");
+            fs::write(folder.join("needle.txt"), b"hit").expect("file");
+        }
+        let mut session = Session::open(dir.path());
+        session.send("wait");
+        session.send("exec select.all");
+        session.send(r#"exec find.start {"scope":"selected_folders","name":"needle"}"#);
+        if count == 16 {
+            session.send("wait");
+            let status = session.json("query find-status", "find-status: ");
+            assert_eq!(status["total"], 16, "{status}");
+            assert_eq!(
+                status["query"]["roots"].as_array().expect("roots").len(),
+                16
+            );
+            assert_eq!(status["coverage"]["complete"], true, "{status}");
+            let (success, stderr) = session.finish();
+            assert!(success, "{stderr}");
+        } else {
+            let (success, stderr) = session.finish();
+            assert!(!success, "17 selected roots must be refused");
+            assert!(
+                stderr.contains("InvalidFindCriteria")
+                    && stderr.contains("roots")
+                    && stderr.contains("16"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
 fn workspace_exec_criteria_round_trip_through_find_status_and_contradictions_fail() {
     let dir = fixture_tree();
     let mut session = Session::open(dir.path());

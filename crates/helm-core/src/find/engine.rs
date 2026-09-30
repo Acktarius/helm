@@ -664,6 +664,8 @@ pub struct FindSummary {
 pub struct FindSession {
     shared: Arc<Shared>,
     summary: FindSummary,
+    /// Native roots retained for lifecycle checks after the walk settles.
+    root_paths: Vec<VPath>,
     /// Bounded criteria as submitted to `find.start` (see
     /// [`Self::with_submitted`]); `None` for a session started directly
     /// from a [`FindQuery`].
@@ -823,6 +825,7 @@ impl FindSession {
                 query.filters.case_sensitive,
             ),
         };
+        let root_paths = query.roots.clone();
         let context = Arc::new(WalkContext {
             shared: Arc::clone(&shared),
             provider,
@@ -844,6 +847,7 @@ impl FindSession {
         Ok(Self {
             shared,
             summary,
+            root_paths,
             submitted: None,
             view: ResultView::new(),
             preview,
@@ -868,6 +872,15 @@ impl FindSession {
     /// session and never shared with another listing or search.
     pub fn source_id(&self) -> u64 {
         self.shared.source_id
+    }
+
+    /// Whether unmounting `path` changes any submitted root's routing.
+    /// Use native components, including roots beyond the summary's first.
+    pub(crate) fn overlaps_path(&self, path: &VPath) -> bool {
+        self.root_paths.iter().any(|root| {
+            root.segments().starts_with(path.segments())
+                || path.segments().starts_with(root.segments())
+        })
     }
 
     /// How the walk ended — `Running` until it settles. See

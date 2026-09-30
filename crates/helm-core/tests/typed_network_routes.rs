@@ -296,6 +296,114 @@ fn remote_disconnect_clears_find_overlays_without_refusing_unrelated_catalogue()
 }
 
 #[test]
+fn remote_disconnect_review_rust_003_checks_later_find_roots_and_clears_local_fed_tabs() {
+    for uses_remote in [false, true] {
+        let mut mounts = MountTable::new();
+        mounts.mount(
+            VPath::root(),
+            Arc::new(
+                helm_testkit::FakeVfs::builder()
+                    .dir("/")
+                    .dir("/local")
+                    .file("/local/needle.txt", 1)
+                    .build(),
+            ),
+        );
+        let local = VPath::parse("/local").expect("local path");
+        let mut ws = Workspace::new(mounts, local.clone(), local).expect("workspace");
+        let remote = helm_core::Location::sftp("user", "nas.example", 22, "/");
+        let id = remote.id.clone();
+        let remote_root = VPath::from_os_path(&remote.root)
+            .expect("remote path")
+            .display();
+        ws.register_remote(
+            remote,
+            Arc::new(
+                helm_testkit::FakeVfs::builder()
+                    .dir("/")
+                    .file("/needle.txt", 1)
+                    .build(),
+            ),
+        )
+        .expect("remote provider");
+        let registry = build_registry().expect("registry");
+        let mut roots = vec![json!({ "path": "/local" })];
+        if uses_remote {
+            roots.push(json!({ "path": remote_root }));
+        }
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({ "roots": roots, "name": "needle" }),
+            )
+            .expect("multi-root find");
+        let search = ws.find_session().expect("find");
+        let session = search.source_id();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !search.is_complete() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(search.is_complete(), "find must settle");
+        assert_eq!(search.status().total, if uses_remote { 2 } else { 1 });
+        ws.feed_find_to_listbox().expect("feed local tab");
+        let tab = ws.column(PaneSide::Left).active().id();
+        let keymap = helm_core::default_keymap().expect("keymap");
+        let window = |ws: &mut Workspace| match helm_core::handle_query(
+            Some(ws),
+            &registry,
+            &keymap,
+            helm_api::Query::ListWindow {
+                tab,
+                offset: 0,
+                len: 16,
+            },
+        )
+        .expect("window")
+        {
+            helm_api::QueryResult::Window(window) => window,
+            other => panic!("expected window, got {other:?}"),
+        };
+        assert_eq!(window(&mut ws).source_id, session);
+        registry
+            .dispatch(&mut ws, "locations.disconnect", json!({ "id": id }))
+            .expect("disconnect later root");
+
+        if uses_remote {
+            assert!(
+                ws.find_session().is_none(),
+                "later remote root must cancel the session"
+            );
+            let restored = window(&mut ws);
+            assert_ne!(
+                restored.source_id, session,
+                "local tab returns to its directory"
+            );
+            assert_eq!(
+                restored
+                    .rows
+                    .iter()
+                    .map(|row| row.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["needle.txt"]
+            );
+        } else {
+            assert_eq!(
+                ws.find_session()
+                    .expect("unrelated search retained")
+                    .source_id(),
+                session
+            );
+            assert_eq!(
+                window(&mut ws).source_id,
+                session,
+                "unrelated fed view retained"
+            );
+        }
+    }
+}
+
+#[test]
 fn mounted_smb_identity_survives_initial_tab_duplicate_and_navigation() {
     use helm_platform::drives::{
         DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, SmbIdentity, VolumeKind,

@@ -38,6 +38,44 @@ afterEach(() => {
 });
 
 describe("Discard search", () => {
+  for (const heldQuery of ["FindStatus", "FindResults"] as const) {
+    it(`review UI-001: a late ${heldQuery} response cannot restore discarded results`, async () => {
+      const backend = findBackend({ hits: HITS, complete: true });
+      let hold = false;
+      let release: () => void = () => undefined;
+      let entered: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const seen = new Promise<void>((resolve) => { entered = resolve; });
+      const controller = createFindController({
+        query: async (query) => {
+          const answer = await backend.query(query);
+          if (hold && typeof query === "object" && heldQuery in query) {
+            entered();
+            await gate;
+          }
+          return answer;
+        },
+        dispatch: backend.dispatch,
+      });
+      controller.setOpen(true);
+      controller.setForm({ name: "file", scope: "custom", root: "/search" });
+      await controller.start();
+      hold = true;
+      const pending = controller.refresh();
+      await seen;
+
+      expect(await controller.discard()).toBe(true);
+      release();
+      await pending;
+
+      expect(controller.snapshot().discarded).toBe(true);
+      expect(controller.snapshot().session).toBeNull();
+      expect(controller.snapshot().hits).toEqual([]);
+      expect(controller.snapshot().polling).toBe(false);
+      expect(controller.snapshot().form.name).toBe("file");
+    });
+  }
+
   it("dispatches find.cancel and reports discarded only after core accepts", async () => {
     const { backend, controller } = await searching();
     const release = backend.holdCommand("find.cancel");
@@ -57,6 +95,46 @@ describe("Discard search", () => {
     expect(after.form.name, "the draft is kept").toBe("file");
     expect(after.draftChanged, "nothing submitted is on screen any more").toBe(false);
     expect(after.polling).toBe(false);
+  });
+
+  it("review UI-001: a response during pending discard cannot leave polling scheduled", async () => {
+    const backend = findBackend({ hits: HITS, complete: false });
+    let hold = false;
+    let releasePage: () => void = () => undefined;
+    let entered: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { releasePage = resolve; });
+    const seen = new Promise<void>((resolve) => { entered = resolve; });
+    const controller = createFindController({
+      query: async (query) => {
+        const answer = await backend.query(query);
+        if (hold && typeof query === "object" && "FindResults" in query) {
+          entered();
+          await gate;
+        }
+        return answer;
+      },
+      dispatch: backend.dispatch,
+    });
+    controller.setOpen(true);
+    controller.setForm({ name: "file", scope: "custom", root: "/search" });
+    await controller.start();
+    hold = true;
+    const reading = controller.refresh();
+    await seen;
+    const releaseCancel = backend.holdCommand("find.cancel");
+    const discarding = controller.discard();
+    await vi.advanceTimersByTimeAsync(0);
+
+    releasePage();
+    await reading;
+    releaseCancel();
+    expect(await discarding).toBe(true);
+    const queries = backend.queries.length;
+    await vi.advanceTimersByTimeAsync(FIND_POLL_MS * 3);
+
+    expect(backend.queries.length, "successful discard ends all observation").toBe(queries);
+    expect(controller.snapshot().discarded).toBe(true);
+    expect(controller.snapshot().session).toBeNull();
   });
 
   it("a refused discard keeps the session, rows and observation and says why", async () => {

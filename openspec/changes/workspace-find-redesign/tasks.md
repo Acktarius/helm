@@ -37,6 +37,13 @@
 - [x] 5.4 Update user-guide, running-helm, command/keymap docs, PLAN/AGENT-INDEX and TUI handoff for close-results and intentional desktop Escape change; record platform limits.
 - [ ] 5.5 Review/fix findings, commit, then archive only after tasks and product/visual acceptance pass; run archive-to-adr judgment for the overlay/API decision and commit the archive.
 
+Task 5.5 progress, September 30: four review findings are fixed with failed-first
+regressions and passing scoped checks; see the
+[review evidence](../../../design/workspace-refresh/evidence/workspace-find-redesign/review/README.md).
+Visual acceptance remains open under [comparison section 2](../../../design/workspace-refresh/evidence/workspace-find-redesign/visual/comparison.md#2-visible-departures-from-the-approved-references-need-the-users-decision).
+Archive/spec sync and archive-to-ADR judgment follow that decision; task 5.5
+remains unchecked until those steps finish.
+
 ## 6. Expanded search criteria (September 9 design; implement before section 5)
 
 - [x] 6.1 Define the shared typed criteria model, legacy-argument mapping and limits; reject contradictory flags. Update API/catalog/generated types and CLI/TUI args together.
