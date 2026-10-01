@@ -457,6 +457,7 @@ executable path/name and is not shell-parsed,
 | `safety.confirm_permanent_delete` | `true` \| `false` | `true` | Whether `file.delete_permanent` (`Shift+Delete`) requires confirmation before it proceeds (§2's "`delete` requires `--yes`" note; §4's `file.delete_permanent` row) |
 | `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). **Not yet exposed by `helm-cli settings set`/`settings`** — set it through the desktop Config UI's General section, or by editing `settings.toml` directly |
 | `find.record_recent_searches` | `true` \| `false` | `false` | Record each successful `find.start` in the recent-searches history (≤ 10, newest first — "Recent searches" under Find files). Off by default because criteria can hold private content text; setting it to `false` clears the history first (pass `settings --saved-searches-store PATH` when the saved searches are not at the default path) |
+| `navigation.record_recent_folders` | `true` \| `false` | `true` | Record at most 200 successful explicit folder visits in this workspace session. Disabling clears recents; favorites and per-tab navigation history are unchanged |
 
 ```bash
 helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63
@@ -619,7 +620,9 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query connection-attempt <attempt> [--generation G]` | Print `connection-attempt: <json>` — one attempt's typed stage while pending, or its separate connect/open/save/keychain/folder outcomes once settled — or `connection-attempt: (none)` for an id that is neither pending nor retained |
 | `query connection-attempts [--offset N] [--len N] [--generation G]` | Print `connection-attempts: <json>` — a bounded `ConnectionAttemptsResult` window (default 64 terminal outcomes, max 128, `--len 0` count-only) or a `ReAnchor` on a stale `--generation` |
 | `query connection-attempt-subscribe <attempt>` | Print `connection-attempt-subscribers: <json>` (`attempt`, `subscribers`) after joining one more anonymous observer; the 33rd subscriber is refused |
-| `query hotlist` | Print one exact `hotlist: <json>` name/path record per saved entry, in stored order |
+| `query hotlist [JSON offset/len/filter/expected_revision fields]` | Print one `hotlist: <json>` bounded `HotlistWindow`: stable ID/typed target/display path entries, revision, groups, total, offset and write availability. Default 50, maximum 200; `len:0` reads metadata only |
+| `query folders [JSON text/source/offset/len/expected_revision fields]` | Print one `folders: <json>` cached `FolderSearchWindow` over all favorites, session recents and tabs; sources `all`, `favorites`, `recent`, `open_tabs`. Default 50, maximum 200; query limit 1,024 UTF-8 bytes |
+| `query-api <JSON Query>` | Print one typed `result: <json>` for the public API, including `Favorite`, `FolderContext`, `FolderOpen`, `FolderCompletion` and `FolderFavoriteDraft` |
 | `query saved-searches` | Print one `saved-searches: <json>` `SavedSearchInfo` (`name`, `scope`) per saved find search, in saved order (nothing when there are none); a malformed / newer / unreadable file fails typed (`SavedSearchSyntax` / `SavedSearchUnsupportedVersion` / `SavedSearchIo`) |
 | `query recent-searches` | Print one `recent-searches: <json>` `RecentSearchList` — `recording` (the `find.record_recent_searches` setting), `entries` (at most 10 complete `find.start` argument objects, newest first) and `record_error` (why the last recording failed, while recording); a malformed / newer / unreadable history file fails typed (`SavedSearchSyntax` / `SavedSearchUnsupportedVersion` / `SavedSearchIo`) |
 | `query recent-search <index>` | Load one recent entry (`0` = newest) as a draft: print one `recent-search: <json>` `RecentSearchDraft` — `index`, `criteria` and one `available`/`unavailable` state per custom root. Starts nothing, reorders nothing; an index past the end fails `UnknownRecentSearch` |
@@ -770,22 +773,28 @@ make the workspace command exit non-zero with an actionable error. The hotlist
 is independent of session restore, so the same favorites are available across
 different pane sessions.
 
-Hotlist schema v1 is an ordered list of name/path pairs. `version` may be
-omitted for legacy v1 files; new writes include it. Names must be unique and
-paths must be absolute Helm VPaths:
+Favorites schema v2 is an ordered collection of stable records and one-level
+groups. Labels may repeat; aliases and quick-key slots are unique. Local targets
+retain exact components, including native non-Unicode names; remote targets
+reference a saved connection ID and provider-relative folder:
 
 ```toml
-version = 1
+version = 2
+revision = 0
 
-[[entry]]
+[[favorite]]
+id = "favorite-projects"
 name = "Projects"
-path = "/home/me/Projects"
+[favorite.target]
+kind = "local"
+segments = [{kind="text", value="home"}, {kind="text", value="me"}, {kind="text", value="Projects"}]
 ```
 
 See the checked [hotlist.toml.example](../crates/helm-core/hotlist.toml.example)
-for a complete editable example. Unknown fields, duplicate names, invalid
-paths, malformed TOML, and unsupported versions are rejected with an
-actionable error.
+for a complete editable example. Versionless/v1 stores migrate under a writer
+lock, preserving name/path/order and creating an exclusive `.v1.bak`. See
+[Favorites storage](favorites-store.md) for validation limits, atomic transactions,
+revision conflicts, native path encoding and rollback. No invalid entry is truncated.
 
 Optional `--saved-searches-store <PATH>` injects the saved find searches JSON
 path (default: `data_dir()/saved-searches.json`). Nothing is read at open; a
@@ -2255,7 +2264,10 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
 | `file.open_system` | — (document card button) | `{"path":"…"?}` — hand a local file to the OS default handler, detached (cursor file if `path` omitted); refuses without spawning for a non-OS-mapped path (remote/archive) or a missing target |
 | `file.activate` | `Enter` | Optional `{"index","generation","source_id","pane","tab"}` like `select.context_prepare`. Current row if omitted. Directories / synthetic parents / allowlisted archives navigate once; a platform-runnable launches; an ordinary local file reuses `file.open_system`. Unrelated marks are not opened. Stale click, missing path, missing handler, permission/spawn failure, unsupported runnable, or a non-OS-mapped remote/archive member: typed refusal, no spawn. See the runnable matrix below. |
-| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Stored immediately in `data_dir()/hotlist.toml`. Desktop: `Ctrl+D` or the toolbar's **Favorites** opens the picker (add current / go by name); entries survive restart |
+| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Add a captured folder or typed record, returning persisted ID/revision/changed/Undo. Go by stable ID, or legacy name only when unique; captured pane/tab/route guards apply. Desktop opens Favorites & folders |
+| `hotlist.edit` / `.remove` / `.reorder` / `.group_save` / `.group_remove` / `.group_reorder` / `.undo` | — | Typed `mutation` plus required `expected_revision`. Metadata only; stale revisions and alias/slot conflicts refuse without changing disk folders |
+| `hotlist.refresh` / `.manage_open` | — | Explicit store reload / desktop manager entrance; normal cached queries perform no store reads |
+| `folders.resolve` / `.open` / `.complete` / `.cancel` / `.recent_clear` | — | Pick-only resolution, captured activation, asynchronous local completion, exact intent cancellation and session recent clearing; see below |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
 | `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op in core; `helm-tui` executes it and opens the full-screen bounded job panel |
 | `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` plus the typed criteria fields (`scope`, `roots`, `name_mode`, `name_target`, `name_match_case`, `content_mode`, `content_match_case`, `content_whole_word`, `extension_groups`, `modified`, `hidden`, `exclude_files`, `exclude_folders` — see "Typed criteria") — recursive find; results via `query find`; a refused criterion fails `InvalidFindCriteria` naming the field |
@@ -2435,10 +2447,46 @@ loop: `openspec/changes/archive/2026-08-04-phase-2b-ii-session-restore/scripts/e
 (`SESSION_RESTORE_OK`).
 
 **Favorites (directory hotlist):** the desktop loads `data_dir()/hotlist.toml`, or the full
-path in `HELM_HOTLIST_FILE`. `Ctrl+D` opens the picker; **Add current** saves
+path in `HELM_HOTLIST_FILE`. `Ctrl+D` opens the picker; **Add current folder** saves
 immediately, and saved entries remain available after restarting the app. A
 bad hotlist file does not block browsing; its exact load error appears with
 the other configuration diagnostics.
+
+The picker renders one bounded Rust-ranked window, with Favorites/Recent/Open
+tabs sources, explicit native/relative/remote paths, current/new/other/other-new
+tab actions, Copy path and stable quick keys. The manager protects dirty drafts
+and uses expected store revisions. The desktop checks external store metadata
+once per second outside its workspace mutex and emits `helm://favorites` as a
+query invalidation; picker search itself never rereads storage or probes a provider.
+CLI hosts use explicit `hotlist.refresh` for external edits. API crate 0.2.0
+introduces these breaking paged Hotlist/record shapes; all bundled consumers
+and the committed public schema change together, without transport negotiation.
+
+Headless example, piped to `helm-cli workspace --root <root>`:
+
+```text
+query-api {"FolderContext":{"pane":"left"}}
+exec hotlist.add
+query hotlist {"offset":0,"len":50}
+query folders {"text":"src","source":"favorites","offset":0,"len":50}
+exec folders.resolve {"favorite_id":"<id from hotlist>"}
+exec folders.recent_clear
+```
+
+`folders.resolve` also accepts explicit `path` with captured `context`, or a
+typed `target`, and returns `FolderDestination` without changing panes, tabs,
+selection, history, recents or connections. `folders.open` takes unique `intent`,
+captured `context`, `destination`, and `mode` (`current`, `new_tab`, `other`,
+`other_new_tab`, `switch_tab`). Poll `FolderOpen` by intent until terminal;
+remote acceptance is distinct from the pane's eventual listing outcome.
+`exec` settles pending folder opens; `exec-nowait` returns their initial receipt
+so cancellation and stale-response loops can be driven explicitly.
+`folders.complete` takes intent/generation/text/context/len, runs local I/O
+outside the workspace lock (4,096 scanned entries / 200 rows / eight pending
+workers maximum), and exposes incomplete coverage. `folders.cancel` addresses
+that exact intent. Cancelled workers retain their permit until their I/O exits.
+`Favorite` reads one saved ID even beyond the current manager page; raw Hotlist
+filtering preserves separate legacy same-target aliases that FolderSearch merges.
 
 ### What works
 

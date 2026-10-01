@@ -1,7 +1,7 @@
 # Favorites: fast folder navigation
 
 Proposed September 10, 2026 after the user reviewed the current Ctrl+D dialog.
-Status: **planned; OpenSpec artifacts complete; not implemented or visually approved**. The user asked
+Status: **implemented and verified; production visual acceptance pending**. The user asked
 to include this work in workspace-refresh. [FAVORITES-RESEARCH.md](FAVORITES-RESEARCH.md)
 contains the official-source comparison and current-code evidence.
 

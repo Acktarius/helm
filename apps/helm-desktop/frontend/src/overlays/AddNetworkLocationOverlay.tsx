@@ -38,6 +38,11 @@ export interface AddNetworkLocationOverlayProps {
     commandId: "connections.save" | "connections.create" | "connections.update",
   ) => void;
   onOpened?: () => void;
+  /** A shared Save-only receipt; null means saved but stable address unavailable. */
+  onSaved?: (id: string | null) => void;
+  /** A favorite owns navigation after the shared sign-in/trust flow connects. */
+  deferOpen?: boolean;
+  initialAttempt?: number;
   initialDraft?: NetworkLocationDraft;
   controller?: ConnectionsController;
   /** Observable attempt coordinator; one is created when absent. */
@@ -56,7 +61,7 @@ export function AddNetworkLocationOverlay(
   const connectionsController =
     props.controller ?? createConnectionsController({ query, dispatch });
   const attemptsController =
-    props.attempts ?? createConnectionAttemptController({ dispatch, query });
+    props.attempts ?? createConnectionAttemptController({ dispatch, query, initialAttempt: props.initialAttempt });
   const initialDraft = props.initialDraft ?? defaultSftpNetworkLocationDraft();
   const dialogController =
     props.dialogController ??
@@ -72,6 +77,8 @@ export function AddNetworkLocationOverlay(
       readShares: loadNetworkShares,
       readOpenOutcomes,
       onMutation: props.onMutation,
+      onSaved: props.onSaved,
+      deferOpen: props.deferOpen,
       onOpened: () => {
         props.onOpened?.();
         closeShellDialog(dialogRef);
@@ -152,6 +159,7 @@ export function AddNetworkLocationOverlay(
     run(async () => {
       await dialogController.loadSaved();
       await dialogController.refreshShares();
+      if (props.initialAttempt !== undefined) await dialogController.observeAttempt();
     });
     queueMicrotask(() => {
       if (
@@ -785,7 +793,7 @@ export function AddNetworkLocationOverlay(
                 data-testid="network-location-password-submit"
                 disabled={busy() || !password()}
               >
-                Connect and open
+                {props.deferOpen ? "Connect" : "Connect and open"}
               </button>
             </div>
           </form>
@@ -889,7 +897,10 @@ export function AddNetworkLocationOverlay(
             </button>
           </div>
         </Show>
-        <Show when={step() === "mount_choice" && snap().mountChoice}>
+        <Show when={step() === "mount_choice" && props.deferOpen}>
+          <p class="shell-overlay__error" role="alert">Several mounts match this connection. Use Locations to disconnect the extra mount, then retry this favorite.</p>
+        </Show>
+        <Show when={step() === "mount_choice" && !props.deferOpen && snap().mountChoice}>
           {(candidates) => (
             <MountChoiceOverlay
               inline
@@ -953,7 +964,7 @@ export function AddNetworkLocationOverlay(
             disabled={locked() || snap().validation != null}
             onClick={() => run(() => dialogController.connectOpen())}
           >
-            {busy() ? "Connecting…" : "Connect and open"}
+            {busy() ? "Connecting…" : props.deferOpen ? "Connect" : "Connect and open"}
           </button>
         </Show>
       </div>

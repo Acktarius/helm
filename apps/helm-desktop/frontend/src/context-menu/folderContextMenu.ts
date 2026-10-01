@@ -71,6 +71,7 @@ export const FOLDER_CONTEXT_MENU_ROSTER: readonly FolderRosterEntry[] = [
   { kind: "separator" },
   { kind: "command", id: "file.mkdir" },
   { kind: "command", id: "file.create" },
+  { kind: "command", id: "hotlist.add" },
   { kind: "separator" },
   { kind: "command", id: "nav.refresh" },
   ...SORT_COLUMNS.map((sort): FolderRosterEntry => ({ kind: "command", id: "view.sort", sort })),
@@ -158,6 +159,8 @@ export function folderMenuAction(
       return { kind: "name", id: entry.id, token: scope.token };
     case "nav.refresh":
       return { kind: "execute", id: "nav.refresh" };
+    case "hotlist.add":
+      return { kind: "execute", id: "hotlist.add", args: { folder_context: scope.token } };
     case "view.sort":
       return entry.args == null ? null : { kind: "execute", id: "view.sort", args: entry.args };
     case "file.properties":

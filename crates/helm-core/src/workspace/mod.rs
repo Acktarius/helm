@@ -69,6 +69,9 @@ mod events;
 mod file_properties;
 mod file_tools;
 mod find;
+mod folder_navigation;
+mod folder_remotes;
+mod folders;
 mod history;
 mod hotlist;
 mod interchange;
@@ -105,6 +108,7 @@ pub use connection_attempts::{
 pub use connections::{AutoReconnectOptions, AutoReconnectReport};
 pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
+pub use hotlist::{FavoriteWrite, FavoriteWriteFailure, FavoriteWriteOutcome};
 pub use hotlist::{Hotlist, HotlistEntry};
 pub(crate) use interchange::{clipboard_offer_for, ClipboardOffer};
 pub use locations::{
@@ -291,6 +295,9 @@ pub struct Workspace {
     right: PaneColumn,
     active_side: PaneSide,
     hotlist: Hotlist,
+    favorite_state: hotlist::FavoriteState,
+    folder_state: folders::FolderState,
+    folder_work: folder_navigation::FolderWork,
     /// Durable hotlist store. `None` keeps read/query/go available for
     /// focused workspaces, but `hotlist.add` refuses rather than claiming an
     /// in-memory-only favorite was saved.
@@ -747,6 +754,13 @@ impl Workspace {
             right: PaneColumn::new(PaneSide::Right, right_tab),
             active_side: PaneSide::Left,
             hotlist: Hotlist::new(),
+            favorite_state: hotlist::FavoriteState::default(),
+            folder_work: folder_navigation::FolderWork::default(),
+            folder_state: folders::FolderState::new(
+                configured_settings
+                    .as_ref()
+                    .is_none_or(|settings| settings.navigation.record_recent_folders),
+            ),
             hotlist_store: None,
             saved_search_store: None,
             recent_record_error: None,
@@ -837,6 +851,9 @@ impl Workspace {
     ///
     /// [`Self::set_connection_store`]: crate::Workspace::set_connection_store
     pub fn set_settings_store(&mut self, store: crate::SettingsStore) {
+        if let Ok(settings) = store.load() {
+            self.set_record_recent_folders(settings.navigation.record_recent_folders);
+        }
         self.settings_store = Some(store);
     }
 

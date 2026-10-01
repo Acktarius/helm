@@ -21,13 +21,14 @@ fn seeded_hotlist_is_attached_to_the_workspace_query() {
 
     let state = support::open_isolated_with_hotlist(root.path(), &hotlist);
     let result = state.with_workspace(|workspace, registry, keymap| {
-        helm_core::handle_query(Some(workspace), registry, keymap, Query::Hotlist)
+        helm_core::handle_query(Some(workspace), registry, keymap, Query::hotlist())
             .expect("hotlist query")
     });
 
     let QueryResult::Hotlist(entries) = result else {
         panic!("expected hotlist query result");
     };
+    let entries = entries.entries;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "favorite");
     assert_eq!(entries[0].path.as_str(), favorite_vpath.display());
@@ -46,8 +47,23 @@ fn malformed_hotlist_keeps_browsing_and_retains_typed_diagnostic() {
 
     state.with_workspace(|workspace, registry, keymap| {
         assert!(
-            workspace.hotlist_store().is_none(),
-            "broken store stays detached"
+            workspace.hotlist_store().is_some(),
+            "the configured store remains addressable for recovery"
+        );
+        let QueryResult::Hotlist(window) =
+            helm_core::handle_query(Some(workspace), registry, keymap, Query::hotlist())
+                .expect("diagnostic remains queryable")
+        else {
+            panic!("expected hotlist window");
+        };
+        assert!(!window.mutations_available);
+        assert!(window.diagnostic.is_some());
+        assert!(registry
+            .dispatch(workspace, "hotlist.add", serde_json::Value::Null)
+            .is_err());
+        assert_eq!(
+            std::fs::read_to_string(&hotlist).expect("original bytes"),
+            "version = ["
         );
         let QueryResult::Workspace(snapshot) =
             helm_core::handle_query(Some(workspace), registry, keymap, Query::Workspace)

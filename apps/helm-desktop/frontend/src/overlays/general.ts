@@ -87,6 +87,7 @@ export interface GeneralSettings {
    *  `confirmPermanentDelete` (`SafetySettingsSnapshot`'s own doc). */
   confirmTrash: boolean;
   fnBarHidden: boolean;
+  recordRecentFolders: boolean;
 }
 
 /** Project the General fields out of a settings snapshot. */
@@ -98,12 +99,24 @@ export function generalSettingsFrom(snapshot: SettingsSnapshot): GeneralSettings
     confirmPermanentDelete: snapshot.safety.confirm_permanent_delete,
     confirmTrash: snapshot.safety.confirm_trash,
     fnBarHidden: snapshot.ui.fn_bar_hidden ?? false,
+    recordRecentFolders: snapshot.navigation?.record_recent_folders ?? true,
   };
 }
 
 /** Read all four General settings fresh from core. */
 export async function loadGeneralSettings(): Promise<GeneralSettings> {
   return generalSettingsFrom(await loadSettingsSnapshot());
+}
+
+export async function writeRecordRecentFolders(enabled: boolean): Promise<boolean> {
+  const snapshot = await updateSettings({ record_recent_folders: enabled });
+  return snapshot.navigation?.record_recent_folders ?? true;
+}
+
+export function createRecordRecentFoldersController(
+  callbacks: SettingToggleCallbacks,
+): SettingToggleController {
+  return new SettingToggleController(writeRecordRecentFolders, callbacks);
 }
 
 /** Persist `panel.show_hidden`; answers what the store holds afterwards. */

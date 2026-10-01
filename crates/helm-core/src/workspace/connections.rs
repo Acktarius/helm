@@ -68,6 +68,7 @@ impl Workspace {
     /// Inject a connections store (tests use a temp TOML path).
     pub fn set_connection_store(&mut self, store: ConnectionStore) {
         self.connection_store = Some(store);
+        self.refresh_folder_connection_cache();
     }
 
     /// Borrow the injected connections store, if any.
@@ -77,10 +78,22 @@ impl Workspace {
 
     /// List saved connections. No store → empty list (not an error).
     pub fn list_saved_connections(&self) -> Result<Vec<SavedConnection>> {
-        match &self.connection_store {
+        let records = match &self.connection_store {
             Some(store) => store.list(),
             None => Ok(Vec::new()),
-        }
+        }?;
+        *self
+            .folder_work
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = records.clone();
+        Ok(records)
+    }
+
+    /// Explicit configuration/management reads refresh this cache. Folder
+    /// search, picks and row availability never read the connection store.
+    pub(super) fn refresh_folder_connection_cache(&self) {
+        let _ = self.list_saved_connections();
     }
 
     /// Upsert a saved connection. Requires an injected store.
@@ -89,7 +102,9 @@ impl Workspace {
             .connection_store
             .as_ref()
             .ok_or_else(|| CoreError::ConnectionsIo("no connection store configured".into()))?;
-        store.save(connection)
+        store.save(connection)?;
+        self.refresh_folder_connection_cache();
+        Ok(())
     }
 
     /// Delete a saved connection by nickname. Requires an injected store.
@@ -98,30 +113,40 @@ impl Workspace {
             .connection_store
             .as_ref()
             .ok_or_else(|| CoreError::ConnectionsIo("no connection store configured".into()))?;
-        store.delete(nickname)
+        store.delete(nickname)?;
+        self.refresh_folder_connection_cache();
+        Ok(())
     }
 
     /// Create a saved connection under an unclaimed nickname, assigning a
     /// fresh stable id. Requires an injected store.
     pub fn create_saved_connection(&self, connection: SavedConnection) -> Result<SavedConnection> {
-        self.require_connection_store()?.create(connection)
+        let saved = self.require_connection_store()?.create(connection)?;
+        self.refresh_folder_connection_cache();
+        Ok(saved)
     }
 
     /// Replace the record the stable id addresses. Requires an injected store.
     pub fn update_saved_connection(&self, id: &str, connection: SavedConnection) -> Result<()> {
-        self.require_connection_store()?.update(id, connection)
+        self.require_connection_store()?.update(id, connection)?;
+        self.refresh_folder_connection_cache();
+        Ok(())
     }
 
     /// Change only the addressed record's label. Requires an injected store.
     pub fn rename_saved_connection(&self, id: &str, name: &str) -> Result<()> {
-        self.require_connection_store()?.rename(id, name)
+        self.require_connection_store()?.rename(id, name)?;
+        self.refresh_folder_connection_cache();
+        Ok(())
     }
 
     /// Forget the addressed record (and its startup preference). Credentials
     /// and live mounts are untouched — see [`ConnectionStore::forget`].
     /// Requires an injected store.
     pub fn forget_saved_connection(&self, id: &str) -> Result<()> {
-        self.require_connection_store()?.forget(id)
+        self.require_connection_store()?.forget(id)?;
+        self.refresh_folder_connection_cache();
+        Ok(())
     }
 
     /// The injected store, or the same typed error every mutation reports when

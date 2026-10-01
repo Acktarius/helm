@@ -654,6 +654,18 @@ impl App {
             });
         }
 
+        if id == "hotlist.manage_open"
+            || (id == "hotlist.go"
+                && args.get("id").and_then(serde_json::Value::as_str).is_none()
+                && args
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none())
+        {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: "The Favorites picker is available in desktop. Terminal Favorites presentation is planned for order 9; use helm-cli for shared favorite management.".into(),
+            });
+        }
         if id == "panel.drive_menu" {
             return match self.open_locations_picker(args) {
                 Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
@@ -10623,6 +10635,18 @@ theme = \"dark\"
             .expect("left window after");
         assert_eq!(left_after.cursor_index, left_before.cursor_index);
         assert_eq!(left_after.rows, left_before.rows);
+    }
+
+    #[test]
+    fn favorites_picker_chord_reports_terminal_presentation_status() {
+        let root = tempfile::tempdir().expect("root");
+        let mut app = open_app(root.path());
+        let before = app.workspace_snapshot().expect("before");
+        let outcome = app.handle_chord(Chord::from_str("Ctrl+D").expect("chord"));
+        assert!(
+            matches!(outcome, FeedOutcome::Failed { ref message } if message.contains("order 9") && message.contains("helm-cli"))
+        );
+        assert_eq!(app.workspace_snapshot().expect("after"), before);
     }
 
     #[test]

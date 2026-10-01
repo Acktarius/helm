@@ -328,11 +328,22 @@
 //!   frontend ignores the field.
 
 mod catalogue;
+mod favorites;
 mod routes;
 pub use catalogue::{
     CatalogueCapabilities, CatalogueMount, CatalogueProtocol, CatalogueQuery, CatalogueResult,
     CatalogueRow, CatalogueWindow, DiscoveryCompletion, DiscoveryObservation, DiscoveryStatus,
     DiscoveryStatusSnapshot, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
+};
+pub use favorites::{
+    CapturedFolderPane, FavoriteCommandContracts, FavoriteGroup, FavoriteMutation,
+    FavoriteMutationArgs, FavoriteMutationResult, FavoritePathSegment, FavoriteQuickKey,
+    FavoriteRecord, FavoriteTarget, FolderAvailability, FolderCancelArgs, FolderCompletionArgs,
+    FolderCompletionRow, FolderCompletionWindow, FolderExistingTab, FolderFavoriteDraft,
+    FolderOpenArgs, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderPickerBindings,
+    FolderRemoteDraft, FolderResolveArgs, FolderSearchArgs, FolderSearchRow, FolderSearchSource,
+    FolderSearchWindow, FolderWorkStatus, HotlistAddArgs, HotlistAddFields, HotlistGoArgs,
+    HotlistWindow, ResolvedFolderDestination,
 };
 pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity, UnavailableCause};
 
@@ -770,6 +781,9 @@ pub enum Command {
         /// be cleared refuses the whole update with its typed error).
         #[serde(default)]
         record_recent_searches: Option<bool>,
+        /// `[navigation] record_recent_folders`; disabling clears session recents.
+        #[serde(default)]
+        record_recent_folders: Option<bool>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -1038,6 +1052,24 @@ pub struct FileToolWindow {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    FolderFavoriteDraft {
+        source: CapturedFolderPane,
+    },
+    FolderOpen {
+        intent: String,
+    },
+    FolderCompletion {
+        intent: String,
+        generation: u64,
+    },
+    /// Cached full-collection folder search followed by bounded pagination.
+    FolderSearch {
+        query: FolderSearchArgs,
+    },
+    /// Exact invoking and opposite tab captures; no provider I/O.
+    FolderContext {
+        pane: Option<PaneSide>,
+    },
     /// Nonblocking status/page read. `len` is clamped to 256.
     FileTool {
         request_id: u64,
@@ -1097,15 +1129,23 @@ pub enum Query {
     /// path disambiguation required.
     ///
     /// `len` is required — there is no unbounded list query.
-    ListWindow { tab: TabId, offset: u64, len: u32 },
+    ListWindow {
+        tab: TabId,
+        offset: u64,
+        len: u32,
+    },
     /// Bounded core-owned chrome for any open opaque tab. Contains typed path,
     /// breadcrumbs, provider identity, sort, and committed filter, but never
     /// listing rows or totals. Requires a live workspace.
-    PaneChrome { tab: TabId },
+    PaneChrome {
+        tab: TabId,
+    },
     /// Bounded per-tab selection aggregates: counts, known bytes, unknown-size
     /// count, and a selection revision. Never a selected-entry list.
     /// Requires a live workspace.
-    SelectionSummary { tab: TabId },
+    SelectionSummary {
+        tab: TabId,
+    },
     /// The workspace's pane/tab structure: each pane's open tabs with their
     /// path, sort, filter, and counts. Bounded by tab count, never by
     /// directory size (ADR-0002) — see [`WorkspaceSnapshot`].
@@ -1128,13 +1168,24 @@ pub enum Query {
         #[serde(default)]
         query: Option<String>,
     },
-    /// The in-memory directory hotlist. Bounded by hotlist size (ADR-0002)
-    /// — see [`HotlistEntry`]. Added alongside `select.toggle_size`'s
-    /// directory-size fix: `hotlist.add` was already dispatchable from the
-    /// wire via `Command::Execute` with no query able to observe its
-    /// result — the same "invocable, but its effect is unobservable"
-    /// defect class, just unnoticed until then.
-    Hotlist,
+    /// Ordered favorites, default 50 and maximum 200 rows. An expected
+    /// revision refuses a page from a different store snapshot.
+    Hotlist {
+        #[serde(default)]
+        offset: u64,
+        #[serde(default = "favorite_window_len")]
+        len: u32,
+        #[serde(default)]
+        expected_revision: Option<String>,
+        /// Management filter over all records, retaining same-target legacy aliases.
+        #[serde(default)]
+        filter: Option<String>,
+    },
+    /// One stable-ID favorite with its current store revision and bounded group metadata.
+    /// Answers `QueryResult::Hotlist` with exactly one entry, or FavoriteNotFound.
+    Favorite {
+        id: String,
+    },
     /// The workspace Locations registry (OS drives + connected remotes).
     /// Bounded by location count (ADR-0002) — see [`LocationInfo`]. Paths
     /// and metadata only; never directory listings.
@@ -1182,7 +1233,9 @@ pub enum Query {
     ///
     /// Answerable with no live workspace, like `Commands` — chord
     /// resolution depends only on the active keymap.
-    ResolveChord { sequence: Vec<String> },
+    ResolveChord {
+        sequence: Vec<String>,
+    },
     /// Every job the queue holds, oldest first. Bounded by job count, never
     /// by the size of any job (ADR-0002) — see [`JobInfo`].
     Jobs,
@@ -1191,13 +1244,19 @@ pub enum Query {
     /// pane ownership.
     Undo,
     /// One job's state. `None` in the result when no such job exists.
-    Job { job: JobId },
+    Job {
+        job: JobId,
+    },
     /// A bounded window over one job's recorded failures.
     ///
     /// `len` is required, exactly as it is for `ListWindow`: a job over a
     /// hundred thousand entries must not be able to answer with a hundred
     /// thousand errors.
-    JobErrors { job: JobId, offset: u64, len: u32 },
+    JobErrors {
+        job: JobId,
+        offset: u64,
+        len: u32,
+    },
     /// One page of [`QueueView::Active`] or [`QueueView::History`] — see
     /// [`QueueWindow`]. `len` is required and capped at
     /// [`MAX_ROW_WINDOW_LEN`]; a request over the cap is refused with
@@ -1216,7 +1275,9 @@ pub enum Query {
     /// unknown job is refused with [`ApiErrorKind::UnknownJob`]; see
     /// [`Observation`]'s own doc comment for why this differs from
     /// `Query::Job`'s `Option` answer.
-    TransferDetail { job: JobId },
+    TransferDetail {
+        job: JobId,
+    },
     /// A bounded page over one job's file outcomes — see
     /// [`FileOutcomeWindow`]. `len` is required and capped at
     /// [`MAX_ROW_WINDOW_LEN`], exactly like `Query::QueueWindow`. An unknown
@@ -1225,7 +1286,11 @@ pub enum Query {
     /// [`FileOutcomeRow::Expired`] instead — the two failure shapes never
     /// collapse into one (frontend-api spec: "Missing history remains
     /// distinguishable").
-    FileOutcomeWindow { job: JobId, offset: u64, len: u32 },
+    FileOutcomeWindow {
+        job: JobId,
+        offset: u64,
+        len: u32,
+    },
     /// The current user settings (`ui.theme`, `ui.first_run_seen`) — see
     /// [`SettingsSnapshot`]. Bounded by the settings schema size (ADR-0002),
     /// never by anything on disk.
@@ -1268,7 +1333,10 @@ pub enum Query {
     /// Requires a live workspace with an open viewer session; refused with
     /// [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoViewerSession`]
     /// otherwise.
-    View { offset: u64, len: u32 },
+    View {
+        offset: u64,
+        len: u32,
+    },
     /// Bounded window over the quick-view preview session (synced to the
     /// active cursor). Same answer shape as [`Self::View`]
     /// ([`QueryResult::View`]).
@@ -1277,7 +1345,10 @@ pub enum Query {
     /// [`ApiErrorKind::QuickViewDisabled`] when quick-view mode is off;
     /// [`ApiErrorKind::NoViewerSession`] when enabled but no preview
     /// session exists (e.g. cursor on a directory).
-    QuickView { offset: u64, len: u32 },
+    QuickView {
+        offset: u64,
+        len: u32,
+    },
     /// Bounded window over the active find-files session — listing-shaped
     /// hit rows (each row's `name` is the hit's full path) plus progress
     /// metadata and the find-results cursor. `len` is required — there is
@@ -1286,7 +1357,10 @@ pub enum Query {
     /// Requires a live workspace with an active find session; refused with
     /// [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`]
     /// otherwise.
-    Find { offset: u64, len: u32 },
+    Find {
+        offset: u64,
+        len: u32,
+    },
     /// Status and counts of the active find session with no hit rows —
     /// [`FindStatus`]; for a background-search control that must not fetch
     /// hidden results.
@@ -1357,7 +1431,10 @@ pub enum Query {
     /// through the viewer's text seam, lazily (only when asked) and never
     /// lists anything. Refused with [`ApiErrorKind::NoWorkspace`] /
     /// [`ApiErrorKind::NoFindSession`] like [`Self::Find`].
-    FindPreview { session: u64, hit: u64 },
+    FindPreview {
+        session: u64,
+        hit: u64,
+    },
     /// Every saved search, in saved order (at most [`SAVED_SEARCHES_MAX`]),
     /// read from the attached store at the time of the query. Refused with
     /// [`ApiErrorKind::NoWorkspace`] without a workspace, and with the
@@ -1371,7 +1448,9 @@ pub enum Query {
     /// only reads — it never starts, stops or replaces a find session or its
     /// results. An unknown name is refused with
     /// [`ApiErrorKind::UnknownSavedSearch`].
-    SavedSearch { name: String },
+    SavedSearch {
+        name: String,
+    },
     /// The recent-searches history ([`RecentSearchList`]): the last
     /// [`RECENT_SEARCHES_MAX`] successfully submitted criteria, newest
     /// first, and whether recording is on. Read from the history file at the
@@ -1385,7 +1464,9 @@ pub enum Query {
     /// stops or replaces a find session and never reorders the history. An
     /// index past the end is refused with
     /// [`ApiErrorKind::UnknownRecentSearch`].
-    RecentSearch { index: u32 },
+    RecentSearch {
+        index: u32,
+    },
     /// Last computed multi-rename preview rows plus undo availability.
     ///
     /// Unarmed (no preview / no undo slot) answers with empty rows and
@@ -1467,7 +1548,9 @@ pub enum Query {
     /// is not pending is [`ApiErrorKind::ConnectionAttemptNotFound`].
     ///
     /// Requires a live workspace.
-    ConnectionAttemptSubscribe { attempt: u64 },
+    ConnectionAttemptSubscribe {
+        attempt: u64,
+    },
     /// One bounded page of the network catalogue for `view` — see
     /// [`CatalogueQuery`] / [`CatalogueResult`]. Default 64 rows, maximum
     /// [`CATALOGUE_MAX_LEN`], `len: 0` is a count-only read, and an oversize
@@ -1586,11 +1669,33 @@ pub enum Query {
     RestoreSnapshot,
 }
 
+fn favorite_window_len() -> u32 {
+    50
+}
+
+impl Query {
+    /// First page in saved order, using the v2 bounded favorites contract.
+    pub fn hotlist() -> Self {
+        Self::Hotlist {
+            offset: 0,
+            len: 50,
+            expected_revision: None,
+            filter: None,
+        }
+    }
+}
+
 /// The answer to a [`Query`] — one variant per `Query` case, so a transport
 /// that carries "the response to whatever was asked" has a single result
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    FolderFavoriteDraft(FolderFavoriteDraft),
+    FolderDestination(ResolvedFolderDestination),
+    FolderOpen(FolderOpenResult),
+    FolderCompletion(FolderCompletionWindow),
+    FolderSearch(FolderSearchWindow),
+    FolderContext(FolderOpenContext),
     FileToolStarted {
         request_id: u64,
         total: u64,
@@ -1613,7 +1718,9 @@ pub enum QueryResult {
     /// Answers [`Query::Commands`].
     Commands(Vec<CommandInfo>),
     /// Answers [`Query::Hotlist`].
-    Hotlist(Vec<HotlistEntry>),
+    Hotlist(HotlistWindow),
+    /// Durable favorite mutation result, including revision and bounded Undo.
+    FavoriteMutation(FavoriteMutationResult),
     /// Answers [`Query::Locations`].
     Locations(Vec<LocationInfo>),
     NetworkShares(NetworkShares),
@@ -4235,8 +4342,14 @@ pub struct CommandInfo {
 /// One named hotlist shortcut — answers part of [`Query::Hotlist`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HotlistEntry {
+    pub id: String,
     pub name: String,
+    /// Display only. Activation uses the stable ID or exact typed target.
     pub path: VPathRepr,
+    pub target: FavoriteTarget,
+    pub group_id: Option<String>,
+    pub alias: Option<String>,
+    pub quick_key: Option<u8>,
 }
 
 /// Versioned provider identity exposed across the frontend API boundary.
@@ -5272,6 +5385,8 @@ pub struct SafetySettingsSnapshot {
 /// by the settings store, so there is no invalid-value case to preserve.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsSnapshot {
+    #[serde(default)]
+    pub navigation: NavigationSettingsSnapshot,
     pub ui: UiSettingsSnapshot,
     pub keymap: KeymapSettingsSnapshot,
     pub tools: ToolsSettingsSnapshot,
@@ -5293,6 +5408,19 @@ pub struct FindSettingsSnapshot {
     /// hold private content text, so history is opt-in. Turning it off
     /// through [`Command::UpdateSettings`] also clears the history.
     pub record_recent_searches: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NavigationSettingsSnapshot {
+    pub record_recent_folders: bool,
+}
+
+impl Default for NavigationSettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            record_recent_folders: true,
+        }
+    }
 }
 
 // --------------------------------------------------------------- session ---
@@ -5439,6 +5567,18 @@ pub enum ApiErrorKind {
     HotlistUnsupportedVersion,
     /// Reading or writing the hotlist failed, or no store is attached.
     HotlistIo,
+    FavoriteBusy,
+    FavoriteConflict,
+    FavoriteLimit {
+        field: String,
+        max: u64,
+    },
+    FavoriteValidation {
+        field: String,
+    },
+    FavoriteNotFound,
+    FavoriteAmbiguous,
+    FolderTargetStale,
     /// `locations.open` named an id not in the current locations registry.
     UnknownLocation,
     /// An open by host/share resolved to more than one mount instance, so the
@@ -5780,6 +5920,14 @@ pub struct ApiError {
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
+    pub favorite_commands: FavoriteCommandContracts,
+    pub query_result_favorite_mutation: QueryResult,
+    pub query_result_folder_search: QueryResult,
+    pub query_result_folder_context: QueryResult,
+    pub query_result_folder_destination: QueryResult,
+    pub query_result_folder_open: QueryResult,
+    pub query_result_folder_completion: QueryResult,
+    pub query_result_folder_favorite_draft: QueryResult,
     pub command: Command,
     pub query: Query,
     pub query_result_window: QueryResult,
@@ -5915,6 +6063,35 @@ pub struct ShareBrowseState {
 
 #[cfg(test)]
 mod tests {
+    fn favorite_entry(name: &str, path: &str) -> super::HotlistEntry {
+        super::HotlistEntry {
+            id: format!("fixture-{name}"),
+            name: name.into(),
+            path: path.into(),
+            target: super::FavoriteTarget::Local {
+                segments: path
+                    .split('/')
+                    .filter(|part| !part.is_empty())
+                    .map(|part| super::FavoritePathSegment::Text { value: part.into() })
+                    .collect(),
+            },
+            group_id: None,
+            alias: None,
+            quick_key: None,
+        }
+    }
+
+    fn favorites_window(entries: Vec<super::HotlistEntry>) -> super::HotlistWindow {
+        super::HotlistWindow {
+            revision: "example:0".into(),
+            offset: 0,
+            total: entries.len() as u64,
+            entries,
+            groups: Vec::new(),
+            diagnostic: None,
+            mutations_available: true,
+        }
+    }
     use super::*;
     use serde_json::{json, Value};
 
@@ -6234,14 +6411,14 @@ mod tests {
     }
 
     #[test]
-    fn query_workspace_and_hotlist_serialize_as_unit_variants() {
+    fn query_workspace_is_unit_and_hotlist_is_a_bounded_page_request() {
         assert_eq!(
             serde_json::to_value(Query::Workspace).expect("serialize"),
             json!("Workspace")
         );
         assert_eq!(
-            serde_json::to_value(Query::Hotlist).expect("serialize"),
-            json!("Hotlist")
+            serde_json::to_value(Query::hotlist()).expect("serialize"),
+            json!({"Hotlist": {"offset": 0, "len": 50, "expected_revision": null, "filter": null}})
         );
         assert_eq!(
             serde_json::to_value(Query::TabHistory).expect("serialize"),
@@ -6304,20 +6481,15 @@ mod tests {
     #[test]
     fn hotlist_entry_round_trips_with_bounded_list() {
         let entries = vec![
-            HotlistEntry {
-                name: "projects".into(),
-                path: VPathRepr::from("/home/me/projects"),
-            },
-            HotlistEntry {
-                name: "downloads".into(),
-                path: VPathRepr::from("/home/me/downloads"),
-            },
+            favorite_entry("projects", "/home/me/projects"),
+            favorite_entry("downloads", "/home/me/downloads"),
         ];
-        let result = QueryResult::Hotlist(entries.clone());
+        let window = favorites_window(entries);
+        let result = QueryResult::Hotlist(window.clone());
         let value = serde_json::to_value(&result).expect("QueryResult::Hotlist serializes");
         let round_tripped: QueryResult =
             serde_json::from_value(value).expect("QueryResult::Hotlist deserializes");
-        assert_eq!(round_tripped, QueryResult::Hotlist(entries));
+        assert_eq!(round_tripped, QueryResult::Hotlist(window));
     }
 
     /// `QueryResult::Locations` carries a bounded list of [`LocationInfo`]
@@ -6677,7 +6849,159 @@ mod tests {
             exclude_files: Vec::new(),
             exclude_folders: Vec::new(),
         };
+        let context = FolderOpenContext {
+            source: CapturedFolderPane {
+                pane: PaneSide::Left,
+                tab: TabId::new(1),
+                route_generation: 2,
+            },
+            other: CapturedFolderPane {
+                pane: PaneSide::Right,
+                tab: TabId::new(2),
+                route_generation: 3,
+            },
+        };
+        let destination = FolderResolveArgs {
+            favorite_id: Some("favorite-projects".into()),
+            target: None,
+            path: None,
+            source: FolderSearchSource::Favorites,
+            context: Some(context.clone()),
+        };
         let surface = PublicApiSurface {
+            favorite_commands: FavoriteCommandContracts {
+                add: HotlistAddArgs::Fields(Box::new(HotlistAddFields {
+                    folder_context: None,
+                    source: Some(context.source.clone()),
+                    record: None,
+                    expected_revision: Some("1:content".into()),
+                })),
+                go: HotlistGoArgs {
+                    id: Some("favorite-projects".into()),
+                    name: None,
+                    context: Some(context.clone()),
+                    mode: FolderOpenMode::Other,
+                },
+                mutate: FavoriteMutationArgs {
+                    expected_revision: "1:content".into(),
+                    mutation: FavoriteMutation::Edit {
+                        record: FavoriteRecord {
+                            id: "favorite-projects".into(),
+                            name: "Projects".into(),
+                            target: favorite_entry("projects", "/home/me/projects").target,
+                            group_id: None,
+                            alias: Some("proj".into()),
+                            quick_key: Some(1),
+                        },
+                    },
+                },
+                resolve: destination.clone(),
+                complete: FolderCompletionArgs {
+                    intent: "complete-projects".into(),
+                    generation: 1,
+                    text: "/home/me/pro".into(),
+                    context: context.clone(),
+                    len: 50,
+                },
+                cancel: FolderCancelArgs {
+                    intent: "complete-projects".into(),
+                },
+                open: FolderOpenArgs {
+                    destination,
+                    context: context.clone(),
+                    mode: FolderOpenMode::OtherNewTab,
+                    existing_tab: None,
+                    intent: "open-projects-1".into(),
+                },
+            },
+            query_result_favorite_mutation: QueryResult::FavoriteMutation(FavoriteMutationResult {
+                revision: "2:content".into(),
+                record_id: Some("favorite-projects".into()),
+                changed: true,
+                undo_token: Some("undo-1".into()),
+            }),
+            query_result_folder_destination: QueryResult::FolderDestination(
+                ResolvedFolderDestination {
+                    target: favorite_entry("projects", "/home/me/projects").target,
+                    path: "/home/me/projects".into(),
+                    source: FolderSearchSource::Favorites,
+                },
+            ),
+            query_result_folder_favorite_draft: QueryResult::FolderFavoriteDraft(
+                FolderFavoriteDraft {
+                    source: context.source.clone(),
+                    name: "deep".into(),
+                    saved_id: None,
+                    target: None,
+                    connection: Some(FolderRemoteDraft {
+                        kind: ConnectionKind::Sftp,
+                        host: "fixture.local".into(),
+                        port: Some(22),
+                        username: Some("helm".into()),
+                        remote_root: Some("/base".into()),
+                        share: None,
+                        relative_path: "deep".into(),
+                    }),
+                },
+            ),
+            query_result_folder_open: QueryResult::FolderOpen(FolderOpenResult {
+                intent: "open-projects-1".into(),
+                status: FolderWorkStatus::Pending,
+                tab: None,
+                error: None,
+                connection_attempt: None,
+            }),
+            query_result_folder_completion: QueryResult::FolderCompletion(FolderCompletionWindow {
+                intent: "complete-projects".into(),
+                generation: 1,
+                text: "/home/me/pro".into(),
+                status: FolderWorkStatus::Complete,
+                rows: vec![FolderCompletionRow {
+                    name: "projects".into(),
+                    destination: ResolvedFolderDestination {
+                        target: favorite_entry("projects", "/home/me/projects").target,
+                        path: "/home/me/projects".into(),
+                        source: FolderSearchSource::All,
+                    },
+                }],
+                scanned: 4,
+                incomplete: false,
+                error: None,
+            }),
+            query_result_folder_context: QueryResult::FolderContext(context),
+            query_result_folder_search: QueryResult::FolderSearch(FolderSearchWindow {
+                bindings: FolderPickerBindings::default(),
+                revision: "folders:query-1".into(),
+                store_revision: "1:content".into(),
+                offset: 0,
+                total: 1,
+                rows: vec![FolderSearchRow {
+                    availability: FolderAvailability::Ready,
+                    id: "favorite-projects".into(),
+                    name: "Projects".into(),
+                    path: "/home/me/projects".into(),
+                    target: favorite_entry("projects", "/home/me/projects").target,
+                    favorite_id: Some("favorite-projects".into()),
+                    group: Some("Work".into()),
+                    quick_key: Some(1),
+                    recent: true,
+                    existing_tabs: vec![FolderExistingTab {
+                        pane: PaneSide::Left,
+                        tab: TabId::new(1),
+                        route_generation: 2,
+                    }],
+                    switch_tab: None,
+                }],
+                diagnostic: None,
+                more: false,
+                text: "proj".into(),
+                source: FolderSearchSource::All,
+                quick_keys: vec![FavoriteQuickKey {
+                    slot: 1,
+                    id: "favorite-projects".into(),
+                    name: "Projects".into(),
+                }],
+            }),
             command: Command::Execute {
                 id: "select.pattern".into(),
                 args: json!({"pattern": "*.rs"}),
@@ -6817,10 +7141,10 @@ mod tests {
                     "properties": {"name": {"type": "string"}}
                 }),
             }]),
-            query_result_hotlist: QueryResult::Hotlist(vec![HotlistEntry {
-                name: "projects".into(),
-                path: VPathRepr::from("/home/me/projects"),
-            }]),
+            query_result_hotlist: QueryResult::Hotlist(favorites_window(vec![favorite_entry(
+                "projects",
+                "/home/me/projects",
+            )])),
             query_result_locations: QueryResult::Locations(vec![LocationInfo {
                 id: "loc:/".into(),
                 label: "/".into(),
@@ -6996,6 +7320,7 @@ mod tests {
             }),
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
             query_result_settings: QueryResult::Settings(SettingsSnapshot {
+                navigation: NavigationSettingsSnapshot::default(),
                 ui: UiSettingsSnapshot {
                     theme: ThemeChoice::NightHelm,
                     first_run_seen: true,
@@ -7845,6 +8170,7 @@ mod tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_recent_folders: None,
             }
         );
 
@@ -7867,6 +8193,7 @@ mod tests {
             density: None,
             icon_size: None,
             record_recent_searches: None,
+            record_recent_folders: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -7936,6 +8263,7 @@ mod tests {
             density: None,
             icon_size: None,
             record_recent_searches: None,
+            record_recent_folders: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -8044,6 +8372,7 @@ mod tests {
             density: None,
             icon_size: None,
             record_recent_searches: None,
+            record_recent_folders: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(
@@ -8088,6 +8417,7 @@ mod tests {
     #[test]
     fn settings_query_result_round_trips_theme_and_first_run() {
         let result = QueryResult::Settings(SettingsSnapshot {
+            navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
                 theme: ThemeChoice::NightHelm,
                 first_run_seen: true,
@@ -8142,6 +8472,7 @@ mod tests {
     #[test]
     fn settings_snapshot_new_sections_round_trip() {
         let snapshot = SettingsSnapshot {
+            navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
                 theme: ThemeChoice::Dark,
                 first_run_seen: false,

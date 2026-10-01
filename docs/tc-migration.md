@@ -33,7 +33,7 @@ helm-cli keymap list
 | Ctrl+R | Refresh | Refresh |
 | Ctrl+U | Swap panels | Swap panes |
 | Ctrl+T / Ctrl+W | New / close tab | New / close tab |
-| Ctrl+D | Directory hotlist | Favorites (`hotlist.*` commands) |
+| Ctrl+D | Directory hotlist | Favorites & folders: search saved places, recents and tabs, or enter a path |
 | Alt+Down | History | Pane history |
 | Insert | Select + advance | Select + advance |
 | Shift+Up / Down / Home / End / PgUp / PgDn | Range select | Inclusive range from the keyboard anchor (Ctrl+Shift adds) |
@@ -47,6 +47,12 @@ helm-cli keymap list
 | Alt+F5 | Pack | Pack to other pane |
 
 ## Deliberate deviations (§7.2)
+
+Inside the desktop Favorites picker, **Ctrl+Enter** means New tab and
+**Alt+Enter** means Other pane. The visible Open menu offers both actions, plus
+New tab in other pane. These are local dialog actions; they do not change
+workspace bindings such as a customized Alt+Enter for Properties. **Alt+1…9**
+opens the assigned favorite by stable ID, independent of the current filter.
 
 These chords mean something different on purpose. TC behavior stays reachable via
 rebind or the vanilla-TC preset where noted.

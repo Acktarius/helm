@@ -27,6 +27,28 @@ fn denied() -> VfsError {
     }
 }
 
+#[test]
+fn provider_identity_opt_in_preserves_in_memory_operations() {
+    let local = FakeVfs::builder()
+        .dir("/logical")
+        .file("/logical/a.txt", 3)
+        .build()
+        .with_kind(helm_vfs::ProviderKind::Local);
+    assert_eq!(FakeVfs::empty().kind(), helm_vfs::ProviderKind::Virtual);
+    assert_eq!(local.kind(), helm_vfs::ProviderKind::Local);
+    assert_eq!(
+        local
+            .metadata(&vp("/logical/a.txt"))
+            .expect("fake metadata")
+            .size,
+        3
+    );
+    assert!(
+        local.to_os_path(&vp("/logical/a.txt")).is_err(),
+        "an identity opt-in never supplies an OS path"
+    );
+}
+
 /// Names visible in `dir`'s listing, in listing order.
 fn listing(vfs: &FakeVfs, dir: &str) -> Vec<String> {
     vfs.list(&vp(dir), ListOptions::default())

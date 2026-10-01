@@ -227,15 +227,14 @@ impl Workspace {
         mode: HistoryMode,
         remote: Option<helm_api::RemoteRouteIdentity>,
     ) -> Result<()> {
-        let tab_id = self
-            .column(side)
+        self.record_successful_folder_visits();
+        self.column(side)
             .tab(index)
             .ok_or_else(|| CoreError::TabIndexOutOfRange {
                 side: side_label(side),
                 index,
                 count: self.column(side).tabs().len(),
-            })?
-            .id();
+            })?;
 
         // The synchronous fallible step: resolve + open (plus Local metadata
         // preflight). Nothing about the tab has been touched yet, and nothing
@@ -247,6 +246,26 @@ impl Workspace {
             .map(|(location, _)| location)
             .collect();
         let new_session = open_session(&self.mounts, &target, &self.clock, &locations)?;
+
+        self.install_folder_session(side, index, target, new_session, mode, remote)
+    }
+
+    /// Publish a session whose provider work already ran outside the workspace.
+    pub(super) fn install_folder_session(
+        &mut self,
+        side: PaneSide,
+        index: usize,
+        target: VPath,
+        new_session: crate::ListingSession,
+        mode: HistoryMode,
+        remote: Option<helm_api::RemoteRouteIdentity>,
+    ) -> Result<()> {
+        self.record_successful_folder_visits();
+        let tab_id = self
+            .column(side)
+            .tab(index)
+            .ok_or(CoreError::FolderTargetStale)?
+            .id();
 
         self.bus.spawn_pump(side, tab_id, new_session.events());
         // `tab_id` was already validated above, and nothing between then and
@@ -284,6 +303,9 @@ impl Workspace {
         // overlay so a prior file preview cannot outlive the cwd change.
         self.sync_quick_view();
         self.mark_session_dirty();
+        if !matches!(mode, HistoryMode::Refresh) {
+            self.note_folder_navigation(side, index);
+        }
         Ok(())
     }
 

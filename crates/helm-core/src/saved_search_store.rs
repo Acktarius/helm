@@ -129,7 +129,8 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
 use helm_api::{
@@ -516,9 +517,6 @@ const LOCK_STALE: Duration = Duration::from_secs(30);
 /// Polling interval while a lock is held.
 const LOCK_POLL: Duration = Duration::from_millis(20);
 
-/// Process-wide counter that makes each write's temporary name unique.
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
 /// The advisory lock of one file (see the module's *Concurrent writers*),
 /// held until dropped.
 struct WriteLock {
@@ -626,7 +624,7 @@ impl WriteLock {
 }
 
 /// Whether `name` is exactly one of `file`'s own write temporaries,
-/// `<file>.<pid>-<n>.tmp` (see [`next_temp_path`]) — both parts numeric. A
+/// `<file>.<pid>-<n>.tmp` (see [`crate::atomic_file`]) — both parts numeric. A
 /// looser `<file>.*.tmp` also matches a sibling file's temporaries whenever
 /// one file's name is a prefix of the other's (an extensionless store path
 /// `saved` and its history `saved.recent.json`), which would delete a live
@@ -722,36 +720,10 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 /// [`WriteLock`]. A failure leaves `path` as it was and removes the
 /// temporary.
 fn write_atomically(path: &Path, document: &impl Serialize) -> Result<(), SavedSearchError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|error| io_error(parent, &error))?;
-        }
-    }
     let mut body =
         serde_json::to_string_pretty(document).map_err(|error| syntax(path, error.to_string()))?;
     body.push('\n');
-    let temp_path = next_temp_path(path);
-    let staged = std::fs::File::create(&temp_path).and_then(|mut file| {
-        file.write_all(body.as_bytes())?;
-        // Data on disk before the rename can publish it.
-        file.sync_all()
-    });
-    if let Err(error) = staged {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(io_error(&temp_path, &error));
-    }
-    std::fs::rename(&temp_path, path).map_err(|error| {
-        // The target is untouched; do not leave the new document behind as
-        // if it were in effect.
-        let _ = std::fs::remove_file(&temp_path);
-        io_error(path, &error)
-    })
-}
-
-/// The temporary name the next write of `path` uses.
-fn next_temp_path(path: &Path) -> PathBuf {
-    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    sibling(path, &format!(".{}-{sequence}.tmp", std::process::id()))
+    crate::atomic_file::write(path, body.as_bytes()).map_err(|error| io_error(path, &error))
 }
 
 fn io_error_text(path: &Path, reason: String) -> SavedSearchError {

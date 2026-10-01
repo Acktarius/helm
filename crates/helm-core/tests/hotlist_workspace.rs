@@ -23,7 +23,8 @@ fn mounts() -> MountTable {
         .dir("/a")
         .dir("/a/b")
         .dir("/a/new")
-        .build();
+        .build()
+        .with_kind(helm_vfs::ProviderKind::Local);
     let mut table = MountTable::new();
     table.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
     table
@@ -61,16 +62,24 @@ fn execute(
             args,
         },
     )
-    .map(|_| ())
+    .and_then(|result| {
+        if let Some(helm_api::QueryResult::FolderOpen(result)) = result {
+            workspace
+                .wait_folder_open(&result.intent, Duration::from_secs(5))
+                .map_err(helm_api::ApiError::from)?;
+        }
+        Ok(())
+    })
 }
 
 fn query_hotlist(workspace: &mut Workspace) -> Vec<(String, String)> {
     let registry = build_registry().expect("registry builds");
     let keymap = default_keymap().expect("default keymap builds");
-    match handle_query(Some(workspace), &registry, &keymap, Query::Hotlist)
+    match handle_query(Some(workspace), &registry, &keymap, Query::hotlist())
         .expect("hotlist query succeeds")
     {
         QueryResult::Hotlist(entries) => entries
+            .entries
             .into_iter()
             .map(|entry| (entry.name, entry.path.as_str().to_owned()))
             .collect(),
@@ -146,8 +155,9 @@ fn hotlist_persistence_contract_failed_write_leaves_live_and_disk_unchanged() {
     workspace
         .attach_hotlist_store(store.clone())
         .expect("attach store");
-    fs::create_dir(store.path().with_file_name("hotlist.toml.tmp"))
-        .expect("block replacement write");
+    let lock = store.path().with_file_name("hotlist.toml.lock");
+    fs::remove_file(&lock).expect("remove fixture's unheld lock inode");
+    fs::create_dir(lock).expect("block store transaction with an invalid lock path");
 
     let error = execute(&mut workspace, "hotlist.add", serde_json::Value::Null)
         .expect_err("failed persistence must refuse add");

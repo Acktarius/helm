@@ -481,12 +481,55 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("nav.history_list"), |_ws, NoArgs| Ok(()))?;
 
-    registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.add"), |ws, NoArgs| {
-        ws.hotlist_add()
-    })?;
+    registry.attach_handler::<helm_api::HotlistAddArgs, _>(
+        CommandId::new("hotlist.add"),
+        |ws, args| ws.hotlist_add_args(args),
+    )?;
     registry.attach_handler::<HotlistTargetArgs, _>(
         CommandId::new("hotlist.go"),
-        |ws, args: HotlistTargetArgs| ws.hotlist_go(&args.name),
+        |ws, args: HotlistTargetArgs| ws.hotlist_go_args(args),
+    )?;
+    for id in [
+        "hotlist.edit",
+        "hotlist.remove",
+        "hotlist.reorder",
+        "hotlist.group_save",
+        "hotlist.group_remove",
+        "hotlist.group_reorder",
+        "hotlist.undo",
+    ] {
+        registry.attach_handler::<helm_api::FavoriteMutationArgs, _>(
+            CommandId::new(id),
+            move |ws, args| ws.hotlist_mutate_command(id, args),
+        )?;
+    }
+    registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.refresh"), |ws, NoArgs| {
+        ws.hotlist_refresh()
+    })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("hotlist.manage_open"), |_ws, NoArgs| Ok(()))?;
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("folders.recent_clear"),
+        |ws, NoArgs| {
+            ws.clear_recent_folders();
+            Ok(())
+        },
+    )?;
+    registry.attach_handler::<helm_api::FolderResolveArgs, _>(
+        CommandId::new("folders.resolve"),
+        |ws, args| ws.resolve_folder_destination(args).map(|_| ()),
+    )?;
+    registry.attach_handler::<helm_api::FolderOpenArgs, _>(
+        CommandId::new("folders.open"),
+        |ws, args| ws.begin_folder_open(args).map(|_| ()),
+    )?;
+    registry.attach_handler::<helm_api::FolderCompletionArgs, _>(
+        CommandId::new("folders.complete"),
+        |ws, args| ws.begin_folder_completion(args).map(|_| ()),
+    )?;
+    registry.attach_handler::<helm_api::FolderCancelArgs, _>(
+        CommandId::new("folders.cancel"),
+        |ws, args| ws.cancel_folder_work(&args.intent),
     )?;
 
     registry.attach_handler::<NoArgs, _>(CommandId::new("select.toggle"), |ws, NoArgs| {
@@ -1490,6 +1533,7 @@ impl Workspace {
         icon_size: Option<String>,
         confirm_trash: Option<bool>,
         record_recent_searches: Option<bool>,
+        record_recent_folders: Option<bool>,
     ) -> Result<()> {
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
@@ -1564,7 +1608,14 @@ impl Workspace {
             }
             settings.find.record_recent_searches = record_recent_searches;
         }
-        store.save(&settings).map_err(CoreError::from)
+        if let Some(enabled) = record_recent_folders {
+            settings.navigation.record_recent_folders = enabled;
+        }
+        store.save(&settings).map_err(CoreError::from)?;
+        if let Some(enabled) = record_recent_folders {
+            self.set_record_recent_folders(enabled);
+        }
+        Ok(())
     }
 
     /// `ui.theme_cycle`: advance the persisted theme one step (system → dark
@@ -1580,6 +1631,7 @@ impl Workspace {
             .theme;
         self.update_settings(
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,
@@ -2065,7 +2117,7 @@ mod tests {
     fn dispatching_hotlist_add_then_go_through_the_registry_round_trips() {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
-        let mut ws = workspace(vfs, "/a/b", "/a");
+        let mut ws = workspace(vfs.with_kind(helm_vfs::ProviderKind::Local), "/a/b", "/a");
         let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         registry
@@ -2362,7 +2414,7 @@ mod tests {
     fn dispatching_palette_open_succeeds_without_mutating_path_tabs_or_hotlist() {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
-        let mut ws = workspace(vfs, "/a/b", "/a");
+        let mut ws = workspace(vfs.with_kind(helm_vfs::ProviderKind::Local), "/a/b", "/a");
         let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         // Discriminating fixture: hotlist entry for /a/b, then navigate to
@@ -2431,7 +2483,7 @@ mod tests {
     fn dispatching_ui_settings_open_succeeds_without_mutating_path_tabs_or_hotlist() {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
-        let mut ws = workspace(vfs, "/a/b", "/a");
+        let mut ws = workspace(vfs.with_kind(helm_vfs::ProviderKind::Local), "/a/b", "/a");
         let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         // Discriminating fixture: same shape as palette.open's own test —
@@ -2508,7 +2560,7 @@ mod tests {
         for id in ["file.properties", "file.open_with"] {
             let registry = build_registry().expect("registry must build");
             let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
-            let mut ws = workspace(vfs, "/a/b", "/a");
+            let mut ws = workspace(vfs.with_kind(helm_vfs::ProviderKind::Local), "/a/b", "/a");
             let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
             registry
@@ -2612,7 +2664,7 @@ mod tests {
     fn dispatching_connections_manager_open_succeeds_without_mutating_path_tabs_or_hotlist() {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
-        let mut ws = workspace(vfs, "/a/b", "/a");
+        let mut ws = workspace(vfs.with_kind(helm_vfs::ProviderKind::Local), "/a/b", "/a");
         let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         registry
@@ -2673,7 +2725,7 @@ mod tests {
     fn dispatching_queue_panel_open_succeeds_and_rejects_args_without_mutation() {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
-        let mut ws = workspace(vfs, "/a/b", "/a");
+        let mut ws = workspace(vfs.with_kind(helm_vfs::ProviderKind::Local), "/a/b", "/a");
         let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
 
         registry

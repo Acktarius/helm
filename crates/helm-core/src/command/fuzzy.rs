@@ -1,5 +1,5 @@
-//! Hand-rolled subsequence fuzzy matching over command ids/titles (Task
-//! 3.4).
+//! Hand-rolled subsequence fuzzy matching over command ids, titles and descriptions
+//! (Task 3.4).
 //!
 //! Deliberately no third-party fuzzy-matcher dependency: subsequence
 //! matching plus a documented ranking rule is a few dozen lines, and a real
@@ -9,13 +9,13 @@
 //! # Ranking rule
 //! `query` is matched case-insensitively (ASCII-folded — every command id
 //! and title in this codebase is plain ASCII) as a subsequence against a
-//! candidate's `id`, falling back to its `title` only when the id doesn't
-//! match. A candidate with no subsequence match in either is dropped. Where
+//! candidate's `id`, then its `title`, then its optional description.
+//! A candidate with no subsequence match in any field is dropped. Where
 //! a match exists, results are ranked ascending by the tuple:
 //!
 //! 1. **field** — `0` for a match in `id`, `1` for a match found only in
-//!    `title`. A palette user typing an id-like fragment (`nav.`, `parent`)
-//!    sees id hits first.
+//!    `title`, and `2` for a description-only match. A palette user typing an
+//!    id-like fragment (`nav.`, `parent`) sees id hits first.
 //! 2. **start** — the index of the first matched character; an earlier
 //!    match ranks higher.
 //! 3. **gaps** — the total number of skipped characters between
@@ -59,14 +59,17 @@ fn subsequence_rank(query: &str, candidate: &str) -> Option<(usize, usize)> {
     Some((start, gaps))
 }
 
-/// Best `(field, start, gaps)` for one candidate — id checked first, title
-/// only consulted when the id doesn't match (see module docs).
+/// Best `(field, start, gaps)` for one candidate — id, title, then description
+/// (see module docs).
 fn best_rank(query: &str, meta: &CommandMeta) -> Option<(u8, usize, usize)> {
     if let Some((start, gaps)) = subsequence_rank(query, meta.id.as_str()) {
         return Some((0, start, gaps));
     }
-    let (start, gaps) = subsequence_rank(query, meta.title)?;
-    Some((1, start, gaps))
+    if let Some((start, gaps)) = subsequence_rank(query, meta.title) {
+        return Some((1, start, gaps));
+    }
+    let (start, gaps) = subsequence_rank(query, meta.description?)?;
+    Some((2, start, gaps))
 }
 
 /// Rank `candidates` against `query`, per this module's ranking rule.
@@ -101,6 +104,23 @@ mod tests {
         let results = rank("gpd", commands.iter());
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id.as_str(), "nav.parent");
+    }
+
+    #[test]
+    fn descriptive_discovery_terms_match_after_ids_and_titles() {
+        let commands = [
+            meta("hotlist.go", "Go to Favorite")
+                .with_description("Favorites, bookmarks and folder navigation"),
+            meta("test.bookmarks", "Bookmarks"),
+        ];
+        let matches = rank("bookmarks", commands.iter());
+        assert_eq!(
+            matches
+                .iter()
+                .map(|meta| meta.id.as_str())
+                .collect::<Vec<_>>(),
+            ["test.bookmarks", "hotlist.go"]
+        );
     }
 
     #[test]

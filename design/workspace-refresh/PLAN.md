@@ -18,7 +18,7 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 7 | [workspace-network-connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md) | Stable saved IDs, shared connection attempts, unified editor, trust/sign-in and saved management — **archived 2026-09-14 (ADR-0113, ADR-0114); Linux native capture green 2026-09-14** | 6 completed and synced |
 | 8 | [workspace-network-recovery](../../openspec/changes/archive/2026-09-19-workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **archived 2026-09-19 (ADR-0115)** | 7 completed and synced |
 | 8a | [workspace-find-redesign](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **archived 2026-09-30 (ADR-0117, ADR-0118)** | 8 completed and synced |
-| 8b | [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md) | Searchable Favorites & folders, visible GUI access, durable saved targets and explicit pane/tab navigation — **planned; artifacts complete** | 8a completed and synced (including network recovery) |
+| 8b | [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md) | Searchable Favorites & folders, visible GUI access, durable saved targets and explicit pane/tab navigation — **implemented and verified; production visual acceptance pending** | 8a completed and synced (including network recovery) |
 | 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, favorites picker, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8b completed and synced |
 
 Changes 0–8 are archived. Change 6 finished on September 13, 2026 (ADR-0112).
@@ -57,11 +57,14 @@ is **order 8b, after desktop Find and network recovery, before TUI**. One change
 owns the store migration, shared query/navigation service and desktop experience,
 with [design](../../openspec/changes/workspace-favorites-navigation/design.md), six
 capability deltas and [implementation tasks](../../openspec/changes/workspace-favorites-navigation/tasks.md).
-All tasks remain unchecked. TUI now depends on 8b and owns the terminal picker
+Implementation and native evidence are tracked in the change's tasks and
+[evidence](evidence/workspace-favorites-navigation/). Production visual acceptance
+remains a separate gate before archive. TUI depends on 8b and owns the terminal picker
 presentation; 8b updates shared consumers without waiting for TUI. Preview images
 remain proposed and do not supersede approved visual references.
 
-Planning product e2e is `notApplicable`; no runtime behavior changed.
+The original planning e2e was `notApplicable`. Runtime implementation now has
+real CLI/SFTP and Windows WebView2 product loops recorded in the evidence.
 
 ## Favorites follow-ons — planned September 29, 2026
 

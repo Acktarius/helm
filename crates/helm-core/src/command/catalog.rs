@@ -285,7 +285,7 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Some("Alt+Right"),
         ),
         // --- Hotlist -----------------------------------------------------
-        CommandMeta::new::<NoArgs>(
+        CommandMeta::new::<helm_api::HotlistAddArgs>(
             CommandId::new("hotlist.add"),
             "Add Current Folder to Favorites",
             Category::Hotlist,
@@ -296,7 +296,21 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Go to Favorite",
             Category::Hotlist,
             Some("Ctrl+D"),
-        ),
+        ).with_description("Search Favorites & folders: bookmarks, hotlist, recent folders and open tabs; enter a path or choose where to open it."),
+        CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.edit"), "Edit Favorite", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.remove"), "Remove Favorite", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.reorder"), "Move Favorite", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.group_save"), "Save Favorite Group", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.group_remove"), "Remove Favorite Group", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.group_reorder"), "Move Favorite Group", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.undo"), "Undo Favorite Change", Category::Hotlist, None),
+        CommandMeta::new::<NoArgs>(CommandId::new("hotlist.refresh"), "Refresh Favorites", Category::Hotlist, None),
+        CommandMeta::new::<NoArgs>(CommandId::new("hotlist.manage_open"), "Manage Favorites", Category::Hotlist, None),
+        CommandMeta::new::<NoArgs>(CommandId::new("folders.recent_clear"), "Clear Recent Folders", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FolderResolveArgs>(CommandId::new("folders.resolve"), "Pick Folder Destination", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FolderOpenArgs>(CommandId::new("folders.open"), "Open Folder Destination", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FolderCompletionArgs>(CommandId::new("folders.complete"), "Complete Local Folder Path", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FolderCancelArgs>(CommandId::new("folders.cancel"), "Cancel Folder Intent", Category::Hotlist, None),
         // --- Palette -------------------------------------------------
         CommandMeta::new::<NoArgs>(
             CommandId::new("palette.open"),

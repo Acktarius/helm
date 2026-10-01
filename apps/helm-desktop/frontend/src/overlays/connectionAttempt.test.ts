@@ -12,6 +12,21 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
+it("routed-ID regression: adopted core attempts never allocate a reserved caller ID and reopened dialogs use distinct IDs", async () => {
+  const commands: Command[] = [];
+  const make = (initialAttempt?: number) => createConnectionAttemptController({
+    dispatch: async command => { commands.push(command); return null; },
+    query: async () => ({ ConnectionAttempt: null }),
+    initialAttempt,
+  });
+  const first = make(2 ** 40 + 8), second = make();
+  await first.begin({ kind: "sftp", host: "fixture", username: "user" });
+  await second.begin({ kind: "sftp", host: "fixture", username: "user" });
+  const firstId = Number(executed(commands[0]!).args?.attempt), secondId = Number(executed(commands[1]!).args?.attempt);
+  expect(firstId).toBeLessThan(2 ** 40);
+  expect(secondId).toBeGreaterThan(firstId);
+});
+
 import { CoreError } from "../api";
 import type {
   ApiError,
@@ -621,6 +636,7 @@ describe("the editor surfaces the observed attempt", () => {
       share: "Team Files",
       type: "smb",
     },
+    options: { deferOpen?: boolean; initialAttempt?: number } = {},
   ) {
     const commands: Command[] = [];
     const queries: Query[] = [];
@@ -656,8 +672,10 @@ describe("the editor surfaces the observed attempt", () => {
       dispatch,
       nextAttemptId: () => 11,
       query,
+      initialAttempt: options.initialAttempt,
     });
     const onOpened = vi.fn();
+    const onSaved = vi.fn();
     const controller = createAddNetworkLocationDialogController(initial, {
       attempts,
       connections: { clearForm: vi.fn(), save: vi.fn(), setForm: vi.fn() },
@@ -666,6 +684,8 @@ describe("the editor surfaces the observed attempt", () => {
         createSmbMountAssistanceController(host, query),
       executeCommand: vi.fn(async () => null),
       onOpened,
+      onSaved,
+      deferOpen: options.deferOpen,
       pane: "right",
     });
 
@@ -674,6 +694,7 @@ describe("the editor surfaces the observed attempt", () => {
       commands,
       controller,
       onOpened,
+      onSaved,
       queries,
       setBeginError: (err: unknown) => {
         beginError = err;
@@ -683,6 +704,35 @@ describe("the editor surfaces the observed attempt", () => {
       },
     };
   }
+
+  it("reports the stable Save-only receipt without connecting or guessing a missing ID", async () => {
+    const test = editorHarness({ type: "sftp", intent: "save", nickname: "Work", host: "files.local", port: 22, username: "alice", remote_root: "/base", auto_reconnect: false });
+    test.setSnapshot(terminalSnapshot({ action: "save_only", connection: { outcome: "failed", failure: "not_connected", reason: "Save only" }, open: "not_requested", save: { outcome: "saved", id: "saved-42" } }));
+    await test.controller.saveOnly();
+    expect(test.onSaved).toHaveBeenCalledWith("saved-42");
+    expect(executed(test.commands[0]!).args).not.toHaveProperty("pane");
+    test.setSnapshot(terminalSnapshot({ action: "save_only", save: { outcome: "saved" } }));
+    await test.controller.saveOnly();
+    expect(test.onSaved).toHaveBeenLastCalledWith(null);
+    expect(ids(test.commands)).toEqual(["connections.attempt.begin", "connections.attempt.begin"]);
+  });
+
+  it("adopts favorite sign-in and reconnects without opening a root or saving another shortcut", async () => {
+    const test = editorHarness({ type: "sftp", intent: "connect", nickname: "Work", host: "files.local", port: 22, username: "alice", remote_root: "/base", auto_reconnect: false }, { deferOpen: true, initialAttempt: 42 });
+    test.setSnapshot({ ...terminalSnapshot({ connection: { outcome: "failed", failure: "credentials_required", reason: "Sign in" }, open: "not_connected" }, 42), endpoint: { kind: "sftp", host: "files.local", port: 22, username: "alice", remote_root: "/base" } });
+    await test.controller.observeAttempt();
+    expect(test.controller.snapshot().step).toBe("password");
+    expect(test.commands).toHaveLength(0);
+    await test.controller.submitPassword("fixture password", false);
+    const args = executed(test.commands[0]!).args!;
+    expect(args).toMatchObject({ action: "connect_and_open", remote_root: "/base", password: "fixture password", store_secret: false });
+    expect(args).not.toHaveProperty("pane");
+    expect(args).not.toHaveProperty("save");
+    test.setSnapshot(terminalSnapshot({ open: "not_requested" }));
+    await test.controller.observeAttempt();
+    await test.controller.observeAttempt();
+    expect(test.onOpened).toHaveBeenCalledTimes(1);
+  });
 
   it("starts one connect attempt for SMB and shows the typed stage instead of a percentage", async () => {
     const test = editorHarness();

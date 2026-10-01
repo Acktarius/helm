@@ -1282,6 +1282,7 @@ body {
 }
 
 .panel__drive-menu,
+.panel__favorites,
 .panel__refresh,
 .panel__filter-toggle {
   display: flex;
@@ -1302,6 +1303,8 @@ body {
 }
 
 .panel__drive-menu:hover,
+.panel__favorites:hover,
+.panel__favorites:focus-visible,
 .panel__drive-menu:focus-visible,
 .panel__refresh:hover,
 .panel__refresh:focus-visible,

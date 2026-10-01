@@ -44,6 +44,7 @@ mod drag_drop;
 mod e2e_bridge;
 mod error;
 mod events;
+mod favorites_watch;
 mod file_properties;
 mod file_type_icons;
 #[cfg(target_os = "linux")]
@@ -148,6 +149,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             #[cfg(target_os = "linux")]
             window_icon::setup(app)?;
             events::spawn_pump(app.handle().clone());
+            favorites_watch::spawn(app.handle().clone());
             match mode {
                 acceptance::AutorunMode::Acceptance => {
                     // The watchdog is what turns "rendered nothing" into a

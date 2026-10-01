@@ -70,8 +70,8 @@ use helm_api::{
     DiscoveredLocationCandidate as ApiDiscoveredLocationCandidate, DiscoveredLocations,
     DiscoveryError as ApiDiscoveryError, ElapsedTime as ApiElapsedTime, Event,
     FileOutcomeResult as ApiFileOutcomeResult, FileOutcomeRow as ApiFileOutcomeRow,
-    FileOutcomeWindow as ApiFileOutcomeWindow, FileOutcomes as ApiFileOutcomes, HotlistEntry,
-    JobConflict, JobError, JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
+    FileOutcomeWindow as ApiFileOutcomeWindow, FileOutcomes as ApiFileOutcomes, JobConflict,
+    JobError, JobErrorWindow, JobInfo, JobProgress, JobSubmission, LocationInfo,
     LocationKind as ApiLocationKind, Observation as ApiObservation, PaneSide, PaneSnapshot,
     Phase as ApiPhase, Query, QueryResult, QueueStateCounts as ApiQueueStateCounts,
     QueueSummary as ApiQueueSummary, QueueView as ApiQueueView, QueueWindow as ApiQueueWindow,
@@ -273,6 +273,46 @@ fn handle_command_core(
             Ok(None)
         }
         Command::Execute { id, args } => {
+            if id == "hotlist.go" {
+                registry.validate_args(&id, &args)?;
+                let args =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id,
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .begin_favorite_open(args)
+                    .map(|result| Some(QueryResult::FolderOpen(result)));
+            }
+            if matches!(
+                id.as_str(),
+                "folders.resolve" | "folders.open" | "folders.complete" | "folders.cancel"
+            ) {
+                registry.validate_args(&id, &args)?;
+                let parse_error = |error: serde_json::Error| CoreError::InvalidArguments {
+                    id: id.clone(),
+                    message: error.to_string(),
+                };
+                return match id.as_str() {
+                    "folders.resolve" => workspace
+                        .resolve_folder_destination(
+                            serde_json::from_value(args).map_err(parse_error)?,
+                        )
+                        .map(|result| Some(QueryResult::FolderDestination(result))),
+                    "folders.open" => workspace
+                        .begin_folder_open(serde_json::from_value(args).map_err(parse_error)?)
+                        .map(|result| Some(QueryResult::FolderOpen(result))),
+                    "folders.complete" => workspace
+                        .begin_folder_completion(serde_json::from_value(args).map_err(parse_error)?)
+                        .map(|result| Some(QueryResult::FolderCompletion(result))),
+                    _ => {
+                        let args: helm_api::FolderCancelArgs =
+                            serde_json::from_value(args).map_err(parse_error)?;
+                        workspace.cancel_folder_work(&args.intent)?;
+                        Ok(None)
+                    }
+                };
+            }
             if matches!(
                 id.as_str(),
                 "file.clipboard_copy" | "file.clipboard_cut" | "file.copy_path" | "file.copy_names"
@@ -324,6 +364,13 @@ fn handle_command_core(
                     .map(|job| job.map(QueryResult::JobQueued));
             }
             registry.dispatch(workspace, &id, args)?;
+            if id.starts_with("hotlist.")
+                && !matches!(id.as_str(), "hotlist.go" | "hotlist.manage_open")
+            {
+                return Ok(workspace
+                    .take_favorite_mutation_result()
+                    .map(QueryResult::FavoriteMutation));
+            }
             Ok(None)
         }
 
@@ -456,6 +503,7 @@ fn handle_command_core(
             density,
             icon_size,
             record_recent_searches,
+            record_recent_folders,
         } => {
             workspace.update_settings(
                 theme,
@@ -476,6 +524,7 @@ fn handle_command_core(
                 icon_size,
                 confirm_trash,
                 record_recent_searches,
+                record_recent_folders,
             )?;
             Ok(None)
         }
@@ -865,7 +914,7 @@ fn from_reverse_preflight(
 ///   Phase-0-era path-mismatch check this same query used to need.
 /// - `Workspace` and `Hotlist` are bounded by tab count and hotlist size
 ///   respectively (ADR-0002), built by [`workspace_snapshot`]/
-///   [`hotlist_snapshot`]. `Commands` is bounded by registry size, built by
+///   [`Workspace::hotlist_window`]. `Commands` is bounded by registry size, built by
 ///   [`commands_snapshot`] (now with an optional fuzzy `query`).
 /// - `ListWindow`/`Workspace`/`Hotlist`/`Locations`/`TabHistory` require `workspace` to be
 ///   `Some`; `Commands`/`ResolveChord` accept `None` — see the module docs'
@@ -887,6 +936,27 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
+        Query::FolderFavoriteDraft { source } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .folder_favorite_draft(source)
+            .map(QueryResult::FolderFavoriteDraft),
+        Query::FolderOpen { intent } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .folder_open_result(&intent)
+            .map(QueryResult::FolderOpen),
+        Query::FolderCompletion { intent, generation } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .folder_completion_window(&intent, generation)
+            .map(QueryResult::FolderCompletion),
+        Query::FolderSearch { query } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .folder_search(query)
+            .map(QueryResult::FolderSearch),
+        Query::FolderContext { pane } => Ok(QueryResult::FolderContext(
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .capture_folder_context(pane),
+        )),
         Query::FileTool {
             request_id,
             offset,
@@ -1072,9 +1142,25 @@ fn handle_query_core(
             keymap,
             query.as_deref(),
         ))),
-        Query::Hotlist => {
+        Query::Hotlist {
+            offset,
+            len,
+            expected_revision,
+            filter,
+        } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            Ok(QueryResult::Hotlist(hotlist_snapshot(workspace)))
+            workspace
+                .hotlist_window_filtered(
+                    offset,
+                    len,
+                    expected_revision.as_deref(),
+                    filter.as_deref(),
+                )
+                .map(QueryResult::Hotlist)
+        }
+        Query::Favorite { id } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            workspace.favorite_window(&id).map(QueryResult::Hotlist)
         }
         Query::Locations => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
@@ -1663,6 +1749,7 @@ fn to_api_multi_rename_preview_status(
 /// types the snapshot side carries.
 fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
     helm_api::SettingsSnapshot {
+        navigation: settings.navigation.clone(),
         ui: helm_api::UiSettingsSnapshot {
             theme: to_api_theme(settings.ui.theme),
             first_run_seen: settings.ui.first_run_seen,
@@ -1943,22 +2030,6 @@ fn bindings_for(keymap: &Keymap, id: &str) -> Vec<String> {
         .collect();
     chords.sort();
     chords
-}
-
-/// Build the [`HotlistEntry`] list for `Query::Hotlist` — bounded by
-/// hotlist size (ADR-0002), the same "invocable via `Command::Execute` but
-/// otherwise unobservable" gap `select.toggle_size`'s directory-size fix
-/// closed, applied to `hotlist.add`.
-fn hotlist_snapshot(workspace: &Workspace) -> Vec<HotlistEntry> {
-    workspace
-        .hotlist()
-        .entries()
-        .iter()
-        .map(|entry| HotlistEntry {
-            name: entry.name.clone(),
-            path: entry.path.display().into(),
-        })
-        .collect()
 }
 
 /// Build the [`LocationInfo`] list for `Query::Locations` — bounded by
@@ -4300,7 +4371,7 @@ mod dispatch_tests {
             .file("/a/one.txt", 1)
             .dir("/b")
             .build();
-        let mut ws = workspace(vfs, "/a", "/b");
+        let mut ws = workspace(vfs.with_kind(helm_vfs::ProviderKind::Local), "/a", "/b");
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
 
@@ -4352,7 +4423,7 @@ mod dispatch_tests {
     #[test]
     fn query_hotlist_reports_an_entry_added_through_execute() {
         let vfs = FakeVfs::builder().dir("/a").dir("/a/b").build();
-        let mut ws = workspace(vfs, "/a/b", "/a");
+        let mut ws = workspace(vfs.with_kind(helm_vfs::ProviderKind::Local), "/a/b", "/a");
         let _hotlist_dir = attach_temp_hotlist_store(&mut ws);
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
@@ -4367,10 +4438,10 @@ mod dispatch_tests {
         )
         .expect("Execute(hotlist.add) should succeed");
 
-        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Hotlist)
+        let result = handle_query(Some(&mut ws), &registry, &keymap, Query::hotlist())
             .expect("query must succeed");
         let entries = match result {
-            QueryResult::Hotlist(entries) => entries,
+            QueryResult::Hotlist(entries) => entries.entries,
             other => panic!("expected QueryResult::Hotlist, got {other:?}"),
         };
         assert_eq!(
@@ -6451,17 +6522,13 @@ mod dispatch_tests {
 
         // Finding 6: a generic palette needs to discover a command's
         // argument shape, not just its id/title — `hotlist.go` takes a
-        // required `name` string, which must show up in its args_schema.
+        // stable `id` or unambiguous legacy `name`, both discoverable in its schema.
         let hotlist_go = commands
             .iter()
             .find(|c| c.id == "hotlist.go")
             .expect("hotlist.go must be present");
-        assert_eq!(
-            hotlist_go.args_schema.pointer("/required/0"),
-            Some(&serde_json::json!("name")),
-            "hotlist.go's args_schema must name its required `name` argument, got: {:?}",
-            hotlist_go.args_schema
-        );
+        assert!(hotlist_go.args_schema.pointer("/properties/id").is_some());
+        assert!(hotlist_go.args_schema.pointer("/properties/name").is_some());
 
         // A no-argument command's schema must be present too (not merely
         // absent/null-shaped by omission) — `nav.parent` takes `NoArgs`.
@@ -6661,7 +6728,7 @@ mod dispatch_tests {
             .expect_err("Query::Workspace must require a live workspace");
         assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
 
-        let err = handle_query(None, &registry, &keymap, Query::Hotlist)
+        let err = handle_query(None, &registry, &keymap, Query::hotlist())
             .expect_err("Query::Hotlist must require a live workspace");
         assert_eq!(err.kind, ApiErrorKind::NoWorkspace);
 
@@ -7043,6 +7110,7 @@ mod dispatch_tests {
             density: None,
             icon_size: None,
             record_recent_searches: None,
+            record_recent_folders: None,
         }
     }
 
@@ -7122,6 +7190,7 @@ mod dispatch_tests {
                 confirm_trash,
             },
             find: helm_api::FindSettingsSnapshot::default(),
+            navigation: helm_api::NavigationSettingsSnapshot::default(),
         }
     }
 
@@ -7272,6 +7341,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_recent_folders: None,
             },
         )
         .expect("valid pane split must update");
@@ -7365,6 +7435,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_recent_folders: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -7451,6 +7522,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_recent_folders: None,
             },
         )
         .expect("update quick-view wrap only");
@@ -7488,6 +7560,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_recent_folders: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -7547,6 +7620,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_recent_folders: None,
             },
         )
         .expect("update maximized_f3 only");
@@ -7587,6 +7661,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_recent_folders: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -7648,6 +7723,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_recent_folders: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -7694,6 +7770,7 @@ mod dispatch_tests {
                     density: None,
                     icon_size: None,
                     record_recent_searches: None,
+                    record_recent_folders: None,
                 },
                 "keymap.preset",
             ),
@@ -7717,6 +7794,7 @@ mod dispatch_tests {
                     density: None,
                     icon_size: None,
                     record_recent_searches: None,
+                    record_recent_folders: None,
                 },
                 "viewer.default_mode",
             ),
@@ -7740,6 +7818,7 @@ mod dispatch_tests {
                     density: None,
                     icon_size: None,
                     record_recent_searches: None,
+                    record_recent_folders: None,
                 },
                 "panel.sort_key",
             ),
@@ -7763,6 +7842,7 @@ mod dispatch_tests {
                     density: None,
                     icon_size: None,
                     record_recent_searches: None,
+                    record_recent_folders: None,
                 },
                 "panel.sort_direction",
             ),

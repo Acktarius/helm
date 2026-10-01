@@ -307,14 +307,18 @@ function beginArgs(
  * `nextAttemptId` is injectable so a caller (and a test) can name the attempt
  * deterministically; production mints increasing ids.
  */
+let nextUiAttempt = 0;
+
 export function createConnectionAttemptController(deps: {
   query: AttemptQueryFn;
   dispatch: AttemptDispatchFn;
   nextAttemptId?: () => number;
+  /** Observe an attempt already started by a folder intent, without reconnecting. */
+  initialAttempt?: number;
 }): ConnectionAttemptController {
-  let minted = 0;
-  const nextAttemptId = deps.nextAttemptId ?? (() => ++minted);
-  let state = emptyObservation();
+  // Observing a core-minted routed ID never advances the caller-owned ID space.
+  const nextAttemptId = deps.nextAttemptId ?? (() => ++nextUiAttempt);
+  let state = { ...emptyObservation(), attempt: deps.initialAttempt ?? null };
   let dismissSaveFailure = false;
 
   function apply(snapshot: ConnectionAttemptSnapshot): void {

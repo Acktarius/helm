@@ -86,7 +86,8 @@ import { HotlistOverlay } from "./overlays/HotlistOverlay";
 import { LocationsOverlay } from "./overlays/LocationsOverlay";
 import { AddNetworkLocationOverlay } from "./overlays/AddNetworkLocationOverlay";
 import { type NetworkLocationDraft } from "./overlays/addNetworkLocation";
-import { loadHotlist } from "./overlays/hotlist";
+import { captureFolderContext, loadHotlist } from "./overlays/hotlist";
+import type { FavoriteMutationResult, FolderOpenContext } from "./generated/api";
 import { executePaletteCommand, loadPaletteCommands } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
 import { HelpOverlay } from "./overlays/HelpOverlay";
@@ -421,6 +422,7 @@ function Pane(props: {
   capacityPending: boolean;
   /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
   onDriveMenu: () => void;
+  onFavorites: () => void;
   /** Everything a Network/Server route body needs from the shell. */
   catalogue: {
     revision: number;
@@ -623,6 +625,13 @@ function Pane(props: {
             </span>
           )}
         </For>
+        <Show when={props.showQuickView || (activeTab() ? !fileTabSnapshot(activeTab()!) : true)}>
+          <button type="button" class="tabstrip__new" data-testid={"pane-" + props.pane.side + "-favorites"}
+            aria-label={"Favorites for " + props.pane.side + " pane"} title="Favorites" onClick={props.onFavorites}>
+            <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.star} /></svg>
+            <svg class="panel__favorites-chevron" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.caretDown} /></svg>
+          </button>
+        </Show>
         <button
           type="button"
           class="tabstrip__new"
@@ -701,6 +710,7 @@ function Pane(props: {
                 capacityPending={props.capacityPending}
                 side={props.pane.side}
                 onDriveMenu={props.onDriveMenu}
+                onFavorites={props.onFavorites}
                 commandGateway={coreCommands}
                 refreshWorkspace={props.refreshWorkspace}
                 onRowClick={(index, modifiers) =>
@@ -931,6 +941,11 @@ function App(props: AppProps) {
   const [paletteOpen, setPaletteOpen] = createSignal(false);
   const [helpOpen, setHelpOpen] = createSignal(false);
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
+  const [hotlistCapture, setHotlistCapture] = createSignal<Promise<FolderOpenContext>>();
+  const [hotlistPane, setHotlistPane] = createSignal<PaneSide>();
+  const [hotlistManage, setHotlistManage] = createSignal(false);
+  const [hotlistFeedback, setHotlistFeedback] = createSignal<FavoriteMutationResult>();
+  const [hotlistAdd, setHotlistAdd] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
   const [networkLocationDraft, setNetworkLocationDraft] =
@@ -4048,7 +4063,13 @@ function App(props: AppProps) {
     routeExecutedShellOverlay(id, (target) => {
       if (target === "palette") setPaletteOpen(true);
       else if (target === "history") setHistoryOpen(true);
-      else if (target === "hotlist") setHotlistOpen(true);
+      else if (target === "hotlist") {
+        setHotlistAdd(false);
+        setHotlistPane(pane);
+        setHotlistCapture(() => captureFolderContext(pane));
+        setHotlistManage(id === "hotlist.manage_open");
+        setHotlistOpen(true);
+      }
       else if (target === "locations") {
         setLocationsPane(resolveLocationsPane(pane));
         setLocationsOpen(true);
@@ -4601,7 +4622,7 @@ function App(props: AppProps) {
   }
 
   /** Perform one validated folder action against its captured folder. */
-  async function performFolderMenuAction(action: FolderMenuAction): Promise<void> {
+  async function performFolderMenuAction(action: FolderMenuAction, intent: FolderContextMenuIntent): Promise<void> {
     if (action.kind === "paste") {
       // The destination is the captured folder; core refuses it if it moved.
       await clipboard.run("file.clipboard_paste", null, action.destination);
@@ -4612,7 +4633,27 @@ function App(props: AppProps) {
       await propertiesRouter.routeFolder(action.folder);
     } else {
       try {
-        await execute(action.id, action.args);
+        if (action.id === "hotlist.add") {
+          const captured = await captureFolderContext(intent.side);
+          if (captured.source.tab !== intent.tab || !intent.scope || !await validateFolderToken(intent.scope.token)) return;
+          const draft = await query({ FolderFavoriteDraft: { source: captured.source } });
+          if ("FolderFavoriteDraft" in draft && draft.FolderFavoriteDraft.connection) {
+            if (!await validateFolderToken(intent.scope.token)) return;
+            setHotlistFeedback(undefined);
+            setHotlistPane(intent.side);
+            setHotlistCapture(() => Promise.resolve(captured));
+            setHotlistManage(false);
+            setHotlistAdd(true);
+            setHotlistOpen(true);
+            return;
+          }
+        }
+        const result = await execute(action.id, action.args);
+        if (action.id === "hotlist.add" && result && "FavoriteMutation" in result) {
+          setHotlistFeedback(result.FavoriteMutation);
+          openShellOverlayFor("hotlist.go", resolveActiveSide());
+          return;
+        }
         handleExecutedCommand(action.id);
       } catch (err) {
         setMessage(err instanceof Error ? err.message : String(err));
@@ -4635,7 +4676,7 @@ function App(props: AppProps) {
       isCurrent: contextMenuIdentityIsCurrent,
       validate: (current) =>
         current.scope == null ? Promise.resolve(false) : validateFolderToken(current.scope.token),
-      perform: performFolderMenuAction,
+      perform: (action) => performFolderMenuAction(action, intent),
     });
   }
 
@@ -5201,6 +5242,7 @@ function App(props: AppProps) {
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("left")}
+                  onFavorites={() => { setHotlistFeedback(undefined); openShellOverlayFor("hotlist.go", "left"); }}
                   catalogue={catalogueShell}
                   recovery={recoveryShell}
                   refreshWorkspace={refreshWorkspaceForChrome}
@@ -5253,6 +5295,7 @@ function App(props: AppProps) {
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("right")}
+                  onFavorites={() => { setHotlistFeedback(undefined); openShellOverlayFor("hotlist.go", "right"); }}
                   catalogue={catalogueShell}
                   recovery={recoveryShell}
                   refreshWorkspace={refreshWorkspaceForChrome}
@@ -5400,12 +5443,19 @@ function App(props: AppProps) {
       </Show>
       <Show when={hotlistOpen()}>
         <HotlistOverlay
+          pane={hotlistPane()}
+          capture={hotlistCapture()}
+          initialManage={hotlistManage()}
+          initialFeedback={hotlistFeedback()}
+          initialAdd={hotlistAdd()}
+          onLocations={(pane) => void driveMenuFor(pane).catch(error => setMessage(String(error)))}
           onConfirm={() => {
             setHotlistOpen(false);
+            setHotlistFeedback(undefined);
             setMessage(null);
-            void refetch();
+            void Promise.resolve(refetch()).then(() => focusPaneRows(resolveActiveSide()));
           }}
-          onCancel={() => setHotlistOpen(false)}
+          onCancel={() => { setHotlistOpen(false); setHotlistFeedback(undefined); }}
         />
       </Show>
       <Show when={historyOpen()}>
@@ -5434,6 +5484,11 @@ function App(props: AppProps) {
           onManageSaved={() => {
             setLocationsOpen(false);
             setConnectionsOpen(true);
+          }}
+          onFavorites={() => {
+            const pane = locationsPane();
+            setLocationsOpen(false); setHotlistFeedback(undefined);
+            openShellOverlayFor("hotlist.go", pane);
           }}
           onChooseMount={(row, candidates) => {
             const pane = locationsPane();

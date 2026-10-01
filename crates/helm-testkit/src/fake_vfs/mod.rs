@@ -112,6 +112,8 @@ impl MediumSnapshot {
 /// Deterministic in-memory [`VfsProvider`] for tests.
 #[derive(Debug)]
 pub struct FakeVfs {
+    /// Logical provider identity for route-policy tests. Still an in-memory VFS.
+    provider_kind: helm_vfs::ProviderKind,
     /// The medium. Shared with every live write handle, which is why it is an
     /// `Arc<Mutex<_>>` rather than plain ownership: `VfsProvider::write` takes
     /// `&self`, and the handle it returns outlives the call.
@@ -147,6 +149,7 @@ impl FakeVfs {
     pub(crate) fn from_nodes(nodes: BTreeMap<Key, Node>) -> Self {
         let clock = TestClock::new(Duration::ZERO);
         Self {
+            provider_kind: helm_vfs::ProviderKind::Virtual,
             tree: Arc::new(Mutex::new(Tree::new(nodes))),
             faults: Arc::new(Mutex::new(FaultSchedule::new(clock.clone()))),
             clock,
@@ -160,6 +163,13 @@ impl FakeVfs {
     /// holds under concurrent writes (the medium is behind one lock).
     pub fn with_parallel_items(mut self, width: usize) -> Self {
         self.parallel_items = width;
+        self
+    }
+
+    /// Exercise Local/Network/Archive route policy without touching an OS path.
+    /// Defaults to Virtual; changing identity never adds native capabilities.
+    pub fn with_kind(mut self, kind: helm_vfs::ProviderKind) -> Self {
+        self.provider_kind = kind;
         self
     }
 
@@ -316,7 +326,7 @@ pub(crate) fn consult(
 
 impl VfsProvider for FakeVfs {
     fn kind(&self) -> helm_vfs::ProviderKind {
-        helm_vfs::ProviderKind::Virtual
+        self.provider_kind
     }
 
     fn parallel_items(&self) -> usize {

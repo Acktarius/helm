@@ -1,11 +1,14 @@
 //! Helm core (session, listing engine, commands).
 
+mod atomic_file;
 mod availability;
 mod clock;
 mod command;
 mod connections;
 mod dispatch;
 mod error;
+mod favorite_store;
+mod favorites;
 mod find;
 mod hotlist_store;
 mod keymap;
@@ -43,6 +46,12 @@ pub use connections::{
 };
 pub use dispatch::{handle_command, handle_query, to_api_event};
 pub use error::{ConfirmationSubject, CoreError, Result};
+pub use favorite_store::FavoriteStore;
+pub use favorites::{
+    favorite_local_path, favorite_local_target, favorite_target_display, FavoriteError,
+    FavoriteSnapshot, MAX_FAVORITES, MAX_FAVORITES_FILE_BYTES, MAX_FAVORITE_ALIAS_BYTES,
+    MAX_FAVORITE_GROUPS, MAX_FAVORITE_NAME_BYTES, MAX_FAVORITE_TARGET_BYTES,
+};
 pub use find::{
     day_start, extension_group_table, resolve_modified, FindFilters, FindHit, FindOptions,
     FindQuery, FindSession, FindSummary, FindTarget, OsLocalZone, ResolvedModified, ZoneRules,
@@ -61,6 +70,7 @@ pub use keymap::{
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use selection::{is_synthetic_parent, summarize_selection_entries, SelectionEntryInput};
+pub use workspace::{FavoriteWrite, FavoriteWriteFailure, FavoriteWriteOutcome};
 // F77 diagnosis (group 1): dev/test-only size accessors — no cost, no
 // symbol, in a default production build (see `ListingTable::diag_sizes`'s
 // doc comment).

@@ -298,6 +298,9 @@ export interface AddNetworkLocationDialogDependencies {
     commandId: "connections.save" | "connections.create" | "connections.update",
   ) => void;
   onOpened?: () => void;
+  onSaved?: (id: string | null) => void;
+  /** Connect without changing a pane; the caller retains its folder intent. */
+  deferOpen?: boolean;
   readShares?: () => Promise<NetworkShares>;
   /// Reads finished opens so a refused OS mount is still surfaced as an error.
   readOpenOutcomes?: SmbOpenOutcomeRead;
@@ -356,7 +359,9 @@ export function createAddNetworkLocationDialogController(
    */
   let attemptPasswordTried = false;
   /** The last SFTP attempt request, so trusting its key can re-begin it. */
-  let lastSftpRequest: AttemptBeginRequest | null = null;
+  let lastSftpRequest: AttemptBeginRequest | null = deps.deferOpen && draft.type === "sftp"
+    ? { kind: "sftp", host: draft.host, port: draft.port, username: draft.username, remote_root: draft.remote_root }
+    : null;
   /**
    * The person dismissed the attempt's own trust/sign-in step (Back or
    * Escape). The terminal record is untouched; a new `begin` clears this.
@@ -441,7 +446,7 @@ export function createAddNetworkLocationDialogController(
           kind: "smb",
           share: named.share,
           ...(saved ? { save: saved } : {}),
-          ...(options.pane ? { pane: options.pane } : {}),
+          ...(options.pane && !deps.deferOpen ? { pane: options.pane } : {}),
         }
       : {
           host: named.host,
@@ -450,7 +455,7 @@ export function createAddNetworkLocationDialogController(
           remote_root: named.remote_root,
           username: named.username,
           ...(saved ? { save: saved } : {}),
-          ...(options.pane ? { pane: options.pane } : {}),
+          ...(options.pane && !deps.deferOpen ? { pane: options.pane } : {}),
         };
   }
 
@@ -627,7 +632,7 @@ export function createAddNetworkLocationDialogController(
               ? { store_secret: options.storeSecret }
               : {}),
             ...(saved ? { save: saved } : {}),
-            ...(deps.pane ? { pane: deps.pane } : {}),
+            ...(deps.pane && !deps.deferOpen ? { pane: deps.pane } : {}),
           };
     lastSftpRequest = request;
     await attempts.begin(request);
@@ -958,6 +963,8 @@ export function createAddNetworkLocationDialogController(
         }
         deps.onMutation?.("connections.save");
         announcement = "Saved. Not connected.";
+        const saved = observation.outcomes?.save;
+        if (saved?.outcome === "saved") deps.onSaved?.(saved.id ?? null);
       } catch (reason) {
         formError = reason instanceof Error ? reason.message : String(reason);
       } finally {
@@ -1080,7 +1087,7 @@ export function createAddNetworkLocationDialogController(
       );
     },
     observeAttempt: async () => {
-      if (attempts == null) return;
+      if (attempts == null || attemptDismissed) return;
       await attempts.observe();
       if (!alive) return;
       const observation = attempts.snapshot();
@@ -1110,6 +1117,7 @@ export function createAddNetworkLocationDialogController(
       if (surfaces.connectedButNotSaved || surfaces.folderDenied != null) return;
       if (surfaces.keychainFailure != null) return;
       if (surfaces.connected || surfaces.savedNotConnected) {
+        attemptDismissed = true;
         deps.onOpened?.();
       }
     },
@@ -1165,6 +1173,8 @@ export function createAddNetworkLocationDialogController(
     },
     dispose: () => {
       alive = false;
+      if (deps.deferOpen && attempts?.snapshot().pending)
+        void attempts.stopWaiting().catch(() => {});
       deps.connections.abortHostKey?.();
       deps.connections.abortPassword?.();
       smbController.dispose();

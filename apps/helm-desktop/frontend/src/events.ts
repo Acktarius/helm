@@ -16,6 +16,10 @@ import type { Event as CoreEvent } from "./generated/api";
 
 /** Must match `EVENT_CHANNEL` in `src/events.rs`. */
 const CHANNEL = "helm://listing";
+/** Singleton favorites-cache invalidation; data is recovered through typed queries. */
+export function onFavoritesInvalidated(onInvalidated: () => void): Promise<UnlistenFn> {
+  return listen("helm://favorites", onInvalidated);
+}
 
 /**
  * The tab an event concerns, or `null` when it concerns no tab at all.

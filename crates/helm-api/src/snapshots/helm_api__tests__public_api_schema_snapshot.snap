@@ -13,6 +13,7 @@ expression: rendered
     "error",
     "event",
     "event_job",
+    "favorite_commands",
     "job_submission",
     "path",
     "provider_kind",
@@ -27,11 +28,18 @@ expression: rendered
     "query_result_context_scope",
     "query_result_cursor_path",
     "query_result_discovered_locations",
+    "query_result_favorite_mutation",
     "query_result_file_outcome_window",
     "query_result_find",
     "query_result_find_extension_groups",
     "query_result_find_skipped",
     "query_result_find_status",
+    "query_result_folder_completion",
+    "query_result_folder_context",
+    "query_result_folder_destination",
+    "query_result_folder_favorite_draft",
+    "query_result_folder_open",
+    "query_result_folder_search",
     "query_result_hotlist",
     "query_result_job",
     "query_result_job_errors",
@@ -80,6 +88,9 @@ expression: rendered
     "event_job": {
       "$ref": "#/definitions/Event"
     },
+    "favorite_commands": {
+      "$ref": "#/definitions/FavoriteCommandContracts"
+    },
     "job_submission": {
       "$ref": "#/definitions/JobSubmission"
     },
@@ -122,6 +133,9 @@ expression: rendered
     "query_result_discovered_locations": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_favorite_mutation": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_file_outcome_window": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -135,6 +149,24 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_find_status": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_folder_completion": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_folder_context": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_folder_destination": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_folder_favorite_draft": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_folder_open": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_folder_search": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_hotlist": {
@@ -337,6 +369,16 @@ expression: rendered
       "description": "Machine-readable classification of an [`ApiError`].\n\nMaps 1:1 onto `helm_core::CoreError`'s variants (see that crate's `impl From<CoreError> for ApiError`) — a frontend can branch on `kind` without parsing `reason`, per this project's rule against collapsing every failure into one stringly-typed variant.",
       "oneOf": [
         {
+          "type": "string",
+          "enum": [
+            "FavoriteBusy",
+            "FavoriteConflict",
+            "FavoriteNotFound",
+            "FavoriteAmbiguous",
+            "FolderTargetStale"
+          ]
+        },
+        {
           "description": "A file-only operation targeted a catalogue route.",
           "type": "string",
           "enum": [
@@ -513,6 +555,52 @@ expression: rendered
           "enum": [
             "HotlistIo"
           ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoriteLimit"
+          ],
+          "properties": {
+            "FavoriteLimit": {
+              "type": "object",
+              "required": [
+                "field",
+                "max"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "max": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoriteValidation"
+          ],
+          "properties": {
+            "FavoriteValidation": {
+              "type": "object",
+              "required": [
+                "field"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "`locations.open` named an id not in the current locations registry.",
@@ -1360,6 +1448,30 @@ expression: rendered
           "type": "string"
         }
       }
+    },
+    "CapturedFolderPane": {
+      "type": "object",
+      "required": [
+        "pane",
+        "route_generation",
+        "tab"
+      ],
+      "properties": {
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "route_generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
     },
     "CatalogueCapabilities": {
       "description": "What Helm may offer for a row, with a reason whenever it may not.",
@@ -2359,6 +2471,14 @@ expression: rendered
                   "default": null,
                   "type": [
                     "string",
+                    "null"
+                  ]
+                },
+                "record_recent_folders": {
+                  "description": "`[navigation] record_recent_folders`; disabling clears session recents.",
+                  "default": null,
+                  "type": [
+                    "boolean",
                     "null"
                   ]
                 },
@@ -3971,6 +4091,452 @@ expression: rendered
                   "minimum": 0.0
                 }
               }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FavoriteCommandContracts": {
+      "description": "Argument schemas registered under Execute's generic JSON boundary. Keeping them in the public schema generates the same typed contracts for frontend callers that registry handlers deserialize.",
+      "type": "object",
+      "required": [
+        "add",
+        "cancel",
+        "complete",
+        "go",
+        "mutate",
+        "open",
+        "resolve"
+      ],
+      "properties": {
+        "add": {
+          "$ref": "#/definitions/HotlistAddArgs"
+        },
+        "cancel": {
+          "$ref": "#/definitions/FolderCancelArgs"
+        },
+        "complete": {
+          "$ref": "#/definitions/FolderCompletionArgs"
+        },
+        "go": {
+          "$ref": "#/definitions/HotlistGoArgs"
+        },
+        "mutate": {
+          "$ref": "#/definitions/FavoriteMutationArgs"
+        },
+        "open": {
+          "$ref": "#/definitions/FolderOpenArgs"
+        },
+        "resolve": {
+          "$ref": "#/definitions/FolderResolveArgs"
+        }
+      }
+    },
+    "FavoriteGroup": {
+      "type": "object",
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoriteMutation": {
+      "description": "Every explicit mutation carries the revision the editor actually read.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "record"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "add"
+              ]
+            },
+            "record": {
+              "$ref": "#/definitions/FavoriteRecord"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "record"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "edit"
+              ]
+            },
+            "record": {
+              "$ref": "#/definitions/FavoriteRecord"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "remove"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind"
+          ],
+          "properties": {
+            "before": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "reorder"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind"
+          ],
+          "properties": {
+            "before": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "reorder_group"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "group",
+            "kind"
+          ],
+          "properties": {
+            "group": {
+              "$ref": "#/definitions/FavoriteGroup"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "save_group"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "remove_group"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "token"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "undo"
+              ]
+            },
+            "token": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FavoriteMutationArgs": {
+      "type": "object",
+      "required": [
+        "expected_revision",
+        "mutation"
+      ],
+      "properties": {
+        "expected_revision": {
+          "type": "string"
+        },
+        "mutation": {
+          "$ref": "#/definitions/FavoriteMutation"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoriteMutationResult": {
+      "type": "object",
+      "required": [
+        "changed",
+        "revision"
+      ],
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "record_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        },
+        "undo_token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "FavoritePathSegment": {
+      "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "text"
+              ]
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "encoding",
+            "hex",
+            "kind"
+          ],
+          "properties": {
+            "encoding": {
+              "type": "string"
+            },
+            "hex": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "native"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FavoriteQuickKey": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "slot"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FavoriteRecord": {
+      "description": "A shortcut's metadata. Vec order in its document is its saved order.",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "target"
+      ],
+      "properties": {
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "quick_key": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "target": {
+          "$ref": "#/definitions/FavoriteTarget"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoriteTarget": {
+      "description": "Durable destination identity, independent of presentation and runtime mounts.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "segments"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "local"
+              ]
+            },
+            "segments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FavoritePathSegment"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "connection_id",
+            "kind",
+            "relative_path"
+          ],
+          "properties": {
+            "connection_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "saved_connection"
+              ]
+            },
+            "relative_path": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "path",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unresolved_legacy"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -6392,6 +6958,649 @@ expression: rendered
         }
       }
     },
+    "FolderAvailability": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "ready"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "connection_required"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "repair"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "FolderCancelArgs": {
+      "type": "object",
+      "required": [
+        "intent"
+      ],
+      "properties": {
+        "intent": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FolderCompletionArgs": {
+      "description": "One caller-owned completion stream; increasing generations supersede it.",
+      "type": "object",
+      "required": [
+        "context",
+        "generation",
+        "intent",
+        "text"
+      ],
+      "properties": {
+        "context": {
+          "$ref": "#/definitions/FolderOpenContext"
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "intent": {
+          "type": "string"
+        },
+        "len": {
+          "default": 50,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FolderCompletionRow": {
+      "type": "object",
+      "required": [
+        "destination",
+        "name"
+      ],
+      "properties": {
+        "destination": {
+          "$ref": "#/definitions/ResolvedFolderDestination"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "FolderCompletionWindow": {
+      "description": "At most 200 rows and 4,096 scanned entries. Incomplete never means no match.",
+      "type": "object",
+      "required": [
+        "generation",
+        "incomplete",
+        "intent",
+        "rows",
+        "scanned",
+        "status",
+        "text"
+      ],
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FolderCompletionRow"
+          }
+        },
+        "scanned": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "status": {
+          "$ref": "#/definitions/FolderWorkStatus"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "FolderExistingTab": {
+      "type": "object",
+      "required": [
+        "pane",
+        "route_generation",
+        "tab"
+      ],
+      "properties": {
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "route_generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FolderFavoriteDraft": {
+      "description": "Captured Add prefill. An unsaved remote offers the shared Save connection draft first; the relative folder survives that separate persistence step.",
+      "type": "object",
+      "required": [
+        "name",
+        "source"
+      ],
+      "properties": {
+        "connection": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderRemoteDraft"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "saved_id": {
+          "description": "First saved ID for this exact typed target, from cached metadata only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/definitions/CapturedFolderPane"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FolderOpenArgs": {
+      "type": "object",
+      "required": [
+        "context",
+        "destination",
+        "intent"
+      ],
+      "properties": {
+        "context": {
+          "$ref": "#/definitions/FolderOpenContext"
+        },
+        "destination": {
+          "$ref": "#/definitions/FolderResolveArgs"
+        },
+        "existing_tab": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderExistingTab"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "intent": {
+          "description": "Caller-generated bounded intent identity; duplicate pending activation coalesces.",
+          "type": "string"
+        },
+        "mode": {
+          "default": "current",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderOpenMode"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FolderOpenContext": {
+      "type": "object",
+      "required": [
+        "other",
+        "source"
+      ],
+      "properties": {
+        "other": {
+          "$ref": "#/definitions/CapturedFolderPane"
+        },
+        "source": {
+          "$ref": "#/definitions/CapturedFolderPane"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FolderOpenMode": {
+      "type": "string",
+      "enum": [
+        "current",
+        "new_tab",
+        "other",
+        "other_new_tab",
+        "switch_tab"
+      ]
+    },
+    "FolderOpenResult": {
+      "description": "Acceptance of an open is separate from the listing's eventual outcome.",
+      "type": "object",
+      "required": [
+        "intent",
+        "status"
+      ],
+      "properties": {
+        "connection_attempt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "intent": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/FolderWorkStatus"
+        },
+        "tab": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FolderPickerBindings": {
+      "type": "object",
+      "required": [
+        "new_tab",
+        "open",
+        "other",
+        "quick_key_modifier"
+      ],
+      "properties": {
+        "new_tab": {
+          "type": "string"
+        },
+        "open": {
+          "type": "string"
+        },
+        "other": {
+          "type": "string"
+        },
+        "quick_key_modifier": {
+          "type": "string"
+        }
+      }
+    },
+    "FolderRemoteDraft": {
+      "type": "object",
+      "required": [
+        "host",
+        "kind",
+        "relative_path"
+      ],
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/ConnectionKind"
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "relative_path": {
+          "type": "string"
+        },
+        "remote_root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "share": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "FolderResolveArgs": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderOpenContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "favorite_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "default": "all",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderSearchSource"
+            }
+          ]
+        },
+        "target": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FolderSearchArgs": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "len": {
+          "default": 50,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "source": {
+          "default": "all",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderSearchSource"
+            }
+          ]
+        },
+        "text": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FolderSearchRow": {
+      "type": "object",
+      "required": [
+        "availability",
+        "existing_tabs",
+        "id",
+        "name",
+        "path",
+        "recent",
+        "target"
+      ],
+      "properties": {
+        "availability": {
+          "$ref": "#/definitions/FolderAvailability"
+        },
+        "existing_tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FolderExistingTab"
+          }
+        },
+        "favorite_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "quick_key": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "recent": {
+          "type": "boolean"
+        },
+        "switch_tab": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderExistingTab"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "$ref": "#/definitions/FavoriteTarget"
+        }
+      }
+    },
+    "FolderSearchSource": {
+      "type": "string",
+      "enum": [
+        "all",
+        "favorites",
+        "recent",
+        "open_tabs"
+      ]
+    },
+    "FolderSearchWindow": {
+      "type": "object",
+      "required": [
+        "more",
+        "offset",
+        "quick_keys",
+        "revision",
+        "rows",
+        "source",
+        "store_revision",
+        "text",
+        "total"
+      ],
+      "properties": {
+        "bindings": {
+          "description": "Scoped dialog actions; these reserve no workspace chords.",
+          "default": {
+            "new_tab": "Ctrl+Enter",
+            "open": "Enter",
+            "other": "Alt+Enter",
+            "quick_key_modifier": "Alt"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderPickerBindings"
+            }
+          ]
+        },
+        "diagnostic": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "quick_keys": {
+          "description": "Fixed ID assignments, at most nine, independent of the current page.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FavoriteQuickKey"
+          }
+        },
+        "revision": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FolderSearchRow"
+          }
+        },
+        "source": {
+          "$ref": "#/definitions/FolderSearchSource"
+        },
+        "store_revision": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "FolderTarget": {
       "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
       "type": "object",
@@ -6421,19 +7630,204 @@ expression: rendered
       },
       "additionalProperties": false
     },
+    "FolderWorkStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "opened",
+        "unchanged",
+        "switched",
+        "complete",
+        "cancelled",
+        "stale",
+        "failed"
+      ]
+    },
+    "HotlistAddArgs": {
+      "description": "Null retains the existing no-argument Add command; objects capture a pane or supply an explicit typed record from the manager.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/HotlistAddFields"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "HotlistAddFields": {
+      "type": "object",
+      "properties": {
+        "expected_revision": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder_context": {
+          "description": "Existing folder-context token; core revalidates it when preparing the write.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "record": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CapturedFolderPane"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "HotlistEntry": {
       "description": "One named hotlist shortcut — answers part of [`Query::Hotlist`].",
       "type": "object",
       "required": [
+        "id",
         "name",
-        "path"
+        "path",
+        "target"
       ],
       "properties": {
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
         "name": {
           "type": "string"
         },
         "path": {
+          "description": "Display only. Activation uses the stable ID or exact typed target.",
           "type": "string"
+        },
+        "quick_key": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "target": {
+          "$ref": "#/definitions/FavoriteTarget"
+        }
+      }
+    },
+    "HotlistGoArgs": {
+      "type": "object",
+      "properties": {
+        "context": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderOpenContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "default": "current",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderOpenMode"
+            }
+          ]
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "HotlistWindow": {
+      "type": "object",
+      "required": [
+        "entries",
+        "groups",
+        "mutations_available",
+        "offset",
+        "revision",
+        "total"
+      ],
+      "properties": {
+        "diagnostic": {
+          "description": "Last valid snapshot remains visible after a failed external refresh.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HotlistEntry"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FavoriteGroup"
+          }
+        },
+        "mutations_available": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "revision": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },
@@ -7079,6 +8473,17 @@ expression: rendered
         "collision",
         "invalid"
       ]
+    },
+    "NavigationSettingsSnapshot": {
+      "type": "object",
+      "required": [
+        "record_recent_folders"
+      ],
+      "properties": {
+        "record_recent_folders": {
+          "type": "boolean"
+        }
+      }
     },
     "NetworkRouteView": {
       "description": "Which retained catalogue group the pane shows.",
@@ -7817,6 +9222,118 @@ expression: rendered
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
         {
+          "type": "object",
+          "required": [
+            "FolderFavoriteDraft"
+          ],
+          "properties": {
+            "FolderFavoriteDraft": {
+              "type": "object",
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "source": {
+                  "$ref": "#/definitions/CapturedFolderPane"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FolderOpen"
+          ],
+          "properties": {
+            "FolderOpen": {
+              "type": "object",
+              "required": [
+                "intent"
+              ],
+              "properties": {
+                "intent": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FolderCompletion"
+          ],
+          "properties": {
+            "FolderCompletion": {
+              "type": "object",
+              "required": [
+                "generation",
+                "intent"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "intent": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Cached full-collection folder search followed by bounded pagination.",
+          "type": "object",
+          "required": [
+            "FolderSearch"
+          ],
+          "properties": {
+            "FolderSearch": {
+              "type": "object",
+              "required": [
+                "query"
+              ],
+              "properties": {
+                "query": {
+                  "$ref": "#/definitions/FolderSearchArgs"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Exact invoking and opposite tab captures; no provider I/O.",
+          "type": "object",
+          "required": [
+            "FolderContext"
+          ],
+          "properties": {
+            "FolderContext": {
+              "type": "object",
+              "properties": {
+                "pane": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/PaneSide"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Nonblocking status/page read. `len` is clamped to 256.",
           "type": "object",
           "required": [
@@ -8065,11 +9582,67 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "The in-memory directory hotlist. Bounded by hotlist size (ADR-0002) — see [`HotlistEntry`]. Added alongside `select.toggle_size`'s directory-size fix: `hotlist.add` was already dispatchable from the wire via `Command::Execute` with no query able to observe its result — the same \"invocable, but its effect is unobservable\" defect class, just unnoticed until then.",
-          "type": "string",
-          "enum": [
+          "description": "Ordered favorites, default 50 and maximum 200 rows. An expected revision refuses a page from a different store snapshot.",
+          "type": "object",
+          "required": [
             "Hotlist"
-          ]
+          ],
+          "properties": {
+            "Hotlist": {
+              "type": "object",
+              "properties": {
+                "expected_revision": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "filter": {
+                  "description": "Management filter over all records, retaining same-target legacy aliases.",
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "len": {
+                  "default": 50,
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "default": 0,
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "One stable-ID favorite with its current store revision and bounded group metadata. Answers `QueryResult::Hotlist` with exactly one entry, or FavoriteNotFound.",
+          "type": "object",
+          "required": [
+            "Favorite"
+          ],
+          "properties": {
+            "Favorite": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "The workspace Locations registry (OS drives + connected remotes). Bounded by location count (ADR-0002) — see [`LocationInfo`]. Paths and metadata only; never directory listings.\n\nRequires a live workspace — `helm_core::dispatch::handle_query` answers this (and `ListWindow`/`Workspace`/`Hotlist`) with `ApiErrorKind::NoWorkspace` when dispatched with none.",
@@ -8881,6 +10454,78 @@ expression: rendered
         {
           "type": "object",
           "required": [
+            "FolderFavoriteDraft"
+          ],
+          "properties": {
+            "FolderFavoriteDraft": {
+              "$ref": "#/definitions/FolderFavoriteDraft"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FolderDestination"
+          ],
+          "properties": {
+            "FolderDestination": {
+              "$ref": "#/definitions/ResolvedFolderDestination"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FolderOpen"
+          ],
+          "properties": {
+            "FolderOpen": {
+              "$ref": "#/definitions/FolderOpenResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FolderCompletion"
+          ],
+          "properties": {
+            "FolderCompletion": {
+              "$ref": "#/definitions/FolderCompletionWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FolderSearch"
+          ],
+          "properties": {
+            "FolderSearch": {
+              "$ref": "#/definitions/FolderSearchWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FolderContext"
+          ],
+          "properties": {
+            "FolderContext": {
+              "$ref": "#/definitions/FolderOpenContext"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
             "FileToolStarted"
           ],
           "properties": {
@@ -9033,10 +10678,20 @@ expression: rendered
           ],
           "properties": {
             "Hotlist": {
-              "type": "array",
-              "items": {
-                "$ref": "#/definitions/HotlistEntry"
-              }
+              "$ref": "#/definitions/HotlistWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Durable favorite mutation result, including revision and bounded Undo.",
+          "type": "object",
+          "required": [
+            "FavoriteMutation"
+          ],
+          "properties": {
+            "FavoriteMutation": {
+              "$ref": "#/definitions/FavoriteMutationResult"
             }
           },
           "additionalProperties": false
@@ -10162,6 +11817,25 @@ expression: rendered
         }
       }
     },
+    "ResolvedFolderDestination": {
+      "type": "object",
+      "required": [
+        "path",
+        "source",
+        "target"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/definitions/FolderSearchSource"
+        },
+        "target": {
+          "$ref": "#/definitions/FavoriteTarget"
+        }
+      }
+    },
     "ResolvedViewerMode": {
       "description": "Resolved viewer mode on the wire — Auto is never present (detection has already picked Text / Hex / Image).",
       "type": "string",
@@ -10819,6 +12493,16 @@ expression: rendered
         },
         "keymap": {
           "$ref": "#/definitions/KeymapSettingsSnapshot"
+        },
+        "navigation": {
+          "default": {
+            "record_recent_folders": true
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/NavigationSettingsSnapshot"
+            }
+          ]
         },
         "panel": {
           "$ref": "#/definitions/PanelSettingsSnapshot"

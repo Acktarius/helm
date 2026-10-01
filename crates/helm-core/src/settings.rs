@@ -527,6 +527,8 @@ pub struct FindSettings {
 /// ([`SCHEMA_VERSION`]), not runtime state: saving always writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
+    /// `[navigation]` section. Activity is session-only and defaults on.
+    pub navigation: helm_api::NavigationSettingsSnapshot,
     /// `[ui]` section.
     pub ui: UiSettings,
     /// `[keymap]` section.
@@ -641,6 +643,7 @@ impl SettingsStore {
             find: RawFindSettingsOut {
                 record_recent_searches: settings.find.record_recent_searches,
             },
+            navigation: &settings.navigation,
         };
         let body = toml::to_string_pretty(&doc).map_err(|e| SettingsError::Syntax {
             path: self.path.display().to_string(),
@@ -688,6 +691,8 @@ struct RawSettingsDoc {
     safety: RawSafetySettings,
     #[serde(default)]
     find: RawFindSettings,
+    #[serde(default)]
+    navigation: RawNavigationSettings,
 }
 
 fn default_version() -> u64 {
@@ -758,6 +763,13 @@ struct RawFindSettings {
     record_recent_searches: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNavigationSettings {
+    #[serde(default)]
+    record_recent_folders: Option<bool>,
+}
+
 /// Serialization writes every field — the file is meant to be hand-edited,
 /// so defaults are spelled out, never omitted.
 #[derive(Debug, Serialize)]
@@ -770,6 +782,7 @@ struct RawSettingsDocOut<'a> {
     panel: RawPanelSettingsOut<'a>,
     safety: RawSafetySettingsOut,
     find: RawFindSettingsOut,
+    navigation: &'a helm_api::NavigationSettingsSnapshot,
 }
 
 #[derive(Debug, Serialize)]
@@ -916,6 +929,9 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         },
         find: FindSettings {
             record_recent_searches: doc.find.record_recent_searches.unwrap_or(false),
+        },
+        navigation: helm_api::NavigationSettingsSnapshot {
+            record_recent_folders: doc.navigation.record_recent_folders.unwrap_or(true),
         },
     })
 }

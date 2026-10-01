@@ -157,6 +157,10 @@ pub enum CoreError {
         /// I/O or missing-store detail.
         reason: String,
     },
+    #[error(transparent)]
+    Favorite(crate::FavoriteError),
+    #[error("The captured folder tab closed, moved, or navigated. Open Favorites again.")]
+    FolderTargetStale,
     /// A saved-search operation was refused or failed — see
     /// [`crate::SavedSearchError`] for each case. Nothing was written.
     #[error(transparent)]
@@ -1052,6 +1056,7 @@ impl From<crate::HotlistError> for CoreError {
                 CoreError::HotlistUnsupportedVersion { found, supported }
             }
             crate::HotlistError::Io { path, reason } => CoreError::HotlistIo { path, reason },
+            other => CoreError::Favorite(other),
         }
     }
 }
@@ -1278,6 +1283,59 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("check the hotlist file path and permissions, and ensure a store is attached"),
         ),
         CoreError::SavedSearch(inner) => saved_search_classification(inner),
+        CoreError::FolderTargetStale => (
+            Kind::FolderTargetStale,
+            None,
+            Some("open Favorites again for the current tab"),
+        ),
+        CoreError::Favorite(inner) => match inner {
+            crate::FavoriteError::Busy => (Kind::FavoriteBusy, None, Some("retry in a moment")),
+            crate::FavoriteError::Conflict => (
+                Kind::FavoriteConflict,
+                None,
+                Some("reload Favorites before saving"),
+            ),
+            crate::FavoriteError::Limit { field, max } => (
+                Kind::FavoriteLimit {
+                    field: field.clone(),
+                    max: *max,
+                },
+                Some(field.clone()),
+                Some("reduce this field or collection before saving"),
+            ),
+            crate::FavoriteError::Validation { field, .. } => (
+                Kind::FavoriteValidation {
+                    field: field.clone(),
+                },
+                Some(field.clone()),
+                Some("correct the highlighted field"),
+            ),
+            crate::FavoriteError::NotFound { id } => (
+                Kind::FavoriteNotFound,
+                Some(id.clone()),
+                Some("reload Favorites and select an existing record"),
+            ),
+            crate::FavoriteError::Ambiguous { name } => (
+                Kind::FavoriteAmbiguous,
+                Some(name.clone()),
+                Some("choose a stable favorite ID"),
+            ),
+            crate::FavoriteError::Syntax { path, .. } => (
+                Kind::HotlistSyntax,
+                Some(path.clone()),
+                Some("repair the Favorites file and refresh"),
+            ),
+            crate::FavoriteError::UnsupportedVersion { found, .. } => (
+                Kind::HotlistUnsupportedVersion,
+                Some(found.to_string()),
+                Some("upgrade Helm or restore the rollback backup"),
+            ),
+            crate::FavoriteError::Io { path, .. } => (
+                Kind::HotlistIo,
+                Some(path.clone()),
+                Some("check the Favorites path and permissions"),
+            ),
+        },
         CoreError::UnknownRecentSearch { index, .. } => (
             Kind::UnknownRecentSearch,
             Some(index.to_string()),

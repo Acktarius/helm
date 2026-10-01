@@ -30,6 +30,7 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (id === "palette.open") return "palette";
   if (id === "nav.history_list") return "history";
   if (requiresHotlistPicker(id)) return "hotlist";
+  if (id === "hotlist.manage_open") return "hotlist";
   if (id === "panel.drive_menu") return "locations";
   if (id === "ui.settings_open") return "settings";
   if (id === "ui.help_open") return "help";

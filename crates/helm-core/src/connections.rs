@@ -661,7 +661,7 @@ fn legacy_backup_path(path: &Path) -> PathBuf {
 /// Opaque record id: wall-clock nanos mixed with a process-local sequence
 /// counter and the pid. Never derived from a nickname or an endpoint, so it
 /// survives rename and stays unique within the store.
-fn generate_record_id(used: &HashSet<String>) -> String {
+pub(crate) fn generate_record_id(used: &HashSet<String>) -> String {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     loop {
         let nanos = SystemTime::now()

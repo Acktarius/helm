@@ -26,6 +26,10 @@ Mutations SHALL serialize the complete reload/validate/mutate/publish transactio
 
 Add SHALL append a new stable record for a new typed target even if its label already exists. Adding an already-saved target SHALL return its first existing record in saved order without overwriting or duplicating it. ID-addressed edit SHALL retain that record's position unless a separate reorder is requested. Remove SHALL affect only shortcut metadata. A last-mutation Undo token SHALL be bounded and revision-checked, never overwrite intervening edits, and never mutate files at a favorite target.
 
+#### Scenario: ID-addressed editing retains order
+- **WHEN** an existing favorite is edited by its stable ID without a reorder request
+- **THEN** its metadata changes in place and its saved list position remains unchanged
+
 #### Scenario: Same name saves distinct folders
 - **WHEN** folders `/client-a/src` and `/client-b/src` are added with label `src`
 - **THEN** both survive in order with distinct IDs and neither path replaces the other

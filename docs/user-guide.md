@@ -53,10 +53,9 @@ means the OS accepted the handoff, not that a window appeared.
 **Ctrl+T** / **Ctrl+W** open and close tabs. **Ctrl+U** swaps panes.
 **Ctrl+Left** / **Ctrl+Right** open the directory under the cursor in the other
 pane. **Alt+F1** / **Alt+F2** open the locations / drive menu for the left /
-right pane. **Ctrl+R** refreshes. **Ctrl+D** opens Favorites (Total
-Commander's directory hotlist); use **Add current** to save the active
-directory or choose a saved favorite to return to it. Favorites survive app
-restarts. **Alt+Down** is per-pane history. **Ctrl+H** toggles hidden files.
+right pane. **Ctrl+R** refreshes. **Ctrl+D** opens Favorites & folders (Total
+Commander's directory hotlist). Search saved places, recent folders and open
+tabs, or enter a folder path. **Alt+Down** is per-pane history. **Ctrl+H** toggles hidden files.
 
 On desktop, a plain row click places the cursor without changing selection;
 clicking in the inactive pane activates that pane first. **Ctrl+click** toggles
@@ -79,7 +78,7 @@ returns focus to the originating file list.
 Click blank space in a pane — below the last row, or anywhere in an empty
 folder — to make that pane active and clear its marks. The cursor stays where it
 was. Right-click blank space to open the **folder menu** instead: Paste, New
-Folder, New File, Refresh, Sort By a column, and Properties for the current
+Folder, New File, Add to Favorites, Refresh, Sort By a column, and Properties for the current
 folder itself. Opening it does not change your marks, and none of its actions
 use the marked files. If the pane shows another folder or tab by the time you
 choose an action, Helm refuses and asks you to open the menu again. An action
@@ -95,7 +94,7 @@ Ctrl+D; New folder lives on F7 in the shortcut bar.
 
 **It acts on the pane you are in.** The toolbar is one global strip over two
 panes, so every button resolves the active pane at the moment you click it —
-Favorites with the right pane focused saves or opens folders in the right pane.
+Favorites with the right pane focused opens its picker for the right pane.
 Nothing is decided when the button is drawn.
 
 **Settings, Keyboard Help and theme choices live in the toolbar's Settings control**,
@@ -106,6 +105,53 @@ named themes (Daylight, Night Helm, System, Dark) and More appearance settings.
 Cycle Theme remains available from the command palette; it is no longer a row
 in this menu. Every toolbar action is an existing command taking its existing
 route, so the keyboard shortcut for each one is unchanged.
+
+### Favorites & folders (desktop)
+
+Open with **Ctrl+D**, the toolbar's **Favorites**, a pane's star-and-chevron,
+or **Favorites…** in Locations. The pane entrance captures that pane even when
+the other one is active. The star opens the picker; **Add current folder** is
+the separate save action. **Add to Favorites** in the folder context menu saves
+the captured folder without changing file marks.
+
+Type a name, alias, group or part of a path. **All**, **Favorites**, **Recent**
+and **Open tabs** select the source. Arrow keys choose a result; its full path
+appears below the list. **Enter**, a row click or **Open** opens in the captured
+pane. **Ctrl+Enter** opens a new tab, and **Alt+Enter** opens in the other pane
+while preserving source focus and marks. The Open menu also offers a new tab
+in the other pane, Copy path and explicit switching to an existing tab.
+An Open tabs result switches to the exact named tab. These dialog keys stay
+inside the picker; your live Ctrl+D binding appears in its footer.
+
+Paste a full native folder path, `~/…`, `./…` or `../…`; relative paths use
+the invoking folder. **Tab** accepts an offered local folder completion and
+otherwise moves focus. Remote addresses connect only on explicit Open.
+Missing folders and stale captured tabs show a refusal and retain your query.
+**Escape**, Close or an outside click dismisses the picker; an outside click
+does not activate a file behind it.
+
+Favorites survive restart and may share a label: two folders named `src` are
+separate shortcuts. Saving the same target again says **Already saved**.
+**Saved** appears after persistence, with **Edit** and **Undo**. **Manage
+favorites** edits labels, exact targets, one-level groups, unique aliases and
+Alt+1…9 quick keys. Quick keys identify favorites independently of filtering.
+Move up/down or drag to reorder. Removing a shortcut or group never deletes
+folders; group removal moves its shortcuts to Ungrouped. Unsaved edits require
+Save, Discard changes or Keep editing. An external edit keeps your draft and
+asks you to reload and compare before saving over the new revision.
+
+A remote favorite refers to a saved connection and a folder within it. For an
+unsaved remote, Helm asks you to **Save connection** first. If saving the
+favorite then fails, retry that step without creating another connection.
+Sign-in and host-key decisions use the existing connection dialog. Forgotten
+connections and older unresolved routes stay visible for **Repair favorite…**.
+An accepted connection can still have a later listing error in the pane.
+
+Recent folders are bounded to 200 successful visits in this session. **Clear
+recent folders**, or disabling recording in **Settings → General**, clears
+them without changing favorites or tab history. An unreadable favorite store
+keeps the last valid cache and disables writes until **Reload favorites** succeeds.
+See [Favorites storage](favorites-store.md) for migration, limits and rollback.
 
 The window's own titlebar, minimise, maximise and close remain the ones your
 operating system draws. Helm does not paint its own.

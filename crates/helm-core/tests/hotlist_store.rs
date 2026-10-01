@@ -16,7 +16,12 @@ fn entry_pairs(store: &HotlistStore) -> Vec<(String, String)> {
         .expect("load hotlist")
         .entries()
         .iter()
-        .map(|entry| (entry.name.clone(), entry.path.display()))
+        .map(|entry| {
+            (
+                entry.name.clone(),
+                helm_core::favorite_target_display(&entry.target),
+            )
+        })
         .collect()
 }
 
@@ -63,7 +68,7 @@ path = "/home/me/downloads"
 }
 
 #[test]
-fn upsert_reloads_latest_file_updates_in_place_and_replaces_stale_temp() {
+fn add_reloads_latest_file_preserves_same_name_targets_and_ignores_stale_temp() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("hotlist.toml");
     let first = HotlistStore::at(&path);
@@ -89,21 +94,30 @@ fn upsert_reloads_latest_file_updates_in_place_and_replaces_stale_temp() {
         saved
             .entries()
             .iter()
-            .map(|entry| (entry.name.as_str(), entry.path.display()))
+            .map(|entry| (
+                entry.name.as_str(),
+                helm_core::favorite_target_display(&entry.target)
+            ))
             .collect::<Vec<_>>(),
         vec![
-            ("projects", "/new/projects".to_owned()),
+            ("projects", "/old/projects".to_owned()),
             ("downloads", "/downloads".to_owned()),
+            ("projects", "/new/projects".to_owned()),
         ]
     );
     assert_eq!(
         entry_pairs(&HotlistStore::at(&path)),
         vec![
-            ("projects".to_owned(), "/new/projects".to_owned()),
+            ("projects".to_owned(), "/old/projects".to_owned()),
             ("downloads".to_owned(), "/downloads".to_owned()),
+            ("projects".to_owned(), "/new/projects".to_owned()),
         ]
     );
-    assert!(!path.with_file_name("hotlist.toml.tmp").exists());
+    assert_eq!(
+        fs::read_to_string(path.with_file_name("hotlist.toml.tmp"))
+            .expect("unpublished stale file"),
+        "stale partial data"
+    );
 
     let persisted = fs::read_to_string(path).expect("read saved document");
     assert!(persisted.starts_with(&format!("version = {HOTLIST_SCHEMA_VERSION}")));
@@ -187,13 +201,14 @@ fn unsupported_version_has_its_own_error() {
 fn failed_save_leaves_the_previous_target_intact() {
     let dir = tempdir().expect("temp dir");
     let path = dir.path().join("hotlist.toml");
-    let temp_path = dir.path().join("hotlist.toml.tmp");
+    let lock_path = dir.path().join("hotlist.toml.lock");
     let store = HotlistStore::at(&path);
     store
         .upsert("kept", vp("/before"))
         .expect("seed persisted hotlist");
     let before = fs::read_to_string(&path).expect("read seed file");
-    fs::create_dir(&temp_path).expect("block temp-file write with a directory");
+    fs::remove_file(&lock_path).expect("remove fixture's unheld lock inode");
+    fs::create_dir(&lock_path).expect("block the transaction with a directory");
 
     assert!(matches!(
         store.upsert("lost", vp("/after")),

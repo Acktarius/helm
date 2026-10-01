@@ -1207,7 +1207,10 @@ Stdin grammar:
   query connection-attempt <attempt> [--generation G]
   query connection-attempts [--offset N] [--len N] [--generation G]
   query connection-attempt-subscribe <attempt>
-  query hotlist|find|view|quick-view|tab-history|session
+  query hotlist [JSON paging fields]
+  query folders [JSON text/source/paging fields]
+  query folder-context [left|right]
+  query find|view|quick-view|tab-history|session
   query saved-searches            # saved find searches (name, scope)
   query saved-search <JSON name>  # load one as a draft; starts nothing
   query recent-searches           # recent find criteria history (newest first)
@@ -4235,71 +4238,113 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
 #[derive(Debug, Clone, PartialEq)]
 enum Directive {
     /// `wait-file-tool <id>`: poll a file-tool request to a terminal state.
-    WaitFileTool { request_id: u64 },
+    WaitFileTool {
+        request_id: u64,
+    },
     /// `command <JSON Command>`: submit a typed API command and settle jobs.
-    Command { command: Command },
+    Command {
+        command: Command,
+    },
     /// `query-api <JSON Query>`: issue an exact addressed API query.
-    QueryApi { query: Query },
+    QueryApi {
+        query: Query,
+    },
     /// `query destination <pane>[ <row-name>]`: capture the directory for a
     /// later import. With a row name, look it up by name in `pane`'s current
     /// window and also capture its `source_id`/row identity — the shape
     /// `file.copy`/`file.move {"destination": …}` and `ImportFiles` need to
     /// target that child directory rather than the pane folder.
-    QueryDestination { pane: PaneSide, row: Option<String> },
+    QueryDestination {
+        pane: PaneSide,
+        row: Option<String>,
+    },
     /// `query properties-route <pane>`: which Properties dialog the pane's
     /// chosen set would open, and why — `Query::PropertiesRoute` with
     /// `probe_support`, so the answer reflects whether *this machine* has the
     /// route. Decides and reports; opens nothing, needs no desktop session.
-    QueryPropertiesRoute { pane: PaneSide },
+    QueryPropertiesRoute {
+        pane: PaneSide,
+    },
     /// `query export <pane>`: exact chosen file snapshot, including native paths.
-    QueryExport { pane: PaneSide },
+    QueryExport {
+        pane: PaneSide,
+    },
     /// `exec <command-id>` / `exec <command-id> <json>`: dispatch a
     /// registered command through `Command::Execute`, then settle + wait
     /// for listings to complete.
-    Exec { id: String, args: serde_json::Value },
+    Exec {
+        id: String,
+        args: serde_json::Value,
+    },
     /// Like [`Self::Exec`], but does **not** wait for listings — used to
     /// probe Slow / mid-hang `query window` before first-batch timeout.
-    ExecNoWait { id: String, args: serde_json::Value },
+    ExecNoWait {
+        id: String,
+        args: serde_json::Value,
+    },
     /// `exec-refused <command-id> [<json>]`: dispatch a command that the
     /// script expects core to refuse. The refusal is printed as
     /// `refused: {"id":…,"error":…}` and the script goes on, so a later
     /// query can prove the refusal left state alone; a command that is
     /// accepted fails the script.
-    ExecRefused { id: String, args: serde_json::Value },
+    ExecRefused {
+        id: String,
+        args: serde_json::Value,
+    },
     /// `navigate <JSON-encoded VPathRepr string>`: dispatch typed navigation
     /// through the same frontend command surface, then wait for its listing.
-    Navigate { path: VPathRepr },
+    Navigate {
+        path: VPathRepr,
+    },
     /// `wait`: block until every open tab's listing and both viewer targets'
     /// background searches are settled (or timeout).
     Wait,
     /// `query window <pane>`: print the pane's active tab's window rows and
     /// a deterministic JSON summary from the same result.
-    QueryWindow { pane: PaneSide },
+    QueryWindow {
+        pane: PaneSide,
+    },
     /// `query selection <pane>`: print `selection: <name> <name> …` (sorted)
     /// or `selection: (none)`.
-    QuerySelection { pane: PaneSide },
+    QuerySelection {
+        pane: PaneSide,
+    },
     /// `query selection-summary <pane>`: print bounded whole-selection
     /// aggregates for the pane's active tab, never the selected names.
-    QuerySelectionSummary { pane: PaneSide },
+    QuerySelectionSummary {
+        pane: PaneSide,
+    },
     /// `query pending-cut <pane>`: print `pending-cut: <name> <name> …`
     /// (sorted) or `pending-cut: (none)` — the rows the owned Cut offer is
     /// still waiting to move, read from `Row::pending_cut`.
-    QueryPendingCut { pane: PaneSide },
+    QueryPendingCut {
+        pane: PaneSide,
+    },
     /// `query restore-previous <pane>`: print `restore-previous: available`
     /// or `restore-previous: unavailable` from the pane's active
     /// `TabSnapshot`, which is the signal a pane offers the action from.
-    QueryRestorePrevious { pane: PaneSide },
+    QueryRestorePrevious {
+        pane: PaneSide,
+    },
     /// `query reconciliation <pane>`: print the bounded outcome of the last
     /// completed operation on the pane's active tab as JSON, or
     /// `reconciliation: (none)`. Counts and a job id — never a source set.
-    QueryReconciliation { pane: PaneSide },
+    QueryReconciliation {
+        pane: PaneSide,
+    },
     /// `query cursor <pane>`: print `cursor: <name>` or `cursor: (none)`.
-    QueryCursor { pane: PaneSide },
+    QueryCursor {
+        pane: PaneSide,
+    },
     /// `query path <pane>`: print `path: <vpath>` for the pane's active tab.
-    QueryPath { pane: PaneSide },
+    QueryPath {
+        pane: PaneSide,
+    },
     /// `query listing-status <pane>`: print `enumeration_phase:` /
     /// `listing_error:` from the pane's active window (listing deadlines).
-    QueryListingStatus { pane: PaneSide },
+    QueryListingStatus {
+        pane: PaneSide,
+    },
     /// `query locations`: print each Location via [`Query::Locations`]
     /// (ids/labels/kinds/roots/availability/raw capacity). Does **not** go through
     /// `locations.list`'s command handler, which discards the `Vec`.
@@ -4318,12 +4363,16 @@ enum Directive {
     /// `query discovery-status [--subscriber N]`: print the authoritative
     /// discovery snapshot from [`Query::DiscoveryStatus`] as one JSON line.
     /// Naming a subscriber also collects that view's finished round.
-    QueryDiscoveryStatus { subscriber: Option<u64> },
+    QueryDiscoveryStatus {
+        subscriber: Option<u64>,
+    },
     /// `query network-shares`: print cached SMB server/share controls as JSON.
     QueryNetworkShares,
     /// `query pane-chrome <pane>`: resolve the pane's opaque active tab and
     /// print its bounded core-owned chrome (never rows or total).
-    QueryPaneChrome { pane: PaneSide },
+    QueryPaneChrome {
+        pane: PaneSide,
+    },
     /// `query connections`: print saved connection status and shared Location
     /// identity via [`Query::Connections`].
     QueryConnections,
@@ -4331,7 +4380,9 @@ enum Directive {
     /// addresses — the read that makes `connections.create`'s store-assigned
     /// id observable. `(none)` when nothing carries it, because absence is
     /// data on this query, not a refusal.
-    QueryConnectionRecord { id: String },
+    QueryConnectionRecord {
+        id: String,
+    },
     /// `query connection-attempts [--offset N] [--len N] [--generation G]`:
     /// print one bounded page over pending + retained attempt outcomes (or the
     /// re-anchor answer) from [`Query::ConnectionAttempts`] as one JSON line.
@@ -4347,31 +4398,43 @@ enum Directive {
     },
     /// `query connection-attempt-subscribe <attempt>`: join one more anonymous
     /// observer to a pending attempt and print how many it now serves.
-    QueryConnectionAttemptSubscribe { attempt: u64 },
-    /// `query hotlist`: print one exact JSON name/path record per persisted
-    /// entry, in stored order, via [`Query::Hotlist`].
-    QueryHotlist,
+    QueryConnectionAttemptSubscribe {
+        attempt: u64,
+    },
+    /// `query hotlist [JSON paging fields]`: one bounded, revisioned page.
+    QueryHotlist {
+        query: Query,
+    },
+    QueryFolders {
+        query: Query,
+    },
     /// `query saved-searches`: one `saved-searches: {"name":…,"scope":…}`
     /// record per saved search, in saved order, via [`Query::SavedSearches`].
     QuerySavedSearches,
     /// `query saved-search <JSON name>`: load one saved search as a draft
     /// (`saved-search: {"name":…,"criteria":…,"roots":…}`) via
     /// [`Query::SavedSearch`]. Nothing is started.
-    QuerySavedSearch { name: String },
+    QuerySavedSearch {
+        name: String,
+    },
     /// `query recent-searches`: one `recent-searches: {"recording":…,
     /// "entries":[…],"record_error":…}` record via [`Query::RecentSearches`].
     QueryRecentSearches,
     /// `query recent-search <index>`: load one recent entry as a draft
     /// (`recent-search: {"index":…,"criteria":…,"roots":…}`) via
     /// [`Query::RecentSearch`]. Nothing is started.
-    QueryRecentSearch { index: u32 },
+    QueryRecentSearch {
+        index: u32,
+    },
     /// `query find`: print active find-session hits (full VPath per line), or
     /// fail when no session is attached.
     QueryFind,
     /// `query find-status [--session N]`: print the active find session's
     /// counts, phase, typed outcome and submitted criteria — no hit rows —
     /// via [`Query::FindStatus`]; `--session` refuses a replaced session.
-    QueryFindStatus { session: Option<u64> },
+    QueryFindStatus {
+        session: Option<u64>,
+    },
     /// `query find-skipped [--session N] [--offset N] [--len N]`: print one
     /// page of the active find session's skipped entries with their typed
     /// reasons via [`Query::FindSkipped`].
@@ -4393,7 +4456,10 @@ enum Directive {
     /// `query find-preview --session N --hit H`: print one hit's bounded
     /// text context (match line, context lines, changed / unsupported /
     /// unreadable) via [`Query::FindPreview`].
-    QueryFindPreview { session: u64, hit: u64 },
+    QueryFindPreview {
+        session: u64,
+        hit: u64,
+    },
     /// `query view`: print the active viewer window (text / hex / image meta)
     /// at the current `view.goto` offset, or fail when no session is attached.
     QueryView,
@@ -4876,7 +4942,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             let mut it = rest.splitn(2, char::is_whitespace);
             let sub = it.next().unwrap_or("");
             match sub {
-                "locations" | "network-shares" | "discovered-locations" | "connections" | "hotlist"
+                "locations" | "network-shares" | "discovered-locations" | "connections"
                 | "saved-searches" | "recent-searches" => {
                     if !it.next().unwrap_or("").trim().is_empty() {
                         return Err(CliError::Msg(format!(
@@ -4888,11 +4954,37 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         "discovered-locations" => Directive::QueryDiscoveredLocations,
                         "network-shares" => Directive::QueryNetworkShares,
                         "connections" => Directive::QueryConnections,
-                        "hotlist" => Directive::QueryHotlist,
                         "saved-searches" => Directive::QuerySavedSearches,
                         "recent-searches" => Directive::QueryRecentSearches,
                         _ => unreachable!("matched a no-pane query"),
                     })
+                }
+                "hotlist" => {
+                    let fields = it.next().unwrap_or("").trim();
+                    let query = if fields.is_empty() { Query::hotlist() } else {
+                        let fields: serde_json::Value = serde_json::from_str(fields)
+                            .map_err(|error| CliError::Msg(format!("query hotlist expects JSON paging fields: {error}")))?;
+                        if !fields.is_object() || fields.as_object().is_some_and(|fields| fields.keys().any(|key| !matches!(key.as_str(), "offset" | "len" | "expected_revision" | "filter"))) {
+                            return Err(CliError::Msg("query hotlist accepts offset, len, expected_revision and filter".into()));
+                        }
+                        serde_json::from_value(serde_json::json!({"Hotlist": fields}))
+                            .map_err(|error| CliError::Msg(format!("query hotlist: {error}")))?
+                    };
+                    Ok(Directive::QueryHotlist { query })
+                }
+                "folders" => {
+                    let fields = it.next().unwrap_or("").trim();
+                    let query = if fields.is_empty() { helm_api::FolderSearchArgs::default() } else {
+                        serde_json::from_str(fields).map_err(|error| CliError::Msg(format!("query folders expects typed JSON fields: {error}")))?
+                    };
+                    Ok(Directive::QueryFolders { query: Query::FolderSearch { query } })
+                }
+                "folder-context" => {
+                    let pane = match it.next().unwrap_or("").trim() {
+                        "" => None, "left" => Some(PaneSide::Left), "right" => Some(PaneSide::Right),
+                        _ => return Err(CliError::Msg("query folder-context accepts left or right".into())),
+                    };
+                    Ok(Directive::QueryFolders { query: Query::FolderContext { pane } })
                 }
                 "network-catalogue" => parse_network_catalogue(it.next().unwrap_or("").trim()),
                 "connection-record" => parse_connection_record(it.next().unwrap_or("").trim()),
@@ -5406,15 +5498,19 @@ fn format_selection_summary(
 
 /// The result DTO a mutating `exec` answers with, when it answers one at all.
 ///
-/// In this grammar that is only `ContextScope`. `connections.create` and
+/// Favorites return the committed revision, stable ID and session Undo token.
+/// `connections.create` and
 /// `.update` answer with unit (`Ok(())`), not the persisted record — a store
 /// assigned id is read back with `query connection-record <id>` (see
 /// [`format_connection_record`]), so there is no `QueryResult::ConnectionRecord`
-/// arm to print here. `Exec`/`ExecNoWait` share the older `ContextScope`-only
-/// behaviour.
+/// arm to print here.
 fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
     match result {
         QueryResult::ContextScope(scope) => json_record("context-scope", scope),
+        QueryResult::FavoriteMutation(result) => json_record("favorite-mutation", result),
+        QueryResult::FolderDestination(result) => json_record("folder-destination", result),
+        QueryResult::FolderOpen(result) => json_record("folder-open", result),
+        QueryResult::FolderCompletion(result) => json_record("folder-completion", result),
         _ => Ok(String::new()),
     }
 }
@@ -5552,8 +5648,12 @@ fn format_connection_attempt_subscribe(
 
 /// Persisted directory shortcuts through [`Query::Hotlist`]. JSON records
 /// keep names and paths exact even when either contains spaces or punctuation.
-fn format_hotlist(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
-    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Hotlist)
+fn format_hotlist(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    query: Query,
+) -> Result<String, CliError> {
+    let result = handle_query(Some(ws), &ctx.registry, &ctx.keymap, query)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     let entries = match result {
         QueryResult::Hotlist(entries) => entries,
@@ -5561,11 +5661,7 @@ fn format_hotlist(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, C
             unreachable!("Query::Hotlist always answers with QueryResult::Hotlist, got {other:?}")
         }
     };
-    let mut out = String::new();
-    for entry in &entries {
-        out.push_str(&json_record("hotlist", entry)?);
-    }
-    Ok(out)
+    json_record("hotlist", &entries)
 }
 
 /// Locations registry through [`Query::Locations`] — same wire as desktop.
@@ -5709,8 +5805,8 @@ fn format_location_line(loc: &helm_core::Location) -> String {
 /// - `query tab-history` — active tab back/forward stacks via
 ///   [`Query::TabHistory`] (`back: <path>` / `forward: <path>` per entry, or
 ///   `(none)` when empty)
-/// - `query hotlist` — one exact `hotlist: {"name":...,"path":...}` JSON
-///   record per entry from [`Query::Hotlist`], in persisted order
+/// - `query hotlist [JSON paging fields]` — one bounded typed `hotlist:` page
+///   with stable IDs, typed targets and revision from [`Query::Hotlist`]
 ///
 /// Optional `drives_fixture` injects a JSON drive probe (see
 /// [`load_drives_fixture`]) so locations list/open can be proven without a
@@ -6125,7 +6221,8 @@ pub fn run_workspace_with_queue(
                 } else {
                     args
                 };
-                let outcome = execute_workspace_command(&mut ws, Command::Execute { id, args })?;
+                let outcome =
+                    execute_workspace_command_inner(&mut ws, Command::Execute { id, args }, false)?;
                 if let Some(result) = outcome {
                     print!("{}", format_exec_result(&result)?);
                 }
@@ -6322,8 +6419,19 @@ pub fn run_workspace_with_queue(
                     format_connection_attempt_subscribe(&mut ws, &ctx, attempt)?
                 );
             }
-            Directive::QueryHotlist => {
-                print!("{}", format_hotlist(&mut ws, &ctx)?);
+            Directive::QueryHotlist { query } => {
+                print!("{}", format_hotlist(&mut ws, &ctx, query)?);
+            }
+            Directive::QueryFolders { query } => {
+                let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
+                    .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                match result {
+                    QueryResult::FolderSearch(page) => print!("{}", json_record("folders", &page)?),
+                    QueryResult::FolderContext(context) => {
+                        print!("{}", json_record("folder-context", &context)?)
+                    }
+                    _ => unreachable!("folder query has a typed folder result"),
+                }
             }
             Directive::QuerySavedSearches => {
                 let result = handle_query(
@@ -6586,6 +6694,7 @@ fn apply_workspace_connections(
 
     let store = connection_store_from_flag(connections.connections_store.clone())?;
     ws.set_connection_store(store);
+    ws.set_folder_connection_options(auto_reconnect_opts_from_sftp(sftp));
     ws.set_settings_store(settings_store_from_flag(
         connections.settings_store.clone(),
     )?);
@@ -6861,7 +6970,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
          panel.sort_direction={} safety.confirm_permanent_delete={} \
-         find.record_recent_searches={}\n",
+         find.record_recent_searches={} navigation.record_recent_folders={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -6879,6 +6988,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         sort_direction_str(snapshot.panel.sort_direction),
         snapshot.safety.confirm_permanent_delete,
         snapshot.find.record_recent_searches,
+        snapshot.navigation.record_recent_folders,
     ))
 }
 
@@ -6890,7 +7000,7 @@ const SETTINGS_FIELD_NAMES: &str =
      keymap.preset, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
-     find.record_recent_searches";
+     find.record_recent_searches, navigation.record_recent_folders";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -6952,6 +7062,7 @@ pub fn run_settings_set_with(
     let mut density = None;
     let mut icon_size = None;
     let mut record_recent_searches = None;
+    let mut record_recent_folders = None;
 
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
@@ -6980,6 +7091,9 @@ pub fn run_settings_set_with(
         }
         "find.record_recent_searches" => {
             record_recent_searches = Some(parse_settings_bool(field, value)?)
+        }
+        "navigation.record_recent_folders" => {
+            record_recent_folders = Some(parse_settings_bool(field, value)?)
         }
         other => {
             return Err(CliError::Msg(format!(
@@ -7022,6 +7136,7 @@ pub fn run_settings_set_with(
             density,
             icon_size,
             record_recent_searches,
+            record_recent_folders,
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -9542,11 +9657,32 @@ pub fn execute_workspace_command(
     workspace: &mut Workspace,
     command: Command,
 ) -> Result<Option<QueryResult>, CliError> {
+    execute_workspace_command_inner(workspace, command, true)
+}
+
+fn execute_workspace_command_inner(
+    workspace: &mut Workspace,
+    command: Command,
+    wait_folders: bool,
+) -> Result<Option<QueryResult>, CliError> {
     let registry = build_registry()?;
     let result = handle_command(workspace, &registry, command);
     let pending = workspace.take_pending_executable_launch();
     let outcome = helm_core::merge_pending_executable_launch(result, pending)
         .map_err(|e| CliError::Msg(describe_api_error(&e)));
+    let outcome = match outcome {
+        Ok(Some(QueryResult::FolderOpen(result)))
+            if wait_folders && result.status == helm_api::FolderWorkStatus::Pending =>
+        {
+            workspace
+                .wait_folder_open(&result.intent, OPEN_SETTLE)
+                .map(|result| Some(QueryResult::FolderOpen(result)))
+                .map_err(|error| {
+                    CliError::Msg(describe_api_error(&helm_api::ApiError::from(error)))
+                })
+        }
+        outcome => outcome,
+    };
     // The CLI runs scripts, not an event loop. A command that started an
     // off-lock OS mount settles it here, so the next line of the script sees
     // the location and the navigation it asked for — and its failure.
@@ -10588,6 +10724,7 @@ mod tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_recent_folders: None,
             },
         )
         .expect("settings update must succeed");

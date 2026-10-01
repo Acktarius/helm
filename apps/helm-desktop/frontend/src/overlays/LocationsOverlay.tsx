@@ -54,6 +54,7 @@ export interface LocationsOverlayProps {
   onNetworkLocation: (draft: NetworkLocationDraft) => void;
   /** Manage saved opens the existing saved-locations editor. */
   onManageSaved: () => void;
+  onFavorites?: () => void;
   /** More than one mount is an explicit question, never a guess. */
   onChooseMount: (row: SwitcherRow, candidates: CatalogueMount[]) => void;
   onCancel: () => void;
@@ -71,6 +72,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   let dialogRef: HTMLDialogElement | undefined;
   /** Set before `.close()` so the single `onClose` path can tell confirm from cancel. */
   let confirmed: LocationActivation = null;
+  let favoritesRequested = false;
   let alive = true;
   let read = 0;
 
@@ -175,6 +177,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
   }
 
   function onDialogClose() {
+    if (favoritesRequested) { props.onFavorites?.(); return; }
     const outcome = confirmed;
     confirmed = null;
     routeLocationActivation(outcome, {
@@ -369,6 +372,9 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
         </Show>
       </div>
       <div class="locations-menu__footer">
+        <Show when={props.onFavorites}><button type="button" class="locations-menu__link"
+          data-testid="locations-favorites" data-location-focus disabled={busy()}
+          onClick={() => { favoritesRequested = true; requestClose(); }}>Favorites…</button></Show>
         <button
           type="button"
           class="locations-menu__link"

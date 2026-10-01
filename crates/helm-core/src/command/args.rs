@@ -32,12 +32,8 @@ pub struct PatternArgs {
     pub pattern: String,
 }
 
-/// Identifies one hotlist entry by its stored label (`hotlist.go`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct HotlistTargetArgs {
-    /// The hotlist entry's label, as added via `hotlist.add`.
-    pub name: String,
-}
+/// Stable favorite ID, or an unambiguous legacy label, plus captured destination.
+pub use helm_api::HotlistGoArgs as HotlistTargetArgs;
 
 /// Which pane a pane-targeted command acts on.
 ///
@@ -542,7 +538,8 @@ mod tests {
     #[test]
     fn hotlist_target_args_round_trips_through_json() {
         let args = HotlistTargetArgs {
-            name: "projects".into(),
+            name: Some("projects".into()),
+            ..Default::default()
         };
         let value = serde_json::to_value(&args).expect("HotlistTargetArgs should serialize");
         let round_tripped: HotlistTargetArgs =

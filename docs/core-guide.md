@@ -266,6 +266,9 @@ Test core logic against `FakeVfs`, not a real disk. Real-disk tests exist to
 validate *providers*, not the engine above them.
 
 ```rust
+// Identity-only route-policy tests can opt into Local/Network/Archive using
+// `.with_kind(ProviderKind::Local)`. The default is Virtual; the fixture
+// remains in memory and never gains native OS path capabilities.
 let vfs = FakeVfs::builder()
     .dir("/")
     .dir("/src")

@@ -74,6 +74,7 @@ impl Workspace {
     /// [`super::pane::PaneColumn::close_tab`] for the full contract
     /// (including index-range checking and active-index adjustment).
     pub fn close_tab(&mut self, side: PaneSide, index: usize) -> Result<()> {
+        self.record_successful_folder_visits();
         // Read the id BEFORE the close, and forget the tab's per-tab state
         // only AFTER it succeeded — a refused close must leave everything
         // exactly as it was.

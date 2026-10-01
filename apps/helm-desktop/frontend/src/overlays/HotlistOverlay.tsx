@@ -1,191 +1,377 @@
-/**
- * Hotlist picker — list `Query::Hotlist`, add current, go by name.
- * Opened for Ctrl+D (`hotlist.go` needsHotlist), not via NamePrompt.
- *
- * Dismisses via native `HTMLDialogElement.close()` (D8 / IntroOverlay): Esc,
- * Cancel, and successful Go all call `.close()`; parent reacts to `onClose`.
- */
-import { createResource, createSignal, For, onMount, Show } from "solid-js";
-
-import type { HotlistEntry } from "../generated/api";
+import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { query } from "../api";
+import { execute } from "../coreCommandGateway";
+import { onFavoritesInvalidated } from "../events";
+import type { FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, HotlistWindow, PaneSide, ResolvedFolderDestination } from "../generated/api";
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
+import { AddNetworkLocationOverlay } from "./AddNetworkLocationOverlay";
+import type { NetworkLocationDraft } from "./addNetworkLocation";
+import { FavoritesManagerOverlay } from "./FavoritesManagerOverlay";
+import type { FavoriteDraft } from "./favoritesManager";
 import { closeShellDialog } from "./dialog";
-import {
-  addCurrentToHotlist,
-  clampHotlistIndex,
-  goToHotlistEntry,
-  loadHotlist,
-} from "./hotlist";
+import { trapTabFocus } from "./focusTrap";
+import { FolderPickerController, FOLDER_SOURCES, folderDisplayPath, folderRowAction, folderRowSources, isExplicitFolderPath, type FolderPickerState } from "./folderPicker";
+import { captureFolderContext } from "./hotlist";
+import { loadPaletteCommands } from "./palette";
+import "../styles/favorites.css";
 
 export interface HotlistOverlayProps {
-  /** After a successful go — parent closes + refetches workspace. */
+  pane?: PaneSide;
+  capture?: Promise<FolderOpenContext>;
+  initialManage?: boolean;
+  initialFeedback?: FavoriteMutationResult;
+  initialAdd?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  onLocations?: (pane: PaneSide) => void;
+}
+const EMPTY: FolderPickerState = { text: "", source: "all", page: null, selectedId: null, selectionMissing: false, loading: true, opening: false, error: null, refusal: null, progress: null };
+function Glyph(props: { path: string }) {
+  return <svg class="favorites-picker__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={props.path} /></svg>;
 }
 
 export function HotlistOverlay(props: HotlistOverlayProps) {
-  const [entries, { mutate }] = createResource(loadHotlist);
-  const [selected, setSelected] = createSignal(0);
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-  let dialogRef: HTMLDialogElement | undefined;
-  /** Set before `.close()` so the single `onClose` path can tell confirm from cancel. */
-  let confirmed = false;
+  const [context] = createResource(() => props.capture ?? captureFolderContext(props.pane));
+  const [state, setState] = createSignal(EMPTY);
+  const [text, setText] = createSignal("");
+  const [path, setPath] = createSignal<ResolvedFolderDestination | null>(null);
+  const [pathError, setPathError] = createSignal<string | null>(null);
+  const [completion, setCompletion] = createSignal<FolderCompletionWindow | null>(null);
+  const [pathIndex, setPathIndex] = createSignal(-1);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+  const [saving, setSaving] = createSignal(false);
+  const [feedback, setFeedback] = createSignal<FavoriteMutationResult | null>(props.initialFeedback ?? null);
+  const [pendingFavorite, setPendingFavorite] = createSignal<FavoriteRecord | null>(null);
+  const [remoteDraft, setRemoteDraft] = createSignal<FolderFavoriteDraft | null>(null);
+  const [unsavedFavorite, setUnsavedFavorite] = createSignal<Partial<FavoriteDraft> | null>(null);
+  const [currentDraft, setCurrentDraft] = createSignal<FolderFavoriteDraft | null>(null);
+  const [currentError, setCurrentError] = createSignal<string | null>(null);
+  const [store, setStore] = createSignal<HotlistWindow | null>(null);
+  const [reconnect, setReconnect] = createSignal<{ draft: NetworkLocationDraft; attempt: number } | null>(null);
+  const [manager, setManager] = createSignal<{ id?: string; draft?: Partial<FavoriteDraft> } | null>(props.initialManage ? {} : null);
+  const [menu, setMenu] = createSignal(false);
+  const [binding, setBinding] = createSignal("");
+  const completionIntent = "favorite-complete-" + crypto.randomUUID();
+  let completionIssued = false, pathRead = 0, confirmed = false, alive = true, composing = false;
+  let controller: FolderPickerController | undefined;
+  let dialog: HTMLDialogElement | undefined, search: HTMLInputElement | undefined;
 
-  onMount(() => {
-    dialogRef?.showModal();
+  const explicit = () => isExplicitFolderPath(text());
+  const selectedRow = () => { state(); return controller?.selected() ?? null; };
+  const selectedDestination = () => pathIndex() < 0 ? path() : completion()?.rows[pathIndex()]?.destination ?? null;
+  const optionId = (id: string) => "folder-option-" + encodeURIComponent(id);
+  const selectedOption = () => explicit()
+    ? (selectedDestination() ? optionId(pathIndex() < 0 ? "path" : "complete-" + pathIndex()) : undefined)
+    : (state().selectedId ? optionId(state().selectedId!) : undefined);
+  const busy = () => state().opening || saving();
+  const bindings = () => state().page?.bindings;
+  const canOpen = () => !busy() && !state().loading && !!context() && (explicit() ? !!selectedDestination() : !!controller?.selected());
+
+  createEffect(() => {
+    const captured = context();
+    if (!captured || controller) return;
+    controller = new FolderPickerController(captured, setState);
+    void controller.search("", "all"); position(); queueMicrotask(() => search?.focus());
+    void refreshCurrent();
+    if (props.initialAdd) void addCurrent();
   });
-
-  function list(): HotlistEntry[] {
-    return entries() ?? [];
+  function position() {
+    if (!dialog) return;
+    const pane = context()?.source.pane ?? props.pane;
+    const anchor = pane ? document.querySelector('[data-testid="pane-' + pane + '-breadcrumbs"]') : null;
+    const rect = anchor?.getBoundingClientRect(), bounds = dialog.getBoundingClientRect();
+    if (rect && window.innerHeight - rect.bottom > Math.min(bounds.height, 240)) {
+      dialog.style.margin = "0";
+      dialog.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - bounds.width - 8)) + "px";
+      dialog.style.top = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - bounds.height - 8)) + "px";
+    } else { dialog.style.margin = "auto"; dialog.style.left = ""; dialog.style.top = ""; }
+  }
+  onMount(() => {
+    dialog?.showModal(); search?.focus(); position();
+    void loadPaletteCommands("hotlist.go").then(commands => {
+      if (alive) setBinding(commands.find(command => command.id === "hotlist.go")?.bindings.join(" / ") ?? "");
+    }).catch(() => {}); // Optional hints do not determine command behavior.
+    window.addEventListener("resize", position);
+    const observer = new ResizeObserver(position);
+    let unlisten: (() => void) | undefined;
+    void onFavoritesInvalidated(() => { void controller?.refresh(); void refreshCurrent(); })
+      .then(stop => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
+    if (dialog) observer.observe(dialog);
+    onCleanup(() => { unlisten?.(); observer.disconnect(); window.removeEventListener("resize", position); });
+  });
+  onCleanup(() => {
+    alive = false; pathRead += 1; controller?.dispose();
+    if (completionIssued) void execute("folders.cancel", { intent: completionIntent }).catch(() => {});
+  });
+  function close() { closeShellDialog(dialog); }
+  function onClose() { controller?.dispose(); if (confirmed) props.onConfirm(); else props.onCancel(); }
+  async function refreshCurrent() {
+    const captured = context(); if (!captured) return;
+    try {
+      const result = await query({ Hotlist: { len: 0, offset: 0 } });
+      if (alive && "Hotlist" in result) setStore(result.Hotlist);
+    } catch (error) { if (alive) setCurrentError(String(error)); }
+    try {
+      const result = await query({ FolderFavoriteDraft: { source: captured.source } });
+      if (alive && "FolderFavoriteDraft" in result) { setCurrentDraft(result.FolderFavoriteDraft); setCurrentError(null); }
+    } catch (error) {
+      if (alive) { setCurrentDraft(null); setCurrentError(error instanceof Error ? error.message : String(error)); }
+    }
   }
 
-  function highlight(): number {
-    return clampHotlistIndex(selected(), list().length);
+  async function input(value: string) {
+    setText(value); setPath(null); setPathError(null); setCompletion(null); setPathIndex(-1);
+    const read = ++pathRead, captured = context();
+    if (!captured || !controller) return;
+    void controller.search(value, state().source);
+    if (!isExplicitFolderPath(value)) {
+      if (completionIssued) { completionIssued = false; void execute("folders.cancel", { intent: completionIntent }).catch(() => {}); }
+      return;
+    }
+    try {
+      const response = await execute("folders.resolve", { path: value, context: captured });
+      if (!alive || read !== pathRead) return;
+      if (!response || !("FolderDestination" in response)) throw new Error("expected a folder destination");
+      setPath(response.FolderDestination);
+    } catch (error) { if (alive && read === pathRead) setPathError(error instanceof Error ? error.message : String(error)); }
+    if (!alive || read !== pathRead) return;
+    // Only explicitly typed local parents are enumerated.
+    if (/^[^/\\]+:\/\//.test(value) || value.startsWith("\\\\")) return;
+    try {
+      completionIssued = true;
+      const response = await execute("folders.complete", { intent: completionIntent, generation: read, text: value, context: captured, len: 50 });
+      if (!response || !("FolderCompletion" in response)) throw new Error("expected folder completion");
+      let page = response.FolderCompletion;
+      while (alive && read === pathRead) {
+        setCompletion(page);
+        if (page.status !== "pending") break;
+        await new Promise(resolve => setTimeout(resolve, 20));
+        if (!alive || read !== pathRead) return;
+        const result = await query({ FolderCompletion: { intent: completionIntent, generation: read } });
+        if (!("FolderCompletion" in result)) throw new Error("expected folder completion");
+        page = result.FolderCompletion;
+      }
+    } catch (error) {
+      if (alive && read === pathRead) setCompletion({ intent: completionIntent, generation: read, text: value, status: "failed", rows: [], scanned: 0, incomplete: false,
+        error: { kind: "Vfs", reason: error instanceof Error ? error.message : String(error), action: null, target: null } });
+    }
   }
-
-  function requestClose() {
-    closeShellDialog(dialogRef);
+  async function activate(mode?: FolderOpenMode) {
+    if (!canOpen() || !controller) return;
+    setMenu(false); setActionError(null);
+    const destination = explicit() ? { target: selectedDestination()!.target } : undefined;
+    const result = await controller.activate(mode, destination);
+    if (result && alive && dialog?.open) { confirmed = true; close(); }
   }
-
   async function addCurrent() {
-    setBusy(true);
-    setError(null);
+    if (busy() || !context()) return;
+    setSaving(true); setActionError(null);
     try {
-      const refreshed = await addCurrentToHotlist();
-      mutate(refreshed);
-      // Highlight the last entry — typically the one just added.
-      setSelected(Math.max(0, refreshed.length - 1));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+      const result = await query({ FolderFavoriteDraft: { source: context()!.source } });
+      if (!("FolderFavoriteDraft" in result)) throw new Error("expected a captured favorite draft");
+      if (!result.FolderFavoriteDraft.target) { setRemoteDraft(result.FolderFavoriteDraft); return; }
+      await saveFavorite();
+    } catch (error) { setActionError(error instanceof Error ? error.message : String(error)); }
+    finally { if (alive) setSaving(false); }
   }
-
-  async function go(name: string) {
-    setBusy(true);
-    setError(null);
+  async function saveFavorite(record?: FavoriteRecord) {
+    setSaving(true); setActionError(null);
     try {
-      await goToHotlistEntry(name);
-      confirmed = true;
-      requestClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setBusy(false);
+      const result = await execute("hotlist.add", { ...(record ? { record } : { source: context()!.source }), expected_revision: state().page?.store_revision });
+      if (!result || !("FavoriteMutation" in result)) throw new Error("expected a persisted favorite result");
+      if (!alive) return;
+      setFeedback(result.FavoriteMutation); setPendingFavorite(null); setUnsavedFavorite(null);
+      await controller?.refresh(); await refreshCurrent();
+    } catch (error) {
+      if (alive) { if (record) setPendingFavorite(record); setActionError((record ? "Connection saved; favorite not saved. " : "") + (error instanceof Error ? error.message : String(error))); }
+    } finally { if (alive) setSaving(false); }
+  }
+  function savedConnection(id: string | null) {
+    const draft = remoteDraft(); setRemoteDraft(null);
+    if (!draft?.connection) return;
+    if (!id) {
+      setUnsavedFavorite({ name: draft.name, targetKind: "saved_connection", relativePath: draft.connection.relative_path });
+      setActionError("Connection saved; favorite not saved. Choose the saved connection to finish saving this folder.");
+      return;
     }
+    const record: FavoriteRecord = { id: "", name: draft.name,
+      target: { kind: "saved_connection", connection_id: id, relative_path: draft.connection.relative_path } };
+    setPendingFavorite(record); void saveFavorite(record);
   }
-
-  function confirmSelected() {
-    const items = list();
-    if (items.length === 0) return;
-    const entry = items[highlight()];
-    if (!entry) return;
-    void go(entry.name);
+  function networkDraft(draft: FolderFavoriteDraft): NetworkLocationDraft {
+    const remote = draft.connection!;
+    return remote.kind === "sftp"
+      ? { type: "sftp", intent: "save", nickname: remote.host, host: remote.host, port: remote.port ?? 22, username: remote.username ?? "", remote_root: remote.remote_root ?? "/", auto_reconnect: false }
+      : { type: "smb", intent: "save", nickname: remote.host, host: remote.host, share: remote.share ?? "", auto_reconnect: false };
   }
-
-  function onDialogClose() {
-    if (confirmed) {
-      confirmed = false;
-      props.onConfirm();
-    } else {
-      props.onCancel();
-    }
+  async function signIn() {
+    const attempt = state().progress?.connection_attempt;
+    if (attempt == null || busy()) return;
+    try {
+      const result = await query({ ConnectionAttempt: { attempt } });
+      if (!("ConnectionAttempt" in result) || !result.ConnectionAttempt) throw new Error("This sign-in is no longer available. Open the folder again.");
+      const endpoint = result.ConnectionAttempt.endpoint;
+      const draft: NetworkLocationDraft = endpoint.kind === "sftp"
+        ? { type: "sftp", intent: "connect", nickname: endpoint.host, host: endpoint.host, port: endpoint.port, username: endpoint.username, remote_root: endpoint.remote_root ?? "/", auto_reconnect: false }
+        : { type: "smb", intent: "connect", host: endpoint.host, share: endpoint.share ?? "", auto_reconnect: false };
+      setReconnect({ draft, attempt });
+    } catch (error) { setActionError(error instanceof Error ? error.message : String(error)); }
   }
-
+  async function retryOpen() {
+    setReconnect(null);
+    const result = await controller?.retry();
+    if (result && alive && dialog?.open) { confirmed = true; close(); }
+  }
+  async function undo() {
+    const saved = feedback(); if (!saved?.undo_token || busy()) return;
+    setSaving(true); setActionError(null);
+    try { await execute("hotlist.undo", { expected_revision: saved.revision, mutation: { kind: "undo", token: saved.undo_token } }); setFeedback(null); await controller?.refresh(); await refreshCurrent(); }
+    catch (error) { setActionError(error instanceof Error ? error.message : String(error)); }
+    finally { setSaving(false); }
+  }
+  async function manage(id?: string) {
+    if (busy()) return;
+    try { await execute("hotlist.manage_open"); setManager({ id }); setMenu(false); }
+    catch (error) { setActionError(error instanceof Error ? error.message : String(error)); }
+  }
+  async function copyPath() {
+    const value = explicit() ? selectedDestination()?.path : controller?.selected()?.path; if (!value) return;
+    try { await navigator.clipboard.writeText(value); setActionError(null); }
+    catch (error) { setActionError("Could not copy path: " + (error instanceof Error ? error.message : String(error))); }
+  }
   function onKeyDown(event: KeyboardEvent) {
-    if (event.key === "ArrowDown") {
+    event.stopPropagation();
+    if (event.isComposing || composing || event.keyCode === 229) return;
+    if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d" && binding().includes("Ctrl+D")) {
+      event.preventDefault(); close(); return;
+    }
+    if (event.key === "Escape") { event.preventDefault(); if (menu()) { setMenu(false); search?.focus(); } else close(); return; }
+    const chord = [event.ctrlKey ? "Ctrl" : null, event.altKey ? "Alt" : null, event.metaKey ? "Meta" : null, event.shiftKey ? "Shift" : null, event.key].filter(Boolean).join("+");
+    if (/^[1-9]$/.test(event.key) && chord === bindings()?.quick_key_modifier + "+" + event.key) {
       event.preventDefault();
-      setSelected(clampHotlistIndex(highlight() + 1, list().length));
+      void controller?.activateSlot(Number(event.key)).then(result => { if (result && alive && dialog?.open) { confirmed = true; close(); } });
       return;
     }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setSelected(clampHotlistIndex(highlight() - 1, list().length));
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      confirmSelected();
-    }
+    if (event.target === search && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault(); const delta = event.key === "ArrowDown" ? 1 : -1;
+      if (explicit()) setPathIndex(index => Math.max(-1, Math.min((completion()?.rows.length ?? 0) - 1, index + delta)));
+      else controller?.move(delta);
+    } else if (event.target === search && [bindings()?.open, bindings()?.new_tab, bindings()?.other].includes(chord)) {
+      event.preventDefault(); void activate(chord === bindings()?.new_tab ? "new_tab" : chord === bindings()?.other ? "other" : undefined);
+    } else if (event.target === search && event.key === "Tab" && !event.shiftKey && explicit() && (completion()?.rows.length ?? 0) > 0) {
+      event.preventDefault(); void input(completion()!.rows[Math.max(0, pathIndex())]!.destination.path.replace(/[/\\]$/, "") + "/");
+    } else trapTabFocus(dialog, event);
+  }
+  function outside(event: PointerEvent) {
+    if (!dialog || event.target !== dialog || manager() || remoteDraft() || reconnect()) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) return;
+    event.preventDefault(); event.stopPropagation();
+    const absorb = (click: MouseEvent) => { click.preventDefault(); click.stopImmediatePropagation(); cleanup(); };
+    const cleanup = () => { clearTimeout(timer); document.removeEventListener("click", absorb, true); };
+    const timer = setTimeout(cleanup, 500); document.addEventListener("click", absorb, true);
+    if (menu()) setMenu(false); else close();
   }
 
-  return (
-    <dialog
-      ref={dialogRef}
-      class="shell-overlay"
-      aria-label="Favorites"
-      onClose={onDialogClose}
-      onKeyDown={onKeyDown}
-    >
-      <header class="shell-overlay__header">
-        <h2 class="shell-overlay__title">Favorites</h2>
-        <p class="shell-overlay__hint">Add the current folder, or jump to a saved one.</p>
+  return <>
+    <dialog ref={dialog} class="shell-overlay favorites-picker" data-testid="favorites-picker" aria-labelledby="favorites-title"
+      onClose={onClose} onKeyDown={onKeyDown} onPointerDown={outside}
+      onCancel={event => { event.preventDefault(); if (menu()) setMenu(false); else close(); }}>
+      <header class="favorites-picker__header">
+        <div class="favorites-picker__heading"><h2 id="favorites-title" class="shell-overlay__title">Favorites &amp; folders</h2>
+          <span class="favorites-picker__pane">{context() ? context()!.source.pane === "right" ? "Right pane" : "Left pane" : "Capturing pane…"}</span>
+          <button type="button" class="favorites-picker__close" aria-label="Close Favorites" onClick={close}><Glyph path={phosphorPaths.close} /></button></div>
+        <input ref={search} type="search" class="shell-overlay__filter favorites-picker__search" data-testid="favorites-search"
+          role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="favorites-results" aria-activedescendant={selectedOption()}
+          aria-label="Search favorites or enter a folder path" placeholder="Search favorites or enter a folder path" value={text()} disabled={!context() || state().opening}
+          onInput={event => void input(event.currentTarget.value)} onCompositionStart={() => { composing = true; }} onCompositionEnd={() => { composing = false; }} />
+        <div class="favorites-picker__sources" aria-label="Folder sources"><For each={FOLDER_SOURCES}>{source =>
+          <button type="button" aria-pressed={state().source === source.id} disabled={busy()}
+            onClick={() => { void controller?.search(text(), source.id); search?.focus(); }}>{source.label}</button>
+        }</For></div>
       </header>
-      <div class="shell-overlay__body">
-        <Show when={entries.error} fallback={
-          <Show when={entries()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
-            {(items) => (
-              <Show
-                when={items().length > 0}
-                fallback={<p class="shell-overlay__loading">No favorites yet — add the current folder.</p>}
-              >
-                <ul class="shell-overlay__list" role="listbox">
-                  <For each={items()}>
-                    {(entry, index) => (
-                      <li
-                        class="shell-overlay__row"
-                        classList={{ "shell-overlay__row--active": index() === highlight() }}
-                        role="option"
-                        aria-selected={index() === highlight()}
-                        onClick={() => {
-                          setSelected(index());
-                          void go(entry.name);
-                        }}
-                      >
-                        <span class="shell-overlay__row-main">
-                          <span class="shell-overlay__row-title">{entry.name}</span>
-                          <span class="shell-overlay__row-id">{entry.path}</span>
-                        </span>
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              </Show>
-            )}
+      <div class="favorites-picker__results" aria-busy={state().loading}>
+        <Show when={context.error}><p class="shell-overlay__error" role="alert">{String(context.error)}</p></Show>
+        <Show when={state().page?.diagnostic}><p class="shell-overlay__error" role="alert">{state().page?.diagnostic}</p></Show>
+        <ul id="favorites-results" role="listbox" aria-label="Folder results">
+          <Show when={explicit()} fallback={<For each={state().page?.rows ?? []}>{row =>
+            <li id={optionId(row.id)} role="option" aria-selected={row.id === state().selectedId} class="favorites-picker__row"
+              classList={{ "favorites-picker__row--selected": row.id === state().selectedId }} title={row.path}
+              aria-label={[row.name, row.path, folderRowSources(row), folderRowAction(row, context()?.source.pane)].join(", ")}
+              onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(row.id); void activate(); }}>
+              <Glyph path={row.favorite_id ? phosphorPaths.star : phosphorPaths.dir} />
+              <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path">{folderDisplayPath(row.path)}</span></span>
+              <span class="favorites-picker__badges">{row.group ? row.group + " · " : ""}{folderRowSources(row)}
+                <Show when={row.quick_key}><kbd>{bindings()?.quick_key_modifier}+{row.quick_key}</kbd></Show><Show when={row.switch_tab}><span>{folderRowAction(row)}</span></Show></span>
+            </li>
+          }</For>}>
+            <Show when={path()}>{destination => <li id={optionId("path")} role="option" aria-selected={pathIndex() === -1}
+              class="favorites-picker__row" classList={{ "favorites-picker__row--selected": pathIndex() === -1 }}
+              aria-label={"Open path, " + destination().path} onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(-1); void activate(); }}>
+              <Glyph path={phosphorPaths.dirOpen} /><span class="favorites-picker__identity"><span class="favorites-picker__name">Open path</span><span class="favorites-picker__path">{destination().path}</span></span>
+            </li>}</Show>
+            <For each={completion()?.rows ?? []}>{(row, index) => <li id={optionId("complete-" + index())} role="option" aria-selected={pathIndex() === index()}
+              class="favorites-picker__row" classList={{ "favorites-picker__row--selected": pathIndex() === index() }}
+              aria-label={row.name + ", " + row.destination.path + ", folder completion"} onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(index()); void activate(); }}>
+              <Glyph path={phosphorPaths.dir} /><span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path">{row.destination.path}</span></span>
+            </li>}</For>
           </Show>
-        }>
-          {(err) => (
-            <p class="shell-overlay__error">
-              {err() instanceof Error ? err().message : String(err())}
-            </p>
-          )}
-        </Show>
-        <Show when={error()}>
-          {(text) => <p class="shell-overlay__error">{text()}</p>}
-        </Show>
+        </ul>
+        <Show when={!explicit() && !state().loading && (state().page?.rows.length ?? 0) === 0}><p class="favorites-picker__empty">
+          {text() ? "No matching folders. Try another search or enter a full path." : state().source === "recent" ? "No recent folders this session." : state().source === "open_tabs" ? "No folder tabs are open." : "No favorites yet. Add this folder, or enter a path above."}</p></Show>
+        <Show when={state().selectionMissing}><p class="favorites-picker__status" role="status">The selected folder is no longer available. Choose another result.</p></Show>
+        <Show when={completion()?.incomplete}><p class="favorites-picker__status" role="status">More folders may match. Type more of the name to narrow completion.</p></Show>
+        <Show when={completion()?.error}><p class="favorites-picker__status">{completion()?.error?.reason}</p></Show>
+        <Show when={pathError() || state().error || actionError()}><p class="shell-overlay__error" role="alert" data-testid="favorites-error">
+          {actionError() ?? pathError() ?? state().error}<Show when={pendingFavorite()}><button type="button" class="favorites-picker__link" disabled={busy()}
+            onClick={() => void saveFavorite(pendingFavorite()!)}>Retry saving favorite</button></Show>
+          <Show when={unsavedFavorite()}><button type="button" class="favorites-picker__link" onClick={() => setManager({ draft: unsavedFavorite()! })}>Choose saved connection</button></Show>
+          <Show when={state().progress?.connection_attempt != null}><button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void signIn()}>Connection options…</button></Show>
+          <Show when={state().refusal}><button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void retryOpen()}>Retry opening</button>
+            <Show when={selectedRow()?.favorite_id}><button type="button" class="favorites-picker__link" onClick={() => void manage(selectedRow()!.favorite_id!)}>Repair favorite…</button></Show>
+          </Show></p></Show>
       </div>
-      <div class="shell-overlay__actions">
-        <button
-          type="button"
-          class="shell-overlay__btn"
-          disabled={busy()}
-          onClick={() => void addCurrent()}
-        >
-          Add current
-        </button>
-        <button type="button" class="shell-overlay__btn" onClick={() => requestClose()}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="shell-overlay__btn shell-overlay__btn--primary"
-          disabled={busy() || list().length === 0}
-          onClick={() => confirmSelected()}
-        >
-          Go
-        </button>
-      </div>
+      <footer class="favorites-picker__footer">
+        <Show when={feedback()}>{saved => <p class="favorites-picker__feedback" role="status" data-testid="favorite-saved">
+          {saved().changed ? "Saved" : "Already saved"}<button type="button" class="favorites-picker__link" onClick={() => void manage(saved().record_id ?? undefined)}>Edit</button>
+          <Show when={saved().undo_token}><button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void undo()}>Undo</button></Show></p>}</Show>
+        <Show when={!feedback() && currentDraft()?.saved_id}><p class="favorites-picker__feedback" role="status">Current folder is saved.
+          <button type="button" class="favorites-picker__link" onClick={() => void manage(currentDraft()!.saved_id!)}>Edit</button></p></Show>
+        <Show when={currentError()}><p class="favorites-picker__status" role="status">{currentError()}</p></Show>
+        <Show when={state().opening}><p class="favorites-picker__status" role="status">Opening folder…
+          <button type="button" class="favorites-picker__link" onClick={() => controller?.cancelOpening()}>Cancel opening</button></p></Show>
+        <Show when={!explicit() && state().page && state().page!.total > 50}><div class="favorites-picker__paging">
+          <button type="button" disabled={busy() || state().loading || !state().page?.offset} onClick={() => void controller?.search(text(), state().source, Math.max(0, state().page!.offset - 50))}>Previous</button>
+          <span>{state().page!.offset + 1}–{state().page!.offset + state().page!.rows.length} of {state().page!.total}</span>
+          <button type="button" disabled={busy() || state().loading || !state().page?.more} onClick={() => void controller?.search(text(), state().source, state().page!.offset + 50)}>Next</button></div></Show>
+        <Show when={explicit() ? selectedDestination()?.path : selectedRow()?.path}>{full =>
+          <p class="favorites-picker__full-path" tabIndex={0} aria-label="Selected full path">{full()}</p>}</Show>
+        <div class="favorites-picker__actions">
+          <button type="button" class="shell-overlay__btn" disabled={busy() || !context() || !currentDraft() || !store()?.mutations_available} onClick={() => void addCurrent()}>Add current folder</button>
+          <button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void manage()}>Manage favorites</button>
+          <span class="favorites-picker__open"><button type="button" class="shell-overlay__btn shell-overlay__btn--primary" disabled={!canOpen()} onClick={() => void activate()}>
+            {selectedRow()?.switch_tab && !explicit() ? "Switch to tab" : "Open"}</button>
+            <button type="button" class="shell-overlay__btn" aria-label="More folder actions" aria-expanded={menu()} disabled={busy() || !context()}
+              onClick={() => setMenu(open => !open)}><Glyph path={phosphorPaths.caretDown} /></button></span>
+        </div>
+        <Show when={menu()}><div class="favorites-picker__menu" aria-label="Folder actions">
+          <For each={[["new_tab", "New tab"], ["other", "Other pane"], ["other_new_tab", "New tab in other pane"]] as const}>{([mode, label]) =>
+            <button type="button" disabled={!canOpen()} onClick={() => void activate(mode)}>{label}</button>}</For>
+          <Show when={!explicit() && selectedRow()?.existing_tabs.length}><button type="button" disabled={!canOpen()} onClick={() => void activate("switch_tab")}>Switch to existing tab</button></Show>
+          <button type="button" disabled={!canOpen()} onClick={() => void copyPath()}>Copy path</button>
+          <button type="button" onClick={() => void controller?.clearRecent()}>Clear recent folders</button>
+          <button type="button" onClick={() => { close(); props.onLocations?.(context()!.source.pane); }}>Locations…</button>
+          <button type="button" onClick={() => { void execute("hotlist.refresh").then(async () => { await controller?.refresh(); await refreshCurrent(); }).catch(error => setActionError(String(error))); }}>Reload favorites</button>
+        </div></Show>
+        <p class="favorites-picker__hints"><Show when={bindings()}>{keys => <><span>{keys().open} · Open</span><span>{keys().new_tab} · New tab</span><span>{keys().other} · Other pane</span></>}</Show><Show when={binding()}><span>{binding()} · Favorites</span></Show></p>
+      </footer>
     </dialog>
-  );
+    <Show when={manager()}>{edit => <FavoritesManagerOverlay initialId={edit().id} initialDraft={edit().draft} context={context() ?? undefined}
+      onSaved={result => { setFeedback(result); setUnsavedFavorite(null); setPendingFavorite(null); setActionError(null); }}
+      onClose={() => { setManager(null); void controller?.refresh(); void refreshCurrent(); search?.focus(); }} />}</Show>
+    <Show when={remoteDraft()}>{draft => <AddNetworkLocationOverlay initialDraft={networkDraft(draft())} pane={context()?.source.pane}
+      onSaved={savedConnection} onClose={() => { setRemoteDraft(null); search?.focus(); }} />}</Show>
+    <Show when={reconnect()}>{connection => <AddNetworkLocationOverlay initialDraft={connection().draft} initialAttempt={connection().attempt}
+      deferOpen onOpened={() => void retryOpen()} onClose={() => { setReconnect(null); search?.focus(); }} />}</Show>
+  </>;
 }

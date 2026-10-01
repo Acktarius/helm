@@ -151,6 +151,7 @@ pub mod launcher;
 pub mod local_time;
 #[cfg(windows)]
 pub mod native_copy;
+pub mod native_names;
 pub mod opener;
 pub mod paths;
 mod rename_no_replace;

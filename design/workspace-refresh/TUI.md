@@ -258,3 +258,33 @@ presentation and real-terminal acceptance. Use terminal-safe bindings and bounde
 queries; do not build another store or ranking algorithm. Extend preview/state
 coverage and terminal captures before claiming these views delivered; existing
 T01–T08 studies do not yet depict the new favorites screens.
+
+### Shared contracts delivered for order 9 — October 1, 2026
+
+The 8b implementation uses API crate 0.2.0, a deliberately breaking Hotlist
+window/record change; rebuild bundled consumers together. Its visual acceptance
+and archive remain pending. Terminal presentation is still owned by order 9.
+
+- `Query::Hotlist` pages raw saved order and legacy aliases; `Favorite` reads one
+  stable ID. `FolderSearch` ranks the full cached collection before returning at
+  most 200 rows (50 default), typed availability, source/tab identities, fixed
+  quick-key IDs and shared picker-scoped action bindings. Do not duplicate ranking.
+- `FolderContext` captures source/opposite pane, tab and route generations.
+  `folders.open` shares current/new/other/other-new/exact-switch guards. Observe
+  `FolderOpen` by intent, distinguish acceptance from eventual listing, and
+  cancel only that intent. Pick-only `folders.resolve` changes no workspace state.
+- `folders.complete` is asynchronous local-only work with bounded scan/rows and
+  eight pending workers; obsolete generations cannot publish and cancelled
+  workers keep their permits until I/O exits. Recents are 200 session visits;
+  `navigation.record_recent_folders` and `folders.recent_clear` do not alter history.
+- Favorites v2 keeps exact local components or a saved connection ID plus relative
+  folder, never a transient mount. Save an unsaved connection first through the
+  shared coordinator; retain partial-save drafts and repair forgotten IDs.
+- Metadata management returns revision/record ID/changed/Undo acknowledgements.
+  Require the reviewed revision for edit/remove/reorder/groups/Undo. Keep dirty
+  drafts on conflict; refresh explicitly without overwriting a malformed store.
+
+The existing TUI stub now consumes bounded records truthfully; it does not claim
+the redesigned picker/manager. [Storage](../../docs/favorites-store.md),
+[CLI grammar](../../docs/running-helm.md) and
+[8b evidence](evidence/workspace-favorites-navigation/) are the handoff references.

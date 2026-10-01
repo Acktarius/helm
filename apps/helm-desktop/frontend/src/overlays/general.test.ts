@@ -14,6 +14,7 @@ vi.mock("../coreCommandGateway", () => ({
 const {
   createConfirmDeleteController,
   createConfirmTrashController,
+  createRecordRecentFoldersController,
   createShowHiddenController,
   createSortKeyController,
   loadGeneralSettings,
@@ -24,6 +25,7 @@ const {
   writeConfirmPermanentDelete,
   writeConfirmTrash,
   writeFnBarHidden,
+  writeRecordRecentFolders,
   writeShowHidden,
   writeSortDirection,
   writeSortKey,
@@ -87,6 +89,7 @@ describe("loadGeneralSettings", () => {
       ui: { first_run_seen: true, theme: "system", fn_bar_hidden: true },
       panel: { show_hidden: true, sort_key: "Size", sort_direction: "Desc" },
       safety: { confirm_permanent_delete: false, confirm_trash: true },
+      navigation: { record_recent_folders: false },
     });
     queryMock.mockResolvedValueOnce({ Settings: fixture });
 
@@ -104,6 +107,7 @@ describe("loadGeneralSettings", () => {
       // is still checked, not merely tolerated.
       confirmTrash: true,
       fnBarHidden: true,
+      recordRecentFolders: false,
     });
   });
 });
@@ -121,6 +125,30 @@ describe("writeShowHidden", () => {
 
     expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { show_hidden: true } });
     expect(stored).toBe(false);
+  });
+});
+
+describe("recent folder collection", () => {
+  it("defaults to enabled for an older settings snapshot", async () => {
+    queryMock.mockResolvedValueOnce({ Settings: settingsFixture() });
+    expect((await loadGeneralSettings()).recordRecentFolders).toBe(true);
+  });
+
+  it("shows the persisted value after a rejected disable", async () => {
+    queryMock.mockResolvedValueOnce({ Settings: settingsFixture({ navigation: { record_recent_folders: true } }) });
+    expect(await writeRecordRecentFolders(false)).toBe(true);
+    expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { record_recent_folders: false } });
+  });
+
+  it("restores the control and keeps the error visible when persistence fails", async () => {
+    const value = vi.fn();
+    const error = vi.fn();
+    const control = createRecordRecentFoldersController({ onValueChange: value, onError: error });
+    control.initialize(true);
+    dispatchMock.mockRejectedValueOnce(new Error("read-only settings file"));
+    await control.set(false);
+    expect(value).toHaveBeenLastCalledWith(true);
+    expect(error).toHaveBeenLastCalledWith("read-only settings file");
   });
 });
 

@@ -1,282 +1,674 @@
-//! Ordered directory hotlist: named shortcuts loaded from and written to an
-//! attached [`crate::HotlistStore`].
-
+//! Stable favorites, cached observations and off-lock persistence jobs.
+use helm_api::{
+    CapturedFolderPane, FavoriteMutation, FavoriteMutationArgs, FavoriteMutationResult,
+    FavoriteRecord, HotlistAddArgs, HotlistAddFields, HotlistGoArgs, HotlistWindow,
+};
 use helm_vfs::VPath;
 
 use crate::error::{CoreError, Result};
+use crate::favorites::{favorite_local_path, invalid};
+use crate::{FavoriteError, FavoriteSnapshot, HotlistStore};
 
-use super::history::HistoryMode;
 use super::Workspace;
 
-/// One named hotlist shortcut.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HotlistEntry {
-    pub name: String,
-    pub path: VPath,
+pub use crate::FavoriteSnapshot as Hotlist;
+pub use helm_api::FavoriteRecord as HotlistEntry;
+
+#[derive(Default)]
+pub(super) struct FavoriteState {
+    diagnostic: Option<FavoriteError>,
+    undo: Option<FavoriteUndo>,
+    last_result: Option<FavoriteMutationResult>,
+    stamp: Option<Option<crate::favorite_store::FavoriteFileStamp>>,
 }
 
-/// In-memory, insertion-ordered set of [`HotlistEntry`]s, keyed by name.
-///
-/// `pub(super)`-constructed only — [`super::Workspace`] owns the one
-/// instance a workspace has; nothing else builds one.
-#[derive(Debug, Clone, Default)]
-pub struct Hotlist {
-    entries: Vec<HotlistEntry>,
+struct FavoriteUndo {
+    token: String,
+    revision: String,
+    previous: std::sync::Arc<FavoriteSnapshot>,
 }
 
-impl Hotlist {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
+/// Prepare under the workspace mutex, run outside it, then publish the result.
+pub struct FavoriteWrite {
+    store: HotlistStore,
+    action: FavoriteWriteAction,
+}
 
-    /// Add (or, if `name` already exists, overwrite) a shortcut to `path`.
-    pub fn add(&mut self, name: String, path: VPath) {
-        if let Some(existing) = self.entries.iter_mut().find(|e| e.name == name) {
-            existing.path = path;
-        } else {
-            self.entries.push(HotlistEntry { name, path });
+enum FavoriteWriteAction {
+    Mutate {
+        expected: Option<String>,
+        mutation: FavoriteMutation,
+    },
+    Undo {
+        expected: String,
+        previous: std::sync::Arc<FavoriteSnapshot>,
+    },
+    Refresh {
+        live_revision: String,
+        stamp: Option<Option<crate::favorite_store::FavoriteFileStamp>>,
+        force: bool,
+    },
+}
+
+pub struct FavoriteWriteOutcome {
+    snapshot: Option<FavoriteSnapshot>,
+    previous: Option<std::sync::Arc<FavoriteSnapshot>>,
+    result: FavoriteMutationResult,
+    refresh_base: Option<String>,
+    stamp: Option<Option<crate::favorite_store::FavoriteFileStamp>>,
+}
+
+pub struct FavoriteWriteFailure {
+    error: FavoriteError,
+    store_invalid: bool,
+}
+
+impl FavoriteWrite {
+    pub fn perform(self) -> std::result::Result<FavoriteWriteOutcome, FavoriteWriteFailure> {
+        match self.action {
+            FavoriteWriteAction::Mutate { expected, mutation } => {
+                let (snapshot, previous, result) = self
+                    .store
+                    .transaction(expected.as_deref(), mutation)
+                    .map_err(|failure| FavoriteWriteFailure {
+                        error: failure.error,
+                        store_invalid: failure.store_invalid,
+                    })?;
+                Ok(FavoriteWriteOutcome {
+                    snapshot: Some(snapshot),
+                    previous: result.changed.then(|| std::sync::Arc::new(previous)),
+                    result,
+                    refresh_base: None,
+                    stamp: None,
+                })
+            }
+            FavoriteWriteAction::Undo { expected, previous } => {
+                let snapshot = self
+                    .store
+                    .restore(&expected, &previous)
+                    .map_err(|error| FavoriteWriteFailure::new(error, false))?;
+                let result = FavoriteMutationResult {
+                    revision: snapshot.revision(),
+                    record_id: None,
+                    changed: true,
+                    undo_token: None,
+                };
+                Ok(FavoriteWriteOutcome {
+                    snapshot: Some(snapshot),
+                    previous: None,
+                    result,
+                    refresh_base: None,
+                    stamp: None,
+                })
+            }
+            FavoriteWriteAction::Refresh {
+                live_revision,
+                stamp,
+                force,
+            } => {
+                let (snapshot, stamp, revision) = if !force
+                    && stamp.as_ref().is_some_and(|stamp| {
+                        self.store.stamp().is_ok_and(|current| current == *stamp)
+                    }) {
+                    (None, stamp.flatten(), live_revision.clone())
+                } else {
+                    let (snapshot, stamp) = self
+                        .store
+                        .load_observed()
+                        .map_err(|error| FavoriteWriteFailure::new(error, true))?;
+                    let revision = snapshot.revision();
+                    (Some(snapshot), stamp, revision)
+                };
+                let result = FavoriteMutationResult {
+                    revision,
+                    record_id: None,
+                    changed: false,
+                    undo_token: None,
+                };
+                Ok(FavoriteWriteOutcome {
+                    snapshot,
+                    previous: None,
+                    result,
+                    refresh_base: Some(live_revision),
+                    stamp: Some(stamp),
+                })
+            }
         }
     }
+}
 
-    /// The path stored under `name`, if any.
-    pub fn get(&self, name: &str) -> Option<&VPath> {
-        self.entries
-            .iter()
-            .find(|entry| entry.name == name)
-            .map(|entry| &entry.path)
-    }
-
-    /// Every entry, in the order added (later `add`s of an existing name
-    /// keep that name's original position).
-    pub fn entries(&self) -> &[HotlistEntry] {
-        &self.entries
+impl FavoriteWriteFailure {
+    fn new(error: FavoriteError, loading: bool) -> Self {
+        Self {
+            store_invalid: loading
+                || matches!(
+                    &error,
+                    FavoriteError::Syntax { .. }
+                        | FavoriteError::UnsupportedVersion { .. }
+                        | FavoriteError::Io { .. }
+                ),
+            error,
+        }
     }
 }
 
-/// Default label `hotlist.add` uses for the active tab's path: its last
-/// path segment, or the display of the path itself when it has none (the
-/// mount root).
 pub(super) fn default_label(path: &VPath) -> String {
-    match path.segments().last() {
-        Some(name) => name.display(),
-        None => path.display(),
-    }
+    path.segments()
+        .last()
+        .map_or_else(|| path.display(), |name| name.display())
 }
 
 impl Workspace {
-    /// Load and attach a durable hotlist store.
-    ///
-    /// Loading happens before either live field is replaced. A malformed or
-    /// unreadable replacement therefore leaves both the current entries and
-    /// the previously attached store untouched.
-    pub fn attach_hotlist_store(&mut self, store: crate::HotlistStore) -> Result<()> {
-        let loaded = store.load().map_err(CoreError::from)?;
-        self.hotlist = loaded;
-        self.hotlist_store = Some(store);
-        Ok(())
+    pub(super) fn favorite_diagnostic(&self) -> Option<String> {
+        self.favorite_state
+            .diagnostic
+            .as_ref()
+            .map(ToString::to_string)
+    }
+    pub fn attach_hotlist_store(&mut self, store: HotlistStore) -> Result<()> {
+        match store.load_observed() {
+            Ok((loaded, stamp)) => {
+                self.hotlist = loaded;
+                self.hotlist_store = Some(store);
+                self.favorite_state = FavoriteState::default();
+                self.favorite_state.stamp = Some(stamp);
+                Ok(())
+            }
+            Err(error) => {
+                if self.hotlist_store.is_none() {
+                    self.hotlist_store = Some(store);
+                    self.favorite_state.diagnostic = Some(error.clone());
+                }
+                Err(error.into())
+            }
+        }
     }
 
-    /// The durable hotlist store currently attached to this workspace.
-    pub fn hotlist_store(&self) -> Option<&crate::HotlistStore> {
+    pub fn hotlist_store(&self) -> Option<&HotlistStore> {
         self.hotlist_store.as_ref()
     }
 
-    /// `hotlist.add`: add the active side's active tab's path to the
-    /// hotlist, labeled with its last path segment (see [`default_label`]
-    /// — `hotlist.add` takes no arguments, so there is no explicit label to
-    /// use instead). Adding under a name that's already present overwrites
-    /// it (see [`Hotlist::add`]). The store reloads before applying the
-    /// upsert, and live state changes only after the atomic write succeeds.
-    ///
-    /// # Errors
-    /// A typed hotlist I/O error when no store is attached, or the attached
-    /// store's typed load/save error. In every error case the live hotlist is
-    /// unchanged.
-    pub fn hotlist_add(&mut self) -> Result<()> {
-        let side = self.active_side();
-        let path = self.column(side).active().file()?.path().clone();
-        let label = default_label(&path);
-        let store = self.hotlist_store.as_ref().ok_or_else(|| {
-            CoreError::from(crate::HotlistError::Io {
-                path: "<hotlist store>".to_owned(),
-                reason: "no hotlist store configured".to_owned(),
-            })
-        })?;
-        let saved = store.upsert(label, path).map_err(CoreError::from)?;
-        self.hotlist = saved;
-        Ok(())
+    pub fn capture_folder_pane(&self, pane: helm_api::PaneSide) -> CapturedFolderPane {
+        let tab = self.column(pane).active();
+        CapturedFolderPane {
+            pane,
+            tab: tab.id(),
+            route_generation: tab.route_generation(),
+        }
     }
 
-    /// `hotlist.go`: navigate the active side's active tab to the hotlist
-    /// entry named `name`.
-    ///
-    /// # Errors
-    /// [`CoreError::UnknownHotlistEntry`] if no entry is stored under
-    /// `name`. Whatever [`Self::navigate`] (via [`super::navigation`])
-    /// returns if the stored path itself no longer resolves.
-    pub fn hotlist_go(&mut self, name: &str) -> Result<()> {
-        let target = self
-            .hotlist
-            .get(name)
-            .cloned()
-            .ok_or_else(|| CoreError::UnknownHotlistEntry(name.to_owned()))?;
-        let side = self.active_side();
-        let index = self.column(side).active_index();
-        self.navigate_tab(side, index, target, HistoryMode::Push)
+    pub fn capture_folder_context(
+        &self,
+        pane: Option<helm_api::PaneSide>,
+    ) -> helm_api::FolderOpenContext {
+        let pane = pane.unwrap_or_else(|| self.active_side());
+        helm_api::FolderOpenContext {
+            source: self.capture_folder_pane(pane),
+            other: self.capture_folder_pane(pane.other()),
+        }
     }
+
+    pub(super) fn captured_folder_index(&self, capture: &CapturedFolderPane) -> Result<usize> {
+        self.column(capture.pane)
+            .tabs()
+            .iter()
+            .position(|tab| {
+                tab.id() == capture.tab && tab.route_generation() == capture.route_generation
+            })
+            .ok_or(CoreError::FolderTargetStale)
+    }
+
+    fn favorite_store_for_write(&self) -> Result<HotlistStore> {
+        if let Some(error) = &self.favorite_state.diagnostic {
+            return Err(error.clone().into());
+        }
+        self.hotlist_store
+            .clone()
+            .ok_or_else(|| CoreError::HotlistIo {
+                path: "<hotlist store>".into(),
+                reason: "no hotlist store configured".into(),
+            })
+    }
+
+    pub fn prepare_hotlist_add(&self, args: HotlistAddArgs) -> Result<FavoriteWrite> {
+        let fields = match args {
+            HotlistAddArgs::Fields(fields) => *fields,
+            HotlistAddArgs::NoArgs(()) => HotlistAddFields::default(),
+        };
+        if usize::from(fields.record.is_some())
+            + usize::from(fields.source.is_some())
+            + usize::from(fields.folder_context.is_some())
+            > 1
+        {
+            return Err(invalid(
+                "source",
+                "Choose a captured folder or an explicit favorite record",
+            )
+            .into());
+        }
+        if let Some(token) = fields.folder_context {
+            self.validate_context_scope(token)?;
+            if self
+                .active_tab()
+                .file()?
+                .context_scope()
+                .is_none_or(|scope| scope.folder.is_none())
+            {
+                return Err(CoreError::ContextScopeStale);
+            }
+        }
+        let record = match fields.record {
+            Some(record) => record,
+            None => {
+                let source = fields
+                    .source
+                    .unwrap_or_else(|| self.capture_folder_pane(self.active_side()));
+                let index = self.captured_folder_index(&source)?;
+                let tab = self
+                    .column(source.pane)
+                    .tab(index)
+                    .ok_or(CoreError::FolderTargetStale)?;
+                let path = tab.file()?.path();
+                let target = self.cached_folder_target(tab).ok_or_else(|| {
+                    invalid(
+                        "target",
+                        "Save or choose the remote connection before adding this folder",
+                    )
+                })?;
+                FavoriteRecord {
+                    id: String::new(),
+                    name: default_label(path),
+                    target,
+                    group_id: None,
+                    alias: None,
+                    quick_key: None,
+                }
+            }
+        };
+        if let helm_api::FavoriteTarget::SavedConnection { connection_id, .. } = &record.target {
+            self.cached_saved_folder_connection(connection_id)?;
+        }
+        if matches!(&record.target, helm_api::FavoriteTarget::Local { .. }) {
+            let path = favorite_local_path(&record.target)?;
+            if self.mounts.resolve(&path).is_ok_and(|(provider, _)| {
+                !matches!(provider.kind(), helm_vfs::ProviderKind::Local)
+            }) {
+                return Err(invalid(
+                    "target",
+                    "This runtime route has no durable local-folder identity",
+                )
+                .into());
+            }
+        }
+        Ok(FavoriteWrite {
+            store: self.favorite_store_for_write()?,
+            action: FavoriteWriteAction::Mutate {
+                expected: fields.expected_revision,
+                mutation: FavoriteMutation::Add { record },
+            },
+        })
+    }
+
+    pub fn prepare_favorite_mutation(&self, args: FavoriteMutationArgs) -> Result<FavoriteWrite> {
+        let action = match args.mutation {
+            FavoriteMutation::Undo { token } => {
+                let undo = self
+                    .favorite_state
+                    .undo
+                    .as_ref()
+                    .filter(|undo| undo.token == token && undo.revision == args.expected_revision)
+                    .ok_or_else(|| invalid("undo", "This Undo token is no longer available"))?;
+                FavoriteWriteAction::Undo {
+                    expected: args.expected_revision,
+                    previous: undo.previous.clone(),
+                }
+            }
+            mutation => FavoriteWriteAction::Mutate {
+                expected: Some(args.expected_revision),
+                mutation,
+            },
+        };
+        Ok(FavoriteWrite {
+            store: self.favorite_store_for_write()?,
+            action,
+        })
+    }
+
+    pub fn prepare_favorites_refresh(&self) -> Result<FavoriteWrite> {
+        self.prepare_favorites_refresh_if_changed(true)
+    }
+
+    /// Hosts may check metadata between edits; folder search never calls this.
+    pub fn prepare_favorites_refresh_if_changed(&self, force: bool) -> Result<FavoriteWrite> {
+        let store = self
+            .hotlist_store
+            .clone()
+            .ok_or_else(|| CoreError::HotlistIo {
+                path: "<hotlist store>".into(),
+                reason: "no hotlist store configured".into(),
+            })?;
+        Ok(FavoriteWrite {
+            store,
+            action: FavoriteWriteAction::Refresh {
+                live_revision: self.hotlist.revision(),
+                stamp: self.favorite_state.stamp.clone(),
+                force: force || self.favorite_state.diagnostic.is_some(),
+            },
+        })
+    }
+
+    pub fn finish_favorite_write(
+        &mut self,
+        outcome: std::result::Result<FavoriteWriteOutcome, FavoriteWriteFailure>,
+    ) -> Result<FavoriteMutationResult> {
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(failure) => {
+                if failure.store_invalid {
+                    self.favorite_state.diagnostic = Some(failure.error.clone());
+                }
+                return Err(failure.error.into());
+            }
+        };
+        let mut result = outcome.result;
+        if outcome
+            .refresh_base
+            .as_ref()
+            .is_some_and(|base| *base != self.hotlist.revision())
+        {
+            return Err(FavoriteError::Conflict.into());
+        }
+        if outcome.refresh_base.is_none()
+            && outcome
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.revision < self.hotlist.revision)
+        {
+            // Another off-lock writer already published a newer durable
+            // snapshot. A delayed response must not rewind the live cache.
+            return Ok(result);
+        }
+        if let Some(previous) = outcome.previous {
+            let token = crate::connections::generate_record_id(&std::collections::HashSet::new());
+            self.favorite_state.undo = Some(FavoriteUndo {
+                token: token.clone(),
+                revision: result.revision.clone(),
+                previous,
+            });
+            result.undo_token = Some(token);
+        } else if self
+            .favorite_state
+            .undo
+            .as_ref()
+            .is_some_and(|undo| undo.revision != result.revision)
+            || result.changed
+        {
+            self.favorite_state.undo = None;
+        }
+        if let Some(snapshot) = outcome.snapshot {
+            self.hotlist = snapshot;
+        }
+        self.favorite_state.stamp = outcome.stamp;
+        self.favorite_state.diagnostic = None;
+        self.favorite_state.last_result = Some(result.clone());
+        Ok(result)
+    }
+
+    pub fn take_favorite_mutation_result(&mut self) -> Option<FavoriteMutationResult> {
+        self.favorite_state.last_result.take()
+    }
+
+    pub fn hotlist_add(&mut self) -> Result<()> {
+        self.hotlist_add_args(HotlistAddArgs::NoArgs(()))
+    }
+    pub fn hotlist_add_args(&mut self, args: HotlistAddArgs) -> Result<()> {
+        let write = self.prepare_hotlist_add(args)?;
+        self.finish_favorite_write(write.perform()).map(|_| ())
+    }
+    pub fn hotlist_mutate(&mut self, args: FavoriteMutationArgs) -> Result<()> {
+        let write = self.prepare_favorite_mutation(args)?;
+        self.finish_favorite_write(write.perform()).map(|_| ())
+    }
+    pub fn hotlist_mutate_command(&mut self, id: &str, args: FavoriteMutationArgs) -> Result<()> {
+        validate_mutation_command(id, &args.mutation)?;
+        self.hotlist_mutate(args)
+    }
+
+    /// The same schema and capture checks as registry dispatch, before a shell
+    /// drops its workspace lock to perform this store operation.
+    pub fn prepare_favorite_command(
+        &self,
+        registry: &crate::Registry<Workspace>,
+        id: &str,
+        args: &serde_json::Value,
+    ) -> Result<Option<FavoriteWrite>> {
+        if id != "hotlist.add"
+            && id != "hotlist.refresh"
+            && !matches!(
+                id,
+                "hotlist.edit"
+                    | "hotlist.remove"
+                    | "hotlist.reorder"
+                    | "hotlist.group_save"
+                    | "hotlist.group_remove"
+                    | "hotlist.group_reorder"
+                    | "hotlist.undo"
+            )
+        {
+            return Ok(None);
+        }
+        registry.validate_args(id, args)?;
+        let invalid_arguments = |error: serde_json::Error| CoreError::InvalidArguments {
+            id: id.into(),
+            message: error.to_string(),
+        };
+        match id {
+            "hotlist.add" => self
+                .prepare_hotlist_add(
+                    serde_json::from_value(args.clone()).map_err(invalid_arguments)?,
+                )
+                .map(Some),
+            "hotlist.refresh" => self.prepare_favorites_refresh().map(Some),
+            _ => {
+                let args: FavoriteMutationArgs =
+                    serde_json::from_value(args.clone()).map_err(invalid_arguments)?;
+                validate_mutation_command(id, &args.mutation)?;
+                self.prepare_favorite_mutation(args).map(Some)
+            }
+        }
+    }
+    pub fn hotlist_refresh(&mut self) -> Result<()> {
+        let write = self.prepare_favorites_refresh()?;
+        self.finish_favorite_write(write.perform()).map(|_| ())
+    }
+
+    pub fn favorite_window(&self, id: &str) -> Result<HotlistWindow> {
+        let index = self
+            .hotlist
+            .entries()
+            .iter()
+            .position(|entry| entry.id == id)
+            .ok_or_else(|| FavoriteError::NotFound { id: id.to_owned() })?;
+        self.hotlist_window(index as u64, 1, None)
+    }
+
+    pub fn hotlist_window(
+        &self,
+        offset: u64,
+        len: u32,
+        expected: Option<&str>,
+    ) -> Result<HotlistWindow> {
+        self.hotlist_window_filtered(offset, len, expected, None)
+    }
+
+    pub fn hotlist_window_filtered(
+        &self,
+        offset: u64,
+        len: u32,
+        expected: Option<&str>,
+        filter: Option<&str>,
+    ) -> Result<HotlistWindow> {
+        if len > 200 {
+            return Err(crate::favorites::limit("window", 200).into());
+        }
+        let filter = filter.unwrap_or("");
+        if filter.len() > 1024 {
+            return Err(crate::favorites::limit("query", 1024).into());
+        }
+        let revision = self.hotlist.revision();
+        if expected.is_some_and(|expected| expected != revision) {
+            return Err(FavoriteError::Conflict.into());
+        }
+        let lower = filter.to_lowercase();
+        let words: Vec<_> = lower.split_whitespace().collect();
+        let groups: std::collections::HashMap<_, _> = self
+            .hotlist
+            .groups()
+            .iter()
+            .map(|group| (group.id.as_str(), group.name.as_str()))
+            .collect();
+        let mut entries = Vec::with_capacity(len as usize);
+        let mut total = 0;
+        for record in self.hotlist.entries() {
+            let display = (!words.is_empty()).then(|| self.folder_target_display(&record.target));
+            if !words.is_empty() {
+                let fields = [
+                    record.name.to_lowercase(),
+                    record.alias.as_deref().unwrap_or("").to_lowercase(),
+                    record
+                        .group_id
+                        .as_deref()
+                        .and_then(|id| groups.get(id))
+                        .copied()
+                        .unwrap_or("")
+                        .to_lowercase(),
+                    display.as_deref().unwrap_or("").to_lowercase(),
+                ];
+                if !words
+                    .iter()
+                    .all(|word| fields.iter().any(|field| field.contains(word)))
+                {
+                    continue;
+                }
+            }
+            let within_page = total >= offset && entries.len() < len as usize;
+            total += 1;
+            if !within_page {
+                continue;
+            }
+            entries.push(helm_api::HotlistEntry {
+                id: record.id.clone(),
+                name: record.name.clone(),
+                path: display
+                    .unwrap_or_else(|| self.folder_target_display(&record.target))
+                    .into(),
+                target: record.target.clone(),
+                group_id: record.group_id.clone(),
+                alias: record.alias.clone(),
+                quick_key: record.quick_key,
+            });
+        }
+        Ok(HotlistWindow {
+            revision,
+            offset,
+            total,
+            entries,
+            groups: self.hotlist.groups().to_vec(),
+            diagnostic: self
+                .favorite_state
+                .diagnostic
+                .as_ref()
+                .map(ToString::to_string),
+            mutations_available: self.hotlist_store.is_some()
+                && self.favorite_state.diagnostic.is_none(),
+        })
+    }
+
+    pub fn hotlist_go(&mut self, name: &str) -> Result<()> {
+        self.hotlist_go_args(HotlistGoArgs {
+            name: Some(name.into()),
+            ..Default::default()
+        })
+    }
+
+    pub fn hotlist_go_args(&mut self, args: HotlistGoArgs) -> Result<()> {
+        // Compatibility method for synchronous headless embedders. The wire
+        // gateway calls begin_favorite_open and returns its pending receipt.
+        let result = self.begin_favorite_open(args)?;
+        self.wait_folder_open(&result.intent, std::time::Duration::from_secs(30))
+            .map(|_| ())
+    }
+
+    pub fn begin_favorite_open(
+        &mut self,
+        args: HotlistGoArgs,
+    ) -> Result<helm_api::FolderOpenResult> {
+        let record = match (&args.id, &args.name) {
+            (Some(id), name) => {
+                let record = self
+                    .hotlist
+                    .get_id(id)
+                    .ok_or_else(|| FavoriteError::NotFound { id: id.clone() })?;
+                if name.as_ref().is_some_and(|name| *name != record.name) {
+                    return Err(
+                        invalid("name", "Favorite ID and name identify different records").into(),
+                    );
+                }
+                record
+            }
+            (None, Some(name)) => self.hotlist.get_name(name).map_err(|error| match error {
+                FavoriteError::NotFound { .. } => CoreError::UnknownHotlistEntry(name.clone()),
+                other => other.into(),
+            })?,
+            (None, None) => {
+                return Err(invalid("id", "Choose a favorite ID or an unambiguous name").into())
+            }
+        };
+        let id = record.id.clone();
+        let context = args
+            .context
+            .unwrap_or_else(|| self.capture_folder_context(None));
+        self.begin_folder_open(helm_api::FolderOpenArgs {
+            destination: helm_api::FolderResolveArgs {
+                favorite_id: Some(id),
+                target: None,
+                path: None,
+                source: helm_api::FolderSearchSource::Favorites,
+                context: None,
+            },
+            context,
+            mode: args.mode,
+            existing_tab: None,
+            intent: crate::connections::generate_record_id(&std::collections::HashSet::new()),
+        })
+    }
+}
+
+fn validate_mutation_command(id: &str, mutation: &FavoriteMutation) -> Result<()> {
+    let expected = match mutation {
+        FavoriteMutation::Add { .. } => "hotlist.add",
+        FavoriteMutation::Edit { .. } => "hotlist.edit",
+        FavoriteMutation::Remove { .. } => "hotlist.remove",
+        FavoriteMutation::Reorder { .. } => "hotlist.reorder",
+        FavoriteMutation::SaveGroup { .. } => "hotlist.group_save",
+        FavoriteMutation::RemoveGroup { .. } => "hotlist.group_remove",
+        FavoriteMutation::ReorderGroup { .. } => "hotlist.group_reorder",
+        FavoriteMutation::Undo { .. } => "hotlist.undo",
+    };
+    if id != expected {
+        return Err(invalid("mutation", format!("Use {expected} for this action")).into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::command::PaneSide;
-
-    fn vp(s: &str) -> VPath {
-        VPath::parse(s).expect("valid test path")
-    }
-
-    #[test]
-    fn a_fresh_hotlist_is_empty() {
-        let hotlist = Hotlist::new();
-        assert!(hotlist.entries().is_empty());
-        assert_eq!(hotlist.get("anything"), None);
-    }
-
-    #[test]
-    fn add_then_get_round_trips() {
-        let mut hotlist = Hotlist::new();
-        hotlist.add("projects".to_owned(), vp("/home/me/projects"));
-        assert_eq!(hotlist.get("projects"), Some(&vp("/home/me/projects")));
-        assert_eq!(hotlist.entries().len(), 1);
-    }
-
-    #[test]
-    fn adding_the_same_name_again_overwrites_in_place() {
-        let mut hotlist = Hotlist::new();
-        hotlist.add("work".to_owned(), vp("/a"));
-        hotlist.add("other".to_owned(), vp("/b"));
-        hotlist.add("work".to_owned(), vp("/c"));
-
-        assert_eq!(hotlist.get("work"), Some(&vp("/c")));
-        assert_eq!(
-            hotlist.entries().len(),
-            2,
-            "overwriting an existing name must not append a duplicate entry"
-        );
-        assert_eq!(
-            hotlist.entries()[0].name,
-            "work",
-            "overwriting must keep the entry's original position"
-        );
-    }
-
     #[test]
     fn default_label_uses_the_last_segment_or_the_root_display() {
-        assert_eq!(default_label(&vp("/home/me/projects")), "projects");
-        assert_eq!(default_label(&VPath::from_segments(Vec::new())), "/");
-    }
-
-    fn test_mounts(vfs: helm_testkit::FakeVfs) -> helm_vfs::MountTable {
-        let mut table = helm_vfs::MountTable::new();
-        table.mount(VPath::from_segments(Vec::new()), std::sync::Arc::new(vfs));
-        table
-    }
-
-    fn wait_complete(session: &crate::session::ListingSession) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !session.is_complete() && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(session.is_complete(), "enumeration never completed");
-    }
-
-    fn workspace(vfs: helm_testkit::FakeVfs, left: &str, right: &str) -> Workspace {
-        let ws =
-            Workspace::new(test_mounts(vfs), vp(left), vp(right)).expect("workspace must open");
-        wait_complete(
-            ws.column(PaneSide::Left)
-                .active()
-                .file()
-                .expect("file fixture")
-                .session(),
-        );
-        wait_complete(
-            ws.column(PaneSide::Right)
-                .active()
-                .file()
-                .expect("file fixture")
-                .session(),
-        );
-        ws
-    }
-
-    fn attach_temp_store(ws: &mut Workspace) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("temp hotlist dir");
-        ws.attach_hotlist_store(crate::HotlistStore::at(dir.path().join("hotlist.toml")))
-            .expect("attach empty hotlist store");
-        dir
-    }
-
-    /// workspace-session spec scenario: activating a hotlist entry pointing
-    /// at `/a/b` navigates the active tab there.
-    #[test]
-    fn hotlist_add_then_go_navigates_the_active_tab() {
-        let vfs = helm_testkit::FakeVfs::builder()
-            .dir("/a")
-            .dir("/a/b")
-            .build();
-        let mut ws = workspace(vfs, "/a/b", "/a");
-        let _hotlist_dir = attach_temp_store(&mut ws);
-
-        ws.hotlist_add().expect("hotlist add must succeed");
         assert_eq!(
-            ws.hotlist()
-                .entries()
-                .iter()
-                .map(|e| e.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["b"]
+            super::default_label(&helm_vfs::VPath::parse("/home/me/projects").expect("path")),
+            "projects"
         );
-
-        // Move the active tab elsewhere, then use the hotlist to return.
-        ws.navigate(PaneSide::Left, vp("/a"))
-            .expect("navigate away");
-        assert_eq!(
-            ws.column(PaneSide::Left)
-                .active()
-                .file()
-                .expect("file fixture")
-                .path(),
-            &vp("/a")
-        );
-
-        ws.hotlist_go("b").expect("hotlist go must succeed");
-        assert_eq!(
-            ws.column(PaneSide::Left)
-                .active()
-                .file()
-                .expect("file fixture")
-                .path(),
-            &vp("/a/b")
-        );
-    }
-
-    #[test]
-    fn hotlist_go_on_an_unknown_name_is_a_typed_error() {
-        let vfs = helm_testkit::FakeVfs::builder().dir("/a").build();
-        let mut ws = workspace(vfs, "/a", "/a");
-
-        let err = ws
-            .hotlist_go("nope")
-            .expect_err("unknown entry must be rejected");
-        assert!(matches!(err, CoreError::UnknownHotlistEntry(name) if name == "nope"));
-        assert_eq!(
-            ws.column(PaneSide::Left)
-                .active()
-                .file()
-                .expect("file fixture")
-                .path(),
-            &vp("/a")
-        );
+        assert_eq!(super::default_label(&helm_vfs::VPath::root()), "/");
     }
 }

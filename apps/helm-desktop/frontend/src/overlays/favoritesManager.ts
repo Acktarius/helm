@@ -1,0 +1,234 @@
+import { query } from "../api";
+import { execute } from "../coreCommandGateway";
+import { CoreError } from "../coreError";
+import type { FavoriteGroup, FavoriteMutation, FavoriteMutationResult, FavoriteRecord, FavoriteTarget, FolderOpenContext, HotlistEntry, HotlistWindow } from "../generated/api";
+
+export interface FavoriteDraft {
+  id: string;
+  name: string;
+  path: string;
+  originalPath: string;
+  target: FavoriteTarget | null;
+  targetKind: "path" | "saved_connection";
+  connectionId: string;
+  relativePath: string;
+  groupId: string;
+  alias: string;
+  quickKey: string;
+}
+function draftFrom(entry?: HotlistEntry): FavoriteDraft {
+  return {
+    id: entry?.id ?? "", name: entry?.name ?? "", path: entry?.path ?? "", originalPath: entry?.path ?? "",
+    target: entry?.target ?? null, targetKind: entry?.target.kind === "saved_connection" ? "saved_connection" : "path",
+    connectionId: entry?.target.kind === "saved_connection" ? entry.target.connection_id : "",
+    relativePath: entry?.target.kind === "saved_connection" ? entry.target.relative_path : "",
+    groupId: entry?.group_id ?? "", alias: entry?.alias ?? "", quickKey: entry?.quick_key?.toString() ?? "",
+  };
+}
+type Pending = { kind: "select"; id: string } | { kind: "new" } | { kind: "close" };
+export interface FavoritesManagerState {
+  page: HotlistWindow | null;
+  metadata: HotlistWindow | null;
+  original: HotlistEntry | null;
+  draft: FavoriteDraft | null;
+  dirty: boolean;
+  busy: boolean;
+  error: string | null;
+  errorField: string | null;
+  pending: Pending | null;
+  feedback: FavoriteMutationResult | null;
+}
+
+/** One editor plus one bounded search page; writes use the editor's observed revision. */
+export class FavoritesManagerController {
+  #state: FavoritesManagerState = { page: null, metadata: null, original: null, draft: null, dirty: false, busy: false, error: null, errorField: null, pending: null, feedback: null };
+  #read = 0;
+  #selection = 0;
+  #alive = true;
+  #baseline: FavoriteDraft | null = null;
+  #revision = "";
+  #filter = "";
+  constructor(private readonly publish: (state: FavoritesManagerState) => void, private readonly close: () => void, readonly context?: FolderOpenContext) {}
+  snapshot(): FavoritesManagerState { return this.#state; }
+  dispose(): void { this.#alive = false; this.#read += 1; this.#selection += 1; }
+  #change(patch: Partial<FavoritesManagerState>): void {
+    if (!this.#alive) return;
+    this.#state = { ...this.#state, ...patch }; this.publish(this.#state);
+  }
+  #failure(error: unknown): void {
+    const field = error instanceof CoreError ? error.api.target : null;
+    this.#change({ error: error instanceof Error ? error.message : String(error), errorField: field ?? null });
+  }
+  async search(filter: string, offset = 0): Promise<void> {
+    this.#filter = filter;
+    const read = ++this.#read;
+    const previous = this.#state.page;
+    try {
+      const result = await query({ Hotlist: { filter, len: 50, offset, expected_revision: offset ? previous?.revision : undefined } });
+      if (!this.#alive || read !== this.#read) return;
+      if (!("Hotlist" in result)) throw new Error("expected favorite search results");
+      this.#change({ page: result.Hotlist });
+    } catch (error) { if (read === this.#read) this.#failure(error); }
+  }
+  async load(id?: string): Promise<void> {
+    const selection = ++this.#selection;
+    this.#change({ busy: true, error: null, errorField: null });
+    try {
+      const result = await query(id ? { Favorite: { id } } : { Hotlist: { offset: 0, len: 0 } });
+      if (!this.#alive || selection !== this.#selection) return;
+      if (!("Hotlist" in result)) throw new Error("expected favorite editor data");
+      const original = id ? result.Hotlist.entries[0] : undefined;
+      if (id && original?.id !== id) throw new Error("The selected favorite is no longer available.");
+      this.#revision = result.Hotlist.revision;
+      this.#baseline = draftFrom(original);
+      this.#change({ metadata: result.Hotlist, original: original ?? null, draft: this.#baseline, dirty: false });
+    } catch (error) { if (selection === this.#selection) this.#failure(error); }
+    finally { if (selection === this.#selection) this.#change({ busy: false }); }
+  }
+  async initialize(id?: string): Promise<void> {
+    await this.search("");
+    await this.load(id ?? this.#state.page?.entries[0]?.id ?? undefined);
+  }
+  async initializeDraft(draft: Partial<FavoriteDraft>): Promise<void> {
+    await this.search("");
+    await this.load();
+    this.edit(draft);
+  }
+  async invalidate(): Promise<void> {
+    if (this.#state.busy) return;
+    await this.search(this.#filter);
+    const page = this.#state.page, metadata = this.#state.metadata;
+    if (!page || !metadata) return;
+    if (this.#state.dirty) {
+      this.#change({ metadata: { ...metadata, mutations_available: page.mutations_available, diagnostic: page.diagnostic },
+        error: page.revision !== this.#revision ? "Favorites changed outside this editor. Your draft is retained; reload the store to compare before saving." : this.#state.error,
+        errorField: null });
+    } else await this.load(this.#state.original?.id);
+  }
+  edit(patch: Partial<FavoriteDraft>): void {
+    if (!this.#state.draft || this.#state.busy) return;
+    const draft = { ...this.#state.draft, ...patch };
+    this.#change({ draft, dirty: JSON.stringify(draft) !== JSON.stringify(this.#baseline), error: null, errorField: null });
+  }
+  async select(id: string): Promise<void> {
+    if (this.#state.busy) return;
+    if (this.#state.dirty) { this.#change({ pending: { kind: "select", id } }); return; }
+    await this.load(id);
+  }
+  async addPath(): Promise<void> {
+    if (this.#state.busy) return;
+    if (this.#state.dirty) { this.#change({ pending: { kind: "new" } }); return; }
+    await this.load();
+  }
+  requestClose(): void {
+    if (this.#state.busy) return;
+    if (this.#state.dirty) this.#change({ pending: { kind: "close" } }); else this.close();
+  }
+  keepEditing(): void { this.#change({ pending: null }); }
+  async discard(): Promise<void> {
+    const pending = this.#state.pending;
+    this.#change({ pending: null, dirty: false });
+    if (pending?.kind === "close") this.close();
+    else if (pending?.kind === "select") await this.load(pending.id);
+    else if (pending?.kind === "new") await this.load();
+    else await this.load(this.#state.original?.id);
+  }
+  async #record(): Promise<FavoriteRecord> {
+    const draft = this.#state.draft!;
+    let target: FavoriteTarget;
+    if (draft.targetKind === "saved_connection") target = { kind: "saved_connection", connection_id: draft.connectionId, relative_path: draft.relativePath };
+    else if (draft.target && draft.path === draft.originalPath) target = draft.target;
+    else {
+      const result = await execute("folders.resolve", { path: draft.path, context: this.context });
+      if (!result || !("FolderDestination" in result)) throw new Error("expected a typed folder target");
+      target = result.FolderDestination.target;
+    }
+    if (draft.quickKey && !/^[1-9]$/.test(draft.quickKey))
+      throw new CoreError({ kind: { FavoriteValidation: { field: "quick_key" } }, target: "quick_key", reason: "Choose a quick key from 1 to 9, or leave it unassigned.", action: null });
+    return { id: draft.id, name: draft.name, target, group_id: draft.groupId || null, alias: draft.alias || null, quick_key: draft.quickKey ? Number(draft.quickKey) : null };
+  }
+  async #mutate(command: string, mutation: FavoriteMutation): Promise<FavoriteMutationResult> {
+    const result = await execute(command, { expected_revision: this.#revision, mutation });
+    if (!result || !("FavoriteMutation" in result)) throw new Error("expected a persisted favorite mutation");
+    this.#revision = result.FavoriteMutation.revision;
+    this.#change({ feedback: result.FavoriteMutation, error: null, errorField: null });
+    return result.FavoriteMutation;
+  }
+  async save(): Promise<boolean> {
+    if (!this.#state.draft || this.#state.busy || this.#state.metadata?.mutations_available === false) return false;
+    this.#change({ busy: true });
+    try {
+      const record = await this.#record();
+      const result = record.id
+        ? await this.#mutate("hotlist.edit", { kind: "edit", record })
+        : await execute("hotlist.add", { record, expected_revision: this.#revision });
+      if (!result) throw new Error("Favorite persistence did not return a receipt.");
+      const saved = "FavoriteMutation" in result ? result.FavoriteMutation : result as FavoriteMutationResult;
+      if (!saved.record_id) throw new Error("The saved favorite has no stable address.");
+      this.#revision = saved.revision;
+      this.#change({ feedback: saved, dirty: false });
+      await this.search(this.#filter); await this.load(saved.record_id);
+      return true;
+    } catch (error) { this.#failure(error); return false; }
+    finally { this.#change({ busy: false }); }
+  }
+  async remove(): Promise<void> {
+    if (!this.#state.original || this.#state.busy || this.#state.dirty) return;
+    this.#change({ busy: true });
+    try { await this.#mutate("hotlist.remove", { kind: "remove", id: this.#state.original.id }); await this.search(this.#filter); await this.load(); }
+    catch (error) { this.#failure(error); } finally { this.#change({ busy: false }); }
+  }
+  async undo(): Promise<void> {
+    const receipt = this.#state.feedback;
+    if (!receipt?.undo_token || this.#state.busy || this.#state.dirty) return;
+    this.#change({ busy: true });
+    try {
+      this.#revision = receipt.revision;
+      await this.#mutate("hotlist.undo", { kind: "undo", token: receipt.undo_token });
+      this.#change({ feedback: null }); await this.search(this.#filter); await this.load();
+    } catch (error) { this.#failure(error); } finally { this.#change({ busy: false }); }
+  }
+  async reorder(id: string, before: string | null): Promise<void> {
+    if (this.#state.busy || this.#state.dirty) return;
+    this.#change({ busy: true });
+    try {
+      await this.#mutate("hotlist.reorder", { kind: "reorder", id, before });
+      const selected = this.#state.original?.id; await this.search(this.#filter); await this.load(selected);
+    } catch (error) { this.#failure(error); } finally { this.#change({ busy: false }); }
+  }
+  async move(delta: -1 | 1): Promise<void> {
+    const detail = this.#state.metadata, id = this.#state.original?.id;
+    if (!detail || !id || this.#state.busy || this.#state.dirty || (delta < 0 && detail.offset === 0) || (delta > 0 && detail.offset + 1 >= detail.total)) return;
+    try {
+      const result = await query({ Hotlist: { offset: detail.offset + (delta < 0 ? -1 : 2), len: 1, expected_revision: this.#revision } });
+      if (!("Hotlist" in result)) throw new Error("expected favorite order");
+      await this.reorder(id, result.Hotlist.entries[0]?.id ?? null);
+    } catch (error) { this.#failure(error); }
+  }
+  async group(mutation: Extract<FavoriteMutation, { kind: "save_group" | "remove_group" | "reorder_group" }>): Promise<boolean> {
+    if (this.#state.busy || this.#state.dirty) return false;
+    this.#change({ busy: true });
+    try {
+      await this.#mutate(mutation.kind === "save_group" ? "hotlist.group_save" : mutation.kind === "remove_group" ? "hotlist.group_remove" : "hotlist.group_reorder", mutation);
+      const selected = this.#state.original?.id; await this.search(this.#filter); await this.load(selected); return true;
+    } catch (error) { this.#failure(error); return false; } finally { this.#change({ busy: false }); }
+  }
+  async reloadKeepingDraft(): Promise<void> {
+    if (this.#state.busy) return;
+    const draft = this.#state.draft, dirty = this.#state.dirty;
+    this.#change({ busy: true });
+    try {
+      await execute("hotlist.refresh");
+      await this.search(this.#filter); await this.load(this.#state.original?.id);
+      if (dirty && draft) {
+        this.#change({ draft, dirty: true, error: "Store reloaded. Your draft is retained; compare it with the saved version before saving.", errorField: null });
+      }
+    } catch (error) { this.#failure(error); } finally { this.#change({ busy: false }); }
+  }
+}
+
+export function groupMove(groups: readonly FavoriteGroup[], id: string, delta: -1 | 1): Extract<FavoriteMutation, { kind: "reorder_group" }> | null {
+  const index = groups.findIndex(group => group.id === id);
+  if (index < 0 || index + delta < 0 || index + delta >= groups.length) return null;
+  return { kind: "reorder_group", id, before: groups[index + (delta < 0 ? -1 : 2)]?.id ?? null };
+}

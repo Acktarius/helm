@@ -97,6 +97,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["dotfiles", "hidden files"],
   },
   {
+    id: "general.record-recent-folders",
+    section: "general",
+    label: "Keep recent folders for this session",
+    description: "Turning this off clears recent folders. Favorites and tab history stay available.",
+    keywords: ["navigation", "recent", "privacy", "favorites", "history"],
+  },
+  {
     id: "general.confirm-permanent-delete",
     section: "general",
     label: "Ask before a permanent (non-trash) delete",

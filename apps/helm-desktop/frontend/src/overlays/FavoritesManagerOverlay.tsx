@@ -1,0 +1,232 @@
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { query } from "../api";
+import { onFavoritesInvalidated } from "../events";
+import type { ConnectionInfo, FavoriteGroup, FolderOpenContext } from "../generated/api";
+import type { FavoriteMutationResult } from "../generated/api";
+import { closeShellDialog } from "./dialog";
+import { trapTabFocus } from "./focusTrap";
+import { folderDisplayPath } from "./folderPicker";
+import { FavoritesManagerController, groupMove, type FavoriteDraft, type FavoritesManagerState } from "./favoritesManager";
+
+export interface FavoritesManagerOverlayProps {
+  initialId?: string;
+  initialDraft?: Partial<FavoriteDraft>;
+  context?: FolderOpenContext;
+  onClose: () => void;
+  onSaved?: (result: FavoriteMutationResult) => void;
+}
+
+export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
+  const [tick, setTick] = createSignal(0);
+  const [filter, setFilter] = createSignal("");
+  const [groupsOpen, setGroupsOpen] = createSignal(false);
+  const [connections, setConnections] = createSignal<ConnectionInfo[]>([]);
+  const [connectionError, setConnectionError] = createSignal<string | null>(null);
+  const [compact, setCompact] = createSignal(false);
+  let dialog: HTMLDialogElement | undefined, search: HTMLInputElement | undefined;
+  let discardPrompt: HTMLDivElement | undefined, discardOrigin: HTMLElement | null = null;
+  let showingDiscard = false;
+  let dragged: string | null = null;
+  const controller = new FavoritesManagerController(() => setTick(value => value + 1), () => closeShellDialog(dialog), props.context);
+  const state = () => { tick(); return controller.snapshot(); };
+  const draft = () => state().draft!;
+  const errorFor = (field: string) => state().errorField === field;
+  const editable = () => !state().busy && state().metadata?.mutations_available !== false;
+  let reportedRevision: string | undefined;
+  createEffect(() => {
+    const result = state().feedback;
+    if (result?.record_id && result.revision !== reportedRevision) {
+      reportedRevision = result.revision; props.onSaved?.(result);
+    }
+  });
+  createEffect(() => {
+    const pending = state().pending !== null;
+    if (pending && !showingDiscard) {
+      discardOrigin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      queueMicrotask(() => discardPrompt?.querySelector("button")?.focus());
+    } else if (!pending && showingDiscard) queueMicrotask(() => discardOrigin?.focus());
+    showingDiscard = pending;
+  });
+  onMount(() => {
+    dialog?.showModal(); search?.focus();
+    const resize = new ResizeObserver(() => {
+      if (dialog) setCompact(dialog.clientWidth < 44 * parseFloat(getComputedStyle(document.documentElement).fontSize));
+    });
+    if (dialog) resize.observe(dialog);
+    onCleanup(() => resize.disconnect());
+    if (props.initialDraft) void controller.initializeDraft(props.initialDraft);
+    else void controller.initialize(props.initialId);
+    let alive = true, unlisten: (() => void) | undefined;
+    void onFavoritesInvalidated(() => void controller.invalidate())
+      .then(stop => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
+    onCleanup(() => { alive = false; unlisten?.(); });
+    void query("Connections").then(result => {
+      if ("Connections" in result) setConnections(result.Connections);
+    }).catch(error => setConnectionError(error instanceof Error ? error.message : String(error)));
+  });
+  onCleanup(() => controller.dispose());
+  function edit(field: keyof FavoriteDraft, value: string) { controller.edit({ [field]: value }); }
+  function selectRelative(delta: number) {
+    const rows = state().page?.entries ?? [];
+    const index = rows.findIndex(row => row.id === state().original?.id);
+    const row = rows[Math.max(0, Math.min(rows.length - 1, index + delta))];
+    if (row) void controller.select(row.id);
+  }
+  function keys(event: KeyboardEvent) {
+    event.stopPropagation();
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") { event.preventDefault(); if (state().pending) controller.keepEditing(); else controller.requestClose(); return; }
+    if (event.ctrlKey && event.key === "Enter") { event.preventDefault(); void controller.save(); return; }
+    if (event.target === search && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault(); selectRelative(event.key === "ArrowDown" ? 1 : -1);
+    } else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown") && !(event.target instanceof HTMLInputElement)) {
+      event.preventDefault(); void controller.move(event.key === "ArrowUp" ? -1 : 1);
+    } else trapTabFocus(state().pending ? discardPrompt : dialog, event);
+  }
+  return <>
+    <dialog ref={dialog} class="shell-overlay favorites-manager" classList={{ "favorites-manager--compact": compact() }} aria-labelledby="favorite-manager-title" data-testid="favorites-manager"
+      onClose={props.onClose} onKeyDown={keys} onCancel={event => { event.preventDefault(); if (state().pending) controller.keepEditing(); else controller.requestClose(); }}>
+      <header class="shell-overlay__header"><h2 class="shell-overlay__title" id="favorite-manager-title">Manage favorites</h2>
+        <p class="shell-overlay__hint">Change saved places. Folder names and contents stay as they are.</p></header>
+      <Show when={state().pending}><div ref={discardPrompt} class="favorites-manager__discard" role="alertdialog" aria-modal="true" aria-label="Unsaved favorite changes">
+        <p>Save this draft before continuing?</p>
+        <button type="button" class="shell-overlay__btn shell-overlay__btn--primary" onClick={() => void controller.save().then(saved => { if (saved) void controller.discard(); })}>Save and continue</button>
+        <button type="button" class="shell-overlay__btn" onClick={() => void controller.discard()}>Discard changes</button>
+        <button type="button" class="shell-overlay__btn" onClick={() => controller.keepEditing()}>Keep editing</button>
+      </div></Show>
+      <div class="favorites-manager__body" inert={state().pending !== null}>
+        <aside class="favorites-manager__list">
+          <input ref={search} type="search" class="shell-overlay__filter" aria-label="Search saved favorites" placeholder="Search saved favorites"
+            value={filter()} role="combobox" aria-controls="favorite-manager-list" aria-expanded="true"
+            aria-activedescendant={state().page?.entries.some(entry => entry.id === state().original?.id) ? "manager-favorite-" + state().original!.id : undefined}
+            onInput={event => { setFilter(event.currentTarget.value); void controller.search(event.currentTarget.value); }} />
+          <ul id="favorite-manager-list" role="listbox" aria-label="Saved favorites">
+            <For each={state().page?.entries ?? []}>{row => <li id={"manager-favorite-" + row.id} class="favorites-picker__row" role="option"
+              aria-label={row.name + ", " + row.path}
+              aria-selected={row.id === state().original?.id} classList={{ "favorites-picker__row--selected": row.id === state().original?.id }}
+              draggable={editable() && !state().dirty} title={row.path} onClick={() => void controller.select(row.id)}
+              onDragStart={event => { dragged = row.id; event.dataTransfer?.setData("text/plain", dragged); }}
+              onDragOver={event => { if (dragged && dragged !== row.id) event.preventDefault(); }}
+              onDrop={event => { event.preventDefault(); if (dragged && dragged !== row.id) void controller.reorder(dragged, row.id); dragged = null; }}
+              onDragEnd={() => { dragged = null; }}>
+              <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path">{folderDisplayPath(row.path)}</span></span>
+            </li>}</For>
+          </ul>
+          <Show when={state().page?.entries.length === 0}><p class="favorites-picker__empty">{filter() ? "No matching favorites." : "No favorites saved yet."}</p></Show>
+          <Show when={state().page && state().page!.total > 50}><div class="favorites-picker__paging">
+            <button type="button" disabled={state().busy || !state().page?.offset} onClick={() => void controller.search(filter(), Math.max(0, state().page!.offset - 50))}>Previous</button>
+            <span>{state().page!.offset + 1}–{state().page!.offset + state().page!.entries.length} of {state().page!.total}</span>
+            <button type="button" disabled={state().busy || state().page!.offset + state().page!.entries.length >= state().page!.total} onClick={() => void controller.search(filter(), state().page!.offset + 50)}>Next</button>
+          </div></Show>
+          <button type="button" class="shell-overlay__btn" disabled={!editable()} onClick={() => void controller.addPath()}>Add path</button>
+          <button type="button" class="favorites-picker__link" disabled={!editable() || state().dirty} onClick={() => setGroupsOpen(true)}>Manage groups</button>
+        </aside>
+        <form class="favorites-manager__editor" onSubmit={event => { event.preventDefault(); void controller.save(); }}>
+          <Show when={state().draft}>
+            <fieldset disabled={!editable()} class="favorites-manager__fields">
+              <label for="favorite-name">Name<input id="favorite-name" data-testid="favorite-name" value={draft().name} aria-invalid={errorFor("name")}
+                aria-describedby={errorFor("name") ? "favorite-manager-error" : undefined} onInput={event => edit("name", event.currentTarget.value)} /></label>
+              <label for="favorite-target-kind">Folder type<select id="favorite-target-kind" value={draft().targetKind}
+                onChange={event => controller.edit({ targetKind: event.currentTarget.value as FavoriteDraft["targetKind"] })}>
+                <option value="path">Folder path</option><option value="saved_connection">Saved connection</option>
+              </select></label>
+              <Show when={draft().targetKind === "path"} fallback={<>
+                <label for="favorite-connection">Saved connection<select id="favorite-connection" value={draft().connectionId} aria-invalid={errorFor("connection_id")}
+                  onChange={event => edit("connectionId", event.currentTarget.value)}>
+                  <option value="">Choose a saved connection</option>
+                  <Show when={draft().connectionId && !connections().some(connection => connection.id === draft().connectionId)}>
+                    <option value={draft().connectionId}>Missing saved connection — choose another</option>
+                  </Show>
+                  <For each={connections()}>{connection => <option value={connection.id}>{connection.nickname} · {connection.host}</option>}</For>
+                </select></label>
+                <label for="favorite-relative-path">Folder within connection<input id="favorite-relative-path" value={draft().relativePath}
+                  aria-invalid={errorFor("relative_path")} placeholder="Leave empty for the starting folder" onInput={event => edit("relativePath", event.currentTarget.value)} /></label>
+                <Show when={connectionError()}><p class="shell-overlay__error">{connectionError()}</p></Show>
+              </>}>
+                <label for="favorite-path">Folder path<input id="favorite-path" data-testid="favorite-path" value={draft().path}
+                  aria-invalid={errorFor("path") || errorFor("target")} aria-describedby="favorite-path-help" onInput={event => edit("path", event.currentTarget.value)} /></label>
+                <p class="favorites-manager__help" id="favorite-path-help">Use a full path or an explicit relative path such as ../projects.</p>
+              </Show>
+              <Show when={state().original?.target.kind === "unresolved_legacy"}><p class="favorites-manager__help" role="status">
+                This older favorite needs a new folder path or a saved connection.</p></Show>
+              <label for="favorite-group">Group<select id="favorite-group" value={draft().groupId} onChange={event => edit("groupId", event.currentTarget.value)}>
+                <option value="">Ungrouped</option><For each={state().metadata?.groups ?? []}>{group => <option value={group.id}>{group.name}</option>}</For>
+              </select></label>
+              <label for="favorite-alias">Alias<input id="favorite-alias" value={draft().alias} aria-invalid={errorFor("alias")}
+                aria-describedby={errorFor("alias") ? "favorite-manager-error" : undefined} placeholder="Optional short search name" onInput={event => edit("alias", event.currentTarget.value)} /></label>
+              <label for="favorite-quick-key">Quick key<select id="favorite-quick-key" value={draft().quickKey} aria-invalid={errorFor("quick_key")}
+                aria-describedby="favorite-quick-key-help" onChange={event => edit("quickKey", event.currentTarget.value)}>
+                <option value="">Unassigned</option><For each={[1, 2, 3, 4, 5, 6, 7, 8, 9]}>{slot => <option value={slot}>Alt+{slot}</option>}</For>
+              </select></label><p class="favorites-manager__help" id="favorite-quick-key-help">Works inside Favorites, independent of the current filter.</p>
+              <div class="favorites-manager__edit-actions"><button type="submit" class="shell-overlay__btn shell-overlay__btn--primary" data-testid="favorite-save" disabled={!state().dirty}>Save</button>
+                <button type="button" class="shell-overlay__btn" onClick={() => void controller.discard()}>Cancel edits</button></div>
+            </fieldset>
+          </Show>
+          <Show when={state().original}><div class="favorites-manager__record-actions">
+            <button type="button" class="shell-overlay__btn" disabled={!editable() || state().dirty || !state().metadata?.offset} onClick={() => void controller.move(-1)}>Move up</button>
+            <button type="button" class="shell-overlay__btn" disabled={!editable() || state().dirty || !state().metadata || state().metadata!.offset + 1 >= state().metadata!.total} onClick={() => void controller.move(1)}>Move down</button>
+            <button type="button" class="favorites-picker__link" disabled={!editable() || state().dirty} onClick={() => void controller.remove()}>Remove favorite</button>
+          </div></Show>
+          <Show when={state().dirty && state().original}><details class="favorites-manager__saved"><summary>Saved version</summary>
+            <p>{state().original?.name}</p><p>{state().original?.path}</p><p>Alias: {state().original?.alias || "Unassigned"}</p>
+          </details></Show>
+        </form>
+      </div>
+      <footer class="favorites-manager__footer" inert={state().pending !== null}>
+        <Show when={state().metadata?.diagnostic}><p class="shell-overlay__error" role="alert">{state().metadata?.diagnostic}</p></Show>
+        <Show when={state().error}><p id="favorite-manager-error" class="shell-overlay__error" role="alert" data-testid="favorite-manager-error">{state().error}</p></Show>
+        <Show when={state().feedback && !state().dirty && !state().error}><p class="favorites-picker__feedback" role="status">{state().feedback?.changed ? "Saved favorite change." : "Already saved."}
+          <Show when={state().feedback?.undo_token}><button type="button" class="favorites-picker__link" disabled={state().busy || state().dirty} onClick={() => void controller.undo()}>Undo</button></Show></p></Show>
+        <div class="favorites-manager__record-actions"><button type="button" class="favorites-picker__link" disabled={state().busy} onClick={() => void controller.reloadKeepingDraft()}>Reload store</button>
+          <button type="button" class="shell-overlay__btn" disabled={state().busy} onClick={() => controller.requestClose()}>Close</button></div>
+      </footer>
+    </dialog>
+    <Show when={groupsOpen()}><FavoriteGroupsOverlay groups={() => state().metadata?.groups ?? []} state={state} controller={controller}
+      onClose={() => setGroupsOpen(false)} /></Show>
+  </>;
+}
+
+function FavoriteGroupsOverlay(props: { groups: () => FavoriteGroup[]; state: () => FavoritesManagerState; controller: FavoritesManagerController; onClose: () => void }) {
+  const [selected, setSelected] = createSignal<FavoriteGroup | null>(null);
+  const [name, setName] = createSignal("");
+  const [pending, setPending] = createSignal<{ id?: string; close?: boolean } | null>(null);
+  let dialog: HTMLDialogElement | undefined, discardPrompt: HTMLDivElement | undefined;
+  let discardOrigin: HTMLElement | null = null, showingDiscard = false;
+  const dirty = () => name() !== (selected()?.name ?? "");
+  const state = props.state;
+  function choose(id?: string) { const group = props.groups().find(group => group.id === id) ?? null; setSelected(group); setName(group?.name ?? ""); }
+  function request(id?: string, close = false) { if (dirty()) setPending({ id, close }); else if (close) closeShellDialog(dialog); else choose(id); }
+  createEffect(() => {
+    if (pending() && !showingDiscard) {
+      discardOrigin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      queueMicrotask(() => discardPrompt?.querySelector("button")?.focus());
+    } else if (!pending() && showingDiscard) queueMicrotask(() => discardOrigin?.focus());
+    showingDiscard = pending() !== null;
+  });
+  onMount(() => { dialog?.showModal(); queueMicrotask(() => dialog?.querySelector<HTMLInputElement>("input")?.focus()); });
+  return <dialog ref={dialog} class="shell-overlay favorite-groups" aria-labelledby="favorite-groups-title" onClose={props.onClose}
+    onKeyDown={event => { event.stopPropagation(); if (event.isComposing || event.keyCode === 229) return; trapTabFocus(pending() ? discardPrompt : dialog, event); if (event.key === "Escape") { event.preventDefault(); if (pending()) setPending(null); else request(undefined, true); } }}
+    onCancel={event => { event.preventDefault(); request(undefined, true); }}>
+    <header class="shell-overlay__header"><h2 id="favorite-groups-title" class="shell-overlay__title">Favorite groups</h2>
+      <p class="shell-overlay__hint">Removing a group moves its favorites to Ungrouped.</p></header>
+    <div class="shell-overlay__body">
+      <Show when={pending()}><div ref={discardPrompt} role="alertdialog" aria-modal="true" aria-label="Unsaved group changes"><p>Discard the group name changes?</p>
+        <button type="button" class="shell-overlay__btn" onClick={() => { const next = pending()!; setPending(null); if (next.close) closeShellDialog(dialog); else choose(next.id); }}>Discard changes</button>
+        <button type="button" class="shell-overlay__btn" onClick={() => setPending(null)}>Keep editing</button></div></Show>
+      <div class="favorites-manager__group-list" inert={pending() !== null}><For each={props.groups()}>{group =>
+        <button type="button" aria-pressed={group.id === selected()?.id} onClick={() => request(group.id)}>{group.name}</button>
+      }</For><button type="button" onClick={() => request()}>New group</button></div>
+      <form inert={pending() !== null} onSubmit={event => { event.preventDefault(); void props.controller.group({ kind: "save_group", group: { id: selected()?.id ?? "", name: name() } }).then(saved => { if (saved) choose(); }); }}>
+        <label for="favorite-group-name">Group name<input id="favorite-group-name" value={name()} aria-invalid={state().errorField === "group"} aria-describedby={state().errorField === "group" ? "favorite-group-error" : undefined} onInput={event => setName(event.currentTarget.value)} /></label>
+        <button type="submit" class="shell-overlay__btn" disabled={state().busy || !dirty()}>Save group</button>
+      </form>
+      <Show when={selected()}>{group => <div class="favorites-manager__record-actions" inert={pending() !== null}>
+        <For each={[-1, 1] as const}>{delta => <button type="button" class="shell-overlay__btn" disabled={dirty() || !groupMove(props.groups(), group().id, delta)}
+          onClick={() => { const mutation = groupMove(props.groups(), group().id, delta); if (mutation) void props.controller.group(mutation); }}>{delta < 0 ? "Move up" : "Move down"}</button>}</For>
+        <button type="button" class="favorites-picker__link" disabled={dirty()} onClick={() => void props.controller.group({ kind: "remove_group", id: group().id }).then(saved => { if (saved) choose(); })}>Remove group</button>
+      </div>}</Show>
+      <Show when={state().error}><p id="favorite-group-error" class="shell-overlay__error" role="alert">{state().error}</p></Show>
+    </div>
+    <div class="shell-overlay__actions" inert={pending() !== null}><button type="button" class="shell-overlay__btn" onClick={() => request(undefined, true)}>Close</button></div>
+  </dialog>;
+}

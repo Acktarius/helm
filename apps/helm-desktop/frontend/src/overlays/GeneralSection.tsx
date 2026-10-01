@@ -35,6 +35,7 @@ import {
   createConfirmDeleteController,
   createConfirmTrashController,
   createFnBarHiddenController,
+  createRecordRecentFoldersController,
   createShowHiddenController,
   createSortDirectionController,
   createSortKeyController,
@@ -69,6 +70,7 @@ export function GeneralSection() {
   const [confirmDelete, setConfirmDelete] = createSignal(true);
   const [confirmTrash, setConfirmTrash] = createSignal(true);
   const [fnBarHidden, setFnBarHidden] = createSignal(false);
+  const [recordRecentFolders, setRecordRecentFolders] = createSignal(true);
   const [sortKeyHighlight, setSortKeyHighlight] = createSignal(0);
   const [sortDirectionHighlight, setSortDirectionHighlight] = createSignal(0);
   const [error, setError] = createSignal<string | null>(null);
@@ -85,6 +87,7 @@ export function GeneralSection() {
     onError: setError,
   });
   const fnBar = createFnBarHiddenController({ onValueChange: setFnBarHidden, onError: setError });
+  const recentFolders = createRecordRecentFoldersController({ onValueChange: setRecordRecentFolders, onError: setError });
   const sortKey = createSortKeyController({
     onHighlightChange: setSortKeyHighlight,
     onApplied: () => {},
@@ -103,6 +106,7 @@ export function GeneralSection() {
         confirm.initialize(settings.confirmPermanentDelete);
         confirmTrashCtrl.initialize(settings.confirmTrash);
         fnBar.initialize(settings.fnBarHidden);
+        recentFolders.initialize(settings.recordRecentFolders);
         sortKey.initialize(settings.sortKey);
         sortDirection.initialize(settings.sortDirection);
         setLoaded(true);
@@ -127,7 +131,7 @@ export function GeneralSection() {
   return (
     <>
       <h3 class="settings-overlay__panel-title">General</h3>
-      <p class="settings-overlay__panel-copy">Listing, safety prompts, and the function-key bar.</p>
+      <p class="settings-overlay__panel-copy">Listing, navigation, safety prompts, and the function-key bar.</p>
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
         <div class="appearance-group__head">
           <p class="appearance-group__label">Listing</p>
@@ -225,6 +229,20 @@ export function GeneralSection() {
 
         <hr class="settings-overlay__divider" />
 
+        <div class="appearance-group__head">
+          <p class="appearance-group__label">Navigation</p>
+        </div>
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <label class="appearance-choice__label" for="general-record-recent-folders">Keep recent folders for this session</label>
+            <p class="appearance-choice__help" id="general-record-recent-folders-help">Turning this off clears recent folders. Favorites and tab history stay available.</p>
+          </div>
+          <input id="general-record-recent-folders" class="settings-switch" type="checkbox"
+            checked={recordRecentFolders()} data-testid="general-record-recent-folders"
+            data-setting-id="general.record-recent-folders" aria-describedby="general-record-recent-folders-help"
+            onChange={(event) => void recentFolders.set(event.currentTarget.checked)} />
+        </div>
+        <hr class="settings-overlay__divider" />
         <div class="appearance-group__head">
           <p class="appearance-group__label">Safety</p>
         </div>

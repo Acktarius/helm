@@ -30,7 +30,7 @@ Helm's Ctrl+D dialog has no search or visible toolbar entrance, and saving two f
 
 Touches `helm-core`, `helm-api`, CLI workspace commands, desktop gateway/toolbar/pane/overlays and generated bindings; TUI consumes the schema and commands here and gains the full picker in order 9. Reuse the network chain's saved identities, connection coordinator and typed routes; no new provider, auth system, dependency or global index is selected. ADR-0078's immediate separate store remains, but its name identity/update policy needs an ADR amendment at archive.
 
-Design: [FAVORITES.md](../../../design/workspace-refresh/FAVORITES.md), [research](../../../design/workspace-refresh/FAVORITES-RESEARCH.md), [interactive preview](../../../design/workspace-refresh/favorites-preview.html). Preview evidence is synthetic and does not approve runtime visuals or prove native behavior. Planning e2e: `notApplicable`; implementation remains pending and cannot begin before predecessors complete and sync.
+Design: [FAVORITES.md](../../../design/workspace-refresh/FAVORITES.md), [research](../../../design/workspace-refresh/FAVORITES-RESEARCH.md), [interactive preview](../../../design/workspace-refresh/favorites-preview.html). Preview evidence is synthetic and does not approve runtime visuals or prove native behavior. Planning e2e was `notApplicable`; predecessors are now archived and synced. Implementation product-loop results and remaining visual acceptance are recorded in [e2e.md](e2e.md).
 
 ## Non-goals
 

@@ -222,6 +222,7 @@ export interface FilePanelProps {
   incoming?: string | null;
   /** Drive-menu button: open this pane's locations dropdown (shell routes it). */
   onDriveMenu: () => void;
+  onFavorites?: () => void;
   /** Workspace-wide exclusive product-command gateway. */
   commandGateway: CoreCommandGateway;
   /** Refresh and publish Workspace so addressed activation can be confirmed. */
@@ -1251,6 +1252,12 @@ export function FilePanel(props: FilePanelProps) {
                 </>
               }</For>
             </nav>
+            <Show when={props.onFavorites}><button type="button" class="panel__favorites"
+              data-testid={"pane-" + props.side + "-favorites"} aria-label={"Favorites for " + props.side + " pane"}
+              aria-haspopup="dialog" title="Open Favorites for this pane" onClick={() => props.onFavorites?.()}>
+              <svg class="panel__drive-menu-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.star} /></svg>
+              <svg class="panel__favorites-chevron" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.caretDown} /></svg>
+            </button></Show>
             <button
               type="button"
               class="panel__filter-toggle"

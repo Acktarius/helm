@@ -1042,6 +1042,7 @@ mod tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_recent_folders: None,
             },
         )
         .expect("settings update must succeed");
@@ -1092,10 +1093,11 @@ mod tests {
 
         let state = ShellState::open(&root).expect("seeded hotlist must not block startup");
 
-        let snapshot = crate::bridge::ask(&state, Query::Hotlist).expect("hotlist query");
+        let snapshot = crate::bridge::ask(&state, Query::hotlist()).expect("hotlist query");
         match snapshot {
             QueryResult::Hotlist(entries) => assert_eq!(
                 entries
+                    .entries
                     .into_iter()
                     .map(|entry| (entry.name, entry.path.as_str().to_owned()))
                     .collect::<Vec<_>>(),
@@ -1173,10 +1175,12 @@ mod tests {
         std::fs::write(root.join("visible.txt"), b"visible").expect("seed listing");
         let hotlist_file = dir.path().join("broken-hotlist.toml");
         std::fs::write(&hotlist_file, "version = [").expect("seed malformed hotlist");
-        let expected = helm_core::HotlistStore::at(&hotlist_file)
-            .load()
-            .expect_err("fixture must be malformed")
-            .to_string();
+        let expected = helm_core::CoreError::from(
+            helm_core::HotlistStore::at(&hotlist_file)
+                .load()
+                .expect_err("fixture must be malformed"),
+        )
+        .to_string();
         let _hotlist_override = helm_testkit::env::scoped_var(
             crate::hotlist_file::HOTLIST_FILE_ENV,
             Some(hotlist_file.as_os_str()),
@@ -1222,8 +1226,13 @@ mod tests {
             Some(expected.as_str())
         );
 
-        let hotlist = crate::bridge::ask(&state, Query::Hotlist).expect("hotlist query");
-        assert_eq!(hotlist, QueryResult::Hotlist(Vec::new()));
+        let hotlist = crate::bridge::ask(&state, Query::hotlist()).expect("hotlist query");
+        let QueryResult::Hotlist(window) = hotlist else {
+            panic!("expected favorites window");
+        };
+        assert!(window.entries.is_empty());
+        assert!(!window.mutations_available);
+        assert!(window.diagnostic.is_some());
         let add_error = crate::bridge::dispatch(
             &state,
             helm_api::Command::Execute {
@@ -1232,7 +1241,7 @@ mod tests {
             },
         )
         .expect_err("failed attach must leave hotlist mutation unavailable");
-        assert_eq!(add_error.kind, helm_api::ApiErrorKind::HotlistIo);
+        assert_eq!(add_error.kind, helm_api::ApiErrorKind::HotlistSyntax);
     }
 
     /// Open a shell with every store path pinned inside `dir`, so the test

@@ -1,9 +1,9 @@
 //! Product-loop proof that the CLI hotlist survives between processes.
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::panic)]
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -175,15 +175,36 @@ fn hotlist_persists_in_order_and_navigates_across_cli_processes() {
         String::from_utf8_lossy(&second.stderr)
     );
 
-    let expected = format!(
-        "hotlist: {{\"name\":\"{first_name}\",\"path\":{}}}\n\
-         hotlist: {{\"name\":\"{second_name}\",\"path\":{}}}\n\
-         path: {}\n",
-        serde_json::to_string(&first_path).expect("first path JSON"),
-        serde_json::to_string(&second_path).expect("second path JSON"),
-        first_path,
+    let stdout = String::from_utf8(second.stdout).expect("stdout");
+    let page: helm_api::HotlistWindow = serde_json::from_str(
+        stdout
+            .lines()
+            .next()
+            .expect("page")
+            .strip_prefix("hotlist: ")
+            .expect("hotlist record"),
+    )
+    .expect("typed page");
+    assert_eq!(page.total, 2);
+    assert_eq!(
+        page.entries
+            .iter()
+            .map(|record| (record.name.as_str(), record.path.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (first_name.as_ref(), first_path.as_str()),
+            (second_name.as_ref(), second_path.as_str())
+        ]
     );
-    assert_eq!(String::from_utf8_lossy(&second.stdout), expected);
+    let saved = helm_core::FavoriteStore::at(&shared_hotlist)
+        .load()
+        .expect("durable records");
+    assert_eq!(page.entries[0].id, saved.entries()[0].id);
+    assert_eq!(page.entries[1].target, saved.entries()[1].target);
+    assert_eq!(
+        stdout.lines().last(),
+        Some(format!("path: {first_path}").as_str())
+    );
     assert_ne!(
         first_session, second_session,
         "session state must not be shared"
@@ -229,13 +250,17 @@ fn omitted_hotlist_flag_uses_the_isolated_platform_default() {
         String::from_utf8_lossy(&second.stderr)
     );
     let saved = canonical(&saved);
-    assert_eq!(
-        String::from_utf8_lossy(&second.stdout),
-        format!(
-            "hotlist: {{\"name\":\"saved-by-default\",\"path\":{}}}\n",
-            serde_json::to_string(&saved).expect("saved path JSON")
-        )
-    );
+    let stdout = String::from_utf8(second.stdout).expect("stdout");
+    let page: helm_api::HotlistWindow = serde_json::from_str(
+        stdout
+            .trim()
+            .strip_prefix("hotlist: ")
+            .expect("hotlist record"),
+    )
+    .expect("typed page");
+    assert_eq!(page.total, 1);
+    assert_eq!(page.entries[0].name, "saved-by-default");
+    assert_eq!(page.entries[0].path.as_str(), saved);
 }
 
 #[test]
@@ -272,8 +297,8 @@ fn hotlist_load_and_save_failures_exit_nonzero_with_typed_help() {
     assert!(load_stderr.contains("hint:"), "stderr: {load_stderr}");
 
     let unwritable = fixture.path().join("unwritable-hotlist.toml");
-    fs::create_dir(fixture.path().join("unwritable-hotlist.toml.tmp"))
-        .expect("directory blocks the atomic temp file");
+    fs::create_dir(fixture.path().join("unwritable-hotlist.toml.lock"))
+        .expect("directory blocks the writer lock file");
     let unwritable_environment = fixture.path().join("unwritable-environment");
     let save = run_script(
         isolated_workspace(
@@ -316,4 +341,776 @@ fn unrelated_one_shot_command_ignores_a_broken_ambient_hotlist() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "visible.txt\n");
+}
+
+struct InteractiveWorkspace {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+#[test]
+fn versionless_migration_persists_ids_and_legacy_aliases_across_fresh_processes() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let root = fixture.path().join("root");
+    fs::create_dir(&root).expect("root");
+    let store = fixture.path().join("legacy.toml");
+    let legacy = format!("# retain this exact rollback\n[[entry]]\nname='main'\npath='{}'\n[[entry]]\nname='old alias'\npath='{}'\n[[entry]]\nname='old remote'\npath='/remote/sftp/old/deep'\n", canonical(&root), canonical(&root));
+    fs::write(&store, &legacy).expect("legacy");
+    let mut pages = Vec::new();
+    for n in 0..2 {
+        let env = fixture.path().join(format!("env-{n}"));
+        let output = run_script(
+            isolated_workspace(&root, &env, Some(&store), &env.join("session.toml")),
+            "query hotlist\n",
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("stdout");
+        pages.push(
+            serde_json::from_str::<helm_api::HotlistWindow>(
+                stdout.trim().strip_prefix("hotlist: ").expect("page"),
+            )
+            .expect("typed page"),
+        );
+    }
+    assert_eq!(pages[0], pages[1]);
+    assert_eq!(pages[0].total, 3);
+    assert_eq!(pages[0].entries[0].target, pages[0].entries[1].target);
+    assert_ne!(pages[0].entries[0].id, pages[0].entries[1].id);
+    assert_eq!(
+        pages[0]
+            .entries
+            .iter()
+            .map(|record| record.name.as_str())
+            .collect::<Vec<_>>(),
+        ["main", "old alias", "old remote"]
+    );
+    assert!(matches!(
+        pages[0].entries[2].target,
+        helm_api::FavoriteTarget::UnresolvedLegacy { .. }
+    ));
+    assert_eq!(
+        fs::read_to_string(fixture.path().join("legacy.toml.v1.bak")).expect("exclusive rollback"),
+        legacy
+    );
+}
+
+impl InteractiveWorkspace {
+    fn start(mut command: Command) -> Self {
+        let mut child = command.spawn().expect("workspace starts");
+        let input = child.stdin.take().expect("stdin");
+        let stdout = child.stdout.take().expect("stdout");
+        let (sender, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                if sender.send(line.expect("stdout line")).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            input,
+            lines,
+        }
+    }
+
+    fn request(&mut self, command: &str, tag: &str) -> serde_json::Value {
+        writeln!(self.input, "{command}").expect("send directive");
+        self.input.flush().expect("flush directive");
+        let prefix = format!("{tag}: ");
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("CLI response");
+            if let Some(body) = line.strip_prefix(&prefix) {
+                return serde_json::from_str(body).expect("typed JSON response");
+            }
+        }
+    }
+
+    fn mutate(
+        &mut self,
+        id: &str,
+        revision: &str,
+        mutation: serde_json::Value,
+    ) -> helm_api::FavoriteMutationResult {
+        let args = serde_json::json!({"expected_revision": revision, "mutation": mutation});
+        serde_json::from_value(self.request(&format!("exec {id} {args}"), "favorite-mutation"))
+            .expect("mutation acknowledgement")
+    }
+
+    fn page(&mut self) -> helm_api::HotlistWindow {
+        serde_json::from_value(self.request("query hotlist", "hotlist")).expect("page")
+    }
+
+    fn api(&mut self, query: helm_api::Query) -> helm_api::QueryResult {
+        serde_json::from_value(self.request(
+            &format!(
+                "query-api {}",
+                serde_json::to_string(&query).expect("query")
+            ),
+            "result",
+        ))
+        .expect("typed result")
+    }
+
+    fn snapshot(&mut self) -> helm_api::WorkspaceSnapshot {
+        match self.api(helm_api::Query::Workspace) {
+            helm_api::QueryResult::Workspace(snapshot) => snapshot,
+            other => panic!("workspace: {other:?}"),
+        }
+    }
+
+    fn window(&mut self, tab: helm_api::TabId) -> helm_api::WindowResult {
+        match self.api(helm_api::Query::ListWindow {
+            tab,
+            offset: 0,
+            len: 50,
+        }) {
+            helm_api::QueryResult::Window(window) => window,
+            other => panic!("window: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
+    use helm_api::{
+        FolderOpenArgs, FolderOpenMode, FolderResolveArgs, FolderSearchSource, FolderWorkStatus,
+        Query, QueryResult,
+    };
+    let fixture = tempfile::tempdir().expect("fixture");
+    let source = fixture.path().join("source");
+    let destination = fixture.path().join("destination");
+    fs::create_dir(&source).expect("source");
+    fs::create_dir(&destination).expect("destination");
+    fs::write(source.join("marked.txt"), b"source").expect("source contents");
+    fs::write(destination.join("exact.txt"), b"destination").expect("target contents");
+    for (n, mode) in [
+        FolderOpenMode::Current,
+        FolderOpenMode::NewTab,
+        FolderOpenMode::Other,
+        FolderOpenMode::OtherNewTab,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let environment = fixture.path().join(format!("mode-{n}"));
+        let mut cli = InteractiveWorkspace::start(isolated_workspace(
+            &source,
+            &environment,
+            Some(&environment.join("hotlist.toml")),
+            &environment.join("session.toml"),
+        ));
+        let context: helm_api::FolderOpenContext = serde_json::from_value(cli.request(
+            "exec cursor.first\nexec select.toggle\nquery folder-context left",
+            "folder-context",
+        ))
+        .expect("capture");
+        let before = cli.snapshot();
+        let source_before = cli.window(context.source.tab);
+        assert!(source_before.rows[0].selected);
+        let resolve = FolderResolveArgs {
+            favorite_id: None,
+            target: None,
+            path: Some("../destination".into()),
+            source: FolderSearchSource::All,
+            context: Some(context.clone()),
+        };
+        let picked: helm_api::ResolvedFolderDestination = serde_json::from_value(cli.request(
+            &format!(
+                "exec folders.resolve {}",
+                serde_json::to_string(&resolve).expect("resolve")
+            ),
+            "folder-destination",
+        ))
+        .expect("pick");
+        assert_eq!(picked.path.as_str(), canonical(&destination));
+        assert_eq!(cli.snapshot(), before);
+        assert_eq!(cli.window(context.source.tab), source_before);
+        let recents: helm_api::FolderSearchWindow =
+            serde_json::from_value(cli.request("query folders {\"source\":\"recent\"}", "folders"))
+                .expect("recents");
+        assert_eq!(recents.total, 0);
+        let same = FolderOpenArgs {
+            destination: FolderResolveArgs {
+                target: Some(helm_core::favorite_local_target(
+                    &helm_vfs::VPath::parse(&canonical(&source)).expect("path"),
+                )),
+                favorite_id: None,
+                path: None,
+                context: None,
+                source: Default::default(),
+            },
+            context: context.clone(),
+            mode: FolderOpenMode::Current,
+            existing_tab: None,
+            intent: "same".into(),
+        };
+        let same_result: helm_api::FolderOpenResult = serde_json::from_value(cli.request(
+            &format!(
+                "exec folders.open {}",
+                serde_json::to_string(&same).expect("same")
+            ),
+            "folder-open",
+        ))
+        .expect("same result");
+        assert_eq!(same_result.status, FolderWorkStatus::Unchanged);
+        assert_eq!(cli.window(context.source.tab), source_before);
+        let open = FolderOpenArgs {
+            destination: resolve,
+            context: context.clone(),
+            mode,
+            existing_tab: None,
+            intent: "exact-open".into(),
+        };
+        let opened: helm_api::FolderOpenResult = serde_json::from_value(cli.request(
+            &format!(
+                "exec folders.open {}",
+                serde_json::to_string(&open).expect("open")
+            ),
+            "folder-open",
+        ))
+        .expect("opened");
+        assert_eq!(opened.status, FolderWorkStatus::Opened);
+        let after = cli.snapshot();
+        let target = if matches!(mode, FolderOpenMode::Other | FolderOpenMode::OtherNewTab) {
+            &after.right
+        } else {
+            &after.left
+        };
+        let target_tab = target
+            .tabs
+            .iter()
+            .find(|tab| tab.tab == target.active_tab)
+            .expect("active target");
+        assert_eq!(
+            target_tab.path.as_ref().expect("path").as_str(),
+            canonical(&destination)
+        );
+        assert_eq!(
+            cli.window(target_tab.tab)
+                .rows
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["exact.txt"]
+        );
+        assert_eq!(after.active_side, helm_api::PaneSide::Left);
+        if mode != FolderOpenMode::Current {
+            assert_eq!(cli.window(context.source.tab), source_before);
+        }
+        assert_eq!(
+            target.tabs.len(),
+            if matches!(mode, FolderOpenMode::NewTab | FolderOpenMode::OtherNewTab) {
+                2
+            } else {
+                1
+            }
+        );
+        if matches!(mode, FolderOpenMode::Current | FolderOpenMode::Other) {
+            let history: QueryResult = serde_json::from_value(cli.request(
+                &format!(
+                    "exec tab.activate {}\nquery-api {}",
+                    serde_json::json!({"tab":target_tab.tab}),
+                    serde_json::to_string(&Query::TabHistory).expect("history query")
+                ),
+                "result",
+            ))
+            .expect("history result");
+            let history = match history {
+                QueryResult::TabHistory(history) => history,
+                other => panic!("history: {other:?}"),
+            };
+            assert_eq!(history.back.len(), 1);
+            assert!(history.forward.is_empty());
+        }
+        let tabs: helm_api::FolderSearchWindow = serde_json::from_value(
+            cli.request("query folders {\"source\":\"open_tabs\"}", "folders"),
+        )
+        .expect("tabs");
+        let row = tabs
+            .rows
+            .iter()
+            .find(|row| {
+                row.switch_tab
+                    .as_ref()
+                    .is_some_and(|tab| tab.tab == target_tab.tab)
+            })
+            .expect("exact tab");
+        let switch = FolderOpenArgs {
+            destination: FolderResolveArgs {
+                favorite_id: None,
+                target: Some(row.target.clone()),
+                path: None,
+                source: FolderSearchSource::OpenTabs,
+                context: None,
+            },
+            context: serde_json::from_value(cli.request("query folder-context", "folder-context"))
+                .expect("current capture"),
+            mode: FolderOpenMode::SwitchTab,
+            existing_tab: row.switch_tab.clone(),
+            intent: "switch".into(),
+        };
+        let switched: helm_api::FolderOpenResult = serde_json::from_value(cli.request(
+            &format!(
+                "exec folders.open {}",
+                serde_json::to_string(&switch).expect("switch")
+            ),
+            "folder-open",
+        ))
+        .expect("switch result");
+        assert_eq!(switched.status, FolderWorkStatus::Switched);
+        assert_eq!(switched.tab, Some(target_tab.tab));
+    }
+}
+
+impl Drop for InteractiveWorkspace {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn favorites_management_cli_uses_ids_revisions_paging_and_metadata_only_undo() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let root = fixture.path().join("folders");
+    let a = root.join("client-a/src");
+    let b = root.join("client-b/src");
+    fs::create_dir_all(&a).expect("a");
+    fs::create_dir_all(&b).expect("b");
+    fs::write(a.join("kept.txt"), b"source contents").expect("source contents");
+    fs::write(b.join("kept.txt"), b"destination contents").expect("destination contents");
+    let environment = fixture.path().join("env");
+    let store = fixture.path().join("hotlist.toml");
+    let mut cli = InteractiveWorkspace::start(isolated_workspace(
+        &a,
+        &environment,
+        Some(&store),
+        &environment.join("session.toml"),
+    ));
+    let first: helm_api::FavoriteMutationResult =
+        serde_json::from_value(cli.request("exec hotlist.add", "favorite-mutation"))
+            .expect("first result");
+    let record = helm_api::FavoriteRecord {
+        id: String::new(),
+        name: "src".into(),
+        target: helm_core::favorite_local_target(
+            &helm_vfs::VPath::parse(&canonical(&b)).expect("path"),
+        ),
+        group_id: None,
+        alias: None,
+        quick_key: None,
+    };
+    let second: helm_api::FavoriteMutationResult = serde_json::from_value(cli.request(
+        &format!(
+            "exec hotlist.add {}",
+            serde_json::json!({"record": record, "expected_revision": first.revision})
+        ),
+        "favorite-mutation",
+    ))
+    .expect("second result");
+    let page = cli.page();
+    assert_eq!(page.total, 2);
+    assert_ne!(first.record_id, second.record_id);
+    assert_eq!(
+        page.entries
+            .iter()
+            .map(|record| record.name.as_str())
+            .collect::<Vec<_>>(),
+        ["src", "src"]
+    );
+    let ambiguous = cli.request("exec-refused hotlist.go {\"name\":\"src\"}", "refused");
+    assert!(ambiguous["error"]
+        .as_str()
+        .expect("typed cause")
+        .contains("FavoriteAmbiguous"));
+    let group = cli.mutate(
+        "hotlist.group_save",
+        &page.revision,
+        serde_json::json!({"kind":"save_group", "group":{"id":"", "name":"Work"}}),
+    );
+    let grouped = cli.page();
+    let mut edited = helm_core::FavoriteStore::at(&store)
+        .load()
+        .expect("saved records")
+        .entries()[0]
+        .clone();
+    edited.name = "Backend".into();
+    edited.alias = Some("BE".into());
+    edited.quick_key = Some(2);
+    edited.group_id = Some(grouped.groups[0].id.clone());
+    let edit = cli.mutate(
+        "hotlist.edit",
+        &group.revision,
+        serde_json::json!({"kind":"edit", "record":edited}),
+    );
+    let changed = cli.page();
+    assert_eq!(
+        changed.entries[0].id,
+        first.record_id.as_deref().expect("id")
+    );
+    assert_eq!(changed.entries[0].target, page.entries[0].target);
+    assert_eq!(changed.entries[0].alias.as_deref(), Some("BE"));
+    assert_eq!(changed.entries[0].quick_key, Some(2));
+    let stale = cli.request(&format!("exec-refused hotlist.remove {}", serde_json::json!({"expected_revision":page.revision,"mutation":{"kind":"remove","id":edited.id}})), "refused");
+    assert!(stale["error"]
+        .as_str()
+        .expect("cause")
+        .contains("FavoriteConflict"));
+    let reordered = cli.mutate(
+        "hotlist.reorder",
+        &edit.revision,
+        serde_json::json!({"kind":"reorder","id":second.record_id,"before":first.record_id}),
+    );
+    let one = cli.request(
+        &format!(
+            "query hotlist {}",
+            serde_json::json!({"offset":1,"len":1,"expected_revision":reordered.revision})
+        ),
+        "hotlist",
+    );
+    let one: helm_api::HotlistWindow = serde_json::from_value(one).expect("bounded page");
+    assert_eq!(one.entries.len(), 1);
+    assert_eq!(one.total, 2);
+    assert_eq!(one.entries[0].name, "Backend");
+    let removed = cli.mutate(
+        "hotlist.remove",
+        &reordered.revision,
+        serde_json::json!({"kind":"remove","id":first.record_id}),
+    );
+    assert_eq!(cli.page().total, 1);
+    let undo = cli.mutate(
+        "hotlist.undo",
+        &removed.revision,
+        serde_json::json!({"kind":"undo","token":removed.undo_token.expect("undo token")}),
+    );
+    let restored = cli.page();
+    assert_eq!(restored.entries[1], one.entries[0]);
+    let ungrouped = cli.mutate(
+        "hotlist.group_remove",
+        &undo.revision,
+        serde_json::json!({"kind":"remove_group","id":grouped.groups[0].id}),
+    );
+    let final_page = cli.page();
+    assert_eq!(final_page.revision, ungrouped.revision);
+    assert!(final_page.groups.is_empty());
+    assert!(final_page
+        .entries
+        .iter()
+        .all(|record| record.group_id.is_none()));
+    let conflict = cli.request(
+        &format!(
+            "exec-refused hotlist.go {}",
+            serde_json::json!({"id":first.record_id,"name":"different"})
+        ),
+        "refused",
+    );
+    assert!(conflict["error"]
+        .as_str()
+        .expect("cause")
+        .contains("FavoriteValidation"));
+    drop(cli);
+    let restarted = run_script(
+        isolated_workspace(
+            &root,
+            &fixture.path().join("fresh-env"),
+            Some(&store),
+            &fixture.path().join("fresh-session.toml"),
+        ),
+        "query hotlist\n",
+    );
+    assert!(
+        restarted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    let stdout = String::from_utf8(restarted.stdout).expect("stdout");
+    let reloaded: helm_api::HotlistWindow =
+        serde_json::from_str(stdout.trim().strip_prefix("hotlist: ").expect("record"))
+            .expect("page");
+    assert_eq!(reloaded, final_page);
+    assert_eq!(
+        fs::read(a.join("kept.txt")).expect("source unchanged"),
+        b"source contents"
+    );
+    assert_eq!(
+        fs::read(b.join("kept.txt")).expect("destination unchanged"),
+        b"destination contents"
+    );
+}
+
+#[test]
+fn folder_search_cli_pages_full_collection_filters_and_clears_disables_recents() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let root = fixture.path().join("root");
+    let other = root.join("other");
+    fs::create_dir_all(&other).expect("folders");
+    let store = fixture.path().join("hotlist.toml");
+    let mut document = String::from("version=2\nrevision=0\n");
+    for n in 0..1000 {
+        document.push_str(&format!("[[favorite]]\nid='favorite-{n}'\nname='src'\n[favorite.target]\nkind='local'\nsegments=[{{kind='text',value='client-{n}'}},{{kind='text',value='src'}}]\n"));
+    }
+    fs::write(&store, document).expect("collection");
+    let environment = fixture.path().join("env");
+    let mut cli = InteractiveWorkspace::start(isolated_workspace(
+        &root,
+        &environment,
+        Some(&store),
+        &environment.join("session.toml"),
+    ));
+    let first: helm_api::FolderSearchWindow =
+        serde_json::from_value(cli.request("query folders {\"source\":\"favorites\"}", "folders"))
+            .expect("first");
+    assert_eq!(first.total, 1000);
+    assert_eq!(first.rows.len(), 50);
+    assert!(first.more);
+    let next: helm_api::FolderSearchWindow = serde_json::from_value(cli.request(&format!("query folders {}", serde_json::json!({"source":"favorites","offset":950,"len":50,"expected_revision":first.revision})), "folders")).expect("last page");
+    assert_eq!(next.rows[0].id, "favorite-950");
+    assert_eq!(next.rows[49].id, "favorite-999");
+    let found: helm_api::FolderSearchWindow = serde_json::from_value(
+        cli.request("query folders {\"text\":\"client-999 src\"}", "folders"),
+    )
+    .expect("match outside first page");
+    assert_eq!(found.total, 1);
+    assert_eq!(found.rows[0].target, next.rows[49].target);
+    let tabs: helm_api::FolderSearchWindow =
+        serde_json::from_value(cli.request("query folders {\"source\":\"open_tabs\"}", "folders"))
+            .expect("tab identities");
+    assert_eq!(tabs.total, 2);
+    assert_ne!(tabs.rows[0].switch_tab, tabs.rows[1].switch_tab);
+    let empty: helm_api::FolderSearchWindow =
+        serde_json::from_value(cli.request("query folders {\"source\":\"recent\"}", "folders"))
+            .expect("fresh session");
+    assert_eq!(empty.total, 0);
+    let script = format!(
+        "navigate {}\nquery folders {{\"source\":\"recent\"}}",
+        serde_json::to_string(&canonical(&other)).expect("path")
+    );
+    let visited: helm_api::FolderSearchWindow =
+        serde_json::from_value(cli.request(&script, "folders")).expect("visited empty folder");
+    assert_eq!(visited.total, 1);
+    assert_eq!(visited.rows[0].path.as_str(), canonical(&other));
+    let cleared: helm_api::FolderSearchWindow = serde_json::from_value(cli.request(
+        "exec folders.recent_clear\nquery folders {\"source\":\"recent\"}",
+        "folders",
+    ))
+    .expect("clear");
+    assert_eq!(cleared.total, 0);
+    let settings_path = environment.join("stores/settings.toml");
+    let disabled: helm_api::FolderSearchWindow = serde_json::from_value(cli.request(&format!("command {{\"UpdateSettings\":{{\"record_recent_folders\":false}}}}\nnavigate {}\nquery folders {{\"source\":\"recent\"}}", serde_json::to_string(&canonical(&root)).expect("path")), "folders")).expect("disabled");
+    assert_eq!(disabled.total, 0);
+    assert!(
+        !helm_core::SettingsStore::at(&settings_path)
+            .load()
+            .expect("typed setting")
+            .navigation
+            .record_recent_folders
+    );
+    assert_eq!(
+        cli.page().total,
+        1000,
+        "recent actions do not edit favorites"
+    );
+    drop(cli);
+    let fresh_environment = fixture.path().join("fresh");
+    let restarted = run_script(
+        isolated_workspace(
+            &root,
+            &fresh_environment,
+            Some(&store),
+            &fresh_environment.join("session.toml"),
+        ),
+        "query folders {\"source\":\"recent\"}\n",
+    );
+    assert!(
+        restarted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    let stdout = String::from_utf8(restarted.stdout).expect("stdout");
+    let fresh: helm_api::FolderSearchWindow =
+        serde_json::from_str(stdout.trim().strip_prefix("folders: ").expect("record"))
+            .expect("typed page");
+    assert_eq!(fresh.total, 0, "activity is never restored from disk");
+}
+
+#[test]
+fn cli_completion_cancel_and_invalid_paths_preserve_panes_tabs_and_marks() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let root = fixture.path().join("root");
+    fs::create_dir_all(root.join("completion-child")).expect("directories");
+    fs::write(root.join("marked.txt"), b"keep").expect("file");
+    let environment = fixture.path().join("env");
+    let mut cli = InteractiveWorkspace::start(isolated_workspace(
+        &root,
+        &environment,
+        Some(&fixture.path().join("hotlist.toml")),
+        &environment.join("session.toml"),
+    ));
+    let context: helm_api::FolderOpenContext = serde_json::from_value(cli.request(
+        "exec cursor.first\nexec select.toggle\nquery folder-context left",
+        "folder-context",
+    ))
+    .expect("capture");
+    let before = cli.snapshot();
+    let marked = cli.window(before.left.active_tab);
+    let request = serde_json::json!({"intent":"local-completion","generation":1,"text":format!("{}/",canonical(&root)), "context":context, "len":50});
+    let pending: helm_api::FolderCompletionWindow = serde_json::from_value(cli.request(
+        &format!("exec-nowait folders.complete {request}"),
+        "folder-completion",
+    ))
+    .expect("completion receipt");
+    assert_eq!(pending.status, helm_api::FolderWorkStatus::Pending);
+    let cancelled = cli.api(helm_api::Query::FolderCompletion {
+        intent: "local-completion".into(),
+        generation: 1,
+    });
+    // Query may observe finished work; cancellation is still a valid request and
+    // never navigates or creates tabs, regardless of this publication race.
+    let _ = cancelled;
+    let result = cli.request(
+        "exec folders.cancel {\"intent\":\"local-completion\"}\nquery-api \"Workspace\"",
+        "result",
+    );
+    assert_eq!(
+        serde_json::from_value::<helm_api::QueryResult>(result).expect("snapshot"),
+        helm_api::QueryResult::Workspace(before.clone())
+    );
+    let invalid = serde_json::json!({"intent":"missing-folder","context":context,"mode":"other_new_tab","destination":{"path":root.join("missing").to_string_lossy()}});
+    let refused = cli.request(&format!("exec-refused folders.open {invalid}"), "refused");
+    assert!(
+        refused["error"]
+            .as_str()
+            .expect("typed error")
+            .contains("Vfs"),
+        "{refused}"
+    );
+    assert_eq!(cli.snapshot(), before);
+    assert_eq!(cli.window(before.left.active_tab), marked);
+}
+
+#[test]
+fn saved_remote_favorite_reopens_deep_contents_in_a_fresh_cli_under_a_changed_mount() {
+    use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+    let tree = [(
+        "base",
+        FixtureNode::Dir(&[
+            (
+                "deep",
+                FixtureNode::Dir(&[("exact-marker", FixtureNode::File(b"deep"))]),
+            ),
+            ("root-marker", FixtureNode::File(b"root")),
+        ]),
+    )];
+    let first_server = FixtureServer::start(&tree);
+    let second_server = FixtureServer::start(&tree);
+    let fixture = tempfile::tempdir().expect("fixture");
+    let root = fixture.path().join("root");
+    fs::create_dir(&root).expect("root");
+    fs::write(root.join("marked.txt"), b"source").expect("source file");
+    let environment = fixture.path().join("env");
+    let stores = environment.join("stores");
+    fs::create_dir_all(&stores).expect("stores");
+    let saved = helm_core::ConnectionStore::at(stores.join("connections.toml"))
+        .create(helm_core::SavedConnection {
+            id: String::new(),
+            nickname: "Vault".into(),
+            kind: helm_core::ConnectionKind::Sftp,
+            host: first_server.addr().ip().to_string(),
+            port: first_server.addr().port(),
+            username: FIXTURE_USER.into(),
+            remote_root: Some("/base".into()),
+            share: None,
+            auto_reconnect: false,
+        })
+        .expect("saved connection");
+    let hotlist = fixture.path().join("hotlist.toml");
+    let mut favorite_id = String::new();
+    let mut previous_mount = String::new();
+    for (process, server) in [&first_server, &second_server].into_iter().enumerate() {
+        let mut command = isolated_workspace(
+            &root,
+            &environment,
+            Some(&hotlist),
+            &environment.join(format!("session-{process}.toml")),
+        );
+        command
+            .arg("--sftp-host")
+            .arg(server.addr().ip().to_string())
+            .arg("--sftp-port")
+            .arg(server.addr().port().to_string())
+            .arg("--sftp-user")
+            .arg(FIXTURE_USER)
+            .arg("--sftp-password")
+            .arg(FIXTURE_PASS)
+            .arg("--sftp-insecure-accept-any-host-key");
+        let mut cli = InteractiveWorkspace::start(command);
+        if process == 0 {
+            let receipt: helm_api::FavoriteMutationResult = serde_json::from_value(cli.request(&format!("exec hotlist.add {}", serde_json::json!({"record":{"id":"","name":"Deep","target":{"kind":"saved_connection","connection_id":saved.id,"relative_path":"deep"}}})), "favorite-mutation")).expect("favorite");
+            favorite_id = receipt.record_id.expect("favorite ID");
+        }
+        assert_eq!(cli.page().entries[0].id, favorite_id);
+        let context: helm_api::FolderOpenContext = serde_json::from_value(cli.request(
+            "exec cursor.first\nexec select.toggle\nquery folder-context left",
+            "folder-context",
+        ))
+        .expect("capture");
+        let source = cli.snapshot();
+        let window = cli.window(source.left.active_tab);
+        let result: helm_api::FolderOpenResult = serde_json::from_value(cli.request(&format!("exec folders.open {}", serde_json::json!({"intent":format!("fresh-{process}"),"context":context,"mode":"other_new_tab","destination":{"favorite_id":favorite_id}})), "folder-open")).expect("open");
+        assert_eq!(result.status, helm_api::FolderWorkStatus::Opened);
+        let after = cli.snapshot();
+        let remote = after
+            .right
+            .tabs
+            .iter()
+            .find(|tab| tab.tab == after.right.active_tab)
+            .expect("remote");
+        let actual = cli.window(remote.tab);
+        assert_eq!(
+            actual
+                .rows
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["exact-marker"]
+        );
+        assert_eq!(after.left, source.left);
+        assert_eq!(after.active_side, helm_api::PaneSide::Left);
+        assert_eq!(cli.window(source.left.active_tab), window);
+        if process == 0 {
+            previous_mount = remote
+                .path
+                .as_ref()
+                .expect("runtime path")
+                .as_str()
+                .to_owned();
+            let updated = cli.request(&format!("exec connections.update {}\nquery-api \"Workspace\"", serde_json::json!({"id":saved.id,"port":second_server.addr().port(),"nickname":"Renamed Vault"})), "result");
+            assert_eq!(
+                serde_json::from_value::<helm_api::QueryResult>(updated).expect("updated snapshot"),
+                helm_api::QueryResult::Workspace(after)
+            );
+        } else {
+            assert_ne!(
+                remote.path.as_ref().expect("runtime path").as_str(),
+                previous_mount,
+                "the new endpoint mounts at a different runtime route"
+            );
+            assert_eq!(
+                cli.page().entries[0].target,
+                helm_api::FavoriteTarget::SavedConnection {
+                    connection_id: saved.id.clone(),
+                    relative_path: "deep".into()
+                }
+            );
+        }
+    }
 }

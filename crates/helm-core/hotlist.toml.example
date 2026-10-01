@@ -1,10 +1,24 @@
-# Helm directory hotlist (schema v1).
-version = 1
+# Helm Favorites (schema v2). See docs/favorites-store.md for bounds/rollback.
+version = 2
+revision = 0
 
-[[entry]]
+[[group]]
+id = "group-work"
+name = "Work"
+
+[[favorite]]
+id = "favorite-projects"
 name = "Projects"
-path = "/home/user/projects"
+group_id = "group-work"
+alias = "proj"
+quick_key = 1
+[favorite.target]
+kind = "local"
+segments = [{ kind = "text", value = "home" }, { kind = "text", value = "user" }, { kind = "text", value = "projects" }]
 
-[[entry]]
+[[favorite]]
+id = "favorite-downloads"
 name = "Downloads"
-path = "/home/user/downloads"
+[favorite.target]
+kind = "local"
+segments = [{ kind = "text", value = "home" }, { kind = "text", value = "user" }, { kind = "text", value = "downloads" }]

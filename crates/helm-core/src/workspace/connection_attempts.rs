@@ -2162,8 +2162,8 @@ fn persist_attempt_shortcut(
     intent: SavedConnection,
 ) -> std::result::Result<String, String> {
     match ws.connection_store.as_ref() {
-        Some(store) => store
-            .save(intent)
+        Some(_) => ws
+            .save_connection(intent)
             .map(|()| "saved".to_owned())
             .map_err(|err| err.to_string()),
         None => Err("no connection store configured".to_owned()),

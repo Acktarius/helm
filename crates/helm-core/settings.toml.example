@@ -1,5 +1,9 @@
 version = 1
 
+# Recent folders live only in this process; disabling also clears them.
+[navigation]
+record_recent_folders = true
+
 [ui]
 theme = "system"
 first_run_seen = false

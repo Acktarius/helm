@@ -3221,7 +3221,444 @@ expression: rendered
     "bindings": []
   },
   {
-    "id": "hotlist.add",
+    "id": "folders.cancel",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "title": "FolderCancelArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "folders.complete",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "CapturedFolderPane": {
+          "additionalProperties": false,
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "route_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "route_generation",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "FolderOpenContext": {
+          "additionalProperties": false,
+          "properties": {
+            "other": {
+              "$ref": "#/definitions/CapturedFolderPane"
+            },
+            "source": {
+              "$ref": "#/definitions/CapturedFolderPane"
+            }
+          },
+          "required": [
+            "other",
+            "source"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "One caller-owned completion stream; increasing generations supersede it.",
+      "properties": {
+        "context": {
+          "$ref": "#/definitions/FolderOpenContext"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "len": {
+          "default": 50,
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "context",
+        "generation",
+        "intent",
+        "text"
+      ],
+      "title": "FolderCompletionArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "folders.open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "CapturedFolderPane": {
+          "additionalProperties": false,
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "route_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "route_generation",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FolderExistingTab": {
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "route_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "route_generation",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "FolderOpenContext": {
+          "additionalProperties": false,
+          "properties": {
+            "other": {
+              "$ref": "#/definitions/CapturedFolderPane"
+            },
+            "source": {
+              "$ref": "#/definitions/CapturedFolderPane"
+            }
+          },
+          "required": [
+            "other",
+            "source"
+          ],
+          "type": "object"
+        },
+        "FolderOpenMode": {
+          "enum": [
+            "current",
+            "new_tab",
+            "other",
+            "other_new_tab",
+            "switch_tab"
+          ],
+          "type": "string"
+        },
+        "FolderResolveArgs": {
+          "additionalProperties": false,
+          "properties": {
+            "context": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderOpenContext"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "favorite_id": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/FolderSearchSource"
+                }
+              ],
+              "default": "all"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FavoriteTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "type": "object"
+        },
+        "FolderSearchSource": {
+          "enum": [
+            "all",
+            "favorites",
+            "recent",
+            "open_tabs"
+          ],
+          "type": "string"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "context": {
+          "$ref": "#/definitions/FolderOpenContext"
+        },
+        "destination": {
+          "$ref": "#/definitions/FolderResolveArgs"
+        },
+        "existing_tab": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderExistingTab"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "intent": {
+          "description": "Caller-generated bounded intent identity; duplicate pending activation coalesces.",
+          "type": "string"
+        },
+        "mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderOpenMode"
+            }
+          ],
+          "default": "current"
+        }
+      },
+      "required": [
+        "context",
+        "destination",
+        "intent"
+      ],
+      "title": "FolderOpenArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "folders.recent_clear",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
@@ -3231,25 +3668,3246 @@ expression: rendered
     "bindings": []
   },
   {
-    "id": "hotlist.go",
+    "id": "folders.resolve",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Identifies one hotlist entry by its stored label (`hotlist.go`).",
-      "properties": {
-        "name": {
-          "description": "The hotlist entry's label, as added via `hotlist.add`.",
+      "additionalProperties": false,
+      "definitions": {
+        "CapturedFolderPane": {
+          "additionalProperties": false,
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "route_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "route_generation",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FolderOpenContext": {
+          "additionalProperties": false,
+          "properties": {
+            "other": {
+              "$ref": "#/definitions/CapturedFolderPane"
+            },
+            "source": {
+              "$ref": "#/definitions/CapturedFolderPane"
+            }
+          },
+          "required": [
+            "other",
+            "source"
+          ],
+          "type": "object"
+        },
+        "FolderSearchSource": {
+          "enum": [
+            "all",
+            "favorites",
+            "recent",
+            "open_tabs"
+          ],
           "type": "string"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderOpenContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "favorite_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderSearchSource"
+            }
+          ],
+          "default": "all"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "FolderResolveArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.add",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/HotlistAddFields"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "CapturedFolderPane": {
+          "additionalProperties": false,
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "route_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "route_generation",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteRecord": {
+          "additionalProperties": false,
+          "description": "A shortcut's metadata. Vec order in its document is its saved order.",
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "quick_key": {
+              "format": "uint8",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "target"
+          ],
+          "type": "object"
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "HotlistAddFields": {
+          "additionalProperties": false,
+          "properties": {
+            "expected_revision": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "folder_context": {
+              "default": null,
+              "description": "Existing folder-context token; core revalidates it when preparing the write.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "record": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FavoriteRecord"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "source": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CapturedFolderPane"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Null retains the existing no-argument Add command; objects capture a pane or supply an explicit typed record from the manager.",
+      "title": "HotlistAddArgs"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.edit",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoriteGroup": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        "FavoriteMutation": {
+          "description": "Every explicit mutation carries the revision the editor actually read.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "add"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "edit"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "group": {
+                  "$ref": "#/definitions/FavoriteGroup"
+                },
+                "kind": {
+                  "enum": [
+                    "save_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "group",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "undo"
+                  ],
+                  "type": "string"
+                },
+                "token": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "token"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteRecord": {
+          "additionalProperties": false,
+          "description": "A shortcut's metadata. Vec order in its document is its saved order.",
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "quick_key": {
+              "format": "uint8",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "target"
+          ],
+          "type": "object"
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "expected_revision": {
+          "type": "string"
+        },
+        "mutation": {
+          "$ref": "#/definitions/FavoriteMutation"
         }
       },
       "required": [
-        "name"
+        "expected_revision",
+        "mutation"
       ],
-      "title": "HotlistTargetArgs",
+      "title": "FavoriteMutationArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.go",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "CapturedFolderPane": {
+          "additionalProperties": false,
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "route_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "route_generation",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "FolderOpenContext": {
+          "additionalProperties": false,
+          "properties": {
+            "other": {
+              "$ref": "#/definitions/CapturedFolderPane"
+            },
+            "source": {
+              "$ref": "#/definitions/CapturedFolderPane"
+            }
+          },
+          "required": [
+            "other",
+            "source"
+          ],
+          "type": "object"
+        },
+        "FolderOpenMode": {
+          "enum": [
+            "current",
+            "new_tab",
+            "other",
+            "other_new_tab",
+            "switch_tab"
+          ],
+          "type": "string"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderOpenContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderOpenMode"
+            }
+          ],
+          "default": "current"
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "HotlistGoArgs",
       "type": "object"
     },
     "bindings": [
       "Ctrl+D"
     ]
+  },
+  {
+    "id": "hotlist.group_remove",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoriteGroup": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        "FavoriteMutation": {
+          "description": "Every explicit mutation carries the revision the editor actually read.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "add"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "edit"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "group": {
+                  "$ref": "#/definitions/FavoriteGroup"
+                },
+                "kind": {
+                  "enum": [
+                    "save_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "group",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "undo"
+                  ],
+                  "type": "string"
+                },
+                "token": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "token"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteRecord": {
+          "additionalProperties": false,
+          "description": "A shortcut's metadata. Vec order in its document is its saved order.",
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "quick_key": {
+              "format": "uint8",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "target"
+          ],
+          "type": "object"
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "expected_revision": {
+          "type": "string"
+        },
+        "mutation": {
+          "$ref": "#/definitions/FavoriteMutation"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "mutation"
+      ],
+      "title": "FavoriteMutationArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.group_reorder",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoriteGroup": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        "FavoriteMutation": {
+          "description": "Every explicit mutation carries the revision the editor actually read.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "add"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "edit"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "group": {
+                  "$ref": "#/definitions/FavoriteGroup"
+                },
+                "kind": {
+                  "enum": [
+                    "save_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "group",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "undo"
+                  ],
+                  "type": "string"
+                },
+                "token": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "token"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteRecord": {
+          "additionalProperties": false,
+          "description": "A shortcut's metadata. Vec order in its document is its saved order.",
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "quick_key": {
+              "format": "uint8",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "target"
+          ],
+          "type": "object"
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "expected_revision": {
+          "type": "string"
+        },
+        "mutation": {
+          "$ref": "#/definitions/FavoriteMutation"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "mutation"
+      ],
+      "title": "FavoriteMutationArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.group_save",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoriteGroup": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        "FavoriteMutation": {
+          "description": "Every explicit mutation carries the revision the editor actually read.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "add"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "edit"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "group": {
+                  "$ref": "#/definitions/FavoriteGroup"
+                },
+                "kind": {
+                  "enum": [
+                    "save_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "group",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "undo"
+                  ],
+                  "type": "string"
+                },
+                "token": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "token"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteRecord": {
+          "additionalProperties": false,
+          "description": "A shortcut's metadata. Vec order in its document is its saved order.",
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "quick_key": {
+              "format": "uint8",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "target"
+          ],
+          "type": "object"
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "expected_revision": {
+          "type": "string"
+        },
+        "mutation": {
+          "$ref": "#/definitions/FavoriteMutation"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "mutation"
+      ],
+      "title": "FavoriteMutationArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.manage_open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.refresh",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.remove",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoriteGroup": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        "FavoriteMutation": {
+          "description": "Every explicit mutation carries the revision the editor actually read.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "add"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "edit"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "group": {
+                  "$ref": "#/definitions/FavoriteGroup"
+                },
+                "kind": {
+                  "enum": [
+                    "save_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "group",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "undo"
+                  ],
+                  "type": "string"
+                },
+                "token": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "token"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteRecord": {
+          "additionalProperties": false,
+          "description": "A shortcut's metadata. Vec order in its document is its saved order.",
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "quick_key": {
+              "format": "uint8",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "target"
+          ],
+          "type": "object"
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "expected_revision": {
+          "type": "string"
+        },
+        "mutation": {
+          "$ref": "#/definitions/FavoriteMutation"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "mutation"
+      ],
+      "title": "FavoriteMutationArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.reorder",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoriteGroup": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        "FavoriteMutation": {
+          "description": "Every explicit mutation carries the revision the editor actually read.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "add"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "edit"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "group": {
+                  "$ref": "#/definitions/FavoriteGroup"
+                },
+                "kind": {
+                  "enum": [
+                    "save_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "group",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "undo"
+                  ],
+                  "type": "string"
+                },
+                "token": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "token"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteRecord": {
+          "additionalProperties": false,
+          "description": "A shortcut's metadata. Vec order in its document is its saved order.",
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "quick_key": {
+              "format": "uint8",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "target"
+          ],
+          "type": "object"
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "expected_revision": {
+          "type": "string"
+        },
+        "mutation": {
+          "$ref": "#/definitions/FavoriteMutation"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "mutation"
+      ],
+      "title": "FavoriteMutationArgs",
+      "type": "object"
+    },
+    "bindings": []
+  },
+  {
+    "id": "hotlist.undo",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoriteGroup": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        },
+        "FavoriteMutation": {
+          "description": "Every explicit mutation carries the revision the editor actually read.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "add"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "edit"
+                  ],
+                  "type": "string"
+                },
+                "record": {
+                  "$ref": "#/definitions/FavoriteRecord"
+                }
+              },
+              "required": [
+                "kind",
+                "record"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "before": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "reorder_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "group": {
+                  "$ref": "#/definitions/FavoriteGroup"
+                },
+                "kind": {
+                  "enum": [
+                    "save_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "group",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remove_group"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "undo"
+                  ],
+                  "type": "string"
+                },
+                "token": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "token"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteRecord": {
+          "additionalProperties": false,
+          "description": "A shortcut's metadata. Vec order in its document is its saved order.",
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "quick_key": {
+              "format": "uint8",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "target"
+          ],
+          "type": "object"
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "expected_revision": {
+          "type": "string"
+        },
+        "mutation": {
+          "$ref": "#/definitions/FavoriteMutation"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "mutation"
+      ],
+      "title": "FavoriteMutationArgs",
+      "type": "object"
+    },
+    "bindings": []
   },
   {
     "id": "locations.browse_network",

@@ -147,6 +147,27 @@ impl ConfigDiagnostics {
 /// answers nothing. The value is forwarded rather than discarded: a bridge
 /// typed `BridgeResult<()>` would say the shell can never learn a job id.
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
+    if let Command::Execute { id, args } = &command {
+        if id.starts_with("hotlist.") {
+            let prepared =
+                state.with_workspace_mut(command.clone(), |workspace, registry, _| {
+                    workspace
+                        .prepare_favorite_command(registry, id, args)
+                        .map_err(helm_api::ApiError::from)
+                })?;
+            if let Some(write) = prepared {
+                // OS lock waits, file reads and publication run after the
+                // workspace mutex is dropped. Browsing and transfers continue.
+                let outcome = write.perform();
+                return state.with_workspace_mut(command, |workspace, _, _| {
+                    workspace
+                        .finish_favorite_write(outcome)
+                        .map(|result| Some(QueryResult::FavoriteMutation(result)))
+                        .map_err(helm_api::ApiError::from)
+                });
+            }
+        }
+    }
     let (result, pending) = state.with_workspace_mut(command, |workspace, registry, command| {
         let result = dispatch_in_workspace(workspace, registry, command);
         (result, workspace.take_pending_executable_launch())
@@ -192,6 +213,28 @@ pub(crate) fn install_networking_fixture(
         },
         |workspace, _, _| workspace.set_smb_network(service),
     );
+}
+
+/// Observe external favorite storage with I/O outside the workspace mutex.
+pub(crate) fn observe_favorites(state: &ShellState) -> bool {
+    let (before, prepared) = state.with_workspace(|workspace, _, _| {
+        (
+            workspace.hotlist_window(0, 0, None).ok(),
+            workspace.prepare_favorites_refresh_if_changed(false),
+        )
+    });
+    let Ok(prepared) = prepared else { return false };
+    let outcome = prepared.perform();
+    state.with_workspace_mut(
+        Command::Execute {
+            id: "hotlist.refresh".into(),
+            args: serde_json::Value::Null,
+        },
+        |workspace, _, _| {
+            let _ = workspace.finish_favorite_write(outcome);
+            before != workspace.hotlist_window(0, 0, None).ok()
+        },
+    )
 }
 
 /// Answer one [`Query`] against the workspace.
