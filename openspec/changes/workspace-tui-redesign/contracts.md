@@ -106,8 +106,9 @@ private TUI operation policy. This is a required task-4 check, not a proven gap.
 | `JobConflict` lacks source size/mtime and destination mtime. | Show source path when present, target, existing size/kind. No invented timestamps or comparison metadata. |
 | Directory `Row.size == 0` conflates uncomputed and known-empty. | Do not label zero as a proved recursive empty size. `SelectionSummary.unknown_size_count` supplies honest aggregate uncertainty. |
 
-The coordinator's scoped `helm-tui` delta amendment must replace the following
-legacy words before final spec synchronization, preserving their scenarios:
+The coordinator's scoped `helm-tui` delta now replaces the following legacy
+words in explicit MODIFIED requirements, preserving their scenarios. This is
+contract reconciliation, not a claim that the terminal features are implemented:
 
 1. **Search results remain bounded and core authoritative:** replace viewport
    `Query::Find` wording with `FindStatus` + nonzero viewport `FindResults`, retaining
@@ -133,8 +134,10 @@ legacy words before final spec synchronization, preserving their scenarios:
    consent, TOFU, changed-key refusal, secret clearing and failed-open focus.
 
 No stronger display promise above requires a new API for the approved design.
-The delta currently adds shared-screen/Jobs/viewer/settings/Favorites rules but
-does not yet amend these inherited Find/Connections requirements.
+The delta also explicitly records the approved expanded Find handoff's complete
+criteria, saved/recent drafts, refinement, preview and coverage presentation.
+Independent group/final review and actual implementation evidence remain required
+before these requirements can be synchronized or archived as delivered.
 
 ## Source and verification record
 

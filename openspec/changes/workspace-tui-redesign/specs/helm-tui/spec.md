@@ -42,6 +42,149 @@ The TUI SHALL render an always-visible activity strip derived from authoritative
 - **WHEN** two unfinished jobs exist at 120×36
 - **THEN** each has a labelled activity row, while at 80×24 a compact priority row and remaining count preserve the file viewport
 
+### Requirement: Night Helm identity colors on truecolor terminals
+The TUI theme layer SHALL render identity RGB values derived from the finalized workspace-refresh night-helm desktop roles when the persisted theme is night-helm and COLORTERM advertises truecolor or 24bit. Otherwise it SHALL use a portable semantic named-terminal-color mapping and MUST NOT emit unsupported RGB sequences. The named fallback SHALL preserve independent cursor/selection meaning with a distinct selection fill and readable essential metadata without redundant DIM; it is not required to remain byte-identical to the pre-redesign styles. Theme resolution SHALL continue per frame from the shared settings store. Desktop layout, icon bitmaps and density geometry MUST NOT migrate into terminal rendering.
+
+#### Scenario: Truecolor terminal shows the identity
+- **WHEN** COLORTERM=truecolor and theme is night-helm
+- **THEN** TUI semantic colors match the finalized refreshed Night RGB roles through a checked mapping
+
+#### Scenario: Named-color fallback preserved
+- **WHEN** COLORTERM is unset and theme is night-helm
+- **THEN** TUI styles use named terminal colors without RGB sequences, retain distinct cursor and selection meaning, and keep essential metadata readable without redundant DIM
+
+### Requirement: Search results remain bounded and core authoritative
+The TUI SHALL obtain lifecycle, submitted criteria, outcome and coverage from `Query::FindStatus` and render hits only from non-zero viewport-bounded `Query::FindResults` windows for the addressed session and view. It MUST NOT keep an authoritative complete hit list or derive completion from local rows. While visible and incomplete it SHALL refresh the current window without applying stale session/view generations; while hidden it SHALL stop frontend polling without cancelling the core worker.
+
+#### Scenario: Visible search reads one viewport
+- **WHEN** search results can form a non-zero viewport
+- **THEN** every `Query::FindResults` length matches the bounded result viewport and the rendered rows do not exceed it
+
+#### Scenario: Incomplete search refreshes current core state
+- **WHEN** the visible core find session is still streaming or slow
+- **THEN** the TUI refreshes its addressed status and current bounded window and only the newest matching session/view generation updates the display
+
+#### Scenario: Minimum geometry issues no query
+- **WHEN** the terminal cannot form a useful search result viewport
+- **THEN** the TUI shows an actionable size message and issues neither a zero-length find-results query nor a zero-length pane-listing query
+
+### Requirement: Search progress and failures are honest
+The search workspace SHALL distinguish Starting, Searching, Slow, Complete, Stopped, partial coverage, Failed, empty, typed-query-error, and stale-last-good states using shared status, outcome and coverage. A failed enumeration MUST NOT be presented as a successful zero-hit result. After a fresh query failure, the TUI MAY retain only the last successful bounded window and MUST label it stale with the fresh error. Skipped/unknown content MUST NOT be presented as a negative content match.
+
+#### Scenario: Streaming and completion show hit counts
+- **WHEN** addressed find status and its bounded results report an incomplete or complete phase
+- **THEN** the TUI shows the matching progress label and core-reported collected and filtered totals, without inferring completion from visible rows
+
+#### Scenario: Failed walk is not empty success
+- **WHEN** core status reports a failed outcome with a listing error
+- **THEN** the TUI renders Failed and the actionable error rather than Complete or zero-hit success
+
+#### Scenario: Failed refresh preserves labeled useful results
+- **WHEN** a query fails after a bounded result window was shown
+- **THEN** that last-good window remains visible with stale/error labeling and is not claimed as fresh
+
+#### Scenario: Stop retains honest partial results
+- **WHEN** the user stops an incomplete search
+- **THEN** `find.stop` keeps the session and collected hits queryable, and shared stopped/coverage state remains distinct from complete coverage and Escape cancellation
+
+### Requirement: Search result navigation and actions preserve ownership
+While results own focus, Up/Down, PgUp/PgDn, Home, and End SHALL move the highlighted hit with saturating bounds and bounded paging without moving a pane cursor. Absolute positions SHALL be presentation only; action identity SHALL be the captured session and stable hit. Enter SHALL dispatch `find.jump` for that identity, and `f` SHALL dispatch `find.feed_to_listbox` for the collected session rather than a local filtered window. The TUI SHALL return to browse only after the chosen action succeeds. Fed results SHALL remain a flat full-path overlay over a living directory; selection, sort and quick-filter actions over that overlay SHALL not contaminate the underlying directory. Close results SHALL address the exact tab and preserve its directory state without cancelling the shared search.
+
+#### Scenario: Page navigation moves only the result highlight
+- **WHEN** the user pages through a result set larger than the visible viewport
+- **THEN** the highlighted stable hit and bounded result window change while both pane cursors and paths remain unchanged
+
+#### Scenario: Enter jumps through core
+- **WHEN** the user presses Enter on a valid highlighted result
+- **THEN** the TUI dispatches `find.jump` with its captured session and hit and returns to panes showing the core-landed parent and exact hit cursor only after success
+
+#### Scenario: Feed shows hits in the pane through core
+- **WHEN** the user presses `f` with an active find session
+- **THEN** the TUI dispatches `find.feed_to_listbox` and returns to panes where the fed pane lists the collected find hits in core find-results mode only after success
+
+#### Scenario: Failed result action retains search
+- **WHEN** jump or feed is rejected
+- **THEN** the search workspace, highlighted hit, and last-good result remain visible with the typed error
+
+#### Scenario: Closing the addressed overlay restores the directory
+- **WHEN** Close results is chosen for a fed tab while another tab remains fed
+- **THEN** `find.close_results` restores only that exact tab's living directory path, surviving cursor/selection, sort, filter and history, leaves the other overlay and shared search intact, and never substitutes a replacement tab for a missing ID
+
+### Requirement: Alt+F7 hides and resumes while Escape cancels
+While search is visible, Alt+F7 SHALL hide its presentation without dispatching `find.cancel`, allowing the core worker to continue. A later Alt+F7 SHALL resolve through the composed keymap and resume a live session through addressed status and bounded results without restarting it. Escape SHALL dispatch `find.cancel`; the TUI SHALL close and clear hidden state only after success.
+
+#### Scenario: Repeated Alt+F7 hides live search
+- **WHEN** the user presses Alt+F7 while search is visible
+- **THEN** the pane workspace reappears, frontend find polling stops, and the core find session remains queryable
+
+#### Scenario: Alt+F7 resumes without restart
+- **WHEN** a hidden live find session exists and Alt+F7 resolves to `find.start`
+- **THEN** the TUI reopens from its `Query::FindStatus` and bounded `Query::FindResults` without redispatching `find.start` or losing accumulated hits
+
+#### Scenario: Escape destroys the session after success
+- **WHEN** the user presses Escape and `find.cancel` succeeds
+- **THEN** the TUI returns to browse, clears search presentation state, and a fresh `Query::FindStatus` reports `NoFindSession`
+
+#### Scenario: Failed cancel keeps search ownership
+- **WHEN** `find.cancel` fails
+- **THEN** the TUI keeps the search workspace active and shows the typed reason because the core session may still exist
+
+### Requirement: Search presentation adapts without losing state
+The TUI SHALL render the same search form, actions, result meaning, and lifecycle at wide and narrow terminal widths using all four semantic terminal themes. Resize SHALL change presentation only. Focus, stable highlighted hit, selection, progress, warning, failure, stale, stopped, partial and completion states MUST remain distinguishable without color alone.
+
+#### Scenario: Narrow search keeps all controls
+- **WHEN** the terminal width falls below 80 columns while search is visible
+- **THEN** Name, Content, Root, criteria, results, actions, progress, and errors remain reachable with clipped paths and compact labels
+
+#### Scenario: Resize preserves drafts and result position
+- **WHEN** a visible search crosses the 80-column boundary in either direction
+- **THEN** form drafts, focus, selected stable session/hit, bounded result offset, and both panes' core state remain unchanged
+
+#### Scenario: Every theme preserves semantic meaning
+- **WHEN** System, Dark, Light, or Night Helm is active
+- **THEN** the search workspace uses semantic roles plus text or markers for every focus, progress, completion, stopped, partial, stale, and failure state
+
+### Requirement: The real TUI binary proves the search workflow
+The change SHALL include an executable pseudo-terminal product loop through the release-shaped `helm-tui` binary. The loop SHALL drive form entry, start, bounded results, paging, Alt+F7 hide/resume, jump, feed-to-listbox, addressed close-results, Escape cancellation, responsive resize, and clean exit through production input and dispatch paths. It SHALL assert fixture-specific hits, exact hit cursor/path effects, preservation/restoration of the living underlying directory, session cleanup, and changed render states so static labels and no-op handlers cannot pass.
+
+#### Scenario: Product loop proves search and resume
+- **WHEN** the acceptance loop searches a distinct nested fixture corpus, pages results, hides, and resumes
+- **THEN** fixture-specific bounded hits and accumulated session state remain visible without restarting the search
+
+#### Scenario: Product loop proves jump feed and cleanup
+- **WHEN** the acceptance loop jumps to one hit, reruns search, feeds compatible hits, closes the addressed overlay, and cancels
+- **THEN** the exact hit parent/cursor lands, overlay selection/sort/filter commands leave underlying directory state intact, close restores that state without a new history entry, a fresh find-status query reports no session after cancellation, and the process exits successfully
+
+### Requirement: The TUI manages saved connections through core commands
+The full-screen connection manager SHALL show nickname, kind, endpoint, remote root, auto-reconnect, connected state, and credential-on-file state from fresh shared connection observations. It SHALL support create, edit, save-only, rename, refresh, confirmed forget, disconnect, and open through existing stable-record connection and location commands. Every successful mutation MUST be followed by a fresh query, and row selection SHALL reconcile by `ConnectionInfo.id`, never a duplicate or changed nickname.
+
+#### Scenario: Save and edit refresh the queried row
+- **WHEN** the user creates or edits a valid connection form and saves it
+- **THEN** `connections.create` or addressed `connections.update` is dispatched and a fresh connection query shows the persisted non-secret fields under the same stable record identity
+
+#### Scenario: Delete requires confirmation
+- **WHEN** the user requests forgetting a saved connection
+- **THEN** no deletion occurs until the user confirms, after which `connections.forget` addresses its captured record ID and a fresh query no longer contains that record
+
+#### Scenario: Connected entry disconnects through its location id
+- **WHEN** the user disconnects a connected saved entry
+- **THEN** `locations.disconnect` runs with the queried location ID and a fresh query shows the entry disconnected, while affected panes expose typed unavailable routes rather than actionable stale file rows
+
+### Requirement: Connect uses the keychain and opens the remote pane
+Connect SHALL use the shared addressed connection-attempt path with captured pane, tab and route generation. For an entry with a credential on file it SHALL not collect or send a password. For an entry without one, it SHALL collect only a transient SFTP password and request keychain storage only with explicit consent and successful authentication. SMB authentication SHALL remain OS-owned. Connection, folder listing/open, record save and requested keychain write SHALL remain separate truthful outcomes; a failed Open MUST leave the manager visible with the connected state and error. Late completion MUST NOT retarget a changed or closed tab. Trust checks, changed-key refusal and secret-free diagnostics/stores/evidence SHALL be preserved; secret drafts SHALL clear on dismissal.
+
+#### Scenario: Stored credential connects and opens
+- **WHEN** the user connects an entry whose query reports a credential on file
+- **THEN** its shared attempt carries no password, refreshed connection truth becomes connected, and successful Open addresses the captured pane/tab/route intent without stealing a changed tab
+
+#### Scenario: First-time password is stored outside the connections file
+- **WHEN** the user connects an entry without a credential, submits a valid password and explicitly consents to remembering it
+- **THEN** successful authentication permits the shared credential-store write, the refreshed record reports the actual keychain outcome, successful Open reaches the captured remote intent, and structured connection files contain no secret
+
+#### Scenario: Open failure preserves connected truth
+- **WHEN** connect succeeds but opening the resulting location fails
+- **THEN** the manager remains open showing refreshed connected truth and the typed open error, with an addressed retry that does not repeat successful connection or silently store credentials
+
 ## ADDED Requirements
 
 ### Requirement: Terminal workspace has an adaptive content hierarchy
@@ -121,6 +264,21 @@ The full viewer SHALL expose the existing shared text-search and line/offset nav
 #### Scenario: Invalid navigation preserves content
 - **WHEN** a requested target is invalid or a search finds no match
 - **THEN** the viewer shows the specific result without losing its last valid content or issuing an unbounded read
+
+### Requirement: Terminal Find exposes complete shared criteria and refinement
+The terminal SHALL expose the finalized typed search criteria through keyboard-reachable basic/advanced presentation: resolved scope and provider-qualified roots; name mode/target/case; independent content mode/case/whole-word; entry kind, extension groups, size and modified-date/age bounds; hidden-entry handling, depth and file/folder exclusions. Submission SHALL use the ordinary shared start path and preserve drafts on typed validation failure. Saved and recent criteria SHALL load as drafts without starting a search; save/rename/delete and recent clear/recording controls SHALL use shared persistence/settings and display real errors. Result refinement SHALL use core filtering/sort without another walk, and preview/skipped reasons SHALL be addressed and bounded. A late preview SHALL not replace a newly highlighted hit. Partial, skipped/unknown and failed coverage SHALL remain distinct from complete matches.
+
+#### Scenario: Advanced criteria reach the shared search
+- **WHEN** terminal acceptance submits distinct name/content cases, kind/size/depth/exclusion criteria against a nested fixture
+- **THEN** shared submitted criteria and exact hit paths match those choices, without a private frontend search or implicit scope change
+
+#### Scenario: Loading saved criteria starts nothing
+- **WHEN** the user loads a saved or recent search while another session is active
+- **THEN** the complete draft changes while the running session and results remain unchanged until explicit Start, and write/load errors retain useful drafts and prior data
+
+#### Scenario: Refinement and preview keep stable identity
+- **WHEN** a result outside the first window is refined, sorted, selected and inspected while new hits arrive
+- **THEN** core returns its stable session/hit identity without a second walk, only bounded addressed preview/skipped windows are read, and stale responses cannot replace the newly selected context
 
 ### Requirement: Terminal redesign has visual and real-binary acceptance
 The redesign SHALL include deterministic cell/style checks and real-binary PTY acceptance using existing harnesses. Captures SHALL record terminal dimensions, color capability, theme, fixture and binary provenance. Acceptance SHALL cover T01–T08 from the design, wide/narrow/minimum geometry, state combinations and errors. Tests SHALL assert domain effects and bounded work; browser mockups SHALL NOT count as terminal runtime evidence.
