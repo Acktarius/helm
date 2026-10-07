@@ -103,3 +103,20 @@ it("keeps group IDs while moving and refuses edge moves", () => {
   expect(groupMove(groups, "a", 1)).toEqual({ kind: "reorder_group", id: "a", before: "c" });
   expect(groupMove(groups, "c", -1)).toEqual({ kind: "reorder_group", id: "c", before: "b" });
 });
+it("rejects a group draft's observed revision after the clean favorite editor reloads", async () => {
+  const controller = new FavoritesManagerController(() => {}, () => {}, context);
+  await controller.initialize("a");
+  const observedRevision = controller.snapshot().metadata!.revision;
+  const mutation = { kind: "save_group" as const, group: { id: "work", name: "My group draft" } };
+  records = [{ ...a, name: "External favorite edit" }, b]; revision = "external-group-revision";
+  await controller.invalidate();
+  expect(controller.snapshot()).toMatchObject({ dirty: false, original: { name: "External favorite edit" }, metadata: { revision } });
+  const conflict = new CoreError({ kind: "FavoriteConflict", reason: "Store changed", action: "Reload Favorites", target: null });
+  write.mockImplementationOnce(async (_command, args) => {
+    if (args.expected_revision !== revision) throw conflict;
+    return { FavoriteMutation: { revision, changed: true } };
+  });
+  expect(await controller.group(mutation, observedRevision)).toBe(false);
+  expect(write).toHaveBeenCalledWith("hotlist.group_save", { expected_revision: observedRevision, mutation });
+  expect(controller.snapshot()).toMatchObject({ error: conflict.message, feedback: null });
+});

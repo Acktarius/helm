@@ -253,6 +253,105 @@ fn combined_rows_deduplicate_typed_targets_but_open_tabs_keep_exact_tab_ids() {
     );
 }
 
+#[test]
+fn remote_copy_path_roundtrip_open_tabs_retains_the_usable_saved_address() {
+    use helm_api::{FavoriteTarget, FolderResolveArgs};
+    use helm_core::{ConnectionKind, ConnectionStore, SavedConnection};
+    use helm_platform::drives::{
+        DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, SmbIdentity, VolumeKind,
+    };
+    struct Probe;
+    impl DriveProbe for Probe {
+        fn probe(&self) -> DriveSnapshot {
+            DriveSnapshot {
+                entries: vec![DriveEntry {
+                    root: "/mnt/team".into(),
+                    label: "Team".into(),
+                    kind: VolumeKind::Network,
+                    access: DriveAccess::Reachable,
+                    total_bytes: None,
+                    available_bytes: None,
+                    smb_identity: SmbIdentity::new("nas.example", "Team"),
+                }],
+                errors: vec![],
+            }
+        }
+    }
+    let drives = DriveCache::new(Box::new(Probe));
+    drives.read();
+    let vfs = Arc::new(FakeVfs::builder().dir("/").dir("/mnt/team/deep").build());
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), vfs.clone());
+    let mut workspace = Workspace::new_with_drives(
+        mounts,
+        VPath::parse("/mnt/team/deep").expect("remote folder"),
+        VPath::root(),
+        drives,
+    )
+    .expect("workspace");
+    let directory = tempfile::tempdir().expect("store");
+    let store = ConnectionStore::at(directory.path().join("connections.toml"));
+    let connection = store
+        .create(SavedConnection {
+            id: String::new(),
+            nickname: "Team".into(),
+            kind: ConnectionKind::Smb,
+            host: "nas.example".into(),
+            port: 22,
+            username: String::new(),
+            remote_root: None,
+            share: Some("Team".into()),
+            auto_reconnect: false,
+        })
+        .expect("saved connection");
+    workspace.set_connection_store(store);
+    workspace
+        .new_tab(PaneSide::Left)
+        .expect("duplicate remote tab");
+    settle(&workspace, PaneSide::Left);
+    settle(&workspace, PaneSide::Right);
+    for op in [OpKind::List, OpKind::Metadata, OpKind::Read] {
+        vfs.schedule(FaultRule::delay(op, Duration::ZERO));
+    }
+    let before = workspace.session_snapshot();
+    let calls = vfs.fault_reports();
+    let args = |target, path| FolderResolveArgs {
+        target,
+        path,
+        favorite_id: None,
+        context: None,
+        source: FolderSearchSource::OpenTabs,
+    };
+    let target = FavoriteTarget::SavedConnection {
+        connection_id: connection.id,
+        relative_path: "deep".into(),
+    };
+    let picked = workspace
+        .resolve_folder_destination(args(Some(target.clone()), None))
+        .expect("pick");
+    let page = workspace
+        .folder_search(FolderSearchArgs {
+            source: FolderSearchSource::OpenTabs,
+            text: "nas.example".into(),
+            ..Default::default()
+        })
+        .expect("open tabs");
+    assert_eq!(page.total, 2);
+    assert_ne!(page.rows[0].id, page.rows[1].id);
+    for row in page.rows {
+        assert!(row.switch_tab.is_some());
+        assert_eq!(row.path, picked.path, "OpenTabs must retain the source URI");
+        let reopened = workspace
+            .resolve_folder_destination(args(None, Some(row.path.as_str().into())))
+            .expect("copied tab address");
+        assert_eq!(reopened.target, target);
+    }
+    assert_eq!(workspace.session_snapshot(), before);
+    assert_eq!(vfs.fault_reports(), calls);
+    assert_eq!(workspace.connection_attempts().retained_count(), 0);
+    assert_eq!(workspace.connection_attempts().pending_count(), 0);
+}
+
 fn settle(workspace: &Workspace, side: PaneSide) {
     let session = workspace
         .column(side)

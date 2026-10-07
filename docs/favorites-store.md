@@ -38,7 +38,9 @@ display path. Empty, separator, NUL and traversal components are refused.
 `saved_connection` targets hold `connection_id` and a slash-separated
 `relative_path` within that connection's provider root, without leading slash,
 empty internal components, backslash or traversal. They contain neither
-credentials nor transient mount identity. `unresolved_legacy` retains an old
+credentials nor transient mount identity. Copied SFTP/SMB addresses encode
+URI-sensitive names and path components, so pasting them into explicit folder
+navigation preserves the exact typed target. `unresolved_legacy` retains an old
 path and repair reason when migration cannot recover a durable identity; it
 also retains potentially mounted archive paths for repair rather than guessing
 that their displayed path is a physical folder. It

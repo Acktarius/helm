@@ -1,0 +1,22 @@
+{
+  "change": "workspace-favorites-navigation",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "CLI persistence, migration, navigation and fresh-process SFTP domain loop",
+      "cmd": "C:/Users/Irena/AppData/Local/Temp/helm-favorites-checks/debug/deps/hotlist_persistence-a6ea3a34303f5763.exe --test-threads=1",
+      "expect": "test result: ok.*0 failed",
+      "timeoutMs": 180000
+    },
+    {
+      "name": "Native local persistence, navigation, focus and layout loop",
+      "cmd": "powershell.exe -NoProfile -Command \"$env:HELM_DESKTOP_EXE='C:/Users/Irena/AppData/Local/Temp/helm-favorites-checks/release/helm-desktop.exe'; $env:HELM_CLI_EXE='C:/Users/Irena/AppData/Local/Temp/helm-favorites-checks/release/helm-cli.exe'; node --require ./design/workspace-refresh/evidence/workspace-favorites-navigation/native-cli-executable-probe.cjs design/workspace-refresh/evidence/workspace-favorites-navigation/native-acceptance.cjs\"",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "Native remote folder, trust and partial-save recovery loop",
+      "cmd": "powershell.exe -NoProfile -Command \"$env:HELM_DESKTOP_EXE='C:/Users/Irena/AppData/Local/Temp/helm-favorites-checks/release/helm-desktop.exe'; $env:HELM_CLI_EXE='C:/Users/Irena/AppData/Local/Temp/helm-favorites-checks/release/helm-cli.exe'; node --require ./design/workspace-refresh/evidence/workspace-favorites-navigation/native-cli-executable-probe.cjs design/workspace-refresh/evidence/workspace-favorites-navigation/native-acceptance.cjs --remote\"",
+      "timeoutMs": 180000
+    }
+  ]
+}

@@ -81,6 +81,119 @@ fn remote_args(ws: &Workspace, id: &str, mode: FolderOpenMode) -> FolderOpenArgs
     }
 }
 
+fn assert_remote_copy_path_roundtrip(connection: SavedConnection, relative_path: &str) {
+    let directory = tempfile::tempdir().expect("stores");
+    let connections = ConnectionStore::at(directory.path().join("connections.toml"));
+    let id = connections.create(connection).expect("saved connection").id;
+    let target = FavoriteTarget::SavedConnection {
+        connection_id: id,
+        relative_path: relative_path.into(),
+    };
+    let (mut ws, vfs) = local();
+    ws.set_connection_store(connections);
+    ws.attach_hotlist_store(FavoriteStore::at(directory.path().join("hotlist.toml")))
+        .expect("favorites");
+    ws.hotlist_add_args(helm_api::HotlistAddArgs::Fields(Box::new(
+        helm_api::HotlistAddFields {
+            record: Some(helm_api::FavoriteRecord {
+                id: String::new(),
+                name: "Copied remote folder".into(),
+                target: target.clone(),
+                group_id: None,
+                alias: None,
+                quick_key: None,
+            }),
+            ..Default::default()
+        },
+    )))
+    .expect("favorite");
+    let session = ws
+        .column(PaneSide::Right)
+        .active()
+        .file()
+        .expect("file")
+        .session();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !session.is_complete() && Instant::now() < until {
+        std::thread::yield_now();
+    }
+    assert!(session.is_complete());
+    for op in [OpKind::List, OpKind::Metadata, OpKind::Read] {
+        vfs.schedule(FaultRule::delay(op, Duration::ZERO));
+    }
+    let before = ws.session_snapshot();
+    let calls = vfs.fault_reports();
+    let attempts = ws.connection_attempts().retained_count();
+    let args = |target, path| FolderResolveArgs {
+        target,
+        path,
+        favorite_id: None,
+        context: None,
+        source: Default::default(),
+    };
+    let picked = ws
+        .resolve_folder_destination(args(Some(target.clone()), None))
+        .expect("pick");
+    let rows = ws
+        .folder_search(Default::default())
+        .expect("cached search")
+        .rows;
+    assert_eq!(rows[0].path, picked.path);
+    let reopened = ws.resolve_folder_destination(args(None, Some(picked.path.as_str().into())));
+    assert_eq!(ws.session_snapshot(), before);
+    assert_eq!(vfs.fault_reports(), calls);
+    assert_eq!(ws.connection_attempts().retained_count(), attempts);
+    assert_eq!(ws.connection_attempts().pending_count(), 0);
+    assert_eq!(reopened.expect("copied address resolves").target, target);
+}
+
+fn copy_path_connection() -> SavedConnection {
+    SavedConnection {
+        id: String::new(),
+        nickname: "Disconnected fixture".into(),
+        kind: ConnectionKind::Sftp,
+        host: "2001:db8::7".into(),
+        port: 2222,
+        username: "reader".into(),
+        remote_root: Some("/base".into()),
+        share: None,
+        auto_reconnect: false,
+    }
+}
+
+#[test]
+fn remote_copy_path_roundtrip_preserves_literal_percent_escape() {
+    assert_remote_copy_path_roundtrip(copy_path_connection(), "percent%20name");
+}
+
+#[test]
+fn remote_copy_path_roundtrip_preserves_fragment_character() {
+    assert_remote_copy_path_roundtrip(copy_path_connection(), "reports#2026");
+}
+
+#[test]
+fn remote_copy_path_roundtrip_preserves_query_character() {
+    assert_remote_copy_path_roundtrip(copy_path_connection(), "reports?2026");
+}
+
+#[test]
+fn remote_copy_path_roundtrip_preserves_sftp_username_root_and_utf8_segments() {
+    let mut connection = copy_path_connection();
+    connection.username = "reader%20 @/ž?#".into();
+    connection.remote_root = Some("/base%20 #?ž/@:$&=+".into());
+    assert_remote_copy_path_roundtrip(connection, "space ž%20?#/@:$&=+");
+}
+
+#[test]
+fn remote_copy_path_roundtrip_preserves_smb_share_and_utf8_segments() {
+    let mut connection = copy_path_connection();
+    connection.kind = ConnectionKind::Smb;
+    connection.username.clear();
+    connection.remote_root = None;
+    connection.share = Some("Team%20 #?ž@$&=+".into());
+    assert_remote_copy_path_roundtrip(connection, "space ž%20?#/@:$&=+");
+}
+
 #[test]
 fn remote_pick_search_and_rename_use_cached_ids_without_provider_or_connection_work() {
     let server =

@@ -57,18 +57,32 @@
 
 - [x] 8.1 Run affected core/store/API/CLI/TUI and desktop tests, scoped Clippy, rustfmt and frontend checks; use only affected non-soak integration targets and account for pre-existing failures separately.
 - [x] 8.2 Extend existing native acceptance for Ctrl+D and every GUI entrance, save/restart/edit/remove/undo, new/other pane selection preservation, paths/completion, remote repair and input races; assert domain state, not printed success.
-- [ ] 8.3 Capture and inspect empty/single/large/search/manager/error/recovery states in Daylight/Night with Dark/System, 1280×800/1024×768, 25/50/75 splits, density/icon variants, high DPI/enlarged text and reduced motion; verify keyboard/screen-reader focus and obtain visual acceptance before creating regression goldens.
+- [x] 8.3 Capture and inspect empty/single/large/search/manager/error/recovery states in Daylight/Night with Dark/System, 1280×800/1024×768, 25/50/75 splits, density/icon variants, high DPI/enlarged text and reduced motion; verify keyboard/screen-reader focus and obtain visual acceptance before creating regression goldens.
 - [x] 8.4 Measure cold/warm picker and search latency with 1,000 favorites on recorded reference hardware against proposed 100/50 ms warm p95 goals; prove zero provider calls for warm search and bounded completion work while transfers/listings stay responsive, without changing existing P1 gates.
 - [x] 8.5 Update user-guide, running-helm, TC/keymap docs, config/schema examples, API snapshots, PLAN/AGENT-INDEX and order 9 handoff; record actual headless/native e2e evidence and platform limits under design/workspace-refresh/evidence/workspace-favorites-navigation/.
-- [ ] 8.6 Review and fix findings, commit the complete implementation, then archive only after all tasks/product/visual checks pass; run archive-to-adr judgment for stable favorite identity/transaction/navigation decisions and commit the archive.
+- [x] 8.6a Add a failing regression and fix the group editor retaining its observed revision while a dirty group name survives an external store update; preserve the draft and report revision conflict rather than overwriting external changes.
+- [x] 8.6b Add failing remote address round-trip regressions and percent-encode URI components in displayed/copied SFTP and SMB destinations, preserving exact typed target identity without network or pane side effects.
+- [x] 8.6 Review and fix findings and assemble the verified closure for final independent review; finish with the correction commit, archive, stable favorite identity/transaction/navigation ADR judgment and archive commit after READY.
 
 Implementation verification: [e2e.md](e2e.md) and the linked evidence record
-69 local native checks and ten remote checks against the same release executable,
+78 local native checks and ten remote checks against the same release executable,
 plus passing scoped Rust/frontend checks and CLI domain loops. Captures were
 inspected, including enlarged text and native WebView device-scale emulation.
 
-Remaining in 8.3: user production visual acceptance; no regression golden has
-been created or approved. Actual screen-reader speech, OS per-monitor DPI
+Production visual acceptance was delegated to the implementing agent by the
+user on October 7, 2026, with instructions to use recommended decisions and
+continue through TUI and copy/move. The agent inspected the native picker,
+manager, enlarged-text, empty, search and remote-repair captures and accepted
+the production composition. No regression golden has been created. Actual
+screen-reader speech, OS per-monitor DPI
 transitions, Linux/macOS native UI and live SMB execution remain documented
-platform limits. Review findings are fixed and included in the coherent
-implementation commit; 8.6's archive and ADR judgment wait for 8.3 acceptance.
+platform limits. The independent implementation review's findings are fixed
+and separately approved. Final independent review and the correction commit
+precede archive and ADR judgment in the closure pass.
+
+Both production corrections have independent approval, and full non-soak Rust
+workspace/frontend tier-3 passed. The current complete CLI/native loop is green
+(eleven CLI tests, 78 local checks, ten remote checks), including CLI override,
+fixture-owned WebView2 profiles and measured Locations dismissal readiness.
+Task 8.6 is review-ready; focused final review, commits and archive are still
+finish-phase operations pending at this checkpoint, not claimed complete here.

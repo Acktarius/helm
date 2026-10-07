@@ -189,12 +189,15 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
 function FavoriteGroupsOverlay(props: { groups: () => FavoriteGroup[]; state: () => FavoritesManagerState; controller: FavoritesManagerController; onClose: () => void }) {
   const [selected, setSelected] = createSignal<FavoriteGroup | null>(null);
   const [name, setName] = createSignal("");
+  const [revision, setRevision] = createSignal(props.state().metadata?.revision ?? "");
+  const [saveError, setSaveError] = createSignal<Pick<FavoritesManagerState, "error" | "errorField"> | null>(null);
   const [pending, setPending] = createSignal<{ id?: string; close?: boolean } | null>(null);
   let dialog: HTMLDialogElement | undefined, discardPrompt: HTMLDivElement | undefined;
   let discardOrigin: HTMLElement | null = null, showingDiscard = false;
   const dirty = () => name() !== (selected()?.name ?? "");
   const state = props.state;
-  function choose(id?: string) { const group = props.groups().find(group => group.id === id) ?? null; setSelected(group); setName(group?.name ?? ""); }
+  const error = () => saveError() ?? state();
+  function choose(id?: string) { const group = props.groups().find(group => group.id === id) ?? null; setSelected(group); setName(group?.name ?? ""); setRevision(state().metadata?.revision ?? ""); setSaveError(null); }
   function request(id?: string, close = false) { if (dirty()) setPending({ id, close }); else if (close) closeShellDialog(dialog); else choose(id); }
   createEffect(() => {
     if (pending() && !showingDiscard) {
@@ -216,16 +219,16 @@ function FavoriteGroupsOverlay(props: { groups: () => FavoriteGroup[]; state: ()
       <div class="favorites-manager__group-list" inert={pending() !== null}><For each={props.groups()}>{group =>
         <button type="button" aria-pressed={group.id === selected()?.id} onClick={() => request(group.id)}>{group.name}</button>
       }</For><button type="button" onClick={() => request()}>New group</button></div>
-      <form inert={pending() !== null} onSubmit={event => { event.preventDefault(); void props.controller.group({ kind: "save_group", group: { id: selected()?.id ?? "", name: name() } }).then(saved => { if (saved) choose(); }); }}>
-        <label for="favorite-group-name">Group name<input id="favorite-group-name" value={name()} aria-invalid={state().errorField === "group"} aria-describedby={state().errorField === "group" ? "favorite-group-error" : undefined} onInput={event => setName(event.currentTarget.value)} /></label>
+      <form inert={pending() !== null} onSubmit={event => { event.preventDefault(); void props.controller.group({ kind: "save_group", group: { id: selected()?.id ?? "", name: name() } }, revision()).then(saved => { if (saved) choose(); else setSaveError({ error: state().error, errorField: state().errorField }); }); }}>
+        <label for="favorite-group-name">Group name<input id="favorite-group-name" value={name()} aria-invalid={error().errorField === "group"} aria-describedby={error().errorField === "group" ? "favorite-group-error" : undefined} onInput={event => setName(event.currentTarget.value)} /></label>
         <button type="submit" class="shell-overlay__btn" disabled={state().busy || !dirty()}>Save group</button>
       </form>
       <Show when={selected()}>{group => <div class="favorites-manager__record-actions" inert={pending() !== null}>
         <For each={[-1, 1] as const}>{delta => <button type="button" class="shell-overlay__btn" disabled={dirty() || !groupMove(props.groups(), group().id, delta)}
-          onClick={() => { const mutation = groupMove(props.groups(), group().id, delta); if (mutation) void props.controller.group(mutation); }}>{delta < 0 ? "Move up" : "Move down"}</button>}</For>
-        <button type="button" class="favorites-picker__link" disabled={dirty()} onClick={() => void props.controller.group({ kind: "remove_group", id: group().id }).then(saved => { if (saved) choose(); })}>Remove group</button>
+          onClick={() => { const mutation = groupMove(props.groups(), group().id, delta); if (mutation) void props.controller.group(mutation, revision()).then(saved => { if (saved) choose(group().id); }); }}>{delta < 0 ? "Move up" : "Move down"}</button>}</For>
+        <button type="button" class="favorites-picker__link" disabled={dirty()} onClick={() => void props.controller.group({ kind: "remove_group", id: group().id }, revision()).then(saved => { if (saved) choose(); })}>Remove group</button>
       </div>}</Show>
-      <Show when={state().error}><p id="favorite-group-error" class="shell-overlay__error" role="alert">{state().error}</p></Show>
+      <Show when={error().error}><p id="favorite-group-error" class="shell-overlay__error" role="alert">{error().error}</p></Show>
     </div>
     <div class="shell-overlay__actions" inert={pending() !== null}><button type="button" class="shell-overlay__btn" onClick={() => request(undefined, true)}>Close</button></div>
   </dialog>;

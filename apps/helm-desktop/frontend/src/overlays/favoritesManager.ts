@@ -147,8 +147,8 @@ export class FavoritesManagerController {
       throw new CoreError({ kind: { FavoriteValidation: { field: "quick_key" } }, target: "quick_key", reason: "Choose a quick key from 1 to 9, or leave it unassigned.", action: null });
     return { id: draft.id, name: draft.name, target, group_id: draft.groupId || null, alias: draft.alias || null, quick_key: draft.quickKey ? Number(draft.quickKey) : null };
   }
-  async #mutate(command: string, mutation: FavoriteMutation): Promise<FavoriteMutationResult> {
-    const result = await execute(command, { expected_revision: this.#revision, mutation });
+  async #mutate(command: string, mutation: FavoriteMutation, expectedRevision = this.#revision): Promise<FavoriteMutationResult> {
+    const result = await execute(command, { expected_revision: expectedRevision, mutation });
     if (!result || !("FavoriteMutation" in result)) throw new Error("expected a persisted favorite mutation");
     this.#revision = result.FavoriteMutation.revision;
     this.#change({ feedback: result.FavoriteMutation, error: null, errorField: null });
@@ -205,11 +205,11 @@ export class FavoritesManagerController {
       await this.reorder(id, result.Hotlist.entries[0]?.id ?? null);
     } catch (error) { this.#failure(error); }
   }
-  async group(mutation: Extract<FavoriteMutation, { kind: "save_group" | "remove_group" | "reorder_group" }>): Promise<boolean> {
+  async group(mutation: Extract<FavoriteMutation, { kind: "save_group" | "remove_group" | "reorder_group" }>, expectedRevision: string): Promise<boolean> {
     if (this.#state.busy || this.#state.dirty) return false;
     this.#change({ busy: true });
     try {
-      await this.#mutate(mutation.kind === "save_group" ? "hotlist.group_save" : mutation.kind === "remove_group" ? "hotlist.group_remove" : "hotlist.group_reorder", mutation);
+      await this.#mutate(mutation.kind === "save_group" ? "hotlist.group_save" : mutation.kind === "remove_group" ? "hotlist.group_remove" : "hotlist.group_reorder", mutation, expectedRevision);
       const selected = this.#state.original?.id; await this.search(this.#filter); await this.load(selected); return true;
     } catch (error) { this.#failure(error); return false; } finally { this.#change({ busy: false }); }
   }

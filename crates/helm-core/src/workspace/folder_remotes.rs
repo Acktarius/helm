@@ -120,14 +120,17 @@ impl Workspace {
                 return match saved.kind {
                     ConnectionKind::Sftp => format!(
                         "sftp://{}@{}:{}/{}{}{}",
-                        saved.username,
+                        encode_uri_component(&saved.username, false),
                         host,
                         saved.port,
-                        saved
-                            .remote_root
-                            .as_deref()
-                            .unwrap_or("/")
-                            .trim_matches('/'),
+                        encode_uri_component(
+                            saved
+                                .remote_root
+                                .as_deref()
+                                .unwrap_or("/")
+                                .trim_matches('/'),
+                            true
+                        ),
                         if saved
                             .remote_root
                             .as_deref()
@@ -140,14 +143,14 @@ impl Workspace {
                         } else {
                             "/"
                         },
-                        relative_path
+                        encode_uri_component(relative_path, true)
                     ),
                     ConnectionKind::Smb => format!(
                         "smb://{}/{}{}{}",
                         host,
-                        saved.share.as_deref().unwrap_or_default(),
+                        encode_uri_component(saved.share.as_deref().unwrap_or_default(), false),
                         if relative_path.is_empty() { "" } else { "/" },
-                        relative_path
+                        encode_uri_component(relative_path, true)
                     ),
                 };
             }
@@ -428,6 +431,26 @@ impl Workspace {
         )
         .into())
     }
+}
+
+/// Encode UTF-8 bytes, retaining only URI-unreserved characters and the path's
+/// existing separators. Literal percent escapes must be encoded exactly once.
+fn encode_uri_component(text: &str, preserve_slashes: bool) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~')
+            || (preserve_slashes && byte == b'/')
+        {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 15)]));
+        }
+    }
+    encoded
 }
 
 fn parse_port(text: &str) -> Result<u16> {

@@ -335,6 +335,7 @@ impl Workspace {
                     );
                     candidate.fields = source.fields.clone();
                     candidate.exact = source.exact.clone();
+                    candidate.row.path = source.row.path.clone();
                     candidate.row.favorite_id = source.row.favorite_id.clone();
                     candidate.row.group = source.row.group.clone();
                     candidate.row.recent = source.row.recent;

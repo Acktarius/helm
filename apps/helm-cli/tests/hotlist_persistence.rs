@@ -679,6 +679,73 @@ impl Drop for InteractiveWorkspace {
 }
 
 #[test]
+fn cli_remote_copy_path_roundtrip_preserves_typed_identity_and_workspace_state() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let root = fixture.path().join("root");
+    fs::create_dir(&root).expect("root");
+    fs::write(root.join("marked.txt"), b"keep").expect("source file");
+    let environment = fixture.path().join("environment");
+    let command = isolated_workspace(
+        &root,
+        &environment,
+        Some(&fixture.path().join("hotlist.toml")),
+        &environment.join("session.toml"),
+    );
+    let saved = helm_core::ConnectionStore::at(environment.join("stores/connections.toml"))
+        .create(helm_core::SavedConnection {
+            id: String::new(),
+            nickname: "Disconnected fixture".into(),
+            kind: helm_core::ConnectionKind::Sftp,
+            host: "2001:db8::7".into(),
+            port: 2222,
+            username: "reader".into(),
+            remote_root: Some("/base".into()),
+            share: None,
+            auto_reconnect: false,
+        })
+        .expect("saved connection");
+    let mut cli = InteractiveWorkspace::start(command);
+    cli.request(
+        "exec cursor.first\nexec select.toggle\nquery folder-context left",
+        "folder-context",
+    );
+    let before = cli.snapshot();
+    let marked = cli.window(before.left.active_tab);
+    assert!(marked.rows[0].selected);
+    let attempts = || helm_api::Query::ConnectionAttempts {
+        query: Default::default(),
+    };
+    let attempts_before = cli.api(attempts());
+    for relative_path in ["percent%20name", "reports#2026", "space ž?/nested"] {
+        let target = helm_api::FavoriteTarget::SavedConnection {
+            connection_id: saved.id.clone(),
+            relative_path: relative_path.into(),
+        };
+        let picked: helm_api::ResolvedFolderDestination = serde_json::from_value(cli.request(
+            &format!(
+                "exec folders.resolve {}",
+                serde_json::json!({"target":target})
+            ),
+            "folder-destination",
+        ))
+        .expect("typed pick");
+        assert_eq!(picked.target, target);
+        let reopened: helm_api::ResolvedFolderDestination = serde_json::from_value(cli.request(
+            &format!(
+                "exec folders.resolve {}",
+                serde_json::json!({"path":picked.path})
+            ),
+            "folder-destination",
+        ))
+        .expect("copied path resolves");
+        assert_eq!(reopened.target, target);
+        assert_eq!(cli.snapshot(), before);
+        assert_eq!(cli.window(before.left.active_tab), marked);
+        assert_eq!(cli.api(attempts()), attempts_before);
+    }
+}
+
+#[test]
 fn favorites_management_cli_uses_ids_revisions_paging_and_metadata_only_undo() {
     let fixture = tempfile::tempdir().expect("fixture");
     let root = fixture.path().join("folders");

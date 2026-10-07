@@ -1,0 +1,33 @@
+{
+  "change": "workspace-favorites-navigation",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "hotlist-store / stable favorite management",
+      "library": "crates/helm-core/src/favorite_store.rs; crates/helm-core/src/workspace/hotlist.rs",
+      "runtimeOwner": "shared hotlist.add/edit/remove/reorder/group/undo commands dispatched by desktop and helm-cli",
+      "writes": "versioned transactional hotlist.toml, migration backup and live revision observations",
+      "reads": "legacy/v2 records, stable IDs and expected revisions",
+      "uiConsumer": "FavoritesManagerOverlay and helm-cli favorite management",
+      "evidence": "apps/helm-cli/tests/hotlist_persistence.rs; native group-conflict and persistence assertions in native-acceptance.cjs"
+    },
+    {
+      "capability": "folder-navigation / workspace-session",
+      "library": "crates/helm-core/src/workspace/folders.rs; folder_navigation.rs; folder_remotes.rs",
+      "runtimeOwner": "FolderSearch queries and folders.resolve/complete/open commands through shared dispatch",
+      "writes": "bounded search/completion observations, session recents and captured pane/tab routes",
+      "reads": "cached favorites/tabs/recents, typed targets and captured route generations",
+      "uiConsumer": "HotlistOverlay, CLI folder search/navigation and explicit target modes",
+      "evidence": "apps/helm-cli/tests/hotlist_persistence.rs; crates/helm-core/tests/folder_activation.rs and favorites_remote.rs; native local/remote destination assertions"
+    },
+    {
+      "capability": "frontend-api / command-registry / desktop-overlays",
+      "library": "crates/helm-api/src/favorites.rs; crates/helm-core/src/dispatch.rs; apps/helm-desktop/frontend/src/overlays/HotlistOverlay.tsx",
+      "runtimeOwner": "desktop shared command gateway and CLI frontend API command/query entry points",
+      "writes": "typed bounded wire observations, live binding hints and persisted mutation outcomes",
+      "reads": "shared registry, workspace queries, revisions and connection-attempt observations",
+      "uiConsumer": "Favorites picker/manager, toolbar and pane entrances, updated CLI/TUI consumers",
+      "evidence": "design/workspace-refresh/evidence/workspace-favorites-navigation/native-acceptance.cjs; API schema snapshots; CLI and controller/DOM regressions"
+    }
+  ]
+}
