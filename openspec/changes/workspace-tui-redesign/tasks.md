@@ -1,8 +1,8 @@
 ## 1. Reconcile the completed desktop chain
 
-- [ ] 1.1 Confirm workspace-favorites-navigation (8b) is completed and synced, transitively Find (8a), network recovery and orders 5–7; reconcile final helm-tui queue/network/favorites deltas before implementing this change.
-- [ ] 1.2 Map T01–T08 to final core/API settings, keymap, viewer, job and route contracts; record missing fields explicitly and add shared deltas/CLI tests if required.
-- [ ] 1.3 Capture the current TUI and inventory TestBackend and archived V2-c PTY controls; record actual harness paths, baseline failures and any infrastructure gap before adding infrastructure.
+- [x] 1.1 Confirm workspace-favorites-navigation (8b) is completed and synced, transitively Find (8a), network recovery and orders 5–7; reconcile final helm-tui queue/network/favorites deltas before implementing this change.
+- [x] 1.2 Map T01–T08 to final core/API settings, keymap, viewer, job and route contracts; record missing fields explicitly and add shared deltas/CLI tests if required.
+- [x] 1.3 Capture the current TUI and inventory TestBackend and archived V2-c PTY controls; record actual harness paths, baseline failures and any infrastructure gap before adding infrastructure.
 
 ## 2. Establish terminal layout and state styling
 

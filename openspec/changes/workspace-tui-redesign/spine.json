@@ -1,0 +1,78 @@
+{
+  "change": "workspace-tui-redesign",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Adaptive workspace, bounded listing and independent cursor/selection",
+      "library": "apps/helm-tui/src/layout.rs; apps/helm-tui/src/theme.rs; apps/helm-tui/src/window.rs",
+      "runtimeOwner": "helm-tui App::draw and App::handle_key",
+      "writes": "Core cursor, selection, filter and tab commands; rendered terminal cells",
+      "reads": "Workspace, ListWindow, PaneChrome, SelectionSummary and layered keymap",
+      "uiConsumer": "T01 file workspace",
+      "evidence": "Executed task 2.x/3.x receipts; design/workspace-refresh/evidence/workspace-tui-redesign/; shell PTY"
+    },
+    {
+      "capability": "Addressed name, safety and conflict dialogs",
+      "library": "apps/helm-tui/src/mode.rs; apps/helm-tui/src/app.rs",
+      "runtimeOwner": "helm-tui App dialog input modes and ordinary file/conflict dispatch",
+      "writes": "Captured mkdir/rename/delete target or addressed job conflict; local drafts and typed errors",
+      "reads": "Captured tab/source/entry/selection state, core refusal reason and Job.parked_on",
+      "uiConsumer": "T03 dialogs",
+      "evidence": "Executed task 4.x receipts; shell PTY exact destination bytes and durable journal"
+    },
+    {
+      "capability": "Authoritative activity, Active/History Jobs and bounded transfer details",
+      "library": "apps/helm-tui/src/queue.rs; apps/helm-tui/src/app.rs",
+      "runtimeOwner": "helm-tui activity renderer and Jobs input mode",
+      "writes": "Addressed shared pause/resume/recovered-resume/cancel/resolve and issue acknowledgement",
+      "reads": "QueueSummary, QueueWindow, Job, TransferDetail, FileOutcomeWindow, JobErrors, Undo and recovery",
+      "uiConsumer": "T02 Jobs and T01 activity",
+      "evidence": "Executed task 5.x receipts; shell PTY exact bytes, history/details and addressed durable outcomes"
+    },
+    {
+      "capability": "Expanded Find and stable hit/result restoration",
+      "library": "apps/helm-tui/src/search.rs; apps/helm-tui/src/app.rs",
+      "runtimeOwner": "helm-tui Find input mode and Commands close-results dispatch",
+      "writes": "Typed start/refine/cursor/jump/feed/close/stop/cancel and saved/recent search commands",
+      "reads": "FindStatus, FindResults, FindPreview, FindSkipped, extension groups and saved/recent queries",
+      "uiConsumer": "T04 Find, fed pane and Commands",
+      "evidence": "Executed 6.1/expanded-Find receipts; search PTY exact hits and addressed fed-tab restoration"
+    },
+    {
+      "capability": "Bounded viewer, quick view, shared search and goto",
+      "library": "apps/helm-tui/src/viewer.rs; apps/helm-tui/src/app.rs",
+      "runtimeOwner": "helm-tui viewer and quick-view input modes",
+      "writes": "Shared open/close/mode/search/line-offset commands; bounded presentation offsets",
+      "reads": "View, QuickView and shared viewer search observations",
+      "uiConsumer": "T05 viewer and quick view",
+      "evidence": "Executed task 6.2 receipts; viewer PTY actual content and exact pane restoration"
+    },
+    {
+      "capability": "Typed Locations/network, saved connection identity, trust and recovery",
+      "library": "apps/helm-tui/src/locations.rs; apps/helm-tui/src/connections.rs; apps/helm-tui/src/app.rs",
+      "runtimeOwner": "helm-tui Locations/Network/Connections input modes",
+      "writes": "Shared addressed location, saved-record, connection-attempt and recovery commands",
+      "reads": "Locations, PaneRoute, NetworkCatalogue, Connections, ConnectionRecord, attempt and recovery snapshots",
+      "uiConsumer": "T06 Locations, Network and Connections",
+      "evidence": "Executed 6.3-6.5 receipts; SFTP PTY exact remote bytes, persisted records and changed-key refusal"
+    },
+    {
+      "capability": "Shared Favorites picker, revision-aware manager and remote repair",
+      "library": "apps/helm-tui/src/app.rs and terminal Favorites presentation",
+      "runtimeOwner": "helm-tui hotlist.go/hotlist.manage_open routing and Favorites modes",
+      "writes": "Shared folders.open intents, local completion and hotlist revision/Undo mutations",
+      "reads": "FolderSearch, FolderContext, FolderOpen, FolderCompletion, FolderFavoriteDraft, Hotlist and Favorite",
+      "uiConsumer": "Terminal Favorites picker and separate manager",
+      "evidence": "Executed 6.6-6.8 receipts; Favorites PTY restart, target/revision/source preservation and remote assertions"
+    },
+    {
+      "capability": "Typed persisted Settings, live Help and ordinary Commands",
+      "library": "apps/helm-tui/src/palette.rs; apps/helm-tui/src/app.rs and Settings/Help presentation",
+      "runtimeOwner": "helm-tui ui.settings_open/ui.help_open/palette.open routing and owned modes",
+      "writes": "Shared UpdateSettings/RebindKey/UnbindKey/ResetKeymap and ordinary selected-command dispatch",
+      "reads": "Settings, Commands and ResolveChord with live terminal bindings",
+      "uiConsumer": "T07 Settings and T08 Help/Commands",
+      "evidence": "Executed task 7.x receipts; Settings/Help PTY persisted values, failed writes and rebound behavior"
+    }
+  ]
+}
