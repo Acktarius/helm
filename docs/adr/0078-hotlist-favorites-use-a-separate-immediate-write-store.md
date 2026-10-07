@@ -1,6 +1,6 @@
 # 0078. Hotlist favorites use a separate immediate-write store
 
-- **Status**: Accepted
+- **Status**: Accepted; identity and writer synchronization amended by [ADR-0119](0119-favorites-use-stable-typed-identity-and-serialized-v2-transactions.md)
 - **Date**: 2026-08-16
 - **Area**: core persistence / interactive shells / directory hotlist
 - **Related**: openspec/changes/archive/2026-08-16-persist-hotlist/, ADR-0047, ADR-0053, ADR-0060

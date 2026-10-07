@@ -2,7 +2,8 @@
 
 Outcome: **passed** for the shared CLI and Windows native desktop paths listed
 below. Production visual acceptance was delegated by the user and recorded on
-October 7, 2026; independent Forge review and archive closure follow it.
+October 7, 2026; independent Forge review is READY and archive closure completed
+the same day (ADR-0119, ADR-0120).
 
 - CLI management, migration/restart, all destination modes, recents/search/pages,
   explicit paths/completion cancellation and pick-only resolution are exercised
@@ -20,14 +21,14 @@ by eleven `hotlist_persistence` tests. They assert persistent IDs/order/revision
   prove the corresponding cached/off-lock seams.
 
 Receipts, executable hashes, timings, captures, review corrections, prior issues
-and platform limits are in the [implementation evidence](../../../design/workspace-refresh/evidence/workspace-favorites-navigation/README.md).
+and platform limits are in the [implementation evidence](../../../../design/workspace-refresh/evidence/workspace-favorites-navigation/README.md).
 Screen-reader speech, OS per-monitor DPI transitions, Linux/macOS native UI,
 live SMB and soak runs are not claimed. Emulated device scale/enlarged text are
 documented separately from those limits.
 
 Task 8.3's composition acceptance is recorded in the evidence README. Fresh
 October 7 Forge loops passed eleven CLI tests, 78 local native checks and ten
-remote native checks. Task 8.6 retains independent review, archive and ADR
+remote native checks. Task 8.6 completed independent review, archive and ADR
 judgment; no pixel regression golden is claimed. The current source-built native
 binary SHA-256 is `1220ce3f7c5839d513e41d0412e5a0c8797e34a99053b201d3093c723cc91916`.
 The latest warm picker/search p95 is 92.2/38.4 ms against proposed 100/50 ms

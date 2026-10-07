@@ -30,8 +30,12 @@ Helm's Ctrl+D dialog has no search or visible toolbar entrance, and saving two f
 
 Touches `helm-core`, `helm-api`, CLI workspace commands, desktop gateway/toolbar/pane/overlays and generated bindings; TUI consumes the schema and commands here and gains the full picker in order 9. Reuse the network chain's saved identities, connection coordinator and typed routes; no new provider, auth system, dependency or global index is selected. ADR-0078's immediate separate store remains, but its name identity/update policy needs an ADR amendment at archive.
 
-Design: [FAVORITES.md](../../../design/workspace-refresh/FAVORITES.md), [research](../../../design/workspace-refresh/FAVORITES-RESEARCH.md), [interactive preview](../../../design/workspace-refresh/favorites-preview.html). Preview evidence is synthetic and does not approve runtime visuals or prove native behavior. Planning e2e was `notApplicable`; predecessors are now archived and synced. Implementation product-loop results and remaining visual acceptance are recorded in [e2e.md](e2e.md).
+Design: [FAVORITES.md](../../../../design/workspace-refresh/FAVORITES.md), [research](../../../../design/workspace-refresh/FAVORITES-RESEARCH.md), [interactive preview](../../../../design/workspace-refresh/favorites-preview.html). Preview evidence is synthetic and does not approve runtime visuals or prove native behavior. Planning e2e was `notApplicable`; predecessors are archived and synced. Implementation product-loop results and delegated production visual acceptance are recorded in [e2e.md](e2e.md).
 
 ## Non-goals
 
 Saved folder pairs, a permanent favorites bar/sidebar, frequency ranking, durable cross-session recents, competitor import, cross-device sync, OS-global access, live remote completion, and using favorites as copy/move drop targets remain deferred. Do not reopen the completed shell redesign or change file-operation semantics.
+
+## Decision record
+
+This change is recorded as ADR-0119 ([stable typed identity and serialized v2 transactions](../../../../docs/adr/0119-favorites-use-stable-typed-identity-and-serialized-v2-transactions.md)), amending ADR-0078's identity/single-writer assumptions, and ADR-0120 ([bounded folder navigation and captured intents](../../../../docs/adr/0120-core-owns-bounded-folder-navigation-and-captured-intents.md)).

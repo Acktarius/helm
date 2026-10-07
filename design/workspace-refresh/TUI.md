@@ -245,7 +245,7 @@ The terminal preview does not depict the new controls and is not their acceptanc
 
 ## Favorites handoff — September 10, 2026
 
-Order 9 now follows [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md)
+Order 9 now follows [workspace-favorites-navigation](../../openspec/changes/archive/2026-10-07-workspace-favorites-navigation/proposal.md)
 (8b), transitively after Find (8a). [FAVORITES.md](FAVORITES.md) supplies the shared
 folder-navigation behavior; the terminal consumes its final core/API contracts.
 Add a search-first Ctrl+D picker with source filters, explicit pane/tab actions,
@@ -259,11 +259,12 @@ queries; do not build another store or ranking algorithm. Extend preview/state
 coverage and terminal captures before claiming these views delivered; existing
 T01–T08 studies do not yet depict the new favorites screens.
 
-### Shared contracts delivered for order 9 — October 1, 2026
+### Shared contracts archived for order 9 — October 7, 2026
 
 The 8b implementation uses API crate 0.2.0, a deliberately breaking Hotlist
-window/record change; rebuild bundled consumers together. Its visual acceptance
-and archive remain pending. Terminal presentation is still owned by order 9.
+window/record change; rebuild bundled consumers together. Favorites is completed,
+synced and archived with delegated production composition acceptance and final
+independent review (ADR-0119, ADR-0120). Terminal presentation remains order 9.
 
 - `Query::Hotlist` pages raw saved order and legacy aliases; `Favorite` reads one
   stable ID. `FolderSearch` ranks the full cached collection before returning at
@@ -283,6 +284,9 @@ and archive remain pending. Terminal presentation is still owned by order 9.
 - Metadata management returns revision/record ID/changed/Undo acknowledgements.
   Require the reviewed revision for edit/remove/reorder/groups/Undo. Keep dirty
   drafts on conflict; refresh explicitly without overwriting a malformed store.
+  Group drafts must retain their own observed revision even when parent metadata
+  refreshes. Copied SFTP/SMB addresses are encoded for exact typed-target
+  roundtrip; Open tabs retains that resolved display and distinct switch IDs.
 
 The existing TUI stub now consumes bounded records truthfully; it does not claim
 the redesigned picker/manager. [Storage](../../docs/favorites-store.md),

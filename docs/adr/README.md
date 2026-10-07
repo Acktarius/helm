@@ -81,7 +81,7 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0075 | Unix drive capacity uses libc statvfs at the platform boundary | Accepted | 2026-08-15 |
 | 0076 | Pane capacity is a cached location projection | Accepted | 2026-08-16 |
 | 0077 | Desktop hydrates the drive cache off the workspace lock | Accepted | 2026-08-16 |
-| 0078 | Hotlist favorites use a separate immediate-write store | Accepted | 2026-08-16 |
+| 0078 | Hotlist favorites use a separate immediate-write store | Accepted; amended by ADR-0119 | 2026-08-16 |
 | 0079 | Desktop file panel renders an optimistic cursor preview | Accepted | 2026-08-22 |
 | 0080 | Viewer search is bounded session state | Accepted | 2026-08-24 |
 | 0081 | Static musl packaging and a real-SSH acceptance loop gate TUI releases | Accepted | 2026-08-24 |
@@ -122,3 +122,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0116 | Atomic publish without a per-file data sync | Accepted | 2026-09-26 |
 | 0117 | Find dismissal and tab overlay exit are separate | Accepted | 2026-09-30 |
 | 0118 | Core owns reusable Find criteria and result identity | Accepted | 2026-09-30 |
+| 0119 | Favorites use stable typed identity and serialized v2 transactions | Accepted | 2026-10-07 |
+| 0120 | Core owns bounded folder navigation and captured intents | Accepted | 2026-10-07 |

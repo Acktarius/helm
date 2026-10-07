@@ -84,5 +84,8 @@ Both production corrections have independent approval, and full non-soak Rust
 workspace/frontend tier-3 passed. The current complete CLI/native loop is green
 (eleven CLI tests, 78 local checks, ten remote checks), including CLI override,
 fixture-owned WebView2 profiles and measured Locations dismissal readiness.
-Task 8.6 is review-ready; focused final review, commits and archive are still
-finish-phase operations pending at this checkpoint, not claimed complete here.
+Task 8.6 finished October 7: focused final review READY, correction/evidence
+commit `4e02d31c`, all tasks complete, six capability deltas verified already
+synced and archived with `--skip-specs`. ADR-0119 amends the stable identity and
+transaction policy; ADR-0120 records bounded navigation/captured intents. The
+archive and ADR/documentation updates form the separate archive commit.

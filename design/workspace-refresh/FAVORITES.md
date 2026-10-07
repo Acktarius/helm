@@ -286,12 +286,12 @@ remain reachable when toolbar labels collapse.
 
 ## Delivery within workspace-refresh
 
-**8b — [workspace-favorites-navigation](../../openspec/changes/workspace-favorites-navigation/proposal.md)**
+**8b — [workspace-favorites-navigation](../../openspec/changes/archive/2026-10-07-workspace-favorites-navigation/proposal.md)**
 follows desktop Find (8a) and network recovery (8), before final TUI refresh (9).
 Orders 7–8 provide durable connection/recovery contracts. Its
-[technical design](../../openspec/changes/workspace-favorites-navigation/design.md),
-six capability deltas and [tasks](../../openspec/changes/workspace-favorites-navigation/tasks.md)
-are complete planning artifacts; every implementation task remains unchecked.
+[technical design](../../openspec/changes/archive/2026-10-07-workspace-favorites-navigation/design.md),
+six capability deltas and [tasks](../../openspec/changes/archive/2026-10-07-workspace-favorites-navigation/tasks.md)
+are completed and archived October 7, 2026 (ADR-0119, ADR-0120).
 The existing TUI change now depends on 8b and owns terminal picker presentation.
 
 | Slice | Complete outcome | Required proof |
@@ -307,11 +307,12 @@ CLI, desktop, TUI, config examples and user guides. Trace connection/session-rou
 contracts as dependencies. Preserve command IDs where possible; document changed
 name-based semantics and API migration deliberately.
 
-Planning product e2e: `notApplicable` — design documents and a standalone synthetic
-preview only. No production implementation checkboxes are complete and no runtime
-benchmarks were run. Preview screenshots document the proposal; they are not
-approved visual acceptance references. Unrelated pane reconciliation changes in
-the working tree are outside this proposal.
+The original planning product e2e was `notApplicable` for the synthetic preview.
+Completed implementation has eleven CLI tests, 78 local and ten remote native
+checks, independent review and delegated production composition acceptance.
+[Evidence](evidence/workspace-favorites-navigation/) retains measured latency
+variance, platform/accessibility limits and actual cleanup outcomes. Preview
+screenshots remain proposal studies, not approved pixel regression goldens.
 
 ## Decisions — September 29, 2026
 
