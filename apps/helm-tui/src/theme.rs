@@ -44,6 +44,7 @@ impl TuiTheme {
                 Self::new(Color::Reset, Color::Reset, Color::DarkGray, Color::Cyan)
             }
             ThemeChoice::Dark => Self::new(Color::White, Color::Black, Color::Gray, Color::Cyan),
+            ThemeChoice::Light if truecolor => Self::daylight_refresh(),
             ThemeChoice::Light => {
                 Self::new(Color::Black, Color::White, Color::DarkGray, Color::Blue)
             }
@@ -51,6 +52,43 @@ impl TuiTheme {
             ThemeChoice::NightHelm => {
                 Self::new(Color::Gray, Color::Black, Color::Blue, Color::LightBlue)
             }
+        }
+    }
+
+    /// Daylight's finalized desktop roles, converted to sRGB. Independent
+    /// conversion assertions below guard this terminal-owned RGB mapping.
+    fn daylight_refresh() -> Self {
+        let base = Style::default()
+            .fg(Color::Rgb(33, 41, 59))
+            .bg(Color::Rgb(254, 254, 254));
+        Self {
+            surface: base,
+            border: base.fg(Color::Rgb(219, 225, 231)),
+            active_border: base.fg(Color::Rgb(170, 93, 0)).add_modifier(Modifier::BOLD),
+            primary: base,
+            muted: base.fg(Color::Rgb(49, 54, 69)),
+            directory: base
+                // Directory names are text; the desktop's folder-icon blue
+                // misses the text contrast floor on Daylight. Action blue
+                // preserves the meaning and clears that floor.
+                .fg(Color::Rgb(0, 93, 219))
+                .add_modifier(Modifier::BOLD),
+            symlink: base.fg(Color::Rgb(0, 111, 111)),
+            cursor: base.add_modifier(Modifier::REVERSED),
+            selection: base
+                .fg(Color::Rgb(245, 247, 253))
+                .bg(Color::Rgb(5, 106, 221))
+                .add_modifier(Modifier::BOLD),
+            warning: base
+                // Brass text, rather than the lighter nontext cursor outline.
+                .fg(Color::Rgb(170, 93, 0))
+                .add_modifier(Modifier::BOLD),
+            failure: base
+                .fg(Color::Rgb(209, 50, 71))
+                .add_modifier(Modifier::BOLD),
+            // Desktop has no success token; reuse its readable green text role.
+            success: base.fg(Color::Rgb(35, 98, 40)), // --syntax-string
+            progress: base.fg(Color::Rgb(0, 93, 219)),
         }
     }
 
@@ -94,7 +132,7 @@ impl TuiTheme {
             failure: base
                 .fg(Color::Rgb(236, 67, 65))
                 .add_modifier(Modifier::BOLD), // --danger
-            success: base.fg(Color::Green),
+            success: base.fg(Color::Rgb(142, 208, 156)), // --syntax-string green
             progress: base.fg(action),
         }
     }
@@ -106,11 +144,14 @@ impl TuiTheme {
             border: base.fg(border),
             active_border: base.fg(accent).add_modifier(Modifier::BOLD),
             primary: base,
-            muted: base.fg(border).add_modifier(Modifier::DIM),
+            muted: base.fg(border),
             directory: base.fg(accent).add_modifier(Modifier::BOLD),
             symlink: base.fg(Color::Magenta),
             cursor: base.add_modifier(Modifier::REVERSED),
-            selection: base.fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            selection: base
+                .fg(Color::White)
+                .bg(Color::Blue)
+                .add_modifier(Modifier::BOLD),
             warning: base.fg(Color::Yellow).add_modifier(Modifier::BOLD),
             failure: base.fg(Color::Red).add_modifier(Modifier::BOLD),
             success: base.fg(Color::Green),
@@ -281,10 +322,14 @@ mod tests {
 
     /// The finalized `night-helm` desktop role, converted to 8-bit sRGB.
     fn night_helm_role_srgb(role: &str) -> (u8, u8, u8) {
+        desktop_role_srgb("night-helm", role)
+    }
+
+    fn desktop_role_srgb(theme: &str, role: &str) -> (u8, u8, u8) {
         let base = parse_declarations(extract_block(DESKTOP_TOKENS_CSS, ":root {"));
         let night = parse_declarations(extract_block(
             DESKTOP_TOKENS_CSS,
-            ":root[data-theme=\"night-helm\"]",
+            &format!(":root[data-theme=\"{theme}\"]"),
         ));
         let raw = resolve_role(role, &night, &base);
         let (l, c, h) = parse_oklch(&raw);
@@ -308,6 +353,115 @@ mod tests {
     /// equal the finalized desktop token it derives from, converted
     /// independently at test time — not a second copy of the numbers in
     /// `night_helm_refresh()`.
+    #[test]
+    fn workspace_themes_daylight_mapping_contrast_and_portable_fallback() {
+        let daylight = TuiTheme::from_choice_with_truecolor(ThemeChoice::Light, true);
+        for (style, role) in [
+            (daylight.primary, "text-primary"),
+            (daylight.muted, "text-secondary"),
+            (daylight.active_border, "accent"),
+            (daylight.directory, "action"),
+            (daylight.symlink, "entry-symlink"),
+            (daylight.selection, "selection-text"),
+            (daylight.warning, "accent"),
+            (daylight.failure, "danger"),
+            (daylight.progress, "action"),
+            (daylight.success, "syntax-string"),
+            (daylight.border, "border-subtle"),
+        ] {
+            assert_rgb_within_1(style.fg, desktop_role_srgb("light", role), role);
+        }
+        assert_rgb_within_1(
+            daylight.surface.bg,
+            desktop_role_srgb("light", "surface-base"),
+            "Daylight base",
+        );
+        assert_rgb_within_1(
+            daylight.selection.bg,
+            desktop_role_srgb("light", "selection-bg"),
+            "Daylight selection",
+        );
+        fn luminance(color: Color) -> f64 {
+            let Color::Rgb(r, g, b) = color else {
+                panic!("controlled RGB required")
+            };
+            let linear = |channel: u8| {
+                let c = f64::from(channel) / 255.0;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        for theme in [
+            daylight,
+            TuiTheme::from_choice_with_truecolor(ThemeChoice::NightHelm, true),
+        ] {
+            for style in [
+                theme.primary,
+                theme.muted,
+                theme.selection,
+                theme.active_border,
+                theme.directory,
+                theme.symlink,
+                theme.warning,
+                theme.failure,
+                theme.progress,
+                theme.success,
+            ] {
+                let fg = luminance(style.fg.expect("foreground"));
+                let bg = luminance(style.bg.expect("background"));
+                let contrast = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+                assert!(
+                    contrast >= 4.5,
+                    "readable name/metadata/marker: {style:?}, contrast {contrast}"
+                );
+                assert!(!style.add_modifier.contains(Modifier::DIM));
+            }
+        }
+        for choice in [
+            ThemeChoice::System,
+            ThemeChoice::Dark,
+            ThemeChoice::Light,
+            ThemeChoice::NightHelm,
+        ] {
+            let theme = TuiTheme::from_choice_with_truecolor(choice, false);
+            for style in [
+                theme.surface,
+                theme.border,
+                theme.active_border,
+                theme.primary,
+                theme.muted,
+                theme.directory,
+                theme.symlink,
+                theme.cursor,
+                theme.selection,
+                theme.warning,
+                theme.failure,
+                theme.success,
+                theme.progress,
+            ] {
+                assert!(!matches!(style.fg, Some(Color::Rgb(..))));
+                assert!(!matches!(style.bg, Some(Color::Rgb(..))));
+            }
+            assert!(
+                !theme.muted.add_modifier.contains(Modifier::DIM),
+                "essential muted text must not be dimmed twice"
+            );
+            assert_ne!(
+                theme.selection.bg, theme.surface.bg,
+                "named selection has its own fill"
+            );
+            assert!(theme.selection.add_modifier.contains(Modifier::BOLD));
+            if choice == ThemeChoice::System {
+                assert_eq!(theme.surface.fg, Some(Color::Reset));
+                assert_eq!(theme.surface.bg, Some(Color::Reset));
+            }
+        }
+    }
+
     #[test]
     fn night_helm_truecolor_roles_equal_the_desktop_tokens() {
         let theme = TuiTheme::from_choice_with_truecolor(ThemeChoice::NightHelm, true);
@@ -372,6 +526,11 @@ mod tests {
             night_helm_role_srgb("action"),
             "progress fg (--action)",
         );
+        assert_rgb_within_1(
+            theme.success.fg,
+            night_helm_role_srgb("syntax-string"),
+            "success fg (--syntax-string green, desktop has no success role)",
+        );
     }
 
     #[test]
@@ -399,19 +558,20 @@ mod tests {
         );
         assert!(refreshed.cursor.add_modifier.contains(Modifier::REVERSED));
 
-        // No advertisement: byte-identical to the pre-existing named mapping.
+        // Without truecolor, surface and border colors retain their named
+        // mapping; readable muted text and selection fill are checked above.
         let fallback = TuiTheme::from_choice_with_truecolor(ThemeChoice::NightHelm, false);
         assert_eq!(fallback.surface.fg, Some(Color::Gray));
         assert_eq!(fallback.surface.bg, Some(Color::Black));
         assert_eq!(fallback.border.fg, Some(Color::Blue));
         assert_eq!(fallback.active_border.fg, Some(Color::LightBlue));
 
-        // Other themes ignore the capability entirely.
-        for choice in [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light] {
+        // System is terminal-owned and Dark is the traditional named palette.
+        for choice in [ThemeChoice::System, ThemeChoice::Dark] {
             assert_eq!(
                 TuiTheme::from_choice_with_truecolor(choice, true),
                 TuiTheme::from_choice_with_truecolor(choice, false),
-                "only night-helm carries a truecolor variant"
+                "System and Dark retain terminal/named colors"
             );
         }
     }

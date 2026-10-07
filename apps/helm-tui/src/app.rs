@@ -18,8 +18,8 @@ use crate::connections::{
     project_connections, ConnectionField, ConnectionLayout, ConnectionManagerState, NestedPrompt,
 };
 use crate::layout::{
-    calculate_layout, calculate_search_layout, calculate_viewer_layout, ShellContent, ShellSurface,
-    ViewerContent, ViewerSurface,
+    calculate_layout, calculate_pane_layout, calculate_search_layout, calculate_viewer_layout,
+    ShellContent, ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
 };
 use crate::locations::LocationPickerState;
 use crate::mode::{
@@ -265,6 +265,7 @@ struct QueryCounts {
     undo: u32,
     workspace: u32,
     list_window: u32,
+    list_rows_requested: u32,
     view: u32,
     quick_view: u32,
     last_quick_view_len: Option<u32>,
@@ -3114,12 +3115,11 @@ impl App {
             return;
         }
 
-        let pane_height = layout
-            .listing_areas()
-            .next()
-            .map(|pane| pane.height)
-            .unwrap_or(0);
-        let (left, right, active) = match self.fetch_workspace_layout(pane_height) {
+        let editing_filter = match self.mode {
+            UiMode::QuickFilter { side, .. } => Some(side),
+            _ => None,
+        };
+        let (left, right, active) = match self.fetch_workspace_layout(layout, editing_filter) {
             Ok(data) => data,
             Err(err) => {
                 self.last_error = Some(format_api_error(&err));
@@ -3135,6 +3135,12 @@ impl App {
             } => {
                 self.draw_pane(frame, left_area, PaneSide::Left, &left, &theme);
                 self.draw_pane(frame, right_area, PaneSide::Right, &right, &theme);
+                let divider = Rect::new(left_area.right(), left_area.y, 1, left_area.height);
+                frame.render_widget(
+                    Paragraph::new(vec![Line::raw("|"); usize::from(divider.height)])
+                        .style(theme.muted),
+                    divider,
+                );
             }
             ShellContent::Single { pane, side } => {
                 let rendered = if side == PaneSide::Left {
@@ -3166,7 +3172,14 @@ impl App {
             _ => None,
         };
         let addressed_filter_pane = match filter_target {
-            Some((side, tab)) => match self.fetch_filter_target(pane_height, side, tab) {
+            Some((side, tab)) => match self.fetch_filter_target(
+                layout
+                    .pane_area(side)
+                    .map(|area| calculate_pane_layout(area, true).body.height)
+                    .unwrap_or(0),
+                side,
+                tab,
+            ) {
                 Ok(pane) => Some(pane),
                 Err(err) => {
                     self.last_error = Some(format_api_error(&err));
@@ -3176,7 +3189,14 @@ impl App {
             None => None,
         };
         let filter_pane = addressed_filter_pane.as_ref().unwrap_or(active_filter_pane);
-        self.draw_quick_filter(frame, layout.quick_filter, filter_pane, &theme);
+        if let Some(filter_area) = editing_filter.and_then(|side| layout.pane_area(side)) {
+            self.draw_quick_filter(
+                frame,
+                calculate_pane_layout(filter_area, true).filter,
+                filter_pane,
+                &theme,
+            );
+        }
         let queue = match self.query_jobs() {
             Ok(jobs) => {
                 self.queue_jobs = jobs;
@@ -3838,7 +3858,10 @@ impl App {
             .set(u32::from(view_area.height.saturating_sub(3)).max(1));
 
         if let ViewerContent::QuickWide { active_list, .. } = layout.content {
-            let pane = match self.fetch_active_pane(active_list.height, active) {
+            let pane = match self.fetch_active_pane(
+                calculate_pane_layout(active_list, false).body.height,
+                active,
+            ) {
                 Ok(pane) => pane,
                 Err(err) => {
                     self.last_error = Some(format_api_error(&err));
@@ -3923,7 +3946,8 @@ impl App {
 
     fn fetch_workspace_layout(
         &mut self,
-        pane_body_hint: u16,
+        layout: ShellLayout,
+        editing_filter: Option<PaneSide>,
     ) -> Result<(PaneRender, PaneRender, PaneSide), ApiError> {
         #[cfg(test)]
         self.bump_query_count(|counts| counts.workspace += 1);
@@ -3935,7 +3959,6 @@ impl App {
                 }
             };
 
-            let body_height = pane_body_hint.saturating_sub(2).max(1);
             let left_tab =
                 find_tab(&snapshot.left.tabs, snapshot.left.active_tab).ok_or_else(|| {
                     api_internal("active left tab missing from workspace snapshot".to_string())
@@ -3947,7 +3970,14 @@ impl App {
             let left = self.build_pane(
                 left_tab,
                 snapshot.active_side == PaneSide::Left,
-                body_height,
+                layout
+                    .pane_area(PaneSide::Left)
+                    .map(|area| {
+                        calculate_pane_layout(area, editing_filter == Some(PaneSide::Left))
+                            .body
+                            .height
+                    })
+                    .unwrap_or(0),
                 &self.left_scroll,
                 snapshot.left.active_tab,
                 ws,
@@ -3957,7 +3987,14 @@ impl App {
             let right = self.build_pane(
                 right_tab,
                 snapshot.active_side == PaneSide::Right,
-                body_height,
+                layout
+                    .pane_area(PaneSide::Right)
+                    .map(|area| {
+                        calculate_pane_layout(area, editing_filter == Some(PaneSide::Right))
+                            .body
+                            .height
+                    })
+                    .unwrap_or(0),
                 &self.right_scroll,
                 snapshot.right.active_tab,
                 ws,
@@ -3968,14 +4005,9 @@ impl App {
         })
     }
 
-    fn fetch_active_pane(
-        &self,
-        pane_body_hint: u16,
-        side: PaneSide,
-    ) -> Result<PaneRender, ApiError> {
+    fn fetch_active_pane(&self, body_height: u16, side: PaneSide) -> Result<PaneRender, ApiError> {
         #[cfg(test)]
         self.bump_query_count(|counts| counts.workspace += 1);
-        let body_height = pane_body_hint.saturating_sub(2).max(1);
         let pane_scroll = match side {
             PaneSide::Left => &self.left_scroll,
             PaneSide::Right => &self.right_scroll,
@@ -4001,11 +4033,10 @@ impl App {
 
     fn fetch_filter_target(
         &self,
-        pane_body_hint: u16,
+        body_height: u16,
         side: PaneSide,
         tab: helm_api::TabId,
     ) -> Result<PaneRender, ApiError> {
-        let body_height = pane_body_hint.saturating_sub(2).max(1);
         let pane_scroll = match side {
             PaneSide::Left => &self.left_scroll,
             PaneSide::Right => &self.right_scroll,
@@ -4042,7 +4073,9 @@ impl App {
         km: &helm_core::Keymap,
     ) -> Result<PaneRender, ApiError> {
         let visible_rows = u32::from(body_height);
-        self.page_rows.set(visible_rows.max(1));
+        if active && visible_rows > 0 {
+            self.page_rows.set(visible_rows);
+        }
         if !matches!(tab.route, helm_api::PaneRoute::File { .. }) {
             let path = match &tab.route {
                 helm_api::PaneRoute::Network { .. } => "Network".into(),
@@ -4071,6 +4104,21 @@ impl App {
             });
         }
 
+        // Hidden panes retain identity without issuing content queries.
+        if body_height == 0 {
+            return Ok(PaneRender {
+                tab: tab_id,
+                path: display_path(tab.path.as_ref().ok_or_else(not_file_route)?),
+                filter: tab.filter.clone(),
+                active,
+                window: None,
+                catalogue: None,
+                request: WindowRequest { offset: 0, len: 0 },
+                scroll_top: scroll.top,
+                body_height,
+            });
+        }
+
         let mut scroll_top = scroll.top;
         let mut request = window_for(
             Viewport {
@@ -4080,7 +4128,10 @@ impl App {
             tab.total.ok_or_else(not_file_route)?,
         );
         #[cfg(test)]
-        self.bump_query_count(|counts| counts.list_window += 1);
+        self.bump_query_count(|counts| {
+            counts.list_window += 1;
+            counts.list_rows_requested += request.len;
+        });
         let mut window = query_list_window(ws, reg, km, tab_id, &request)?;
 
         if let Some(cursor) = window.cursor_index {
@@ -4124,7 +4175,10 @@ impl App {
                     tab.total.ok_or_else(not_file_route)?,
                 );
                 #[cfg(test)]
-                self.bump_query_count(|counts| counts.list_window += 1);
+                self.bump_query_count(|counts| {
+                    counts.list_window += 1;
+                    counts.list_rows_requested += request.len;
+                });
                 window = query_list_window(ws, reg, km, tab_id, &request)?;
             }
         }
@@ -4153,7 +4207,7 @@ impl App {
         let border_style = if pane.active {
             theme.active_border
         } else {
-            theme.border
+            theme.muted
         };
 
         let side_label = match (side, pane.active) {
@@ -4162,28 +4216,47 @@ impl App {
             (PaneSide::Left, false) => "[L]",
             (PaneSide::Right, false) => "[R]",
         };
-        let title = format!(" {} ", pane.path);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .style(theme.surface)
-            .border_style(border_style)
-            .title(title)
-            .title_bottom(format!(" {side_label} "));
-
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+        let editing_filter =
+            matches!(self.mode, UiMode::QuickFilter { side: owner, .. } if owner == side);
+        let layout = calculate_pane_layout(area, editing_filter);
+        debug_assert_eq!(layout.body.height, pane.body_height);
+        let destination = if frame.area().width < 80 && self.quick_view.is_none() {
+            match side {
+                PaneSide::Left => " | dest R",
+                PaneSide::Right => " | dest L",
+            }
+        } else {
+            ""
+        };
+        let identity = format!("{side_label} tab {}{destination}", pane.tab.get());
+        if layout.identity.height > 0 {
+            frame.render_widget(
+                Paragraph::new(identity).style(border_style),
+                layout.identity,
+            );
+            frame.render_widget(
+                Paragraph::new(pane.path.clone()).style(theme.primary),
+                layout.path,
+            );
+        } else {
+            frame.render_widget(
+                Paragraph::new(format!("{side_label}{destination} {}", pane.path))
+                    .style(border_style),
+                layout.path,
+            );
+        }
+        if layout.columns.height > 0 {
+            frame.render_widget(Paragraph::new("   Name").style(theme.muted), layout.columns);
+        }
+        frame.render_widget(
+            Paragraph::new(format!("{} items", pane.total())).style(theme.muted),
+            layout.footer,
+        );
 
         let items = pane_rows(pane, theme);
         let list = List::new(items).style(theme.primary);
 
-        let list_area = inner.height.min(pane.body_height);
-        let list_rect = Rect {
-            x: inner.x,
-            y: inner.y,
-            width: inner.width,
-            height: list_area,
-        };
-        frame.render_widget(list, list_rect);
+        frame.render_widget(list, layout.body);
     }
 
     fn draw_jobs_shell(
@@ -5162,7 +5235,12 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
                 .scroll_top
                 .saturating_add(u64::try_from(i).unwrap_or(0));
             let is_cursor = cursor == Some(index);
-            ListItem::new(format_row(row, is_cursor, theme))
+            let item = ListItem::new(format_row(row, is_cursor, pane.active, theme));
+            if row.selected {
+                item.style(theme.selection)
+            } else {
+                item
+            }
         })
         .collect::<Vec<_>>();
     if window.enumeration_phase == EnumerationPhase::Failed {
@@ -5179,33 +5257,48 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
     items
 }
 
-fn format_row(row: &Row, is_cursor: bool, theme: &TuiTheme) -> Line<'static> {
-    // Two independent columns, because the two states are independent: a row
-    // may be marked, pending-cut, both, or neither (`Row::pending_cut`).
-    // Column one is the selection mark, column two says the owned Cut offer
-    // is still waiting to move this row — never the same glyph, and never the
-    // same style, as a mark.
+fn format_row(row: &Row, is_cursor: bool, active: bool, theme: &TuiTheme) -> Line<'static> {
+    // Cursor, selection and pending Cut each own a cell and retain meaning
+    // even when a terminal strips color and modifiers.
+    let cursor = Span::styled(
+        if is_cursor { ">" } else { " " },
+        if active {
+            theme.active_border
+        } else {
+            theme.muted
+        },
+    );
     let mark = Span::styled(
-        format!(
-            "{}{}",
-            if row.selected { '*' } else { ' ' },
-            if row.pending_cut { '~' } else { ' ' },
-        ),
+        if row.selected { "*" } else { " " },
         if row.selected {
             theme.selection
-        } else if row.pending_cut {
-            theme.warning
         } else {
             theme.primary
         },
     );
-    let name_style = row_style(row, is_cursor, theme);
+    let cut = Span::styled(if row.pending_cut { "~" } else { " " }, theme.warning);
+    let name_style = row_style(row, theme);
     let name = Span::styled(row.name.clone(), name_style);
-    let size = Span::styled(format_size(row), theme.muted);
-    Line::from(vec![mark, name, Span::styled(" ", theme.primary), size])
+    let metadata_style = if row.selected {
+        theme.selection
+    } else {
+        theme.muted
+    };
+    let size = Span::styled(format_size(row), metadata_style);
+    Line::from(vec![
+        cursor,
+        mark,
+        cut,
+        name,
+        Span::styled(" ", name_style),
+        size,
+    ])
 }
 
-fn row_style(row: &Row, is_cursor: bool, theme: &TuiTheme) -> Style {
+fn row_style(row: &Row, theme: &TuiTheme) -> Style {
+    if row.selected {
+        return theme.selection;
+    }
     let mut style = if row.is_dir {
         theme.directory
     } else if row.is_symlink {
@@ -5216,15 +5309,12 @@ fn row_style(row: &Row, is_cursor: bool, theme: &TuiTheme) -> Style {
     if row.is_hidden {
         style = style.add_modifier(Modifier::DIM);
     }
-    if is_cursor {
-        style = style.patch(theme.cursor);
-    }
     style
 }
 
 fn format_size(row: &Row) -> String {
     if row.is_dir {
-        return "—".to_string();
+        return "<DIR>".to_string();
     }
     format_bytes(row.size)
 }
@@ -5282,6 +5372,127 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn workspace_cursor_selection_matrix_retains_markers_and_fill_in_both_panes() {
+        let themes = [
+            (ThemeChoice::NightHelm, true),
+            (ThemeChoice::Light, true),
+            (ThemeChoice::System, false),
+            (ThemeChoice::Dark, false),
+            (ThemeChoice::Light, false),
+            (ThemeChoice::NightHelm, false),
+        ];
+        for (choice, truecolor) in themes {
+            let theme = TuiTheme::from_choice_with_truecolor(choice, truecolor);
+            for side in [PaneSide::Left, PaneSide::Right] {
+                for active in [false, true] {
+                    let rows = [
+                        ("plain.txt", false, false),
+                        ("cursor.txt", false, false),
+                        ("selected.txt", true, false),
+                        ("both.txt", true, true),
+                    ]
+                    .into_iter()
+                    .map(|(name, selected, pending_cut)| Row {
+                        name: name.into(),
+                        selected,
+                        pending_cut,
+                        size: 23,
+                        is_dir: name == "selected.txt",
+                        is_symlink: false,
+                        is_hidden: name == "both.txt",
+                        mtime: None,
+                        entry_token: None,
+                    })
+                    .collect::<Vec<_>>();
+                    for cursor in [1, 3] {
+                        let pane = PaneRender {
+                            tab: helm_api::TabId::new(1),
+                            path: "/fixture".into(),
+                            filter: None,
+                            active,
+                            window: Some(WindowResult {
+                                source_id: 0,
+                                rows: rows.clone(),
+                                total: rows.len() as u64,
+                                generation: 0,
+                                cursor_index: Some(cursor),
+                                complete: true,
+                                enumeration_phase: EnumerationPhase::Complete,
+                                listing_error: None,
+                            }),
+                            catalogue: None,
+                            request: WindowRequest { offset: 0, len: 4 },
+                            scroll_top: 0,
+                            body_height: 4,
+                        };
+                        let root = fixture();
+                        let app = open_app(root.path());
+                        let backend = TestBackend::new(40, 8);
+                        let mut terminal = Terminal::new(backend).expect("terminal");
+                        let buffer = terminal
+                            .draw(|frame| {
+                                app.draw_pane(frame, Rect::new(0, 0, 40, 8), side, &pane, &theme)
+                            })
+                            .expect("pane")
+                            .buffer
+                            .clone();
+                        assert!(
+                            buffer_text(&buffer).is_ascii(),
+                            "listing chrome and state markers need no special glyph support"
+                        );
+                        assert_eq!(
+                            buffer[(0, 0)].fg,
+                            if active {
+                                theme.active_border.fg.unwrap()
+                            } else {
+                                theme.muted.fg.unwrap()
+                            },
+                            "inactive identity remains readable neutral text"
+                        );
+                        // The symbol assertions below also interpret the buffer
+                        // with all colors/modifiers stripped: every state remains
+                        // distinct through its three independent marker cells.
+                        for (index, row) in rows.iter().enumerate() {
+                            let y = 3 + index as u16;
+                            assert_eq!(
+                                buffer[(0, y)].symbol(),
+                                if index as u64 == cursor { ">" } else { " " }
+                            );
+                            assert_eq!(
+                                buffer[(1, y)].symbol(),
+                                if row.selected { "*" } else { " " }
+                            );
+                            assert_eq!(
+                                buffer[(2, y)].symbol(),
+                                if row.pending_cut { "~" } else { " " }
+                            );
+                            if index as u64 == cursor {
+                                assert_eq!(
+                                    buffer[(0, y)].fg,
+                                    if active {
+                                        theme.active_border.fg.unwrap()
+                                    } else {
+                                        theme.muted.fg.unwrap()
+                                    }
+                                );
+                            }
+                            if row.selected {
+                                let name = buffer[(3, y)].clone();
+                                assert_eq!(name.bg, theme.selection.bg.unwrap());
+                                assert_eq!(name.fg, theme.selection.fg.unwrap());
+                                assert!(!name.modifier.contains(Modifier::REVERSED));
+                                let metadata = buffer[(3 + row.name.len() as u16 + 1, y)].clone();
+                                assert_eq!(metadata.bg, name.bg);
+                                assert_eq!(metadata.fg, name.fg);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Pending-cut is not selection: the panel's row marker must tell the two
     /// apart, and must tell "both" from either one alone
     /// (`file-interchange`: "a pending-cut state distinct from selection").
@@ -5302,7 +5513,12 @@ mod tests {
         }
         fn marker(row: &Row) -> String {
             let theme = TuiTheme::from_choice(helm_api::ThemeChoice::Dark);
-            format_row(row, false, &theme).spans[0].content.to_string()
+            format_row(row, false, true, &theme)
+                .spans
+                .iter()
+                .take(3)
+                .map(|span| span.content.as_ref())
+                .collect()
         }
 
         let plain = marker(&row(false, false));
@@ -13102,6 +13318,92 @@ theme = \"dark\"
                 || text.contains("queue journal"),
             "status must report writes unavailability, got: {text}"
         );
+    }
+
+    #[test]
+    fn workspace_body_queries_follow_rendered_rows_and_filter_ownership() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("fixture");
+        for index in 0..64 {
+            std::fs::write(root.path().join(format!("file-{index:02}.txt")), b"x")
+                .expect("fixture file");
+        }
+        let mut app = open_app(root.path());
+        move_active_cursor_to_name(&mut app, "file-00.txt");
+        for (width, height) in [(120, 36), (80, 24), (60, 20), (24, 6)] {
+            app.reset_query_counts();
+            let buffer = render_buffer(&mut app, width, height);
+            let pane_count = if width >= 80 { 2 } else { 1 };
+            // Normal panes have identity, path, columns and summary. Compact
+            // panes merge identity into the path and omit column headings.
+            let pane_chrome = if height == 6 { 2 } else { 4 };
+            let body_rows = height - 2 - pane_chrome;
+            assert_eq!(
+                file_row_numbers(&buffer, if width >= 80 { width / 2 } else { width }).len(),
+                usize::from(body_rows)
+            );
+            assert_eq!(app.page_rows.get(), u32::from(body_rows));
+            assert_eq!(app.query_counts().list_window, pane_count);
+            let expected_window = window_for(
+                Viewport {
+                    visible_rows: u32::from(body_rows),
+                    scroll_top: 0,
+                },
+                64,
+            );
+            assert_eq!(
+                app.query_counts().list_rows_requested,
+                pane_count * expected_window.len
+            );
+            if height > 6 {
+                assert!(buffer[(0, 0)].symbol().is_ascii());
+                let header: String = (0..width / pane_count as u16)
+                    .map(|x| buffer[(x, 2)].symbol())
+                    .collect();
+                assert!(header.contains("Name"));
+            }
+            if width < 80 {
+                assert!(buffer_text(&buffer).contains("dest R"));
+            }
+        }
+        app.reset_query_counts();
+        render_buffer(&mut app, 23, 6);
+        assert_eq!(app.query_counts().list_window, 0);
+        app.reset_query_counts();
+        render_buffer(&mut app, 24, 5);
+        assert_eq!(app.query_counts().list_window, 0);
+
+        render_buffer(&mut app, 80, 24);
+        app.open_quick_filter().expect("open filter");
+        app.reset_query_counts();
+        let filtered = render_buffer(&mut app, 80, 24);
+        let idle_body = 24 - 2 - 4;
+        assert_eq!(file_row_numbers(&filtered, 40).len(), idle_body - 1);
+        let right: String = (0..24)
+            .flat_map(|y| (41..80).map(move |x| (x, y)))
+            .map(|pos| filtered[pos].symbol())
+            .collect();
+        assert!(!right.contains("Filter [editing]"));
+        let expected = [idle_body - 1, idle_body]
+            .into_iter()
+            .map(|rows| {
+                window_for(
+                    Viewport {
+                        visible_rows: rows as u32,
+                        scroll_top: 0,
+                    },
+                    64,
+                )
+                .len
+            })
+            .sum::<u32>();
+        assert_eq!(app.query_counts().list_rows_requested, expected);
+        assert_eq!(
+            app.page_rows.get(),
+            (idle_body - 1) as u32,
+            "page commands use active body, not the last built pane"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
     }
 
     #[test]

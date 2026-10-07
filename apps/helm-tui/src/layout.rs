@@ -35,6 +35,43 @@ pub(crate) struct ShellLayout {
     pub status: Rect,
 }
 
+/// Final rectangles shared by pane drawing and listing-window sizing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PaneLayout {
+    pub identity: Rect,
+    pub path: Rect,
+    pub columns: Rect,
+    pub body: Rect,
+    pub filter: Rect,
+    pub footer: Rect,
+}
+
+pub(crate) fn calculate_pane_layout(area: Rect, editing_filter: bool) -> PaneLayout {
+    let identity_rows = u16::from(area.height >= 5);
+    let column_rows = u16::from(area.height >= 7);
+    let filter_rows = u16::from(editing_filter);
+    let identity = Rect::new(area.x, area.y, area.width, identity_rows);
+    let path = Rect::new(area.x, identity.bottom(), area.width, 1);
+    let columns = Rect::new(area.x, path.bottom(), area.width, column_rows);
+    let body = Rect::new(
+        area.x,
+        columns.bottom(),
+        area.width,
+        area.height
+            .saturating_sub(identity_rows + 1 + column_rows + filter_rows + 1),
+    );
+    let filter = Rect::new(area.x, body.bottom(), area.width, filter_rows);
+    let footer = Rect::new(area.x, filter.bottom(), area.width, 1);
+    PaneLayout {
+        identity,
+        path,
+        columns,
+        body,
+        filter,
+        footer,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(crate) enum SearchWidth {
@@ -132,20 +169,29 @@ impl ViewerLayout {
 }
 
 impl ShellLayout {
-    /// Pane rectangles that may issue a listing-window query.
-    pub(crate) fn listing_areas(self) -> impl Iterator<Item = Rect> {
-        let areas = match self.content {
-            ShellContent::Dual { left, right } => vec![left, right],
-            ShellContent::Single { pane, .. } => vec![pane],
-            ShellContent::Jobs { .. } | ShellContent::Minimum { .. } => Vec::new(),
-        };
-        areas.into_iter()
+    pub(crate) fn pane_area(self, side: PaneSide) -> Option<Rect> {
+        match (self.content, side) {
+            (ShellContent::Dual { left, .. }, PaneSide::Left) => Some(left),
+            (ShellContent::Dual { right, .. }, PaneSide::Right) => Some(right),
+            (
+                ShellContent::Single {
+                    pane,
+                    side: visible,
+                },
+                side,
+            ) if visible == side => Some(pane),
+            _ => None,
+        }
     }
 }
 
 pub(crate) fn calculate_layout(area: Rect, surface: ShellSurface) -> ShellLayout {
-    let content_height = area.height.saturating_sub(SHELL_ROWS);
-    if area.width < USEFUL_PANE_MIN_WIDTH || content_height < USEFUL_CONTENT_MIN_HEIGHT {
+    let shell_rows = match surface {
+        ShellSurface::Browse(_) => 2,
+        ShellSurface::Jobs => SHELL_ROWS,
+    };
+    let content_height = area.height.saturating_sub(shell_rows);
+    if area.width < USEFUL_PANE_MIN_WIDTH || area.height < 6 {
         return ShellLayout {
             content: ShellContent::Minimum { area },
             quick_filter: Rect::default(),
@@ -155,7 +201,7 @@ pub(crate) fn calculate_layout(area: Rect, surface: ShellSurface) -> ShellLayout
     }
 
     let content_area = Rect::new(area.x, area.y, area.width, content_height);
-    let quick_filter = Rect::new(area.x, content_area.bottom(), area.width, 1);
+    let quick_filter = Rect::new(area.x, content_area.bottom(), area.width, shell_rows - 2);
     let progress = Rect::new(area.x, quick_filter.bottom(), area.width, 1);
     let status = Rect::new(area.x, progress.bottom(), area.width, 1);
     let content = match surface {
@@ -169,9 +215,9 @@ pub(crate) fn calculate_layout(area: Rect, surface: ShellSurface) -> ShellLayout
             ShellContent::Dual {
                 left: Rect::new(area.x, area.y, left_width, content_height),
                 right: Rect::new(
-                    area.x + left_width,
+                    area.x + left_width + 1,
                     area.y,
-                    area.width - left_width,
+                    area.width - left_width - 1,
                     content_height,
                 ),
             }
@@ -278,9 +324,67 @@ mod tests {
     use crate::theme::TuiTheme;
 
     use super::{
-        calculate_layout, calculate_search_layout, calculate_viewer_layout, SearchContent,
-        SearchWidth, ShellContent, ShellSurface, ViewerContent, ViewerSurface,
+        calculate_layout, calculate_pane_layout, calculate_search_layout, calculate_viewer_layout,
+        SearchContent, SearchWidth, ShellContent, ShellLayout, ShellSurface, ViewerContent,
+        ViewerSurface,
     };
+
+    fn pane_areas(layout: ShellLayout) -> impl Iterator<Item = Rect> {
+        [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .filter_map(move |side| layout.pane_area(side))
+    }
+
+    #[test]
+    fn workspace_geometry_idle_chrome_preserves_rows_at_all_supported_sizes() {
+        for (width, height) in [(120, 36), (80, 24), (60, 20), (24, 6)] {
+            let area = Rect::new(3, 2, width, height);
+            let layout = calculate_layout(area, ShellSurface::Browse(PaneSide::Right));
+            let panes: Vec<_> = pane_areas(layout).collect();
+            assert_eq!(panes.len(), if width >= 80 { 2 } else { 1 });
+            assert_eq!(layout.quick_filter.height, 0, "idle filter consumes no row");
+            assert_eq!(layout.progress.height, 1);
+            assert_eq!(layout.status.height, 1);
+            for pane in panes {
+                assert_eq!(
+                    pane.height,
+                    height - layout.progress.height - layout.status.height
+                );
+                assert_eq!(pane.bottom(), layout.progress.y);
+                let pane_layout = calculate_pane_layout(pane, false);
+                assert!(
+                    pane_layout.body.height > 0,
+                    "browse needs at least one file row"
+                );
+                for editing_filter in [false, true] {
+                    let p = calculate_pane_layout(pane, editing_filter);
+                    let parts = [p.identity, p.path, p.columns, p.body, p.filter, p.footer];
+                    for part in parts {
+                        assert_eq!(part.x, pane.x);
+                        assert_eq!(part.width, pane.width);
+                        assert!(part.y >= pane.y && part.bottom() <= pane.bottom());
+                    }
+                    assert!(parts.windows(2).all(|pair| pair[0].bottom() == pair[1].y));
+                    assert_eq!(p.footer.bottom(), pane.bottom());
+                    assert!(p.body.height > 0);
+                }
+                if (width, height) == (80, 24) {
+                    assert!(pane_layout.body.height >= 15);
+                }
+            }
+            assert_eq!(layout.progress.bottom(), layout.status.y);
+            assert_eq!(layout.status.bottom(), area.bottom());
+        }
+        for area in [
+            Rect::new(0, 0, 23, 6),
+            Rect::new(0, 0, 24, 5),
+            Rect::default(),
+        ] {
+            let layout = calculate_layout(area, ShellSurface::Browse(PaneSide::Left));
+            assert!(matches!(layout.content, ShellContent::Minimum { .. }));
+            assert_eq!(pane_areas(layout).count(), 0);
+        }
+    }
 
     #[test]
     fn responsive_layout_covers_wide_narrow_jobs_and_minimum_surfaces() {
@@ -289,7 +393,7 @@ mod tests {
             let ShellContent::Dual { left, right } = layout.content else {
                 panic!("width {} must render both panes", area.width);
             };
-            assert_eq!(left.width + right.width, area.width);
+            assert_eq!(left.width + 1 + right.width, area.width);
             assert_eq!(left.height, right.height);
             assert!(left.height > 2, "pane must have a nonzero inner viewport");
             assert_eq!(layout.quick_filter.y, left.bottom());
@@ -305,7 +409,7 @@ mod tests {
         assert_eq!(
             narrow.content,
             ShellContent::Single {
-                pane: Rect::new(0, 0, 60, 17),
+                pane: Rect::new(0, 0, 60, 20 - narrow.progress.height - narrow.status.height),
                 side: PaneSide::Right,
             }
         );
@@ -326,12 +430,12 @@ mod tests {
                 area: Rect::new(0, 0, 20, 5),
             }
         );
-        assert!(minimum.listing_areas().next().is_none());
+        assert!(pane_areas(minimum).next().is_none());
 
         let too_short =
             calculate_layout(Rect::new(0, 0, 80, 5), ShellSurface::Browse(PaneSide::Left));
         assert!(matches!(too_short.content, ShellContent::Minimum { .. }));
-        assert!(too_short.listing_areas().next().is_none());
+        assert!(pane_areas(too_short).next().is_none());
     }
 
     #[test]

@@ -5,11 +5,11 @@
     {
       "capability": "Adaptive workspace, bounded listing and independent cursor/selection",
       "library": "apps/helm-tui/src/layout.rs; apps/helm-tui/src/theme.rs; apps/helm-tui/src/window.rs",
-      "runtimeOwner": "helm-tui App::draw and App::handle_key",
+      "runtimeOwner": "helm-tui App::draw -> calculate_layout/calculate_pane_layout -> fetch_workspace_layout/build_pane/draw_pane -> pane_rows; App::handle_key",
       "writes": "Core cursor, selection, filter and tab commands; rendered terminal cells",
       "reads": "Workspace, ListWindow, PaneChrome, SelectionSummary and layered keymap",
       "uiConsumer": "T01 file workspace",
-      "evidence": "Executed task 2.x/3.x receipts; design/workspace-refresh/evidence/workspace-tui-redesign/; shell PTY"
+      "evidence": "Executed 2.1-geometry/2.2-layout/2.3-cursor-selection/2.4-themes receipts for actual rectangles, bounded reads and buffer styles; required task 3.x shell PTY/columns/chrome proof not yet complete"
     },
     {
       "capability": "Addressed name, safety and conflict dialogs",

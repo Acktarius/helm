@@ -6,10 +6,10 @@
 
 ## 2. Establish terminal layout and state styling
 
-- [ ] 2.1 Add failing geometry tests for 120×36, 80×24, 60×20, 24×6 and unusable dimensions; preserve at least 15 idle file rows at 80×24 and no content queries below useful geometry.
-- [ ] 2.2 Implement identity/path/columns/footer and activity/action rectangles; collapse optional chrome at short heights and derive query windows from final body rectangles.
-- [ ] 2.3 Add independent cursor/selection markers and active/inactive styles; verify all combinations including selected cursor in both panes.
-- [ ] 2.4 Complete tested Daylight/Night mappings, System and named-color fallback; check explicit palette contrast, monochrome meaning, ASCII fallback and readable metadata.
+- [x] 2.1 Add failing geometry tests for 120×36, 80×24, 60×20, 24×6 and unusable dimensions; preserve at least 15 idle file rows at 80×24 and no content queries below useful geometry.
+- [x] 2.2 Implement identity/path/columns/footer and activity/action rectangles; collapse optional chrome at short heights and derive query windows from final body rectangles.
+- [x] 2.3 Add independent cursor/selection markers and active/inactive styles; verify all combinations including selected cursor in both panes.
+- [x] 2.4 Complete tested Daylight/Night mappings, System and named-color fallback; check explicit palette contrast, monochrome meaning, ASCII fallback and readable metadata.
 
 ## 3. Rebuild the file workspace
 
