@@ -1,7 +1,7 @@
 use helm_api::{Command, ConflictDecision, JobInfo, JobState, UndoInfo, UndoState};
 
 pub(crate) fn primary_job_command(job: &JobInfo) -> Option<Command> {
-    if job.awaiting_resume {
+    if job.awaiting_resume && !job.state.is_terminal() {
         return Some(Command::ResumeRecovered { job: job.id });
     }
     match job.state {
@@ -49,106 +49,147 @@ pub(crate) struct QueueSummary {
     pub text: String,
 }
 
-pub(crate) fn aggregate_queue(
+pub(crate) fn activity_rows(queue: Option<&helm_api::QueueSummary>, height: u16) -> u16 {
+    if height >= 28
+        && queue.is_some_and(|queue| queue.active_total == 2 && queue.unreviewed_issue_total == 0)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+/// Queue-wide counts come only from the fixed engine summary. Featured rows
+/// describe individual jobs, never a sampled queue-wide percentage.
+pub(crate) fn activity_queue(
     writes_available: bool,
     queue_error: Option<&str>,
-    jobs: &[JobInfo],
-) -> QueueSummary {
+    queue: &helm_api::QueueSummary,
+    jobs: &[(JobInfo, Option<helm_api::Observation>)],
+    rows: usize,
+) -> Vec<QueueSummary> {
     if !writes_available {
         let reason = queue_error.unwrap_or("writes unavailable");
-        return summary(QueueKind::Unavailable, format!("[UNAVAILABLE] {reason}"));
+        return vec![summary(
+            QueueKind::Unavailable,
+            format!("[UNAVAILABLE] writes unavailable: {reason}"),
+        )];
     }
-
-    let waiting = jobs
+    let mut bands: Vec<_> = jobs
         .iter()
-        .filter(|job| job.state == JobState::AwaitingDecision)
-        .count();
-    if waiting > 0 {
-        return summary(
-            QueueKind::Waiting,
-            format!("[WAITING] {waiting} job(s) need a decision"),
-        );
-    }
-
-    let failures = jobs
-        .iter()
-        .filter(|job| {
-            job.state == JobState::Failed
-                || (job.state == JobState::CompletedWithErrors && job.failure_count > 0)
-        })
-        .count();
-    if failures > 0 {
-        return summary(
-            QueueKind::Failure,
-            format!("[FAILED] {failures} job(s) with failures"),
-        );
-    }
-
-    let active: Vec<&JobInfo> = jobs
-        .iter()
-        .filter(|job| {
-            !job.state.is_terminal()
-                && (matches!(
-                    job.state,
-                    JobState::Queued | JobState::Running | JobState::Paused
-                ) || job.awaiting_resume)
+        .take(rows)
+        .map(|(job, observation)| {
+            let kind = if job.state == JobState::AwaitingDecision {
+                QueueKind::Waiting
+            } else if job.state.is_terminal() && job.failure_count > 0 {
+                QueueKind::Failure
+            } else {
+                QueueKind::Active
+            };
+            let state = if job.state.is_terminal() {
+                format!("{:?}", job.state)
+            } else if job.awaiting_resume {
+                "Recovered: resume required".into()
+            } else if job.state == JobState::AwaitingDecision {
+                "WAITING: decision".into()
+            } else {
+                format!("{:?}", job.state)
+            };
+            let progress = if job.state.is_terminal() {
+                String::new()
+            } else {
+                observation
+                    .as_ref()
+                    .filter(|observation| observation.generation == job.generation)
+                    .map_or_else(
+                        || "Progress unavailable".into(),
+                        |observation| match observation.total {
+                            helm_api::WorkTotal::Unknown => "Calculating".into(),
+                            helm_api::WorkTotal::Known(total) => {
+                                let (unit, done) = match observation.unit {
+                                    helm_api::WorkUnit::Bytes => ("bytes", job.progress.bytes_done),
+                                    helm_api::WorkUnit::Items => ("items", job.progress.items_done),
+                                };
+                                let amount = if total == 0 {
+                                    format!("0 {unit}")
+                                } else {
+                                    format!(
+                                        "{}% ({}/{total} {unit})",
+                                        u128::from(done.min(total)) * 100 / u128::from(total),
+                                        done.min(total)
+                                    )
+                                };
+                                if observation.phase == helm_api::Phase::Finalizing {
+                                    format!("Finalizing {amount}")
+                                } else {
+                                    amount
+                                }
+                            }
+                        },
+                    )
+            };
+            summary(
+                kind,
+                format!(
+                    "#{} {} [{state}] {progress}",
+                    job.id,
+                    crate::presentation::escape(&job.verb)
+                ),
+            )
         })
         .collect();
-    if active.is_empty() {
-        return summary(QueueKind::Idle, "[IDLE] Queue is clear".to_string());
-    }
-
-    let has_complete_byte_totals = active.iter().all(|job| job.progress.bytes_total > 0);
-    let bytes_total = active.iter().fold(0_u64, |total, job| {
-        total.saturating_add(job.progress.bytes_total)
-    });
-    if has_complete_byte_totals {
-        let bytes_done = active.iter().fold(0_u64, |done, job| {
-            done.saturating_add(job.progress.bytes_done)
-        });
-        let percent =
-            u128::from(bytes_done.min(bytes_total)).saturating_mul(100) / u128::from(bytes_total);
-        return summary(
-            QueueKind::Active,
-            format!("[ACTIVE] {percent}% — {} job(s)", active.len()),
+    if bands.is_empty() {
+        bands.push(
+            if queue.active_total == 0 && queue.unreviewed_issue_total == 0 {
+                summary(QueueKind::Idle, "[IDLE] Queue is clear".into())
+            } else {
+                summary(QueueKind::Active, "[ACTIVE] Progress unavailable".into())
+            },
         );
     }
-
-    let has_complete_item_totals = active.iter().all(|job| job.progress.items_total > 0);
-    let items_total = active.iter().fold(0_u64, |total, job| {
-        total.saturating_add(job.progress.items_total)
-    });
-    if has_complete_item_totals {
-        let items_done = active.iter().fold(0_u64, |done, job| {
-            done.saturating_add(job.progress.items_done)
-        });
-        return summary(
-            QueueKind::Active,
-            format!(
-                "[ACTIVE] {}/{} items — {} job(s)",
-                items_done.min(items_total),
-                items_total,
-                active.len()
-            ),
-        );
+    let displayed_active = jobs
+        .iter()
+        .take(rows)
+        .filter(|(job, _)| !job.state.is_terminal())
+        .count() as u64;
+    let remaining = queue.active_total.saturating_sub(displayed_active);
+    if remaining > 0 {
+        bands[0]
+            .text
+            .push_str(&format!(" | +{remaining} unfinished"));
     }
-
-    summary(
-        QueueKind::Active,
-        format!("[ACTIVE] working — {} job(s)", active.len()),
-    )
+    if queue.counts.awaiting_decision > 0 {
+        bands[0].text.push_str(&format!(
+            " | {} need decision",
+            queue.counts.awaiting_decision
+        ));
+    }
+    if queue.unreviewed_issue_total > 0 {
+        bands[0].text.push_str(&format!(
+            " | {} unreviewed issues",
+            queue.unreviewed_issue_total
+        ));
+    }
+    bands
 }
 
 /// Add the authoritative global undo query to the existing queue strip.
 ///
 /// The TUI keeps no undo slot of its own. Each rendered strip projects the
 /// current bounded [`UndoInfo`] returned by core.
-pub(crate) fn with_undo_status(mut summary: QueueSummary, undo: &UndoInfo) -> QueueSummary {
+pub(crate) fn with_undo_status(
+    mut summary: QueueSummary,
+    undo: &UndoInfo,
+    binding: Option<&str>,
+) -> QueueSummary {
     let text = match undo.state {
-        UndoState::Ready => format!(
-            "Undo {} (Ctrl+Z)",
-            undo.operation_label.as_deref().unwrap_or("file operation")
-        ),
+        UndoState::Ready => {
+            let label = undo.operation_label.as_deref().unwrap_or("file operation");
+            binding.map_or_else(
+                || format!("Undo {label} (Commands)"),
+                |binding| format!("Undo {label} ({binding})"),
+            )
+        }
         UndoState::Unavailable => {
             if summary.kind == QueueKind::Idle {
                 summary.kind = QueueKind::Waiting;
@@ -184,9 +225,154 @@ mod tests {
     };
 
     use super::{
-        aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command,
-        with_undo_status, QueueKind,
+        can_cancel_job, conflict_job_command, primary_job_command, QueueKind, QueueSummary,
     };
+
+    fn aggregate_queue(available: bool, error: Option<&str>, jobs: &[JobInfo]) -> QueueSummary {
+        let queue = helm_api::QueueSummary {
+            counts: helm_api::QueueStateCounts {
+                awaiting_decision: jobs
+                    .iter()
+                    .filter(|job| job.state == JobState::AwaitingDecision)
+                    .count() as u64,
+                ..Default::default()
+            },
+            active_total: jobs.iter().filter(|job| !job.state.is_terminal()).count() as u64,
+            history_total: jobs.iter().filter(|job| job.state.is_terminal()).count() as u64,
+            featured: Vec::new(),
+            unreviewed_issue_total: jobs
+                .iter()
+                .filter(|job| job.state.is_terminal() && job.failure_count > 0)
+                .count() as u64,
+            order_generation: 0,
+        };
+        let mut displayed: Vec<_> = jobs
+            .iter()
+            .filter(|job| !job.state.is_terminal() || job.failure_count > 0)
+            .cloned()
+            .map(|job| {
+                let observation = helm_api::Observation {
+                    route: helm_api::RouteSummary::Create {
+                        path: "/fixture".into(),
+                    },
+                    phase: helm_api::Phase::Transferring,
+                    unit: helm_api::WorkUnit::Bytes,
+                    total: if job.progress.bytes_total > 0 {
+                        helm_api::WorkTotal::Known(job.progress.bytes_total)
+                    } else {
+                        helm_api::WorkTotal::Unknown
+                    },
+                    current_item: None,
+                    file_outcomes: Default::default(),
+                    timing: helm_api::Timing {
+                        elapsed: helm_api::ElapsedTime::Unavailable,
+                        rate_bytes_per_sec: None,
+                        eta_ms: None,
+                    },
+                    waiting: None,
+                    generation: job.generation,
+                };
+                (job, Some(observation))
+            })
+            .collect();
+        displayed.sort_by_key(|(job, _)| {
+            if job.state == JobState::AwaitingDecision {
+                0
+            } else if job.state.is_terminal() {
+                1
+            } else {
+                2
+            }
+        });
+        super::activity_queue(available, error, &queue, &displayed, 1).remove(0)
+    }
+
+    fn with_undo_status(summary: QueueSummary, undo: &UndoInfo) -> QueueSummary {
+        super::with_undo_status(summary, undo, Some("Ctrl+Z"))
+    }
+
+    #[test]
+    fn activity_observation_distinguishes_zero_unknown_finalizing_paused_and_recovered() {
+        let queue = helm_api::QueueSummary {
+            counts: helm_api::QueueStateCounts {
+                running: 1,
+                ..Default::default()
+            },
+            active_total: 1,
+            history_total: 0,
+            featured: vec![JobId::new(5)],
+            unreviewed_issue_total: 0,
+            order_generation: 1,
+        };
+        let mut job = job(5, JobState::Running, JobProgress::default(), 0);
+        let mut observation = helm_api::Observation {
+            route: helm_api::RouteSummary::Create {
+                path: "/zero".into(),
+            },
+            phase: helm_api::Phase::Transferring,
+            unit: helm_api::WorkUnit::Bytes,
+            total: helm_api::WorkTotal::Known(0),
+            current_item: None,
+            file_outcomes: Default::default(),
+            timing: helm_api::Timing {
+                elapsed: helm_api::ElapsedTime::Unavailable,
+                rate_bytes_per_sec: None,
+                eta_ms: None,
+            },
+            waiting: None,
+            generation: job.generation,
+        };
+        let render = |job: &JobInfo, observation: &helm_api::Observation| {
+            super::activity_queue(
+                true,
+                None,
+                &queue,
+                &[(job.clone(), Some(observation.clone()))],
+                1,
+            )
+            .remove(0)
+        };
+        let zero = render(&job, &observation);
+        assert!(zero.text.contains("0 bytes"));
+        assert!(!zero.text.contains("Calculating"));
+        observation.total = helm_api::WorkTotal::Unknown;
+        let unknown = render(&job, &observation);
+        assert!(unknown.text.contains("Calculating"));
+        assert!(!unknown.text.contains("0%"));
+        job.progress.bytes_done = 100;
+        job.progress.bytes_total = 100;
+        observation.total = helm_api::WorkTotal::Known(100);
+        observation.phase = helm_api::Phase::Finalizing;
+        let finalizing = render(&job, &observation);
+        assert!(finalizing.text.contains("Finalizing 100%"));
+        assert!(!finalizing.text.contains("Completed"));
+        job.state = JobState::Paused;
+        assert!(render(&job, &observation).text.contains("Paused"));
+        job.state = JobState::Queued;
+        job.awaiting_resume = true;
+        assert!(render(&job, &observation)
+            .text
+            .contains("Recovered: resume required"));
+        observation.generation = job.generation + 1;
+        assert!(
+            render(&job, &observation)
+                .text
+                .contains("Progress unavailable"),
+            "mixed observation generations are not progress"
+        );
+        let ready = UndoInfo {
+            state: UndoState::Ready,
+            source_job_id: Some(job.id),
+            operation_label: Some("copy".into()),
+            disabled_reason: None,
+        };
+        assert!(super::with_undo_status(zero.clone(), &ready, Some("Alt+U"))
+            .text
+            .contains("Undo copy (Alt+U)"));
+        let masked = super::with_undo_status(zero, &ready, None);
+        assert!(masked.text.contains("Undo copy (Commands)"));
+        assert!(!masked.text.contains("Ctrl+Z"));
+    }
 
     fn job(id: u64, state: JobState, progress: JobProgress, failures: u64) -> JobInfo {
         JobInfo {
@@ -236,11 +422,11 @@ mod tests {
 
         let failure = aggregate_queue(true, None, &[running.clone(), failed]);
         assert_eq!(failure.kind, QueueKind::Failure);
-        assert!(failure.text.contains("FAILED"));
+        assert!(failure.text.contains("Failed"));
 
         let active = aggregate_queue(true, None, &[running]);
         assert_eq!(active.kind, QueueKind::Active);
-        assert!(active.text.contains("ACTIVE"));
+        assert!(active.text.contains("Running"));
         assert!(active.text.contains("25%"));
 
         let indeterminate = aggregate_queue(
@@ -249,7 +435,7 @@ mod tests {
             &[job(4, JobState::Running, JobProgress::default(), 0)],
         );
         assert_eq!(indeterminate.kind, QueueKind::Active);
-        assert!(indeterminate.text.contains("working"));
+        assert!(indeterminate.text.contains("Calculating"));
         assert!(!indeterminate.text.contains("0%"));
 
         let terminal = job(
@@ -319,8 +505,8 @@ mod tests {
         let summary = aggregate_queue(true, None, &[reverse]);
 
         assert_eq!(summary.kind, QueueKind::Failure);
-        assert!(summary.text.contains("[FAILED]"));
-        assert!(summary.text.contains("1 job(s) with failures"));
+        assert!(summary.text.contains("Failed"));
+        assert!(summary.text.contains("1 unreviewed issues"));
     }
 
     #[test]
@@ -352,6 +538,13 @@ mod tests {
         let done = job(13, JobState::Completed, JobProgress::default(), 0);
         assert_eq!(primary_job_command(&done), None);
         assert!(!can_cancel_job(&done));
+    }
+
+    #[test]
+    fn job_panel_terminal_recovery_flag_never_advertises_resume() {
+        let mut terminal = job(91, JobState::Cancelled, JobProgress::default(), 0);
+        terminal.awaiting_resume = true;
+        assert_eq!(primary_job_command(&terminal), None);
     }
 
     #[test]

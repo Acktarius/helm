@@ -2788,20 +2788,55 @@ file, recorded only when `[find] record_recent_searches = true` in `settings.tom
   an old choice to a new collision; `v Review` explicitly reads the same job's current conflict
   and resets action/apply-to-all focus. Missing or finished jobs refuse review. Escape
   dismisses the dialog and leaves the job alone.
-- The queue strip is always visible and distinguishes unavailable, waiting, failed, active, and
-  idle states without pretending unknown progress is zero percent. It also shows the bounded
-  global undo query state; `Ctrl+Z` submits one reverse job only when Ready, while Empty, Busy,
-  Unavailable, and stale refusals use the existing queue/message surfaces. The strip is still
-  built from `Query::Jobs` / `Query::Job` / `Query::JobErrors` (plus Undo). Additive observation
-  variants (`QueueSummary`, `QueueWindow`, `TransferDetail`, `FileOutcomeWindow`,
-  `AcknowledgeIssues`) decode in exhaustive `QueryResult` matches as unexpected answers when
-  the TUI asked for something else; the TUI does not query them and has **no** Active/History
-  drawer or transfer-details dialog. The strip may still show a blended active percent. That
-  is decode/fallback only — no TUI visual operations redesign shipped with the desktop change.
+- The activity band uses fixed `QueueSummary` counts and only the displayed featured jobs'
+  `Job` / `TransferDetail` observations. One job has its own row; two get separate rows at
+  28+ terminal rows, otherwise the priority job and remaining unfinished count appear.
+  Larger queues show the priority job and authoritative unfinished/attention counts.
+  Terminal failures remain visible without counting as unfinished work. Percentages belong
+  to one labelled job; unknown totals, known zero bytes, finalizing, paused and recovered
+  work stay distinct. Missing engines show writes-unavailable with the actual attach reason.
+  The global `Undo` query remains authoritative and its Ready hint uses the live binding
+  (`Ctrl+Z` by default); Empty, Busy, Unavailable and stale refusals retain their real reasons.
+  Browse, quick view, job events, conflict checks and Jobs never read the full `Jobs` vector.
 - `F2` opens the full-screen Jobs panel after core resolves and executes `queue.panel_open`.
   Arrow/Page/Home/End keys navigate by stable job id; `p` pauses, resumes, or resumes recovered
-  work as valid; `c` asks before cancellation; parked conflicts retain `o/s/r/f` and `1`–`4`.
-  Failed-job details are fetched only when opened, in bounded 20-row `JobErrors` pages.
+  work as valid; `c` asks before cancellation; Actions retains `o/s/r/f` and `1`–`4` for
+  parked conflicts after explicit review.
+  It opens to Active; `Tab` switches to separate newest-finished-first History and back,
+  remembering each view's selected job ID and page. Each page uses that view's own total and
+  ordering generation, with a visible-body limit of 128 rows. A finished or off-page selection
+  stays addressed and inspectable; the panel never scans all pages to find it.
+  `Enter` captures Actions for that job independently of the list's current selection.
+  List, Details and Issues cannot authorize conflict choices; use `Enter` to inspect Actions
+  or `v` to review the same job's current park. Actions choices use the captured generation;
+  an event refresh or List repaint cannot authorize a new collision. `v` explicitly reviews
+  that same job's current parked facts;
+  Actions shows the complete captured source/destination with control characters escaped
+  (including `\n` and `\r`), and uses PgUp/PgDn/Home/End for inspection.
+  Refused or completed controls retain the exact addressed engine outcome, and cancellation
+  always uses the ID captured when its confirmation opened.
+  `d` captures Details for one job: `t` opens Overview, `l` opens Files and `e` opens Issues.
+  Wide terminals show the list beside Details; medium terminals stack them, and narrow/short
+  terminals dedicate the body to Details. Overview separately labels overall/current-file
+  work and shows the original source/destination route, measured elapsed/rate/ETA and file
+  counts. Missing measurements stay unknown/unavailable, including legacy finish times.
+  PgUp/PgDn/Home/End inspect full wrapped paths in Overview; Files uses bounded pages and
+  Left/Right to inspect complete row paths. Pending, Settled and Expired stay distinct.
+  Only visible inspection requests transfer/file data for its captured ID; closed and
+  minimum-size Details stop those reads. Completion keeps that same inspection open.
+  Issues is available for recorded failures while work continues or after termination.
+  A successful terminal paint acknowledges exactly its displayed issue version and
+  explicitly refreshes attention counts; failed output acknowledges nothing. Recorded
+  failures and History remain intact, and later unseen failures remain unreviewed.
+  Files/Issues windows and page steps use the final visible body height, capped at 128 rows.
+  Waiting Details names the shared provider attempt, its generation/stage and optional
+  observed delay. This is read-only recovery information; no terminal timer retries a job.
+  Lower job-observation generations and different captured IDs are refused; provider-local
+  attempt numbers/generations are disclosed without imposing a global ordering. Completed/Failed/Cancelled remain
+  terminal even if a provider still reports retry activity. Ordinary Cancel stays captured
+  and job-scoped, leaving sibling work and the shared provider retry independent. No
+  failure Retry or provider Stop action is added here; connection controls stay in Locations.
+  Minimum Jobs geometry is 24x10; smaller geometry retains Escape/quit without content reads.
 - `F3` opens the cursor file in a full-screen bounded viewer. Up/Down and PgUp/PgDn scroll;
   Left/Right clip; Home resets; `t`, `h`, `i`, and `a` select text, hex, image metadata, or
   auto mode; `g` goes to an unsigned offset; Esc or F3 closes.

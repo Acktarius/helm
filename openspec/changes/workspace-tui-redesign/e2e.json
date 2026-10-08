@@ -1,13 +1,13 @@
 {
   "change": "workspace-tui-redesign",
   "notApplicable": null,
-  "stage": "Current rebuilt workspace product step replaces the cached viewer-only bootstrap plan; original baseline captures/receipts are preserved and are not redesigned viewer acceptance. Required full shell/Jobs, Find, viewer, connection, Favorites and Settings/Help journeys are added and executed by their approved tasks before final verification.",
+  "stage": "CURRENT GROUP5 CORRECTIONS VERIFIED, independent round2 I1/I2 review APPROVED (raw6895ee7e), immutable23 artifacts under verification/group05/: actual shipping App::render/key/native-or-FakeVfs byte REDs now require eligible conflict decisions through complete Actions; direct List and List-to-Details/Issues cannot renew incomplete consent. Actual LF/CRLF producer/renderer REDs now escape whole source/target fields before structural splitting, preserving inspectable identity through narrow scrolling and explicit Review. Final current full278/Clippy/fmt/spec passed, raw appc13b5149/Cargo01c3 retained. NEW11 rebuilt workspace38/Queue92/nine domain records/two processes actually passed: e2e ranAt2026-10-08T13:09:35.238Z child0/843328ms stepsHash804ca69e/outputSHA101d5ce7, source before/after75569cc8, TUI67812cd2/CLI9099a34d, durable1/2/3Completed4Cancelled. Normal5.2-list-consent deferral resolved after genuine current replay. Prior09/10 and earlier groups remain HISTORICAL checkpoint proof, not subsequent-source or uncovered-branch acceptance. Explicit ordinary Refresh/F52, enumerated-input/non-exhaustive-ambient provenance, actual cell/no-VT-style/PNG limitations and unsupported native Undo remain disclosed. All remaining6/7/task8/all39 acceptance stays required. ",
   "steps": [
     {
-      "name": "Rebuilt workspace: actual isolated keymap, rows, cursor/selection/filter/tab/page and resize restoration",
-      "cmd": "wsl.exe -d Ubuntu -u irena --exec python3 -B /mnt/s/Projects/helm/design/workspace-refresh/evidence/workspace-tui-redesign/scripts/e2e_tui_workspace.py --capture /mnt/s/Projects/helm/design/workspace-refresh/evidence/workspace-tui-redesign/captures/group03-workspace-hints-fixed-01.json",
-      "expect": "TUI_WORKSPACE_OK",
-      "timeoutMs": 600000
+      "name": "Corrected current workspace/Actions/Queue: rebuilt bytes, addressed controls, History/Files and restart",
+      "cmd": "wsl.exe -d Ubuntu -u irena --exec env PYTHONDONTWRITEBYTECODE=1 TMPDIR=/mnt/s python3 -B /mnt/s/Projects/helm/design/workspace-refresh/evidence/workspace-tui-redesign/scripts/e2e_tui_queue.py --build --ordinary-refresh --capture /mnt/s/Projects/helm/design/workspace-refresh/evidence/workspace-tui-redesign/captures/group05-queue-native-review-fixes-11.json",
+      "expect": "TUI_QUEUE_OK",
+      "timeoutMs": 1800000
     }
   ]
 }

@@ -60,7 +60,13 @@ pub enum UiMode {
 pub enum JobPanelView {
     List,
     Actions,
-    Errors { offset: u64 },
+    /// One captured job's overview or a bounded Files page.
+    Details {
+        files_offset: Option<u64>,
+    },
+    Errors {
+        offset: u64,
+    },
     ConfirmCancel,
 }
 

@@ -214,6 +214,110 @@ fn source_ids(window: &QueueWindow) -> Vec<u64> {
 
 // ------------------------------------------------------- active/history ---
 
+/// The activity band's featured ids can both be terminal even with running
+/// work. The fixed digest, not a sample of those ids, owns unfinished counts.
+#[test]
+fn activity_terminal_featured_ids_do_not_count_as_unfinished_running_work() {
+    let vfs = many_sources(4);
+    for path in ["/src0.bin", "/src1.bin"] {
+        vfs.schedule(
+            helm_testkit::FaultRule::fail(
+                helm_testkit::OpKind::Read,
+                VfsError::Io {
+                    message: "fixture read failure".into(),
+                },
+            )
+            .on_path(&vp(path)),
+        );
+    }
+    let (engine, gate) = gated_engine(&vfs, Held::Write, 0);
+    let mut failures = Vec::new();
+    for index in 0..2 {
+        let id = engine
+            .submit(JobSpec::new(
+                copy_one(&format!("/src{index}.bin"), &format!("/dst{index}")),
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit failing copy");
+        assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+        failures.push(id);
+    }
+    let running = engine
+        .submit(JobSpec::new(
+            copy_one("/src2.bin", "/dst2"),
+            ConflictPolicy::Fail,
+        ))
+        .expect("running");
+    until("write held", || gate.arrivals() == 1);
+    let queued = engine
+        .submit(JobSpec::new(
+            copy_one("/src3.bin", "/dst3"),
+            ConflictPolicy::Fail,
+        ))
+        .expect("queued");
+    let summary = engine.queue_summary();
+    let active = engine.queue_window(QueueView::Active, 0, 2);
+    gate.open();
+    assert_eq!(engine.wait(running), Some(JobState::Completed));
+    assert_eq!(engine.wait(queued), Some(JobState::Completed));
+    assert_eq!(
+        active
+            .jobs
+            .iter()
+            .find(|job| job.id == running)
+            .map(|job| job.state),
+        Some(JobState::Running),
+        "the captured Active snapshot must name the genuinely held running job"
+    );
+    assert_eq!(
+        active
+            .jobs
+            .iter()
+            .find(|job| job.id == queued)
+            .map(|job| job.state),
+        Some(JobState::Queued),
+        "the captured Active snapshot must name its queued sibling"
+    );
+    assert_eq!(summary.featured, failures);
+    assert_eq!(summary.active_total, active.total);
+    assert_eq!(summary.active_total, active.jobs.len() as u64);
+    assert_eq!(
+        summary.counts.running,
+        active
+            .jobs
+            .iter()
+            .filter(|job| job.state == JobState::Running)
+            .count() as u64
+    );
+    assert_eq!(summary.history_total, failures.len() as u64);
+    assert_eq!(summary.unreviewed_issue_total, failures.len() as u64);
+    for index in 2..4 {
+        let mut bytes = vfs
+            .read(&vp(&format!("/dst{index}/src{index}.bin")))
+            .expect("published copy");
+        let mut actual = Vec::new();
+        loop {
+            let mut chunk = [0; 32];
+            let count = bytes.read(&mut chunk).expect("read");
+            if count == 0 {
+                break;
+            }
+            actual.extend_from_slice(&chunk[..count]);
+        }
+        assert_eq!(actual, payload(8 + index));
+    }
+    for id in failures {
+        let version = engine.failures(id, 0, 1).expect("issues").total;
+        engine.acknowledge_issues(id, version).expect("ack");
+    }
+    let acknowledged = engine.queue_summary();
+    assert_eq!(acknowledged.unreviewed_issue_total, 0);
+    assert_eq!(
+        acknowledged.history_total,
+        summary.history_total + active.total
+    );
+}
+
 /// Terminal history growing beyond a page must never make an unfinished job
 /// unreachable through Active — the bug this whole change exists to fix
 /// (`operation-engine` spec, scenario *An older active job survives a

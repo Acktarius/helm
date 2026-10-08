@@ -74,7 +74,7 @@ fn run_loop(
                 .into_iter()
                 .filter_map(helm_core::to_api_event),
         );
-        terminal.draw(|frame| app.draw(frame))?;
+        app.render(terminal)?;
 
         if app.should_quit {
             break;

@@ -26,11 +26,11 @@
 
 ## 5. Redesign operations and recovery
 
-- [ ] 5.1 Build one/two/many activity bands with short-height collapse, attention priority and truthful Undo; test unknown totals, unavailable writes and authoritative counts.
-- [ ] 5.2 Rebuild Jobs as Active/History with stable selected IDs and bounded windows; preserve state-valid controls, ordinary/recovered resume and confirmed cancellation.
-- [ ] 5.3 Add selected-job overall/current-file progress, paths, observed rate/time and bounded outcomes; use split/stacked detail and query it only while visible.
-- [ ] 5.4 Integrate shared waiting/retry/failure observations; prove late updates cannot retarget actions, revive terminal jobs or create another retry loop.
-- [ ] 5.5 Extend real-terminal copy/conflict/queue acceptance to assert exact destination bytes, addressed controls, history/detail state and durable job outcomes.
+- [x] 5.1 Build one/two/many activity bands with short-height collapse, attention priority and truthful Undo; test unknown totals, unavailable writes and authoritative counts.
+- [x] 5.2 Rebuild Jobs as Active/History with stable selected IDs and bounded windows; preserve state-valid controls, ordinary/recovered resume and confirmed cancellation.
+- [x] 5.3 Add selected-job overall/current-file progress, paths, observed rate/time and bounded outcomes; use split/stacked detail and query it only while visible.
+- [x] 5.4 Integrate shared waiting/retry/failure observations; prove late updates cannot retarget actions, revive terminal jobs or create another retry loop.
+- [x] 5.5 Extend real-terminal copy/conflict/queue acceptance to assert exact destination bytes, addressed controls, history/detail state and durable job outcomes.
 
 ## 6. Redesign find, viewer and network screens
 

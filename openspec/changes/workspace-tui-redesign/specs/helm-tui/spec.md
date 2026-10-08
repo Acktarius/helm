@@ -70,6 +70,25 @@ The TUI SHALL render an always-visible activity strip derived from authoritative
 - **WHEN** two unfinished jobs exist at 120×36
 - **THEN** each has a labelled activity row, while at 80×24 a compact priority row and remaining count preserve the file viewport
 
+### Requirement: Job events invalidate TUI job queries
+The TUI SHALL treat `JobUpdated` as invalidation of authoritative `Query::QueueSummary`, the visible bounded `Query::QueueWindow` and affected displayed or independently captured `Query::Job` observations. It SHALL refresh `Query::JobErrors` only while those errors are visible. It MUST NOT derive progress, conflict content, errors, or terminal state solely from an event, and MUST NOT refresh file listings solely because a job event arrived. Hidden and minimum-size surfaces SHALL issue no queue content queries, and frontend job caches SHALL retain only bounded visible/featured/captured identities.
+
+#### Scenario: Job update refreshes queried state
+- **WHEN** `JobUpdated` identifies a job whose progress or state changed
+- **THEN** the TUI re-queries queue/job state and renders the query result
+
+#### Scenario: Missed event is recoverable
+- **WHEN** one or more job events are missed and the TUI later queries jobs
+- **THEN** the current strip and panel state are reconstructed without lost required state
+
+#### Scenario: Job event does not invalidate listings
+- **WHEN** `JobUpdated` arrives without a listing event
+- **THEN** job queries refresh and no list-window query is triggered solely by that event
+
+#### Scenario: Offscreen events do not build a full queue cache
+- **WHEN** a batch identifies many jobs outside the current bounded page, featured rows and captured controls
+- **THEN** the visible summary is invalidated without fetching each offscreen job, scanning all pages or retaining an ever-growing per-job generation map
+
 ### Requirement: Night Helm identity colors on truecolor terminals
 The TUI theme layer SHALL render identity RGB values derived from the finalized workspace-refresh night-helm desktop roles when the persisted theme is night-helm and COLORTERM advertises truecolor or 24bit. Otherwise it SHALL use a portable semantic named-terminal-color mapping and MUST NOT emit unsupported RGB sequences. The named fallback SHALL preserve independent cursor/selection meaning with a distinct selection fill and readable essential metadata without redundant DIM; it is not required to remain byte-identical to the pre-redesign styles. Theme resolution SHALL continue per frame from the shared settings store. Desktop layout, icon bitmaps and density geometry MUST NOT migrate into terminal rendering.
 
@@ -271,9 +290,49 @@ Jobs SHALL open to Active, offer separate History, keep selection by stable job 
 - **WHEN** an update reorders or completes the selected job while a confirmation is open
 - **THEN** the action remains addressed to that job ID and a stale or invalid action is refused honestly
 
+#### Scenario: Active and History retain independent bounded selection
+- **WHEN** Jobs opens, changes between Active and History, reorders or shrinks its current page
+- **THEN** it opens to Active, remembers each view's stable selected ID/page, uses the view's authoritative total/order generation and a geometry-bounded window capped at 128, and preserves off-page or newly terminal inspection without an all-page scan
+
+#### Scenario: Background refresh cannot authorize an unseen conflict
+- **WHEN** Jobs painted one parked collision and another consumer advances that same job to a distinct collision before the old choice is used
+- **THEN** the old displayed/captured generation refuses without changing the second target bytes; v Review queries only that same job and explicitly paints its new facts before a fresh choice is authorized
+
+#### Scenario: Partial job surfaces do not authorize collision decisions
+- **WHEN** an ordinary List repaint or navigation displays a fresh collision, or Details or Issues opens from that List
+- **THEN** eligible conflict keys refuse without resolving the collision until Enter opens Actions or v Review explicitly presents the same job's captured generation, source, target, existing kind and size; primary Pause/Resume, captured cancellation and ineligible conflict-key no-ops retain their existing behavior
+
+#### Scenario: Actions preserves line breaks as path identity
+- **WHEN** a parked conflict's source or target contains LF or CRLF, including text resembling a fact label
+- **THEN** Actions escapes each complete path before adding structural lines, and its full escaped source, target, generation, existing kind and size remain inspectable through narrow scrolling, resize and explicit same-job v Review without changing its captured address or fixed valid controls
+
+#### Scenario: Inspection owns an address independently of the list
+- **WHEN** the list's selected row or Active/History view changes while Actions or a cancellation confirmation retains a captured job
+- **THEN** inspection/control keeps that exact ID, unknown-job and query-refusal outcomes remain distinct, and successful stale Pause/Cancel is followed by an authoritative exact-ID query rather than a fabricated Paused/Cancelled outcome
+
 #### Scenario: Details fetch only visible work
 - **WHEN** the user opens one job's details and pages outcomes
 - **THEN** only bounded windows for that job are requested, terminal failures stay terminal, and no frontend estimates are substituted for missing measurements
+
+#### Scenario: Details adapt without losing their captured address
+- **WHEN** d Details opens, switches Overview/Files/Issues or resizes between split, stacked and dedicated layouts
+- **THEN** the captured job remains inspectable with full escaped route/row paths, independently labelled overall/current-file work, explicit unknown measurements and body-derived windows capped at 128; closing or minimum geometry stops detail reads
+
+#### Scenario: Painted issues acknowledge only their displayed version
+- **WHEN** the shipping terminal draw succeeds after rendering one job's Issues version and another failure has since arrived
+- **THEN** acknowledgement names exactly that rendered job ID/version, an explicit summary refresh retains attention for unseen issues, failures/history remain intact, and hidden/minimum/query-error/failed-output frames acknowledge nothing
+
+#### Scenario: Provider waiting is observation rather than retry authority
+- **WHEN** the selected transfer is actually suspended on a shared provider recovery attempt
+- **THEN** Details displays that attempt's ID, generation, stage and optional observed delay with retained progress and honest unknown measurements; ordinary confirmed Cancel remains job-scoped and no frontend timer resubmits, resumes or retries work
+
+#### Scenario: Old recovery replies cannot replace newer terminal or captured facts
+- **WHEN** a lower-job-generation waiting/file reply or another job's reply arrives after newer inspection or terminal observations
+- **THEN** its captured ID/generation is checked before applying it, newer facts stay in force, terminal failure/completion/cancellation is not revived, and recorded failure inspection does not offer an unsupported failure Retry
+
+#### Scenario: Provider-local references are not globally ordered
+- **WHEN** a fresh synchronous observation switches from destination to source recovery with the same provider-scoped attempt number and lower local generation, including within the same job generation/item
+- **THEN** the fresh shared observation is displayed without comparing incomparable owners, while job-generation/address/terminal guards remain in force and no provider control is authorized by those read-only facts
 
 ### Requirement: Terminal Settings and Help use shared typed state
 The TUI SHALL provide Appearance, Keymap, Tools and General settings with search, keyboard navigation, a bounded terminal appearance sample and truthful load/save errors. Existing typed loaders and persistence contracts SHALL be reused without overwriting unrelated frontend preferences. Desktop-only appearance values SHALL be labelled as such and SHALL NOT change terminal row geometry. Keyboard Help SHALL search the live terminal command/binding catalog, support category/unassigned views and details, and return from the corresponding Keymap entry with search/position preserved. Commands SHALL retain execution through the ordinary shared path.

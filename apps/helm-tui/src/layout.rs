@@ -3,7 +3,6 @@ use ratatui::layout::Rect;
 
 const DUAL_PANE_MIN_WIDTH: u16 = 80;
 const USEFUL_PANE_MIN_WIDTH: u16 = 24;
-const SHELL_ROWS: u16 = 3;
 const USEFUL_CONTENT_MIN_HEIGHT: u16 = 3;
 const SEARCH_FORM_ROWS: u16 = 3;
 const SEARCH_SHELL_ROWS: u16 = 2;
@@ -44,6 +43,35 @@ pub(crate) struct PaneLayout {
     pub body: Rect,
     pub filter: Rect,
     pub footer: Rect,
+}
+
+/// Open job inspection shares the final body with a bounded list only when useful.
+pub(crate) fn job_detail_areas(area: Rect) -> (Option<Rect>, Rect) {
+    if area.width >= 100 {
+        let width = area.width / 3;
+        (
+            Some(Rect::new(area.x, area.y, width, area.height)),
+            Rect::new(
+                area.x + width + 1,
+                area.y,
+                area.width - width - 1,
+                area.height,
+            ),
+        )
+    } else if area.width >= 60 && area.height >= 16 {
+        let height = 4;
+        (
+            Some(Rect::new(area.x, area.y, area.width, height)),
+            Rect::new(
+                area.x,
+                area.y + height + 1,
+                area.width,
+                area.height - height - 1,
+            ),
+        )
+    } else {
+        (None, area)
+    }
 }
 
 pub(crate) fn calculate_pane_layout(area: Rect, editing_filter: bool) -> PaneLayout {
@@ -186,9 +214,18 @@ impl ShellLayout {
 }
 
 pub(crate) fn calculate_layout(area: Rect, surface: ShellSurface) -> ShellLayout {
+    calculate_activity_layout(area, surface, 1)
+}
+
+pub(crate) fn calculate_activity_layout(
+    area: Rect,
+    surface: ShellSurface,
+    activity_rows: u16,
+) -> ShellLayout {
+    let activity_rows = activity_rows.clamp(1, 2);
     let shell_rows = match surface {
-        ShellSurface::Browse(_) => 2,
-        ShellSurface::Jobs => SHELL_ROWS,
+        ShellSurface::Browse(_) => activity_rows + 1,
+        ShellSurface::Jobs => activity_rows + 2,
     };
     let content_height = area.height.saturating_sub(shell_rows);
     if area.width < USEFUL_PANE_MIN_WIDTH || area.height < 6 {
@@ -201,8 +238,13 @@ pub(crate) fn calculate_layout(area: Rect, surface: ShellSurface) -> ShellLayout
     }
 
     let content_area = Rect::new(area.x, area.y, area.width, content_height);
-    let quick_filter = Rect::new(area.x, content_area.bottom(), area.width, shell_rows - 2);
-    let progress = Rect::new(area.x, quick_filter.bottom(), area.width, 1);
+    let quick_filter = Rect::new(
+        area.x,
+        content_area.bottom(),
+        area.width,
+        shell_rows - activity_rows - 1,
+    );
+    let progress = Rect::new(area.x, quick_filter.bottom(), area.width, activity_rows);
     let status = Rect::new(area.x, progress.bottom(), area.width, 1);
     let content = match surface {
         ShellSurface::Jobs => ShellContent::Jobs { area: content_area },
@@ -267,7 +309,16 @@ pub(crate) fn calculate_search_layout(area: Rect) -> SearchLayout {
 /// Geometry reserved for the viewer input/draw wiring in the next work groups.
 #[allow(dead_code)]
 pub(crate) fn calculate_viewer_layout(area: Rect, surface: ViewerSurface) -> ViewerLayout {
-    let content_height = area.height.saturating_sub(SHELL_ROWS);
+    calculate_viewer_activity_layout(area, surface, 1)
+}
+
+pub(crate) fn calculate_viewer_activity_layout(
+    area: Rect,
+    surface: ViewerSurface,
+    activity_rows: u16,
+) -> ViewerLayout {
+    let activity_rows = activity_rows.clamp(1, 2);
+    let content_height = area.height.saturating_sub(2 + activity_rows);
     if area.width < USEFUL_PANE_MIN_WIDTH || content_height < USEFUL_CONTENT_MIN_HEIGHT {
         return ViewerLayout {
             content: ViewerContent::Minimum { area },
@@ -279,7 +330,7 @@ pub(crate) fn calculate_viewer_layout(area: Rect, surface: ViewerSurface) -> Vie
 
     let content_area = Rect::new(area.x, area.y, area.width, content_height);
     let quick_filter = Rect::new(area.x, content_area.bottom(), area.width, 1);
-    let progress = Rect::new(area.x, quick_filter.bottom(), area.width, 1);
+    let progress = Rect::new(area.x, quick_filter.bottom(), area.width, activity_rows);
     let status = Rect::new(area.x, progress.bottom(), area.width, 1);
     let content = match surface {
         ViewerSurface::Full => ViewerContent::Full { view: content_area },

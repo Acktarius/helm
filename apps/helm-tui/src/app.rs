@@ -2,8 +2,9 @@
 
 use helm_api::{
     ApiError, ChordResolution, Command, ConflictDecision, EnumerationPhase, Event as ApiEvent,
-    JobErrorWindow, JobId, JobInfo, JobState, PaneSide, Query, QueryResult, Row, TabSnapshot,
-    ThemeChoice, UndoInfo, ViewResult, WindowResult, WorkspaceSnapshot,
+    FileOutcomeWindow, JobErrorWindow, JobId, JobInfo, JobState, Observation, PaneSide, Query,
+    QueryResult, QueueView, Row, TabSnapshot, ThemeChoice, UndoInfo, ViewResult, WindowResult,
+    WorkspaceSnapshot,
 };
 use helm_core::{handle_command, handle_query, Chord};
 use ratatui::layout::Rect;
@@ -18,8 +19,9 @@ use crate::connections::{
     project_connections, ConnectionField, ConnectionLayout, ConnectionManagerState, NestedPrompt,
 };
 use crate::layout::{
-    calculate_layout, calculate_pane_layout, calculate_search_layout, calculate_viewer_layout,
-    ShellContent, ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
+    calculate_activity_layout, calculate_layout, calculate_pane_layout, calculate_search_layout,
+    calculate_viewer_activity_layout, calculate_viewer_layout, job_detail_areas, ShellContent,
+    ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
 };
 use crate::locations::LocationPickerState;
 use crate::mode::{
@@ -29,8 +31,8 @@ use crate::mode::{
 use crate::palette::{project_palette, PaletteLayout, PaletteState};
 use crate::presentation::{self, Columns};
 use crate::queue::{
-    aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command, with_undo_status,
-    QueueKind, QueueSummary,
+    activity_queue, activity_rows, can_cancel_job, conflict_job_command, primary_job_command,
+    with_undo_status, QueueKind, QueueSummary,
 };
 use crate::search::{
     next_sort, project_search, sort_label, SearchDrafts, SearchFocus, SearchProjectionState,
@@ -42,8 +44,6 @@ use crate::viewer::{
     parse_goto_offset, project_view, GotoOffsetError, ProjectionState, ViewerOffsets,
 };
 use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowRequest};
-
-const JOB_ERRORS_PAGE_LEN: u32 = 20;
 
 struct PaneDetails {
     lines: Vec<String>,
@@ -328,6 +328,24 @@ pub struct App {
     pub should_quit: bool,
     last_error: Option<String>,
     queue_jobs: Vec<JobInfo>,
+    queue_summary: Option<helm_api::QueueSummary>,
+    queue_page_offset: u64,
+    queue_view: QueueView,
+    queue_selections: [Option<JobId>; 2],
+    queue_offsets: [u64; 2],
+    queue_page_total: u64,
+    queue_order_generation: Option<u64>,
+    /// Last painted choice, separate from unseen invalidation refreshes.
+    painted_job: Option<JobInfo>,
+    /// Details/actions own their address even when the list changes.
+    inspected_job: Option<JobInfo>,
+    job_actions_body: Option<SafetyDialog>,
+    job_control_result: Option<String>,
+    transfer_observation: Option<(JobId, Observation)>,
+    /// Rendered issue version, committed only after the backend flush succeeds.
+    rendered_issues: Option<(JobId, u64)>,
+    transfer_path_scroll: u16,
+    displayed_activity: Vec<JobId>,
     job_cache: std::collections::HashMap<JobId, JobInfo>,
     job_generations: std::collections::HashMap<JobId, u64>,
     visible_job_errors: Option<JobId>,
@@ -335,7 +353,15 @@ pub struct App {
     #[cfg(test)]
     query_counts: std::cell::Cell<QueryCounts>,
     #[cfg(test)]
+    queried_job_ids: std::cell::RefCell<Vec<JobId>>,
+    #[cfg(test)]
+    queried_detail_ids: std::cell::RefCell<Vec<JobId>>,
+    #[cfg(test)]
+    queried_outcome_ids: std::cell::RefCell<Vec<JobId>>,
+    #[cfg(test)]
     last_locations_open_id: Option<String>,
+    #[cfg(test)]
+    job_command_interleave: Option<fn(&App, JobId)>,
 }
 
 #[cfg(test)]
@@ -343,8 +369,16 @@ pub struct App {
 struct QueryCounts {
     commands: u32,
     jobs: u32,
+    queue_summary: u32,
+    queue_window: u32,
+    queue_rows_requested: u32,
+    last_queue_len: Option<u32>,
+    transfer_detail: u32,
+    file_outcomes: u32,
+    last_file_outcomes_len: Option<u32>,
     job: u32,
     job_errors: u32,
+    last_job_errors_len: Option<u32>,
     undo: u32,
     workspace: u32,
     list_window: u32,
@@ -414,6 +448,21 @@ impl App {
             should_quit: false,
             last_error: None,
             queue_jobs: Vec::new(),
+            queue_summary: None,
+            queue_page_offset: 0,
+            queue_view: QueueView::Active,
+            queue_selections: [None, None],
+            queue_offsets: [0, 0],
+            queue_page_total: 0,
+            queue_order_generation: None,
+            painted_job: None,
+            inspected_job: None,
+            job_actions_body: None,
+            job_control_result: None,
+            transfer_observation: None,
+            rendered_issues: None,
+            transfer_path_scroll: 0,
+            displayed_activity: Vec::new(),
             job_cache: std::collections::HashMap::new(),
             job_generations: std::collections::HashMap::new(),
             visible_job_errors: None,
@@ -421,7 +470,15 @@ impl App {
             #[cfg(test)]
             query_counts: std::cell::Cell::new(QueryCounts::default()),
             #[cfg(test)]
+            queried_job_ids: std::cell::RefCell::new(Vec::new()),
+            #[cfg(test)]
+            queried_detail_ids: std::cell::RefCell::new(Vec::new()),
+            #[cfg(test)]
+            queried_outcome_ids: std::cell::RefCell::new(Vec::new()),
+            #[cfg(test)]
             last_locations_open_id: None,
+            #[cfg(test)]
+            job_command_interleave: None,
         }
     }
 
@@ -483,14 +540,22 @@ impl App {
     /// Apply a drained batch, refreshing each changed job at most once.
     pub fn handle_events(&mut self, events: impl IntoIterator<Item = ApiEvent>) -> bool {
         let mut jobs = std::collections::HashMap::<JobId, u64>::new();
+        let interests = self.visible_job_ids();
+        let mut saw_job = false;
+        let mut saw_offscreen_job = false;
         let mut saw_listing = false;
         let mut attempt_notice_changed = false;
         for event in events {
             match event {
                 ApiEvent::JobUpdated { job, generation } => {
-                    jobs.entry(job)
-                        .and_modify(|seen| *seen = (*seen).max(generation))
-                        .or_insert(generation);
+                    saw_job = true;
+                    if interests.contains(&job) {
+                        jobs.entry(job)
+                            .and_modify(|seen| *seen = (*seen).max(generation))
+                            .or_insert(generation);
+                    } else {
+                        saw_offscreen_job = true;
+                    }
                 }
                 ApiEvent::ListingInvalidated { .. } | ApiEvent::ListingUpdated { .. } => {
                     saw_listing = true;
@@ -511,11 +576,9 @@ impl App {
                     // Invalidation-only (task 4.1, `workspace-network-recovery`):
                     // an Unavailable tab appeared/reclassified/reopened, a
                     // retry was stopped, or the restore report gained an
-                    // entry. The TUI has no dedicated recovery view yet
-                    // (group 5's presentation work); an affected pane's own
-                    // next `Query::ListWindow` poll already re-reads its
-                    // current route, so there is nothing further to
-                    // invalidate here today.
+                    // entry. Visible job Details reads its same captured
+                    // observation on the next draw; this notice never
+                    // resumes a job or starts a provider retry.
                 }
             }
         }
@@ -525,12 +588,20 @@ impl App {
                 .is_none_or(|seen| *generation > *seen)
         });
         let search_changed = self.refresh_visible_search();
-        if jobs.is_empty() {
+        if !saw_job || (jobs.is_empty() && !saw_offscreen_job) {
             return saw_listing || search_changed || attempt_notice_changed;
+        }
+        if !self.queue_surface_visible() {
+            self.prune_job_caches();
+            return true;
         }
 
         let refreshed = (|| -> Result<(), ApiError> {
-            self.queue_jobs = self.query_jobs()?;
+            self.refresh_queue_summary()?;
+            if matches!(self.mode, UiMode::Jobs { .. }) {
+                self.queue_jobs =
+                    self.query_queue_page(self.queue_page_offset, self.jobs_page_len())?;
+            }
             for job in jobs.keys().copied() {
                 match self.query_job(job)? {
                     Some(info) => {
@@ -544,7 +615,7 @@ impl App {
             if let Some((visible, offset)) = self.sync_visible_job_errors() {
                 if jobs.contains_key(&visible) {
                     let errors =
-                        self.query_job_errors_window(visible, offset, JOB_ERRORS_PAGE_LEN)?;
+                        self.query_job_errors_window(visible, offset, self.job_errors_len())?;
                     self.job_error_cache.insert(visible, errors);
                 }
             }
@@ -554,6 +625,7 @@ impl App {
         match refreshed {
             Ok(()) => {
                 self.job_generations.extend(jobs);
+                self.prune_job_caches();
                 true
             }
             Err(err) => {
@@ -614,6 +686,9 @@ impl App {
     #[cfg(test)]
     fn reset_query_counts(&self) {
         self.query_counts.set(QueryCounts::default());
+        self.queried_job_ids.borrow_mut().clear();
+        self.queried_detail_ids.borrow_mut().clear();
+        self.queried_outcome_ids.borrow_mut().clear();
     }
 
     #[cfg(test)]
@@ -2987,9 +3062,18 @@ impl App {
     }
 
     fn open_jobs_panel(&mut self) -> Result<(), ApiError> {
-        let jobs = self.query_jobs()?;
+        self.refresh_queue_summary()?;
+        self.queue_view = QueueView::Active;
+        self.queue_selections = [None, None];
+        self.queue_offsets = [0, 0];
+        self.painted_job = None;
+        self.inspected_job = None;
+        self.job_actions_body = None;
+        self.job_control_result = None;
+        let jobs = self.query_queue_page(0, self.jobs_page_len())?;
         let selected = jobs.first().map(|job| job.id);
         self.queue_jobs = jobs;
+        self.queue_page_offset = 0;
         self.mode = UiMode::Jobs {
             selected,
             scroll: 0,
@@ -2997,6 +3081,51 @@ impl App {
         };
         self.visible_job_errors = None;
         Ok(())
+    }
+
+    fn switch_jobs_view(&mut self, next: QueueView) {
+        let UiMode::Jobs {
+            selected, scroll, ..
+        } = &mut self.mode
+        else {
+            return;
+        };
+        let old = usize::from(self.queue_view == QueueView::History);
+        self.queue_selections[old] = *selected;
+        self.queue_offsets[old] = self.queue_page_offset;
+        let new = usize::from(next == QueueView::History);
+        self.queue_view = next;
+        self.queue_page_offset = self.queue_offsets[new];
+        *selected = self.queue_selections[new];
+        *scroll = self.queue_page_offset;
+        self.painted_job = None;
+        self.queue_jobs.clear();
+        match self.query_queue_page(self.queue_page_offset, self.jobs_page_len()) {
+            Ok(jobs) => self.queue_jobs = jobs,
+            Err(error) => self.last_error = Some(format_api_error(&error)),
+        }
+        self.reconcile_job_selection();
+    }
+
+    fn jobs_control_observation(&self) -> Option<&JobInfo> {
+        if let Some(job) = &self.inspected_job {
+            return Some(job);
+        }
+        let UiMode::Jobs {
+            selected: Some(id), ..
+        } = self.mode
+        else {
+            return None;
+        };
+        self.painted_job
+            .as_ref()
+            .filter(|job| job.id == id)
+            .or_else(|| {
+                self.queue_jobs
+                    .iter()
+                    .find(|job| job.id == id)
+                    .or_else(|| self.job_cache.get(&id))
+            })
     }
 
     fn handle_jobs_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
@@ -3042,6 +3171,138 @@ impl App {
             };
         }
 
+        if self.job_errors_len() < 5 && event.code != KeyCode::Esc {
+            return FeedOutcome::Ignored;
+        }
+
+        if event.code == KeyCode::Char('d') {
+            let Some(job) = self.jobs_control_observation().cloned() else {
+                return FeedOutcome::Ignored;
+            };
+            self.inspected_job = Some(job.clone());
+            self.transfer_observation = None;
+            self.transfer_path_scroll = 0;
+            self.job_actions_body = Some(SafetyDialog::new(
+                serde_json::Value::Null,
+                Some(job.id),
+                String::new(),
+            ));
+            if let UiMode::Jobs { view, .. } = &mut self.mode {
+                *view = JobPanelView::Details { files_offset: None };
+            }
+            self.visible_job_errors = None;
+            return FeedOutcome::Ignored;
+        }
+        if let UiMode::Jobs {
+            view: JobPanelView::Details { files_offset },
+            ..
+        } = &mut self.mode
+        {
+            match event.code {
+                KeyCode::Char('t') => {
+                    *files_offset = None;
+                    if let Some(body) = &mut self.job_actions_body {
+                        body.scroll = 0;
+                    }
+                    return FeedOutcome::Ignored;
+                }
+                KeyCode::Char('l') => {
+                    *files_offset = Some(0);
+                    self.transfer_path_scroll = 0;
+                    return FeedOutcome::Ignored;
+                }
+                KeyCode::Left => {
+                    self.transfer_path_scroll = self.transfer_path_scroll.saturating_sub(8);
+                    return FeedOutcome::Ignored;
+                }
+                KeyCode::Right => {
+                    self.transfer_path_scroll = self.transfer_path_scroll.saturating_add(8);
+                    return FeedOutcome::Ignored;
+                }
+                _ => {}
+            }
+            if matches!(
+                event.code,
+                KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
+            ) {
+                let offset = *files_offset;
+                if let Some(offset) = offset {
+                    let len = u64::from(self.file_outcomes_len());
+                    let next = match event.code {
+                        KeyCode::PageUp => offset.saturating_sub(len),
+                        KeyCode::PageDown => offset.saturating_add(len),
+                        KeyCode::Home => 0,
+                        _ => offset,
+                    };
+                    if let UiMode::Jobs {
+                        view: JobPanelView::Details { files_offset },
+                        ..
+                    } = &mut self.mode
+                    {
+                        *files_offset = Some(next);
+                    }
+                } else if let Some(body) = &mut self.job_actions_body {
+                    body.inspect(event.code);
+                }
+                return FeedOutcome::Ignored;
+            }
+        }
+
+        if event.code == KeyCode::Tab {
+            self.switch_jobs_view(if self.queue_view == QueueView::Active {
+                QueueView::History
+            } else {
+                QueueView::Active
+            });
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Char('v') {
+            let Some(id) = self.jobs_control_observation().map(|job| job.id) else {
+                return FeedOutcome::Ignored;
+            };
+            return match self.query_job(id) {
+                Ok(Some(job))
+                    if job.state == JobState::AwaitingDecision && job.parked_on.is_some() =>
+                {
+                    self.job_actions_body = Some(SafetyDialog::new(
+                        serde_json::Value::Null,
+                        Some(job.id),
+                        String::new(),
+                    ));
+                    self.inspected_job = Some(job);
+                    if let UiMode::Jobs { view, .. } = &mut self.mode {
+                        *view = JobPanelView::Actions;
+                    }
+                    self.record_outcome(FeedOutcome::Executed {
+                        id: "job.review".into(),
+                    })
+                }
+                Ok(_) => self.record_outcome(FeedOutcome::Failed {
+                    message: format!("Job #{id} is not awaiting a conflict decision"),
+                }),
+                Err(error) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&error),
+                }),
+            };
+        }
+
+        if matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::Actions,
+                ..
+            }
+        ) && matches!(
+            event.code,
+            KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
+        ) {
+            if let Some(body) = &mut self.job_actions_body {
+                body.inspect(event.code);
+            }
+            return FeedOutcome::Ignored;
+        }
+
+        let errors_page_len = u64::from(self.job_errors_len());
         if let UiMode::Jobs {
             view: JobPanelView::Errors { offset },
             ..
@@ -3049,11 +3310,11 @@ impl App {
         {
             match event.code {
                 KeyCode::PageUp => {
-                    *offset = offset.saturating_sub(JOB_ERRORS_PAGE_LEN as u64);
+                    *offset = offset.saturating_sub(errors_page_len);
                     return FeedOutcome::Ignored;
                 }
                 KeyCode::PageDown => {
-                    *offset = offset.saturating_add(JOB_ERRORS_PAGE_LEN as u64);
+                    *offset = offset.saturating_add(errors_page_len);
                     return FeedOutcome::Ignored;
                 }
                 _ => {}
@@ -3072,17 +3333,30 @@ impl App {
             return FeedOutcome::Ignored;
         }
         if event.code == KeyCode::Char('e') {
-            let selected = match self.mode {
-                UiMode::Jobs { selected, .. } => selected,
-                _ => None,
+            let Some(observed) = self.jobs_control_observation().cloned() else {
+                return FeedOutcome::Ignored;
             };
-            if let Some(info) = selected.and_then(|id| self.queue_jobs.iter().find(|j| j.id == id))
-            {
-                if matches!(info.state, JobState::Failed | JobState::CompletedWithErrors) {
-                    if let UiMode::Jobs { view, .. } = &mut self.mode {
-                        *view = JobPanelView::Errors { offset: 0 };
-                    }
-                    self.visible_job_errors = selected;
+            let id = observed.id;
+            let info = match self.query_job(id) {
+                Ok(Some(info)) => info,
+                Ok(None) => {
+                    return self.record_outcome(FeedOutcome::Failed {
+                        message: format!("Job #{id} is unavailable (unknown ID)"),
+                    })
+                }
+                Err(error) => {
+                    return self.record_outcome(FeedOutcome::Failed {
+                        message: format_api_error(&error),
+                    })
+                }
+            };
+            if job_errors_eligible(&info) {
+                self.visible_job_errors = Some(info.id);
+                // Issues eligibility is fresh, but its paint does not review
+                // the current collision's complete facts. Retain conflict consent.
+                self.inspected_job = Some(observed);
+                if let UiMode::Jobs { view, .. } = &mut self.mode {
+                    *view = JobPanelView::Errors { offset: 0 };
                 }
             }
             return FeedOutcome::Ignored;
@@ -3091,7 +3365,9 @@ impl App {
             let nested = matches!(
                 self.mode,
                 UiMode::Jobs {
-                    view: JobPanelView::Actions | JobPanelView::Errors { .. },
+                    view: JobPanelView::Actions
+                        | JobPanelView::Errors { .. }
+                        | JobPanelView::Details { .. },
                     ..
                 }
             );
@@ -3100,12 +3376,22 @@ impl App {
                     *view = JobPanelView::List;
                 }
                 self.visible_job_errors = None;
+                self.inspected_job = None;
+                self.transfer_observation = None;
             } else {
                 self.mode = UiMode::Normal;
                 self.visible_job_errors = None;
+                self.inspected_job = None;
+                self.painted_job = None;
+                self.transfer_observation = None;
             }
         }
         if event.code == KeyCode::Enter {
+            self.inspected_job = self.jobs_control_observation().cloned();
+            self.job_actions_body = self
+                .inspected_job
+                .as_ref()
+                .map(|job| SafetyDialog::new(serde_json::Value::Null, Some(job.id), String::new()));
             if let UiMode::Jobs { view, .. } = &mut self.mode {
                 *view = JobPanelView::Actions;
             }
@@ -3113,50 +3399,67 @@ impl App {
             return FeedOutcome::Ignored;
         }
         if event.code == KeyCode::Char('p') {
-            let selected = match self.mode {
-                UiMode::Jobs { selected, .. } => selected,
-                _ => None,
+            let Some(id) = self.jobs_control_observation().map(|job| job.id) else {
+                return FeedOutcome::Ignored;
             };
-            let command = selected
-                .and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
-                .and_then(primary_job_command);
+            // State-valid Pause/Resume uses the same address's current state.
+            // This read does not install a new conflict observation.
+            let command = match self.query_job(id) {
+                Ok(Some(job)) => primary_job_command(&job),
+                Ok(None) => {
+                    return self.record_outcome(FeedOutcome::Failed {
+                        message: format!("Job #{id} is unavailable (unknown ID)"),
+                    })
+                }
+                Err(error) => {
+                    return self.record_outcome(FeedOutcome::Failed {
+                        message: format_api_error(&error),
+                    })
+                }
+            };
             return command.map_or(FeedOutcome::Ignored, |command| {
                 self.run_job_command(command, "job.control")
             });
         }
         if let KeyCode::Char(key @ ('o' | 's' | 'r' | 'f' | '1' | '2' | '3' | '4')) = event.code {
-            let selected = match self.mode {
-                UiMode::Jobs { selected, .. } => selected,
-                _ => None,
-            };
-            let command = selected
-                .and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
+            let command = self
+                .jobs_control_observation()
                 .and_then(|job| conflict_job_command(job, key));
+            // List, Details and Issues do not present the complete collision
+            // facts. Only an explicit Actions review authorizes a choice.
+            if command.is_some()
+                && !matches!(
+                    self.mode,
+                    UiMode::Jobs {
+                        view: JobPanelView::Actions,
+                        ..
+                    }
+                )
+            {
+                return self.record_outcome(FeedOutcome::Failed {
+                    message:
+                        "Open Actions with Enter or v Review before choosing a conflict action"
+                            .into(),
+                });
+            }
             return command.map_or(FeedOutcome::Ignored, |command| {
                 self.run_job_command(command, "job.resolve_conflict")
             });
         }
         if event.code == KeyCode::Char('c') {
-            let selected = match self.mode {
-                UiMode::Jobs { selected, .. } => selected,
-                _ => None,
-            };
-            let cancellable = selected
-                .and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
-                .is_some_and(can_cancel_job);
-            if cancellable {
-                if let Some(job) =
-                    selected.and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
-                {
-                    self.safety_dialog = Some(SafetyDialog::new(
-                        serde_json::Value::Null,
-                        Some(job.id),
-                        format!(
-                            "Job #{}: {}\nObserved state: {:?}",
-                            job.id, job.verb, job.state
-                        ),
-                    ));
-                }
+            if let Some(job) = self
+                .jobs_control_observation()
+                .filter(|job| can_cancel_job(job))
+                .cloned()
+            {
+                self.safety_dialog = Some(SafetyDialog::new(
+                    serde_json::Value::Null,
+                    Some(job.id),
+                    format!(
+                        "Job #{}: {}\nObserved state: {:?}",
+                        job.id, job.verb, job.state
+                    ),
+                ));
                 if let UiMode::Jobs { view, .. } = &mut self.mode {
                     *view = JobPanelView::ConfirmCancel;
                 }
@@ -3182,9 +3485,26 @@ impl App {
                 message: format_api_error(&err),
             });
         }
-        match (self.query_jobs(), self.query_job(job)) {
+        #[cfg(test)]
+        if let Some(interleave) = self.job_command_interleave.take() {
+            interleave(self, job);
+        }
+        let page = self
+            .refresh_queue_summary()
+            .and_then(|()| self.query_queue_page(self.queue_page_offset, self.jobs_page_len()));
+        match (page, self.query_job(job)) {
             (Ok(jobs), Ok(info)) => {
                 self.queue_jobs = jobs;
+                self.job_control_result = Some(info.as_ref().map_or_else(
+                    || format!("Control observed: #{job} unavailable (unknown ID)"),
+                    |info| {
+                        format!(
+                            "Control observed: #{} [{}]",
+                            info.id,
+                            job_state_marker(info)
+                        )
+                    },
+                ));
                 if let Some(info) = info {
                     self.job_cache.insert(job, info);
                 } else {
@@ -3195,6 +3515,7 @@ impl App {
                     *view = JobPanelView::List;
                 }
                 self.visible_job_errors = None;
+                self.inspected_job = None;
                 self.record_outcome(FeedOutcome::Executed {
                     id: label.to_string(),
                 })
@@ -3214,19 +3535,41 @@ impl App {
             UiMode::Jobs { selected, .. } => selected,
             _ => return,
         };
-        let index = current
-            .and_then(|id| self.queue_jobs.iter().position(|job| job.id == id))
-            .unwrap_or(0);
+        let index = self.queue_page_offset
+            + current
+                .and_then(|id| self.queue_jobs.iter().position(|job| job.id == id))
+                .unwrap_or(0) as u64;
+        let total = self.queue_page_total.max(self.queue_jobs.len() as u64);
         let next = match key {
             KeyCode::Up => index.saturating_sub(1),
-            KeyCode::Down => (index + 1).min(self.queue_jobs.len() - 1),
+            KeyCode::Down => index.saturating_add(1).min(total.saturating_sub(1)),
             KeyCode::Home => 0,
-            KeyCode::End => self.queue_jobs.len() - 1,
-            KeyCode::PageUp => index.saturating_sub(self.page_rows.get() as usize),
-            KeyCode::PageDown => {
-                (index + self.page_rows.get() as usize).min(self.queue_jobs.len() - 1)
-            }
+            KeyCode::End => total.saturating_sub(1),
+            KeyCode::PageUp => index.saturating_sub(u64::from(self.jobs_page_len())),
+            KeyCode::PageDown => index
+                .saturating_add(u64::from(self.jobs_page_len()))
+                .min(total.saturating_sub(1)),
             _ => index,
+        };
+        if next < self.queue_page_offset
+            || next >= self.queue_page_offset + self.queue_jobs.len() as u64
+        {
+            let offset = next.saturating_sub(u64::from(self.jobs_page_len().saturating_sub(1)));
+            match self.query_queue_page(offset, self.jobs_page_len()) {
+                Ok(jobs) => {
+                    self.queue_jobs = jobs;
+                }
+                Err(error) => {
+                    self.last_error = Some(format_api_error(&error));
+                    return;
+                }
+            }
+        }
+        let Some(job) = self
+            .queue_jobs
+            .get(next.saturating_sub(self.queue_page_offset) as usize)
+        else {
+            return;
         };
         if let UiMode::Jobs {
             selected,
@@ -3234,12 +3577,14 @@ impl App {
             view,
         } = &mut self.mode
         {
-            let changed = *selected != Some(self.queue_jobs[next].id);
-            *selected = Some(self.queue_jobs[next].id);
-            *scroll = next as u64;
+            let changed = *selected != Some(job.id);
+            *selected = Some(job.id);
+            *scroll = self.queue_page_offset;
             if changed {
                 *view = JobPanelView::List;
                 self.visible_job_errors = None;
+                self.inspected_job = None;
+                self.painted_job = Some(job.clone());
             }
         }
     }
@@ -3528,11 +3873,41 @@ impl App {
     }
 
     /// Draw the responsive shell into `frame`.
-    pub fn draw(&mut self, frame: &mut Frame) {
-        self.sync_conflict_mode();
+    /// The shipping draw adapter commits issue visibility only after output succeeds.
+    pub fn render<B: ratatui::backend::Backend>(
+        &mut self,
+        terminal: &mut ratatui::Terminal<B>,
+    ) -> std::io::Result<()> {
+        let result = terminal.draw(|frame| self.draw(frame));
+        if let Err(error) = result {
+            self.rendered_issues = None;
+            return Err(error);
+        }
+        if let Some((job, version)) = self.rendered_issues.take() {
+            if let Err(error) = self
+                .shell
+                .dispatch_command(Command::AcknowledgeIssues { job, version })
+                .and_then(|_| self.refresh_queue_summary())
+            {
+                self.last_error = Some(format_api_error(&error));
+            }
+        }
+        Ok(())
+    }
 
+    pub fn draw(&mut self, frame: &mut Frame) {
+        self.rendered_issues = None;
         let area = frame.area();
         self.palette_size.set((area.width, area.height));
+        if self.queue_surface_visible() {
+            if let Err(error) = self.refresh_queue_summary() {
+                self.last_error = Some(format_api_error(&error));
+                self.queue_summary = None;
+            }
+            self.sync_conflict_mode();
+        } else {
+            self.displayed_activity.clear();
+        }
         let (theme, settings_error) = match self.query_theme() {
             Ok(choice) => (TuiTheme::from_choice(choice), None),
             Err(err) => {
@@ -3551,20 +3926,7 @@ impl App {
 
         if matches!(self.mode, UiMode::Conflict { .. }) {
             if area.width >= 24 && area.height >= 20 {
-                let queue = match self.query_jobs() {
-                    Ok(jobs) => {
-                        self.queue_jobs = jobs;
-                        aggregate_queue(
-                            self.shell.writes_available(),
-                            self.shell.queue_error(),
-                            &self.queue_jobs,
-                        )
-                    }
-                    Err(error) => QueueSummary {
-                        kind: QueueKind::Unavailable,
-                        text: format!("[UNAVAILABLE] queue status: {}", format_api_error(&error)),
-                    },
-                };
+                let queue = self.activity_bands(1).remove(0);
                 self.draw_queue_strip(
                     frame,
                     Rect::new(area.x, area.bottom() - 1, area.width, 1),
@@ -3641,7 +4003,11 @@ impl App {
             self.draw_safety_dialog(frame, area, &theme);
             return;
         }
-        let layout = calculate_layout(area, ShellSurface::Browse(active));
+        let layout = calculate_activity_layout(
+            area,
+            ShellSurface::Browse(active),
+            activity_rows(self.queue_summary.as_ref(), area.height),
+        );
 
         if let ShellContent::Minimum { area } = layout.content {
             self.draw_minimum_size(frame, area, &theme);
@@ -3734,22 +4100,7 @@ impl App {
                 &theme,
             );
         }
-        let queue = match self.query_jobs() {
-            Ok(jobs) => {
-                self.queue_jobs = jobs;
-                aggregate_queue(
-                    self.shell.writes_available(),
-                    self.shell.queue_error(),
-                    &self.queue_jobs,
-                )
-            }
-            Err(err) => QueueSummary {
-                kind: QueueKind::Unavailable,
-                text: format!("[UNAVAILABLE] queue status: {}", format_api_error(&err)),
-            },
-        };
-        let queue = self.with_undo_query(queue);
-        self.draw_queue_strip(frame, layout.progress, &theme, &queue);
+        self.draw_activity(frame, layout.progress, &theme);
         self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
         self.left_scroll.total = left.total();
@@ -4696,7 +5047,11 @@ impl App {
         theme: &TuiTheme,
         settings_error: Option<&str>,
     ) {
-        let layout = calculate_viewer_layout(area, ViewerSurface::Quick { active });
+        let layout = calculate_viewer_activity_layout(
+            area,
+            ViewerSurface::Quick { active },
+            activity_rows(self.queue_summary.as_ref(), area.height),
+        );
         let Some(view_area) = layout.view_area() else {
             self.draw_minimum_size(frame, area, theme);
             return;
@@ -4733,22 +5088,7 @@ impl App {
         }
 
         self.draw_quick_preview(frame, view_area, theme);
-        let queue = match self.query_jobs() {
-            Ok(jobs) => {
-                self.queue_jobs = jobs;
-                aggregate_queue(
-                    self.shell.writes_available(),
-                    self.shell.queue_error(),
-                    &self.queue_jobs,
-                )
-            }
-            Err(err) => QueueSummary {
-                kind: QueueKind::Unavailable,
-                text: format!("[UNAVAILABLE] queue status: {}", format_api_error(&err)),
-            },
-        };
-        let queue = self.with_undo_query(queue);
-        self.draw_queue_strip(frame, layout.progress, theme, &queue);
+        self.draw_activity(frame, layout.progress, theme);
         self.draw_status(frame, layout.status, theme, settings_error);
     }
 
@@ -5168,13 +5508,72 @@ impl App {
         theme: &TuiTheme,
         settings_error: Option<&str>,
     ) {
-        let layout = calculate_layout(area, ShellSurface::Jobs);
+        let layout = calculate_activity_layout(
+            area,
+            ShellSurface::Jobs,
+            activity_rows(self.queue_summary.as_ref(), area.height),
+        );
         let ShellContent::Jobs { area: jobs_area } = layout.content else {
-            self.draw_minimum_size(frame, area, theme);
+            frame.render_widget(
+                Paragraph::new("Resize to 24x10\nEsc Browse | q Quit").style(theme.warning),
+                area,
+            );
             return;
         };
 
-        match self.query_jobs() {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.active_border)
+            .style(theme.surface)
+            .title(format!(
+                " Jobs: {} | Active {} | History {} ",
+                if self.queue_view == QueueView::Active {
+                    "Active"
+                } else {
+                    "History"
+                },
+                self.queue_summary
+                    .as_ref()
+                    .map_or(0, |queue| queue.active_total),
+                self.queue_summary
+                    .as_ref()
+                    .map_or(0, |queue| queue.history_total)
+            ));
+        let inner = block.inner(jobs_area);
+        if matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::Details { .. },
+                ..
+            }
+        ) {
+            if inner.height < 5 {
+                self.transfer_observation = None;
+                frame.render_widget(
+                    Paragraph::new("Resize to 24x10\nEsc: Back").style(theme.warning),
+                    jobs_area,
+                );
+                return;
+            }
+            self.draw_transfer_details(frame, jobs_area, theme);
+            frame.render_widget(
+                Paragraph::new("Tab: Views | Enter: Actions | Esc: Back").style(theme.muted),
+                layout.quick_filter,
+            );
+            self.draw_activity(frame, layout.progress, theme);
+            self.draw_status(frame, layout.status, theme, settings_error);
+            return;
+        }
+        let list_height = inner.height.saturating_sub(4).min(128);
+        self.page_rows.set(u32::from(list_height));
+        if list_height == 0 {
+            frame.render_widget(
+                Paragraph::new("Resize to 24x10\nEsc Browse | q Quit").style(theme.warning),
+                area,
+            );
+            return;
+        }
+        match self.query_queue_page(self.queue_page_offset, u32::from(list_height)) {
             Ok(jobs) => self.queue_jobs = jobs,
             Err(err) => self.last_error = Some(format_api_error(&err)),
         }
@@ -5184,35 +5583,47 @@ impl App {
             UiMode::Jobs { selected, .. } => selected,
             _ => None,
         };
-        let selected_info = selected.and_then(|job| match self.query_job(job) {
+        let detail_id = self.inspected_job.as_ref().map(|job| job.id).or(selected);
+        let selected_info = detail_id.and_then(|job| match self.query_job(job) {
             Ok(Some(info)) => {
                 self.job_cache.insert(job, info.clone());
                 Some(info)
             }
-            Ok(None) => None,
+            Ok(None) => {
+                self.last_error = Some(format!("Job #{job} is unavailable (unknown ID)"));
+                None
+            }
             Err(err) => {
                 self.last_error = Some(format_api_error(&err));
                 None
             }
         });
+        if self.inspected_job.is_none() {
+            self.painted_job = selected_info.clone();
+        }
 
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(theme.active_border)
-            .style(theme.surface)
-            .title(" Jobs ");
-        let inner = block.inner(jobs_area);
         frame.render_widget(block, jobs_area);
 
         if self.queue_jobs.is_empty() {
-            frame.render_widget(
-                Paragraph::new("Queue is empty. File operations will appear here.")
-                    .style(theme.muted),
-                inner,
-            );
+            let message = if !self.shell.writes_available() {
+                "Queue unavailable. File operations are disabled."
+            } else if self.queue_page_total > 0 {
+                "No jobs on this page. Selected job may be outside the page."
+            } else if self.queue_summary.as_ref().is_some_and(|summary| {
+                summary.active_total.saturating_add(summary.history_total) > 0
+            }) {
+                if self.queue_view == QueueView::Active {
+                    "Active is empty. Finished jobs are in History."
+                } else {
+                    "History is empty. Unfinished jobs are in Active."
+                }
+            } else {
+                "Queue is empty. File operations will appear here."
+            };
+            frame.render_widget(Paragraph::new(message).style(theme.muted), inner);
         } else {
             let detail_height = 4_u16.min(inner.height);
-            let list_height = inner.height.saturating_sub(detail_height);
+            let list_height = inner.height.saturating_sub(detail_height).min(128);
             self.page_rows.set(u32::from(list_height.max(1)));
             let list_area = Rect::new(inner.x, inner.y, inner.width, list_height);
             let detail_area = Rect::new(
@@ -5221,14 +5632,9 @@ impl App {
                 inner.width,
                 detail_height,
             );
-            let scroll = match self.mode {
-                UiMode::Jobs { scroll, .. } => scroll as usize,
-                _ => 0,
-            };
             let items = self
                 .queue_jobs
                 .iter()
-                .skip(scroll)
                 .take(list_height as usize)
                 .map(|job| {
                     let marker = if Some(job.id) == selected { ">" } else { " " };
@@ -5247,30 +5653,350 @@ impl App {
             frame.render_widget(List::new(items), list_area);
 
             if let Some(job) = selected_info.as_ref() {
+                let off_page = if self.queue_jobs.iter().any(|row| row.id == job.id) {
+                    ""
+                } else {
+                    "Selected job outside this page\n"
+                };
                 frame.render_widget(
-                    Paragraph::new(job_detail_text(job)).style(job_style(job, theme)),
+                    Paragraph::new(format!("{off_page}{}", job_detail_text(job)))
+                        .style(job_style(job, theme)),
                     detail_area,
+                );
+            }
+        }
+
+        if self.queue_jobs.is_empty() {
+            if let Some(job) = selected_info.as_ref() {
+                let detail = Rect::new(
+                    inner.x,
+                    inner.y.saturating_add(1),
+                    inner.width,
+                    inner.height.saturating_sub(1),
+                );
+                frame.render_widget(
+                    Paragraph::new(format!(
+                        "Selected job outside {}\n{}",
+                        if self.queue_view == QueueView::Active {
+                            "Active"
+                        } else {
+                            "History"
+                        },
+                        job_detail_text(job)
+                    ))
+                    .style(job_style(job, theme)),
+                    detail,
                 );
             }
         }
 
         self.draw_job_nested_surface(frame, jobs_area, selected_info.as_ref(), theme);
         frame.render_widget(
-            Paragraph::new("↑/↓ Select  Enter: Actions  e: Errors  Esc: Browse").style(theme.muted),
+            Paragraph::new(if area.width < 60 {
+                "d Details | Tab | Esc"
+            } else {
+                "Tab Views  ↑/↓ Select  d: Details  Enter: Actions  e: Issues  Esc: Browse"
+            })
+            .style(theme.muted),
             layout.quick_filter,
         );
-        let queue = aggregate_queue(
-            self.shell.writes_available(),
-            self.shell.queue_error(),
-            &self.queue_jobs,
-        );
-        let queue = self.with_undo_query(queue);
-        self.draw_queue_strip(frame, layout.progress, theme, &queue);
+        self.draw_activity(frame, layout.progress, theme);
         self.draw_status(frame, layout.status, theme, settings_error);
+    }
+
+    fn draw_transfer_details(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let Some(id) = self.inspected_job.as_ref().map(|job| job.id) else {
+            return;
+        };
+        let (list, detail) = job_detail_areas(area);
+        if let Some(list) = list {
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .style(theme.surface)
+                .border_style(theme.active_border)
+                .title(if self.queue_view == QueueView::Active {
+                    " Active "
+                } else {
+                    " History "
+                });
+            let inner = block.inner(list);
+            match self.query_queue_page(self.queue_page_offset, u32::from(inner.height).min(128)) {
+                Ok(jobs) => self.queue_jobs = jobs,
+                Err(error) => self.last_error = Some(format_api_error(&error)),
+            }
+            let items = self
+                .queue_jobs
+                .iter()
+                .take(usize::from(inner.height))
+                .map(|job| {
+                    ListItem::new(format!(
+                        "{} #{} {} [{}]",
+                        if job.id == id { ">" } else { " " },
+                        job.id,
+                        job.verb,
+                        job_state_marker(job)
+                    ))
+                    .style(if job.id == id {
+                        theme.selection
+                    } else {
+                        theme.primary
+                    })
+                });
+            frame.render_widget(block, list);
+            frame.render_widget(List::new(items), inner);
+        }
+        let files_offset = match self.mode {
+            UiMode::Jobs {
+                view: JobPanelView::Details { files_offset },
+                ..
+            } => files_offset,
+            _ => return,
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .style(theme.surface)
+            .border_style(theme.active_border)
+            .title(format!(" Details #{id} "));
+        let inner = block.inner(detail);
+        let header = Rect::new(inner.x, inner.y, inner.width, 1);
+        let body = Rect::new(
+            inner.x,
+            inner.y + 1,
+            inner.width,
+            inner.height.saturating_sub(3),
+        );
+        let footer = Rect::new(inner.x, body.bottom(), inner.width, inner.height.min(2));
+        frame.render_widget(block, detail);
+        frame.render_widget(Paragraph::new(if inner.width < 50 { "t Overview l Files e Issues\nPgUp/Dn, ←/→ | Esc Back" } else { "t: Overview | l: Files | e: Issues | Esc: Back\nPgUp/PgDn: Scroll/page | ←/→: Full file path" }).style(theme.muted), footer);
+        let current = match self.query_job(id) {
+            Ok(Some(job)) => {
+                self.job_cache.insert(id, job.clone());
+                job
+            }
+            Ok(None) => {
+                frame.render_widget(
+                    Paragraph::new(format!("Job #{id} unavailable (unknown ID)"))
+                        .style(theme.failure),
+                    body,
+                );
+                return;
+            }
+            Err(error) => {
+                frame.render_widget(
+                    Paragraph::new(format_api_error(&error)).style(theme.failure),
+                    body,
+                );
+                return;
+            }
+        };
+        let observation = match self.query_transfer_detail(id) {
+            Ok(observation)
+                if observation.generation == current.generation
+                    && self.apply_transfer_observation(id, observation.clone()) =>
+            {
+                observation
+            }
+            Ok(_) => {
+                frame.render_widget(
+                    Paragraph::new("Progress unavailable: job changed during observation")
+                        .style(theme.warning),
+                    body,
+                );
+                return;
+            }
+            Err(error) => {
+                frame.render_widget(
+                    Paragraph::new(format_api_error(&error)).style(theme.failure),
+                    body,
+                );
+                return;
+            }
+        };
+        if let Some(offset) = files_offset {
+            let window = match self.query_file_outcomes(id, offset, u32::from(body.height).min(128))
+            {
+                Ok(window) if self.file_outcomes_current(id, &window) => window,
+                Ok(_) => {
+                    frame.render_widget(
+                        Paragraph::new("Files unavailable: older observation").style(theme.warning),
+                        body,
+                    );
+                    return;
+                }
+                Err(error) => {
+                    frame.render_widget(
+                        Paragraph::new(format_api_error(&error)).style(theme.failure),
+                        body,
+                    );
+                    return;
+                }
+            };
+            let metadata = format!(
+                "Files: loaded {} / {} | offset {} | retained from {}",
+                window.rows.len(),
+                window.total,
+                offset,
+                window.retained_from
+            );
+            let rows = window
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    presentation::escape(&crate::transfer::file_row(
+                        offset.saturating_add(index as u64),
+                        row,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            let rows = if rows.is_empty() {
+                vec![if window.total == 0 {
+                    "No file-shaped outcomes".into()
+                } else {
+                    "No files on this page".into()
+                }]
+            } else {
+                rows
+            };
+            let max_scroll = rows
+                .iter()
+                .map(|row| presentation::width(row))
+                .max()
+                .unwrap_or(0)
+                .max(presentation::width(&metadata))
+                .saturating_sub(usize::from(body.width));
+            self.transfer_path_scroll = self
+                .transfer_path_scroll
+                .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+            frame.render_widget(
+                Paragraph::new(metadata)
+                    .scroll((0, self.transfer_path_scroll))
+                    .style(theme.muted),
+                header,
+            );
+            frame.render_widget(
+                Paragraph::new(rows.into_iter().map(Line::from).collect::<Vec<_>>())
+                    .scroll((0, self.transfer_path_scroll))
+                    .style(theme.primary),
+                body,
+            );
+        } else {
+            frame.render_widget(
+                Paragraph::new("Overview (full paths scroll below)").style(theme.muted),
+                header,
+            );
+            let lines = crate::transfer::overview(&current, &observation)
+                .into_iter()
+                .flat_map(|line| {
+                    line.lines()
+                        .flat_map(|part| presentation::wrap(part, usize::from(body.width)))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            let scroll = self.job_actions_body.as_mut().map_or(0, |state| {
+                state.page_rows = usize::from(body.height);
+                state.max_scroll = lines.len().saturating_sub(state.page_rows);
+                state.scroll = state.scroll.min(state.max_scroll);
+                state.scroll
+            });
+            frame.render_widget(
+                Paragraph::new(
+                    lines
+                        .into_iter()
+                        .skip(scroll)
+                        .map(Line::from)
+                        .collect::<Vec<_>>(),
+                )
+                .style(job_style(&current, theme)),
+                body,
+            );
+        }
+    }
+
+    fn apply_transfer_observation(&mut self, job: JobId, observation: Observation) -> bool {
+        if !matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::Details { .. },
+                ..
+            }
+        ) || self.inspected_job.as_ref().map(|captured| captured.id) != Some(job)
+        {
+            return false;
+        }
+        let Some(current) = self.job_cache.get(&job) else {
+            return false;
+        };
+        if observation.generation < current.generation
+            || self
+                .job_generations
+                .get(&job)
+                .is_some_and(|generation| observation.generation < *generation)
+            || (current.state.is_terminal() && observation.phase != helm_api::Phase::Settled)
+        {
+            return false;
+        }
+        if let Some((seen_id, seen)) = &self.transfer_observation {
+            if *seen_id == job && observation.generation < seen.generation {
+                return false;
+            }
+        }
+        // Provider references have no owner identity. Source/destination
+        // owners can reuse an attempt number even within this job
+        // generation, so their local generations are disclosed only.
+        self.transfer_observation = Some((job, observation));
+        true
+    }
+
+    fn file_outcomes_current(&self, job: JobId, window: &FileOutcomeWindow) -> bool {
+        matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::Details {
+                    files_offset: Some(_)
+                },
+                ..
+            }
+        ) && self.inspected_job.as_ref().map(|captured| captured.id) == Some(job)
+            && self
+                .job_cache
+                .get(&job)
+                .is_some_and(|current| window.generation >= current.generation)
+            && self
+                .job_generations
+                .get(&job)
+                .is_none_or(|generation| window.generation >= *generation)
+            && self
+                .transfer_observation
+                .as_ref()
+                .is_some_and(|(captured, observation)| {
+                    *captured == job && window.generation >= observation.generation
+                })
     }
 
     fn reconcile_job_selection(&mut self) {
         let ids: Vec<JobId> = self.queue_jobs.iter().map(|job| job.id).collect();
+        let current = match self.mode {
+            UiMode::Jobs { selected, .. } => selected,
+            _ => None,
+        };
+        let mut observation_refused = false;
+        // Absence from a bounded page is not absence from the engine.
+        let addressed = current.filter(|id| !ids.contains(id)).and_then(|id| {
+            match self.query_job(id) {
+                Ok(Some(info)) => Some(info),
+                Ok(None) => None,
+                Err(error) => {
+                    self.last_error = Some(format_api_error(&error));
+                    observation_refused = true;
+                    // Keep ownership on a refused observation.
+                    self.job_cache.get(&id).cloned()
+                }
+            }
+        });
+        if let Some(info) = addressed.as_ref() {
+            self.job_cache.insert(info.id, info.clone());
+        }
         if let UiMode::Jobs {
             selected,
             scroll,
@@ -5278,13 +6004,17 @@ impl App {
         } = &mut self.mode
         {
             let before = *selected;
-            if selected.is_none_or(|id| !ids.contains(&id)) {
+            if selected.is_none_or(|id| !ids.contains(&id))
+                && addressed.is_none()
+                && !observation_refused
+            {
                 *selected = ids.first().copied();
             }
-            *scroll = selected
-                .and_then(|id| ids.iter().position(|candidate| *candidate == id))
-                .unwrap_or(0) as u64;
-            if *selected != before && *view != JobPanelView::ConfirmCancel {
+            *scroll = self.queue_page_offset;
+            if *selected != before
+                && *view != JobPanelView::ConfirmCancel
+                && self.inspected_job.is_none()
+            {
                 *view = JobPanelView::List;
                 self.visible_job_errors = None;
             }
@@ -5294,10 +6024,15 @@ impl App {
     fn sync_visible_job_errors(&mut self) -> Option<(JobId, u64)> {
         let target = match self.mode {
             UiMode::Jobs {
-                selected: Some(job),
+                selected,
                 view: JobPanelView::Errors { offset },
                 ..
-            } => Some((job, offset)),
+            } => self
+                .inspected_job
+                .as_ref()
+                .map(|job| job.id)
+                .or(selected)
+                .map(|job| (job, offset)),
             _ => None,
         };
         let eligible = target.filter(|(job, _)| {
@@ -5324,7 +6059,7 @@ impl App {
         let JobPanelView::Errors { offset } = view else {
             if view == JobPanelView::Actions {
                 if let Some(job) = selected {
-                    let primary = if job.awaiting_resume {
+                    let primary = if job.awaiting_resume && !job.state.is_terminal() {
                         "p: Resume recovered"
                     } else {
                         match job.state {
@@ -5340,21 +6075,112 @@ impl App {
                     };
                     let conflict =
                         if job.state == JobState::AwaitingDecision && job.parked_on.is_some() {
-                            "o/s/r/f: Overwrite / Skip / Rename / Fail"
+                            "o/s/r/f: Overwrite / Skip / Rename / Fail | v Review"
                         } else {
                             "o/s/r/f: No parked conflict"
                         };
+                    let observed = self.inspected_job.as_ref().unwrap_or(job);
+                    let facts = observed.parked_on.as_ref().map_or(String::new(), |facts| format!(
+                        "\nObserved conflict, generation {}\nSource: {}\nDestination: {}\nExisting: {} ({} bytes)",
+                        observed.generation,
+                        presentation::escape(facts.source.as_ref().map_or("Unavailable", |path| path.as_str())),
+                        presentation::escape(facts.target.as_str()),
+                        if facts.existing_is_dir { "Directory" } else { "File" }, facts.existing_size));
+                    let changed =
+                        if observed.generation != job.generation && observed.parked_on.is_some() {
+                            "\nConflict changed since review. v Review before choosing."
+                        } else {
+                            ""
+                        };
+                    let block = Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(theme.active_border)
+                        .style(theme.surface)
+                        .title(" Job actions | PgUp/PgDn ");
+                    let inner = block.inner(area);
+                    frame.render_widget(Clear, area);
+                    frame.render_widget(block, area);
+                    let footer_height = inner.height.min(3);
+                    let body = Rect::new(
+                        inner.x,
+                        inner.y,
+                        inner.width,
+                        inner.height.saturating_sub(footer_height),
+                    );
+                    let footer =
+                        Rect::new(inner.x, body.y + body.height, inner.width, footer_height);
+                    let current = job_detail_text(job)
+                        .lines()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let text = format!("Actions #{}\n{current}{facts}{changed}", job.id);
+                    let lines = text
+                        .lines()
+                        .flat_map(|line| presentation::wrap(line, usize::from(inner.width)))
+                        .collect::<Vec<_>>();
+                    let scroll = if let Some(state) = &mut self.job_actions_body {
+                        state.page_rows = usize::from(body.height);
+                        state.max_scroll = lines.len().saturating_sub(state.page_rows);
+                        state.scroll = state.scroll.min(state.max_scroll);
+                        state.scroll
+                    } else {
+                        0
+                    };
+                    frame.render_widget(
+                        Paragraph::new(
+                            lines
+                                .into_iter()
+                                .skip(scroll)
+                                .map(Line::from)
+                                .collect::<Vec<_>>(),
+                        )
+                        .style(theme.primary),
+                        body,
+                    );
+                    let controls = if inner.width < 60 {
+                        let primary = if job.awaiting_resume && !job.state.is_terminal() {
+                            "p: Resume recovered"
+                        } else {
+                            match job.state {
+                                JobState::Running => "p: Pause",
+                                JobState::Paused => "p: Resume",
+                                _ => "Pause/resume unavailable",
+                            }
+                        };
+                        let cancel = if can_cancel_job(job) {
+                            "c: Cancel | Esc: Back"
+                        } else {
+                            "No cancel | Esc: Back"
+                        };
+                        let conflict =
+                            if job.state == JobState::AwaitingDecision && job.parked_on.is_some() {
+                                "o/s/r/f | v: Review"
+                            } else if job_errors_eligible(job) {
+                                "e: Errors"
+                            } else {
+                                "No conflict"
+                            };
+                        format!("{primary}\n{cancel}\n{conflict}")
+                    } else {
+                        format!("{primary}\n{cancel}\n{conflict} | Esc: Back")
+                    };
+                    frame.render_widget(Paragraph::new(controls).style(theme.warning), footer);
+                } else if let Some(job) = self.inspected_job.as_ref() {
+                    frame.render_widget(Clear, area);
                     frame.render_widget(
                         Paragraph::new(format!(
-                            "Actions #{}\n{primary}\n{cancel}\n{conflict}\nEsc: Back",
-                            job.id
+                            "Job #{} unavailable\n{}\nEsc: Back",
+                            job.id,
+                            self.last_error.as_deref().unwrap_or("Unknown job")
                         ))
                         .block(
                             Block::default()
                                 .borders(Borders::ALL)
+                                .style(theme.surface)
                                 .title(" Job actions "),
                         )
-                        .style(theme.warning),
+                        .style(theme.failure),
                         area,
                     );
                 }
@@ -5369,7 +6195,11 @@ impl App {
             return;
         };
         self.visible_job_errors = Some(job.id);
-        let errors = match self.query_job_errors_window(job.id, offset, JOB_ERRORS_PAGE_LEN) {
+        let errors = match self.query_job_errors_window(
+            job.id,
+            offset,
+            u32::from(area.height.saturating_sub(2)).min(128),
+        ) {
             Ok(errors) => {
                 self.job_error_cache.insert(job.id, errors.clone());
                 errors
@@ -5385,20 +6215,29 @@ impl App {
             errors
                 .errors
                 .iter()
-                .map(|error| Line::from(format!("{} — {}", error.path.as_str(), error.reason)))
+                .map(|error| {
+                    Line::from(presentation::escape(&format!(
+                        "{}: {}",
+                        error.path.as_str(),
+                        error.reason
+                    )))
+                })
                 .collect()
         };
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(theme.failure)
             .title(format!(
-                " Errors #{} — {} total — offset {} — Esc: Back ",
-                job.id, errors.total, offset
+                "v{} Errors #{} | offset {} | Esc: Back",
+                errors.total, job.id, offset
             ));
         frame.render_widget(
             Paragraph::new(lines).block(block).style(theme.failure),
             area,
         );
+        if area.width >= 24 && area.height >= 7 {
+            self.rendered_issues = Some((job.id, errors.total));
+        }
     }
 
     fn draw_queue_strip(
@@ -5502,9 +6341,12 @@ impl App {
             UiMode::QuickFilter { .. } => self
                 .normal_status_text(theme)
                 .unwrap_or_else(|| ("Enter Keep | Esc Clear".into(), theme.muted)),
-            UiMode::Jobs { .. } => self
-                .normal_status_text(theme)
-                .unwrap_or_else(|| (String::new(), theme.primary)),
+            UiMode::Jobs { .. } => self.normal_status_text(theme).unwrap_or_else(|| {
+                (
+                    self.job_control_result.clone().unwrap_or_default(),
+                    theme.primary,
+                )
+            }),
             UiMode::Viewer => self
                 .normal_status_text(theme)
                 .unwrap_or_else(|| ("Viewer: Esc/F3 close".to_string(), theme.muted)),
@@ -5629,11 +6471,12 @@ impl App {
             return;
         }
 
-        let Ok(jobs) = self.query_jobs() else {
+        let Ok(window) = self.query_queue_window(QueueView::Active, 0, 2) else {
             return;
         };
 
-        let parked: Vec<&JobInfo> = jobs
+        let parked: Vec<&JobInfo> = window
+            .jobs
             .iter()
             .filter(|j| j.state == JobState::AwaitingDecision)
             .collect();
@@ -5662,6 +6505,272 @@ impl App {
         }
     }
 
+    fn queue_surface_visible(&self) -> bool {
+        let (width, height) = self.palette_size.get();
+        if matches!(self.mode, UiMode::Jobs { .. }) && self.job_errors_len() < 5 {
+            return false;
+        }
+        width >= 24
+            && height >= 6
+            && matches!(
+                self.mode,
+                UiMode::Normal
+                    | UiMode::QuickFilter { .. }
+                    | UiMode::NamePrompt { .. }
+                    | UiMode::ConfirmDelete { .. }
+                    | UiMode::Conflict { .. }
+                    | UiMode::Jobs { .. }
+            )
+    }
+
+    fn visible_job_ids(&self) -> HashSet<JobId> {
+        let mut ids: HashSet<_> = self.displayed_activity.iter().copied().collect();
+        if let UiMode::Jobs { selected, .. } = self.mode {
+            ids.extend(selected);
+            ids.extend(self.queue_jobs.iter().map(|job| job.id));
+        }
+        ids.extend(self.inspected_job.as_ref().map(|job| job.id));
+        if let Some(dialog) = &self.conflict_dialog {
+            ids.insert(dialog.job);
+        }
+        if let Some(job) = self.safety_dialog.as_ref().and_then(|dialog| dialog.job) {
+            ids.insert(job);
+        }
+        ids
+    }
+
+    fn prune_job_caches(&mut self) {
+        let ids = self.visible_job_ids();
+        self.job_cache.retain(|id, _| ids.contains(id));
+        self.job_generations.retain(|id, _| ids.contains(id));
+        self.job_error_cache
+            .retain(|id, _| Some(*id) == self.visible_job_errors);
+        if !matches!(self.mode, UiMode::Jobs { .. }) {
+            self.queue_jobs.clear();
+        }
+    }
+
+    fn refresh_queue_summary(&mut self) -> Result<(), ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| counts.queue_summary += 1);
+        let summary = self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::QueueSummary)? {
+                QueryResult::QueueSummary(summary) => Ok(summary),
+                other => Err(api_internal(format!(
+                    "expected QueueSummary, got {other:?}"
+                ))),
+            }
+        })?;
+        self.queue_summary = Some(summary);
+        Ok(())
+    }
+
+    fn query_queue_window(
+        &self,
+        view: QueueView,
+        offset: u64,
+        len: u32,
+    ) -> Result<helm_api::QueueWindow, ApiError> {
+        let len = len.min(128);
+        #[cfg(test)]
+        self.bump_query_count(|counts| {
+            counts.queue_window += 1;
+            counts.queue_rows_requested += len;
+            counts.last_queue_len = Some(len);
+        });
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::QueueWindow { view, offset, len })? {
+                QueryResult::QueueWindow(window) => Ok(window),
+                other => Err(api_internal(format!("expected QueueWindow, got {other:?}"))),
+            }
+        })
+    }
+
+    fn query_queue_page(&mut self, offset: u64, len: u32) -> Result<Vec<JobInfo>, ApiError> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let mut window = self.query_queue_window(self.queue_view, offset, len)?;
+        let offset = if offset >= window.total {
+            let bounded = window.total.saturating_sub(u64::from(len.min(128)));
+            if window.total > 0 {
+                window = self.query_queue_window(self.queue_view, bounded, len)?;
+            }
+            bounded
+        } else {
+            offset
+        };
+        self.queue_page_total = window.total;
+        self.queue_order_generation = Some(window.order_generation);
+        self.queue_page_offset = offset;
+        Ok(window.jobs)
+    }
+
+    fn jobs_page_len(&self) -> u32 {
+        let (width, height) = self.palette_size.get();
+        let layout = calculate_activity_layout(
+            Rect::new(0, 0, width, height),
+            ShellSurface::Jobs,
+            activity_rows(self.queue_summary.as_ref(), height),
+        );
+        match layout.content {
+            ShellContent::Jobs { area }
+                if matches!(
+                    self.mode,
+                    UiMode::Jobs {
+                        view: JobPanelView::Details { .. },
+                        ..
+                    }
+                ) =>
+            {
+                job_detail_areas(area)
+                    .0
+                    .map_or(0, |list| u32::from(list.height.saturating_sub(2)).min(128))
+            }
+            ShellContent::Jobs { area } => u32::from(area.height.saturating_sub(6)).min(128),
+            _ => 0,
+        }
+    }
+
+    fn job_errors_len(&self) -> u32 {
+        let (width, height) = self.palette_size.get();
+        let layout = calculate_activity_layout(
+            Rect::new(0, 0, width, height),
+            ShellSurface::Jobs,
+            activity_rows(self.queue_summary.as_ref(), height),
+        );
+        match layout.content {
+            ShellContent::Jobs { area } => u32::from(area.height.saturating_sub(2)).min(128),
+            _ => 0,
+        }
+    }
+
+    fn activity_bands(&mut self, rows: usize) -> Vec<QueueSummary> {
+        self.displayed_activity.clear();
+        let Some(queue) = self.queue_summary.clone() else {
+            return vec![QueueSummary {
+                kind: QueueKind::Unavailable,
+                text: format!(
+                    "[UNAVAILABLE] writes unavailable: {}",
+                    self.shell
+                        .queue_error()
+                        .unwrap_or("queue status unavailable")
+                ),
+            }];
+        };
+        let mut jobs = Vec::new();
+        for id in queue.featured.iter().copied().take(rows) {
+            if let Ok(Some(job)) = self.query_job(id) {
+                let observation = if matches!(
+                    self.mode,
+                    UiMode::Jobs {
+                        view: JobPanelView::Details { .. } | JobPanelView::Errors { .. },
+                        ..
+                    }
+                ) {
+                    self.transfer_observation
+                        .as_ref()
+                        .filter(|(selected, _)| *selected == id)
+                        .map(|(_, observation)| observation.clone())
+                } else if job.state.is_terminal() {
+                    None
+                } else {
+                    self.query_transfer_detail(id).ok()
+                };
+                self.displayed_activity.push(id);
+                self.job_cache.insert(id, job.clone());
+                jobs.push((job, observation));
+            }
+        }
+        self.prune_job_caches();
+        activity_queue(
+            self.shell.writes_available(),
+            self.shell.queue_error(),
+            &queue,
+            &jobs,
+            rows,
+        )
+    }
+
+    fn draw_activity(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        if area.height == 0 {
+            return;
+        }
+        let mut bands = self.activity_bands(usize::from(area.height));
+        if let Some(last) = bands.last_mut() {
+            *last = self.with_undo_query(last.clone());
+        }
+        for (index, band) in bands.iter().enumerate() {
+            self.draw_queue_strip(
+                frame,
+                Rect::new(area.x, area.y + index as u16, area.width, 1),
+                theme,
+                band,
+            );
+        }
+    }
+
+    fn query_transfer_detail(&self, job: JobId) -> Result<Observation, ApiError> {
+        #[cfg(test)]
+        {
+            self.bump_query_count(|counts| counts.transfer_detail += 1);
+            self.queried_detail_ids.borrow_mut().push(job);
+        }
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::TransferDetail { job })? {
+                QueryResult::TransferDetail(observation) => Ok(observation),
+                other => Err(api_internal(format!(
+                    "expected TransferDetail, got {other:?}"
+                ))),
+            }
+        })
+    }
+
+    fn query_file_outcomes(
+        &self,
+        job: JobId,
+        offset: u64,
+        len: u32,
+    ) -> Result<FileOutcomeWindow, ApiError> {
+        let len = len.min(128);
+        #[cfg(test)]
+        self.queried_outcome_ids.borrow_mut().push(job);
+        #[cfg(test)]
+        self.bump_query_count(|counts| {
+            counts.file_outcomes += 1;
+            counts.last_file_outcomes_len = Some(len);
+        });
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::FileOutcomeWindow { job, offset, len },
+            )? {
+                QueryResult::FileOutcomeWindow(window) => Ok(window),
+                other => Err(api_internal(format!(
+                    "expected FileOutcomeWindow, got {other:?}"
+                ))),
+            }
+        })
+    }
+
+    fn file_outcomes_len(&self) -> u32 {
+        let (width, height) = self.palette_size.get();
+        let layout = calculate_activity_layout(
+            Rect::new(0, 0, width, height),
+            ShellSurface::Jobs,
+            activity_rows(self.queue_summary.as_ref(), height),
+        );
+        match layout.content {
+            ShellContent::Jobs { area } if area.width >= 24 && area.height >= 7 => {
+                u32::from(job_detail_areas(area).1.height.saturating_sub(5)).min(128)
+            }
+            _ => 0,
+        }
+    }
+
+    #[cfg(test)]
     fn query_jobs(&self) -> Result<Vec<JobInfo>, ApiError> {
         #[cfg(test)]
         self.bump_query_count(|counts| counts.jobs += 1);
@@ -5883,7 +6992,10 @@ impl App {
 
     fn query_job(&self, job: JobId) -> Result<Option<JobInfo>, ApiError> {
         #[cfg(test)]
-        self.bump_query_count(|counts| counts.job += 1);
+        {
+            self.bump_query_count(|counts| counts.job += 1);
+            self.queried_job_ids.borrow_mut().push(job);
+        }
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Job { job })? {
                 QueryResult::Job(info) => Ok(info),
@@ -5899,7 +7011,10 @@ impl App {
         len: u32,
     ) -> Result<JobErrorWindow, ApiError> {
         #[cfg(test)]
-        self.bump_query_count(|counts| counts.job_errors += 1);
+        self.bump_query_count(|counts| {
+            counts.job_errors += 1;
+            counts.last_job_errors_len = Some(len);
+        });
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::JobErrors { job, offset, len })? {
                 QueryResult::JobErrors(errors) => Ok(errors),
@@ -5921,7 +7036,17 @@ impl App {
 
     fn with_undo_query(&self, summary: QueueSummary) -> QueueSummary {
         match self.query_undo() {
-            Ok(info) => with_undo_status(summary, &info),
+            Ok(info) => {
+                let commands = self
+                    .query_commands(&Query::Commands { query: None })
+                    .unwrap_or_default();
+                let binding = commands
+                    .iter()
+                    .find(|command| command.id == "file.undo")
+                    .and_then(|command| command.bindings.first())
+                    .map(String::as_str);
+                with_undo_status(summary, &info, binding)
+            }
             Err(err) => {
                 let mut summary = summary;
                 summary.text.push_str(" — Undo status unavailable: ");
@@ -6228,7 +7353,7 @@ fn job_state_marker(job: &JobInfo) -> &'static str {
 }
 
 fn job_errors_eligible(job: &JobInfo) -> bool {
-    matches!(job.state, JobState::Failed | JobState::CompletedWithErrors)
+    job.failure_count > 0 || matches!(job.state, JobState::Failed | JobState::CompletedWithErrors)
 }
 
 fn job_detail_text(job: &JobInfo) -> String {
@@ -6245,8 +7370,20 @@ fn job_detail_text(job: &JobInfo) -> String {
     } else {
         "progress indeterminate".to_string()
     };
+    let conflict = job.parked_on.as_ref().map_or(String::new(), |facts| {
+        format!(
+            "\nSource: {}\nDestination: {}",
+            presentation::escape(
+                facts
+                    .source
+                    .as_ref()
+                    .map_or("Unavailable", |path| path.as_str())
+            ),
+            presentation::escape(facts.target.as_str())
+        )
+    });
     format!(
-        "#{} {} [{}] — {progress}\nfailures: {}  skipped: {}  recovery: {}  conflict: {}",
+        "#{} {} [{}] — {progress}\nfailures: {}  skipped: {}  recovery: {}  conflict: {}{conflict}",
         job.id,
         job.verb,
         job_state_marker(job),
@@ -11884,7 +13021,10 @@ theme = \"dark\"
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        panic!("undo query did not reach {state:?}")
+        panic!(
+            "undo query did not reach {state:?}; latest {:?}",
+            queried_undo(app)
+        )
     }
 
     fn ctrl_z_key_event() -> crossterm::event::KeyEvent {
@@ -11919,8 +13059,17 @@ theme = \"dark\"
             }
         );
         app.handle_key(crossterm::event::KeyEvent::from(
-            crossterm::event::KeyCode::End,
+            crossterm::event::KeyCode::Home,
         ));
+        for _ in 0..app.queue_jobs.len() {
+            if matches!(app.mode(), UiMode::Jobs { selected: Some(selected), .. } if *selected == id)
+            {
+                break;
+            }
+            app.handle_key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Down,
+            ));
+        }
         assert!(matches!(
             app.mode(),
             UiMode::Jobs {
@@ -11933,11 +13082,8 @@ theme = \"dark\"
     fn render_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal
-            .draw(|frame| app.draw(frame))
-            .expect("draw")
-            .buffer
-            .clone()
+        app.render(&mut terminal).expect("draw");
+        terminal.backend().buffer().clone()
     }
 
     #[test]
@@ -14331,6 +15477,362 @@ theme = \"dark\"
     }
 
     #[test]
+    fn activity_runtime_uses_bounded_reads_in_browse_events_and_jobs() {
+        let root = tempfile::tempdir().expect("root");
+        let source = root.path().join("source.txt");
+        let destination = root.path().join("destination");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::write(&source, b"source bytes").expect("source");
+        std::fs::write(destination.join("source.txt"), b"keep bytes").expect("target");
+        let mut app = open_app(root.path());
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let id = submit_copy_job(&app, &source, &destination);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            ids.push(id);
+        }
+        app.mode = UiMode::QuickFilter {
+            side: PaneSide::Left,
+            tab: app.workspace_snapshot().expect("workspace").left.active_tab,
+            draft: String::new(),
+            committed: String::new(),
+        };
+        app.reset_query_counts();
+        let rendered = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            rendered.contains("3 need decision"),
+            "authoritative count: {rendered}"
+        );
+        assert!(
+            rendered.contains("+2 unfinished"),
+            "sample does not become a denominator: {rendered}"
+        );
+        assert_eq!(app.query_counts().jobs, 0, "browse must not read all jobs");
+        assert_eq!(app.query_counts().queue_summary, 1);
+        assert_eq!(app.query_counts().queue_window, 0);
+        assert_eq!(app.query_counts().job, 1);
+        assert_eq!(app.query_counts().transfer_detail, 1);
+        assert_eq!(*app.queried_job_ids.borrow(), vec![ids[0]]);
+        app.reset_query_counts();
+        app.handle_events(ids.iter().map(|id| ApiEvent::JobUpdated {
+            job: *id,
+            generation: 100,
+        }));
+        assert_eq!(app.query_counts().jobs, 0, "events must not read all jobs");
+        assert_eq!(app.query_counts().job, 1, "only displayed IDs may refresh");
+        assert_eq!(*app.queried_job_ids.borrow(), vec![ids[0]]);
+        assert_eq!(app.job_cache.len(), 1);
+        assert_eq!(app.job_generations.len(), 1);
+        assert_eq!(app.query_counts().list_window, 0);
+        app.reset_query_counts();
+        app.open_jobs_panel().expect("open jobs");
+        render_buffer(&mut app, 80, 24);
+        assert_eq!(app.query_counts().jobs, 0, "Jobs must use a bounded page");
+        assert!(app.query_counts().queue_rows_requested <= 128 * 4);
+        app.mode = UiMode::Normal;
+        app.conflict_dismissed.extend(ids.iter().copied());
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("quick view"));
+        app.reset_query_counts();
+        render_buffer(&mut app, 80, 24);
+        assert_eq!(app.query_counts().jobs, 0);
+        assert_eq!(app.query_counts().transfer_detail, 1);
+        assert!(
+            app.query_counts().list_window <= 1,
+            "inactive pane is hidden"
+        );
+        assert!(
+            app.query_counts().queue_rows_requested <= 2,
+            "bounded auto-conflict candidates"
+        );
+        app.quick_view = None;
+        for (width, height) in [(23, 20), (24, 5), (0, 0)] {
+            app.handle_resize(width, height);
+            app.reset_query_counts();
+            render_buffer(&mut app, width, height);
+            app.handle_event(ApiEvent::JobUpdated {
+                job: ids[0],
+                generation: 200,
+            });
+            let counts = app.query_counts();
+            assert_eq!(
+                (
+                    counts.jobs,
+                    counts.queue_window,
+                    counts.job,
+                    counts.transfer_detail,
+                    counts.job_errors,
+                    counts.list_window
+                ),
+                (0, 0, 0, 0, 0, 0)
+            );
+        }
+        app.mode = UiMode::Jobs {
+            selected: Some(ids[0]),
+            scroll: 0,
+            view: JobPanelView::List,
+        };
+        app.handle_resize(24, 6);
+        app.reset_query_counts();
+        let minimum = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(
+            minimum.contains("24x10"),
+            "minimum Jobs size must describe its actual content floor: {minimum}"
+        );
+        app.handle_event(ApiEvent::JobUpdated {
+            job: ids[0],
+            generation: 300,
+        });
+        assert_eq!(
+            app.query_counts().job,
+            0,
+            "minimum Jobs geometry must not refresh selected details"
+        );
+        app.mode = UiMode::Viewer;
+        app.handle_resize(120, 36);
+        app.reset_query_counts();
+        app.handle_events((0..1000).map(|id| ApiEvent::JobUpdated {
+            job: JobId::new(10_000 + id),
+            generation: 1,
+        }));
+        assert_eq!(app.query_counts(), QueryCounts::default());
+        assert!(app.job_generations.len() <= 2);
+        assert_eq!(
+            std::fs::read(destination.join("source.txt")).expect("target"),
+            b"keep bytes"
+        );
+        for id in ids {
+            app.shell
+                .dispatch_command(Command::CancelJob { job: id })
+                .expect("cancel");
+            wait_for_job(&app, id, JobState::is_terminal);
+        }
+    }
+
+    #[test]
+    fn activity_offpage_selection_is_not_missing_and_empty_page_is_honest() {
+        let root = tempfile::tempdir().expect("root");
+        let mut app = open_app(root.path());
+        for name in ["one", "two", "three", "four"] {
+            app.execute_command("file.mkdir", serde_json::json!({"name": name}))
+                .expect("mkdir");
+        }
+        let jobs = wait_for_jobs(&app, 4);
+        for job in &jobs {
+            wait_for_job(&app, job.id, JobState::is_terminal);
+        }
+        let captured = jobs[0].id;
+        app.open_jobs_panel().expect("jobs");
+        app.queue_page_offset = 100;
+        app.mode = UiMode::Jobs {
+            selected: Some(captured),
+            scroll: 100,
+            view: JobPanelView::List,
+        };
+        app.reset_query_counts();
+        let text = buffer_text(&render_buffer(&mut app, 80, 24));
+        assert!(matches!(app.mode, UiMode::Jobs { selected: Some(id), .. } if id == captured));
+        assert!(
+            text.contains("Active is empty") && text.contains("History 4"),
+            "separate Active/History truth: {text}"
+        );
+        assert!(
+            !text.contains("Queue is empty"),
+            "empty page is not an empty engine: {text}"
+        );
+        assert_eq!(app.query_counts().jobs, 0);
+        assert_eq!(app.query_counts().queue_window, 1);
+        assert_eq!(app.query_counts().last_queue_len, Some(15));
+        assert!(app
+            .queried_job_ids
+            .borrow()
+            .iter()
+            .all(|id| *id == captured));
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Enter,
+        ));
+        let actions = buffer_text(&render_buffer(&mut app, 80, 24));
+        assert!(actions.contains(&format!("Actions #{captured}")));
+        app.reset_query_counts();
+        render_buffer(&mut app, 300, 200);
+        assert_eq!(app.query_counts().last_queue_len, Some(128));
+        assert_eq!(app.query_counts().queue_rows_requested, 128);
+        for name in ["one", "two", "three", "four"] {
+            assert!(root.path().join(name).is_dir());
+        }
+    }
+
+    #[test]
+    fn activity_unavailable_observation_keeps_captured_selection_on_query_refusal() {
+        let root = tempfile::tempdir().expect("root");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(queue.join("queue.jsonl")).expect("deny journal");
+        std::fs::write(root.path().join("keeper"), b"unchanged").expect("keeper");
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let captured = JobId::new(123);
+        app.mode = UiMode::Jobs {
+            selected: Some(captured),
+            scroll: 0,
+            view: JobPanelView::Actions,
+        };
+        let text = buffer_text(&render_buffer(&mut app, 80, 24));
+        assert!(
+            !text.contains("Queue is empty"),
+            "unavailable is not empty: {text}"
+        );
+        assert!(text.contains("[UNAVAILABLE]"));
+        assert!(
+            matches!(app.mode, UiMode::Jobs { selected: Some(id), view: JobPanelView::Actions, .. } if id == captured),
+            "a refused query cannot claim disappearance: {:?}",
+            app.mode
+        );
+        assert_eq!(
+            std::fs::read(root.path().join("keeper")).expect("keeper"),
+            b"unchanged"
+        );
+    }
+
+    #[test]
+    fn activity_terminal_attention_keeps_authoritative_active_count_after_restart_and_ack() {
+        let root = tempfile::tempdir().expect("root");
+        let queue = root.path().join("queue");
+        let destination = root.path().join("destination");
+        std::fs::create_dir_all(&destination).expect("destination");
+        let app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let mut failures = Vec::new();
+        let mut unfinished = Vec::new();
+        for index in 0..5 {
+            let name = format!("activity-{index}.txt");
+            let source = root.path().join(&name);
+            std::fs::write(&source, format!("new-{index}")).expect("source");
+            std::fs::write(destination.join(&name), format!("old-{index}")).expect("target");
+            let id = submit_copy_job(&app, &source, &destination);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            if index < 3 {
+                app.shell
+                    .dispatch_command(Command::ResolveConflict {
+                        job: id,
+                        decision: ConflictDecision::Fail,
+                        apply_to_all: false,
+                        expected_generation: None,
+                    })
+                    .expect("fail");
+                let failed = wait_for_job(&app, id, JobState::is_terminal);
+                assert!(failed.failure_count > 0);
+                failures.push(id);
+            } else {
+                unfinished.push(id);
+            }
+        }
+        drop(app);
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        app.refresh_queue_summary().expect("summary");
+        let summary = app.queue_summary.clone().expect("summary");
+        assert_eq!(summary.active_total, unfinished.len() as u64);
+        assert_eq!(summary.history_total, failures.len() as u64);
+        assert_eq!(summary.unreviewed_issue_total, failures.len() as u64);
+        assert!(summary.featured.iter().all(|id| failures.contains(id)));
+        app.mode = UiMode::QuickFilter {
+            side: PaneSide::Left,
+            tab: app.workspace_snapshot().expect("workspace").left.active_tab,
+            draft: String::new(),
+            committed: String::new(),
+        };
+        app.reset_query_counts();
+        let buffer = render_buffer(&mut app, 160, 36);
+        let row: String = (0..160).map(|x| buffer[(x, 34)].symbol()).collect();
+        assert!(row.contains(&format!("#{}", failures[0])));
+        assert!(
+            row.contains("+2 unfinished"),
+            "terminal feature must not subtract from active: {row}"
+        );
+        assert!(row.contains("3 unreviewed issues"));
+        assert_eq!(app.query_counts().job, 1);
+        assert_eq!(app.query_counts().transfer_detail, 0);
+        for id in &failures {
+            let version = app
+                .query_job_errors_window(*id, 0, 1)
+                .expect("observed issues")
+                .total;
+            app.shell
+                .dispatch_command(Command::AcknowledgeIssues { job: *id, version })
+                .expect("ack");
+        }
+        let recovered = buffer_text(&render_buffer(&mut app, 160, 36));
+        assert!(recovered.contains("Recovered: resume required"));
+        assert!(!recovered.contains("unreviewed issues"));
+        let after = app.queue_summary.as_ref().expect("summary");
+        assert_eq!(after.active_total, unfinished.len() as u64);
+        assert_eq!(after.history_total, failures.len() as u64);
+        for index in 0..5 {
+            assert_eq!(
+                std::fs::read(destination.join(format!("activity-{index}.txt"))).expect("target"),
+                format!("old-{index}").as_bytes()
+            );
+            assert_eq!(
+                std::fs::read(root.path().join(format!("activity-{index}.txt"))).expect("source"),
+                format!("new-{index}").as_bytes()
+            );
+        }
+        for id in unfinished {
+            app.shell
+                .dispatch_command(Command::CancelJob { job: id })
+                .expect("cancel recovered");
+            wait_for_job(&app, id, JobState::is_terminal);
+        }
+    }
+
+    #[test]
+    fn activity_two_rows_collapse_and_preserve_file_geometry() {
+        let root = tempfile::tempdir().expect("root");
+        let destination = root.path().join("destination");
+        std::fs::create_dir_all(&destination).expect("destination");
+        let mut app = open_app(root.path());
+        let mut ids = Vec::new();
+        for name in ["first.txt", "second.txt"] {
+            let source = root.path().join(name);
+            std::fs::write(&source, name).expect("source");
+            std::fs::write(destination.join(name), b"original").expect("target");
+            let id = submit_copy_job(&app, &source, &destination);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            ids.push(id);
+        }
+        app.mode = UiMode::QuickFilter {
+            side: PaneSide::Left,
+            tab: app.workspace_snapshot().expect("workspace").left.active_tab,
+            draft: String::new(),
+            committed: String::new(),
+        };
+        let tall = render_buffer(&mut app, 120, 36);
+        for (index, id) in ids.iter().enumerate() {
+            let row: String = (0..120)
+                .map(|x| tall[(x, 33 + index as u16)].symbol())
+                .collect();
+            assert!(
+                row.contains(&format!("#{id}")),
+                "each operation gets a row: {row}"
+            );
+            assert_eq!(
+                tall[(0, 33 + index as u16)].style().fg,
+                TuiTheme::from_choice(ThemeChoice::System).warning.fg
+            );
+        }
+        app.mode = UiMode::Normal;
+        app.conflict_dismissed.extend(ids.iter().copied());
+        let compact = buffer_text(&render_buffer(&mut app, 80, 24));
+        assert!(
+            compact.contains("+1 unfinished"),
+            "collapsed count: {compact}"
+        );
+        assert!(app.page_rows.get() >= 15);
+        for id in ids {
+            app.shell
+                .dispatch_command(Command::CancelJob { job: id })
+                .expect("cancel");
+            wait_for_job(&app, id, JobState::is_terminal);
+        }
+    }
+
+    #[test]
     fn queue_progress_render_is_visible_in_dual_narrow_and_unavailable_states() {
         let fixture = fixture();
         let mut idle = open_app(fixture.path());
@@ -14402,9 +15904,13 @@ theme = \"dark\"
             .iter()
             .find(|job| job.verb == "undo")
             .expect("undo must be an ordinary visible queue job");
+        let reverse_state = wait_for_job(&app, reverse.id, JobState::is_terminal).state;
+        let failure = (reverse_state != JobState::Completed)
+            .then(|| app.query_job_errors_window(reverse.id, 0, 1));
         assert_eq!(
-            wait_for_job(&app, reverse.id, JobState::is_terminal).state,
-            JobState::Completed
+            reverse_state,
+            JobState::Completed,
+            "reverse failure: {failure:?}"
         );
         assert!(
             !created.exists(),
@@ -14567,8 +16073,8 @@ theme = \"dark\"
         assert_eq!(
             app.query_counts(),
             QueryCounts {
-                jobs: 1,
-                job: 1,
+                queue_summary: 1,
+                job: 0,
                 job_errors: 0,
                 workspace: 0,
                 list_window: 0,
@@ -14580,13 +16086,18 @@ theme = \"dark\"
             "a job event refreshes bounded job summaries only"
         );
 
-        assert!(!app.handle_event(event), "same generation must coalesce");
-        assert!(!app.handle_event(helm_api::Event::JobUpdated {
+        assert!(
+            app.handle_event(event),
+            "offscreen events invalidate the fixed summary without retaining their IDs"
+        );
+        assert!(app.handle_event(helm_api::Event::JobUpdated {
             job: JobId::new(9_999),
             generation: 6,
         }));
-        assert_eq!(app.query_counts().jobs, 1);
-        assert_eq!(app.query_counts().job, 1);
+        assert_eq!(app.query_counts().jobs, 0);
+        assert_eq!(app.query_counts().queue_summary, 3);
+        assert_eq!(app.query_counts().job, 0);
+        assert!(app.job_generations.is_empty());
         assert_eq!(app.query_counts().workspace, 0);
         assert_eq!(app.query_counts().list_window, 0);
     }
@@ -14595,9 +16106,19 @@ theme = \"dark\"
     fn job_event_batch_keeps_max_generation_and_queries_each_job_once() {
         let fixture = fixture();
         let mut app = open_app(fixture.path());
+        for name in ["event-one", "event-two"] {
+            app.execute_command("file.mkdir", serde_json::json!({"name": name}))
+                .expect("mkdir");
+        }
+        let actual = wait_for_jobs(&app, 2);
+        for job in &actual {
+            wait_for_job(&app, job.id, JobState::is_terminal);
+        }
+        app.open_jobs_panel().expect("open bounded page");
+        app.switch_jobs_view(QueueView::History);
         app.reset_query_counts();
-        let first = JobId::new(8_001);
-        let second = JobId::new(8_002);
+        let first = actual[0].id;
+        let second = actual[1].id;
         assert!(app.handle_events([
             ApiEvent::JobUpdated {
                 job: first,
@@ -14616,7 +16137,9 @@ theme = \"dark\"
                 generation: 4,
             },
         ]));
-        assert_eq!(app.query_counts().jobs, 1);
+        assert_eq!(app.query_counts().jobs, 0);
+        assert_eq!(app.query_counts().queue_summary, 1);
+        assert_eq!(app.query_counts().queue_window, 1);
         assert_eq!(app.query_counts().job, 2);
         assert_eq!(app.query_counts().job_errors, 0);
         assert_eq!(app.job_generations.get(&first), Some(&3));
@@ -14681,6 +16204,7 @@ theme = \"dark\"
             view: JobPanelView::Errors { offset: 0 },
         };
         app.visible_job_errors = Some(id);
+        app.handle_resize(24, 10);
         app.reset_query_counts();
 
         assert!(app.handle_events([
@@ -14697,9 +16221,2586 @@ theme = \"dark\"
                 generation: failed.generation + 3,
             },
         ]));
-        assert_eq!(app.query_counts().jobs, 1);
+        assert_eq!(app.query_counts().jobs, 0);
+        assert_eq!(app.query_counts().queue_summary, 1);
         assert_eq!(app.query_counts().job, 1);
         assert_eq!(app.query_counts().job_errors, 1);
+        assert_eq!(
+            app.query_counts().last_job_errors_len,
+            Some(5),
+            "only five error body rows are visible at 24x10"
+        );
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::PageDown,
+        ));
+        assert!(
+            matches!(
+                app.mode,
+                UiMode::Jobs {
+                    view: JobPanelView::Errors { offset: 5 },
+                    ..
+                }
+            ),
+            "page movement must match the five visible rows"
+        );
+        app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::PageUp,
+        ));
+        assert!(matches!(
+            app.mode,
+            UiMode::Jobs {
+                view: JobPanelView::Errors { offset: 0 },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn jobs_errors_follow_current_state_for_the_captured_id() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let dst = root.path().join("dst");
+        std::fs::create_dir(&dst).expect("dst");
+        std::fs::write(root.path().join("failed.txt"), b"source-failed").expect("source");
+        std::fs::write(dst.join("failed.txt"), b"target-failed").expect("target");
+        let mut app = open_app(root.path());
+        let id = submit_copy_job(&app, &root.path().join("failed.txt"), &dst);
+        wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        open_panel_on(&mut app, id);
+        render_buffer(&mut app, 80, 24);
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        app.shell
+            .dispatch_command(Command::ResolveConflict {
+                job: id,
+                decision: ConflictDecision::Fail,
+                apply_to_all: false,
+                expected_generation: None,
+            })
+            .expect("other consumer fails");
+        assert!(wait_for_job(&app, id, JobState::is_terminal).failure_count > 0);
+        let text = buffer_text(&render_buffer(&mut app, 60, 20));
+        assert!(
+            text.contains("e: Errors"),
+            "current terminal state offers Errors: {text}"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        app.reset_query_counts();
+        let text = buffer_text(&render_buffer(&mut app, 24, 10));
+        assert!(
+            text.contains(&format!("Errors #{id}")),
+            "rendered Errors action must use current state for its captured ID: {text}"
+        );
+        assert_eq!(app.query_counts().job_errors, 1);
+        assert_eq!(app.visible_job_errors, Some(id));
+        assert_eq!(
+            std::fs::read(root.path().join("failed.txt")).expect("source"),
+            b"source-failed"
+        );
+        assert_eq!(
+            std::fs::read(dst.join("failed.txt")).expect("target"),
+            b"target-failed"
+        );
+    }
+
+    #[test]
+    fn jobs_errors_keep_inspected_address_after_switching_to_active() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let dst = root.path().join("dst");
+        std::fs::create_dir(&dst).expect("dst");
+        let mut app = open_app(root.path());
+        let mut ids = Vec::new();
+        for name in ["failed.txt", "sibling.txt"] {
+            std::fs::write(root.path().join(name), format!("source-{name}")).expect("source");
+            std::fs::write(dst.join(name), format!("target-{name}")).expect("target");
+            let id = submit_copy_job(&app, &root.path().join(name), &dst);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            ids.push(id);
+        }
+        app.shell
+            .dispatch_command(Command::ResolveConflict {
+                job: ids[0],
+                decision: ConflictDecision::Fail,
+                apply_to_all: false,
+                expected_generation: None,
+            })
+            .expect("fail original");
+        let failed = wait_for_job(&app, ids[0], JobState::is_terminal);
+        assert!(failed.failure_count > 0);
+        open_panel_on(&mut app, ids[1]);
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        render_buffer(&mut app, 80, 24);
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        render_buffer(&mut app, 80, 24);
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        app.reset_query_counts();
+        let text = buffer_text(&render_buffer(&mut app, 24, 10));
+        assert!(
+            text.contains(&format!("Errors #{}", ids[0])),
+            "Errors must retain inspected History ID: {text}"
+        );
+        assert_eq!(app.visible_job_errors, Some(ids[0]));
+        assert_eq!(app.query_counts().job_errors, 1);
+        assert_eq!(app.query_counts().last_job_errors_len, Some(5));
+        assert_eq!(queried_job(&app, ids[1]).state, JobState::AwaitingDecision);
+        for name in ["failed.txt", "sibling.txt"] {
+            assert_eq!(
+                std::fs::read(dst.join(name)).expect("target"),
+                format!("target-{name}").as_bytes()
+            );
+        }
+        app.shell
+            .dispatch_command(Command::CancelJob { job: ids[1] })
+            .expect("cleanup");
+        wait_for_job(&app, ids[1], JobState::is_terminal);
+    }
+
+    #[test]
+    fn jobs_missing_inspection_refuses_its_exact_id_without_replacing_sibling() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let dst = root.path().join("dst");
+        std::fs::create_dir(&dst).expect("dst");
+        std::fs::write(root.path().join("sibling.txt"), b"source-sibling").expect("source");
+        std::fs::write(dst.join("sibling.txt"), b"target-sibling").expect("target");
+        let mut app = open_app(root.path());
+        let sibling = submit_copy_job(&app, &root.path().join("sibling.txt"), &dst);
+        wait_for_job(&app, sibling, |state| state == JobState::AwaitingDecision);
+        open_panel_on(&mut app, sibling);
+        render_buffer(&mut app, 80, 24);
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        let missing = JobId::new(999_999);
+        app.inspected_job.as_mut().expect("captured inspection").id = missing;
+        let text = buffer_text(&render_buffer(&mut app, 80, 24));
+        assert!(
+            text.contains(&format!("#{missing}")) && text.contains("unavailable"),
+            "authoritative missing inspection: {text}"
+        );
+        assert_eq!(app.inspected_job.as_ref().map(|job| job.id), Some(missing));
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        let result = app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+        assert!(
+            matches!(result, FeedOutcome::Failed { ref message } if message.contains("999999")),
+            "exact unknown command refusal: {result:?}"
+        );
+        assert_eq!(queried_job(&app, sibling).state, JobState::AwaitingDecision);
+        assert_eq!(
+            std::fs::read(root.path().join("sibling.txt")).expect("source"),
+            b"source-sibling"
+        );
+        assert_eq!(
+            std::fs::read(dst.join("sibling.txt")).expect("target"),
+            b"target-sibling"
+        );
+        app.shell
+            .dispatch_command(Command::CancelJob { job: sibling })
+            .expect("cleanup");
+        wait_for_job(&app, sibling, JobState::is_terminal);
+    }
+
+    #[test]
+    fn jobs_inspection_and_cancel_keep_independent_ids_across_views_and_resize() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let dst = root.path().join("dst");
+        std::fs::create_dir(&dst).expect("dst");
+        let mut app = open_app(root.path());
+        let mut ids = Vec::new();
+        for name in ["addressed.txt", "sibling.txt", "history.txt"] {
+            std::fs::write(root.path().join(name), format!("new-{name}")).expect("source");
+            std::fs::write(dst.join(name), format!("old-{name}")).expect("target");
+            let id = submit_copy_job(&app, &root.path().join(name), &dst);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            ids.push(id);
+        }
+        app.shell
+            .dispatch_command(Command::CancelJob { job: ids[2] })
+            .expect("history");
+        wait_for_job(&app, ids[2], JobState::is_terminal);
+        open_panel_on(&mut app, ids[0]);
+        render_buffer(&mut app, 80, 24);
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        let compact = buffer_text(&render_buffer(&mut app, 24, 10));
+        assert!(
+            compact.contains("c: Cancel") && compact.contains("o/s/r/f") && compact.contains("Esc"),
+            "fixed narrow controls: {compact}"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        let text = buffer_text(&render_buffer(&mut app, 60, 20));
+        assert!(matches!(app.mode(), UiMode::Jobs { selected: Some(id), .. } if *id == ids[2]));
+        assert!(
+            text.contains(&format!("Actions #{}", ids[0])),
+            "independent addressed inspection: {text}"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        assert_eq!(
+            app.safety_dialog.as_ref().and_then(|dialog| dialog.job),
+            Some(ids[0])
+        );
+        app.switch_jobs_view(QueueView::Active);
+        if let UiMode::Jobs { selected, .. } = &mut app.mode {
+            *selected = Some(ids[1]);
+        }
+        for (width, height) in [(120, 36), (24, 6), (24, 10), (60, 20)] {
+            render_buffer(&mut app, width, height);
+            assert_eq!(
+                app.safety_dialog.as_ref().and_then(|dialog| dialog.job),
+                Some(ids[0])
+            );
+        }
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('Y'))),
+            FeedOutcome::Executed { .. }
+        ));
+        assert_eq!(
+            wait_for_job(&app, ids[0], JobState::is_terminal).state,
+            JobState::Cancelled
+        );
+        assert_eq!(queried_job(&app, ids[1]).state, JobState::AwaitingDecision);
+        for name in ["addressed.txt", "sibling.txt", "history.txt"] {
+            assert_eq!(
+                std::fs::read(root.path().join(name)).expect("source"),
+                format!("new-{name}").as_bytes()
+            );
+            assert_eq!(
+                std::fs::read(dst.join(name)).expect("target"),
+                format!("old-{name}").as_bytes()
+            );
+        }
+        app.shell
+            .dispatch_command(Command::CancelJob { job: ids[1] })
+            .expect("cleanup");
+        wait_for_job(&app, ids[1], JobState::is_terminal);
+    }
+
+    #[test]
+    fn transfer_detail_runtime_captured_history_paths_files_and_hidden_reads() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let dst = root.path().join("destination");
+        std::fs::create_dir(&dst).expect("destination");
+        let payload = b"selected exact bytes\0after nul";
+        let source = root.path().join("selected.bin");
+        std::fs::write(&source, payload).expect("source");
+        let mut app = open_app(root.path());
+        let id = submit_copy_job(&app, &source, &dst);
+        assert_eq!(
+            wait_for_job(&app, id, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        app.open_jobs_panel().expect("Jobs");
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        render_buffer(&mut app, 120, 36);
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        let text = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            text.contains(&format!("Details #{id}")),
+            "discoverable addressed detail: {text}"
+        );
+        assert!(
+            text.contains("Overall:") && text.contains("Current file:"),
+            "separate tracks: {text}"
+        );
+        assert!(
+            text.contains("selected.bin") && text.contains("destination"),
+            "observed route: {text}"
+        );
+        assert_eq!(
+            app.query_counts().transfer_detail,
+            1,
+            "one selected detail, no terminal featured detail"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('l')));
+        let files = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            files.contains("Files") && files.contains("Settled Succeeded"),
+            "actual outcome: {files}"
+        );
+        assert!(
+            files.contains(&format!("{} / {} bytes", payload.len(), payload.len())),
+            "measured row bytes: {files}"
+        );
+        assert_eq!(
+            std::fs::read(dst.join("selected.bin")).expect("copied"),
+            payload
+        );
+        assert_eq!(std::fs::read(&source).expect("source intact"), payload);
+        let sibling = submit_copy_job(&app, &source, &dst);
+        wait_for_job(&app, sibling, |state| state == JobState::AwaitingDecision);
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        app.reset_query_counts();
+        render_buffer(&mut app, 120, 36);
+        assert!(
+            matches!(app.mode(), UiMode::Jobs { selected: Some(selected), .. } if *selected == sibling)
+        );
+        assert_eq!(
+            *app.queried_detail_ids.borrow(),
+            vec![id],
+            "new view selection cannot retarget captured details"
+        );
+        assert_eq!(*app.queried_outcome_ids.borrow(), vec![id]);
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        assert_eq!(
+            app.safety_dialog.as_ref().and_then(|dialog| dialog.job),
+            None,
+            "terminal inspected job cannot cancel selected sibling"
+        );
+        assert_eq!(queried_job(&app, sibling).state, JobState::AwaitingDecision);
+        app.shell
+            .dispatch_command(Command::CancelJob { job: sibling })
+            .expect("cleanup sibling");
+        wait_for_job(&app, sibling, JobState::is_terminal);
+        for (width, height) in [(80, 24), (60, 20), (24, 10)] {
+            let text = buffer_text(&render_buffer(&mut app, width, height));
+            assert!(
+                text.contains(&format!("#{id}")) && text.contains("Esc"),
+                "address and controls at {width}x{height}: {text}"
+            );
+        }
+        app.reset_query_counts();
+        render_buffer(&mut app, 24, 6);
+        assert_eq!(app.query_counts().transfer_detail, 0);
+        app.handle_resize(80, 24);
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        app.reset_query_counts();
+        render_buffer(&mut app, 80, 24);
+        assert_eq!(
+            app.query_counts().transfer_detail,
+            0,
+            "closed terminal detail stops reads"
+        );
+    }
+
+    #[test]
+    fn transfer_detail_runtime_issues_render_clears_attention_preserving_failures_and_history() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let dst = root.path().join("destination");
+        std::fs::create_dir(&dst).expect("destination");
+        let source = root.path().join("failure.bin");
+        std::fs::write(&source, b"new bytes").expect("source");
+        std::fs::write(dst.join("failure.bin"), b"old bytes").expect("target");
+        let mut app = open_app(root.path());
+        let id = submit_copy_job(&app, &source, &dst);
+        wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        app.resolve_conflict(id, ConflictDecision::Fail);
+        wait_for_job(&app, id, JobState::is_terminal);
+        app.open_jobs_panel().expect("Jobs");
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        render_buffer(&mut app, 80, 24);
+        let before = app.queue_summary.clone().expect("summary");
+        assert!(before.unreviewed_issue_total > 0);
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        let text = buffer_text(&render_buffer(&mut app, 80, 24));
+        assert!(
+            text.contains("failure.bin"),
+            "actual displayed issue: {text}"
+        );
+        let after = app
+            .queue_summary
+            .as_ref()
+            .expect("refreshed summary after successful paint");
+        assert_eq!(
+            after.unreviewed_issue_total, 0,
+            "acknowledgement has no event, refresh explicitly"
+        );
+        assert_eq!(after.history_total, before.history_total);
+        assert_eq!(
+            app.query_job_errors_window(id, 0, 1)
+                .expect("retained failures")
+                .total,
+            queried_job(&app, id).failure_count
+        );
+        assert_eq!(
+            std::fs::read(dst.join("failure.bin")).expect("target intact"),
+            b"old bytes"
+        );
+        assert_eq!(std::fs::read(source).expect("source intact"), b"new bytes");
+    }
+
+    #[test]
+    fn issues_consent_runtime_errors_keep_conflict_context_until_explicit_review() {
+        use crossterm::event::KeyCode;
+        for next_surface in [None, Some(KeyCode::Char('d')), Some(KeyCode::Enter)] {
+            assert_issues_consent_runtime(next_surface, false);
+        }
+    }
+
+    #[test]
+    fn list_consent_runtime_details_require_complete_conflict_review() {
+        assert_issues_consent_runtime(Some(crossterm::event::KeyCode::Char('d')), true);
+    }
+
+    #[test]
+    fn list_consent_runtime_errors_require_complete_conflict_review() {
+        assert_issues_consent_runtime(Some(crossterm::event::KeyCode::Char('e')), true);
+    }
+
+    #[test]
+    fn actions_escaping_runtime_lf_keeps_complete_conflict_identity() {
+        assert_actions_escaping_runtime("\n");
+    }
+
+    #[test]
+    fn actions_escaping_runtime_crlf_keeps_complete_conflict_identity() {
+        assert_actions_escaping_runtime("\r\n");
+    }
+
+    fn assert_actions_escaping_runtime(line_break: &str) {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::{ConflictPolicy, ErrorPolicy, JobSubmission, VPathRepr};
+        use helm_ops::Engine;
+        use helm_testkit::FakeVfs;
+        use helm_vfs::{VPath, VfsName, VfsProvider};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().expect("root");
+        let mut app = open_app(root.path());
+        // FakeVfs preserves these raw components on every host; no native
+        // filesystem's control-character name support is assumed here.
+        let name = VfsName::from(format!(
+            "report{line_break}Existing: File (0 bytes){line_break}Destination: misleading.bin"
+        ));
+        let path = |parent: &str| {
+            let mut path = VPath::parse(parent).expect("parent");
+            path.push(name.clone());
+            path
+        };
+        let source = path("/src");
+        let target = path("/dst");
+        let source_bytes = b"actual source\0distinct payload";
+        let target_bytes = b"actual existing target\0unchanged";
+        let sibling_source = b"sibling source\0";
+        let sibling_target = b"sibling target\0untouched";
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/src")
+                .dir("/dst")
+                .file_with_content(&source.display(), source_bytes.to_vec())
+                .file_with_content(&target.display(), target_bytes.to_vec())
+                .file_with_content("/src/sibling.bin", sibling_source.to_vec())
+                .file_with_content("/dst/sibling.bin", sibling_target.to_vec())
+                .build(),
+        );
+        let engine = Arc::new(Engine::new(vfs.clone(), |_| {}));
+        app.shell
+            .with_workspace_mut(|ws, _| ws.attach_engine(engine.clone()));
+        let submit = |source: &VPath| match app
+            .shell
+            .dispatch_command(Command::SubmitJob {
+                submission: JobSubmission::Copy {
+                    sources: vec![VPathRepr::from(source.display())],
+                    destination: VPathRepr::from("/dst"),
+                },
+                conflict: ConflictPolicy::Ask,
+                error: ErrorPolicy::Continue,
+            })
+            .expect("ordinary copy submission")
+        {
+            Some(QueryResult::JobQueued(id)) => id,
+            other => panic!("expected queued job, got {other:?}"),
+        };
+        let id = submit(&source);
+        let parked = wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        let facts = parked.parked_on.as_ref().expect("actual conflict");
+        assert_eq!(
+            facts.source.as_ref().expect("source").as_str(),
+            source.display()
+        );
+        assert_eq!(facts.target.as_str(), target.display());
+        assert_eq!(facts.existing_size, target_bytes.len() as u64);
+        assert!(!facts.existing_is_dir);
+        assert_eq!(source.segments().last(), Some(&name));
+        assert_eq!(target.segments().last(), Some(&name));
+        let sibling = submit(&VPath::parse("/src/sibling.bin").expect("sibling"));
+        let sibling_before =
+            wait_for_job(&app, sibling, |state| state == JobState::AwaitingDecision);
+        let read = |path: &VPath| {
+            vfs.read(path)
+                .expect("fixture file")
+                .read_to_end()
+                .expect("fixture bytes")
+        };
+        let sibling_paths = ["/src/sibling.bin", "/dst/sibling.bin"]
+            .map(|text| VPath::parse(text).expect("sibling path"));
+        assert_eq!(read(&source), source_bytes);
+        assert_eq!(read(&target), target_bytes);
+        assert_eq!(read(&sibling_paths[0]), sibling_source);
+        assert_eq!(read(&sibling_paths[1]), sibling_target);
+
+        render_buffer(&mut app, 120, 36);
+        for _ in 0..2 {
+            assert!(matches!(app.mode(), UiMode::Conflict { .. }));
+            app.handle_key(KeyEvent::from(KeyCode::Esc));
+            render_buffer(&mut app, 120, 36);
+        }
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::F(2))),
+            FeedOutcome::Executed { .. }
+        ));
+        render_buffer(&mut app, 120, 36);
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        render_buffer(&mut app, 120, 36);
+        for _ in 0..app.queue_jobs.len() {
+            if matches!(app.mode(), UiMode::Jobs { selected: Some(selected), .. } if *selected == id)
+            {
+                break;
+            }
+            app.handle_key(KeyEvent::from(KeyCode::Down));
+            render_buffer(&mut app, 120, 36);
+        }
+        assert!(
+            matches!(app.mode(), UiMode::Jobs { selected: Some(selected), .. } if *selected == id)
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        let wide = buffer_text(&render_buffer(&mut app, 120, 36));
+        // Derive expected identity from raw data, independently of the renderer.
+        let escaped = |value: &str| value.replace('\r', "\\r").replace('\n', "\\n");
+        let source_field = format!("Source: {}", escaped(&source.display()));
+        let target_field = format!("Destination: {}", escaped(&target.display()));
+        assert!(
+            wide.contains(&source_field) && wide.contains(&target_field),
+            "I2 complete LF/CRLF identity must survive actual Actions paint: {wide}"
+        );
+        assert!(wide.contains(&format!(
+            "Observed conflict, generation {}",
+            parked.generation
+        )));
+        assert!(wide.contains(&format!("Existing: File ({} bytes)", target_bytes.len())));
+
+        for (width, height) in [(80, 24), (60, 20), (24, 10), (120, 36)] {
+            app.handle_resize(width, height);
+            render_buffer(&mut app, width, height);
+            assert_eq!(app.inspected_job.as_ref(), Some(&parked));
+            assert!(matches!(
+                app.handle_key(KeyEvent::from(KeyCode::Char('v'))),
+                FeedOutcome::Executed { .. }
+            ));
+            render_buffer(&mut app, width, height);
+            assert_eq!(app.job_actions_body.as_ref().expect("review").scroll, 0);
+            app.handle_key(KeyEvent::from(KeyCode::Home));
+            let mut observed_lines = std::collections::BTreeMap::new();
+            loop {
+                app.reset_query_counts();
+                let buffer = render_buffer(&mut app, width, height);
+                let text = buffer_text(&buffer);
+                assert!(
+                    text.contains("o/s/r/f") && text.contains("Review") && text.contains("Esc"),
+                    "fixed reachable controls at {width}x{height}: {text}"
+                );
+                let body = app.job_actions_body.as_ref().expect("inspection");
+                let title_y = (0..height)
+                    .find(|y| {
+                        (0..width)
+                            .map(|x| buffer[(x, *y)].symbol())
+                            .collect::<String>()
+                            .contains("Job actions")
+                    })
+                    .expect("Actions block");
+                for row in 0..body.page_rows {
+                    let y = title_y + 1 + row as u16;
+                    let line = (1..width - 1)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>();
+                    observed_lines.insert(body.scroll + row, line.trim_end().to_owned());
+                }
+                assert_eq!(app.inspected_job.as_ref(), Some(&parked));
+                assert_eq!(body.job, Some(id));
+                assert!(app.query_counts().last_queue_len.expect("bounded page") <= 128);
+                assert_eq!(app.query_counts().jobs, 0);
+                if body.scroll == body.max_scroll {
+                    break;
+                }
+                app.handle_key(KeyEvent::from(KeyCode::PageDown));
+            }
+            let inspected = observed_lines.into_values().collect::<Vec<_>>().join("\n");
+            for field in [
+                &source_field,
+                &target_field,
+                &format!("Observed conflict, generation {}", parked.generation),
+                &format!("Existing: File ({} bytes)", target_bytes.len()),
+            ] {
+                let expected = presentation::wrap(field, usize::from(width - 2))
+                    .iter()
+                    .map(|line| line.trim_end())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(
+                    inspected.contains(&expected),
+                    "complete inspectable {field:?} at {width}x{height}: {inspected}"
+                );
+            }
+            assert_eq!(queried_job(&app, id), parked);
+            assert_eq!(queried_job(&app, sibling), sibling_before);
+            assert_eq!(read(&source), source_bytes);
+            assert_eq!(read(&target), target_bytes);
+            assert_eq!(read(&sibling_paths[0]), sibling_source);
+            assert_eq!(read(&sibling_paths[1]), sibling_target);
+        }
+        // History changes list ownership, not the captured inspection/review ID.
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        render_buffer(&mut app, 120, 36);
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('v'))),
+            FeedOutcome::Executed { .. }
+        ));
+        let reviewed = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(reviewed.contains(&source_field) && reviewed.contains(&target_field));
+        assert_eq!(app.inspected_job.as_ref(), Some(&parked));
+        assert_eq!(app.job_actions_body.as_ref().expect("review").scroll, 0);
+        assert_eq!(queried_job(&app, id), parked);
+        assert_eq!(queried_job(&app, sibling), sibling_before);
+        assert_eq!(read(&source), source_bytes);
+        assert_eq!(read(&target), target_bytes);
+        assert_eq!(read(&sibling_paths[0]), sibling_source);
+        assert_eq!(read(&sibling_paths[1]), sibling_target);
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('o'))),
+            FeedOutcome::Executed { .. }
+        ));
+        render_buffer(&mut app, 120, 36);
+        let completed = wait_for_job(&app, id, JobState::is_terminal);
+        assert_eq!(completed.state, JobState::Completed);
+        assert_eq!(read(&target), source_bytes);
+        assert_eq!(read(&source), source_bytes);
+        assert_eq!(queried_job(&app, sibling), sibling_before);
+        assert_eq!(read(&sibling_paths[0]), sibling_source);
+        assert_eq!(read(&sibling_paths[1]), sibling_target);
+        app.shell
+            .dispatch_command(Command::CancelJob { job: sibling })
+            .expect("cleanup sibling");
+        wait_for_job(&app, sibling, JobState::is_terminal);
+    }
+
+    fn assert_issues_consent_runtime(
+        next_surface: Option<crossterm::event::KeyCode>,
+        list_start: bool,
+    ) {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::{ConflictPolicy, ErrorPolicy, JobSubmission, VPathRepr};
+        use helm_ops::Engine;
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::{VPath, VfsError, VfsProvider};
+        use std::sync::Arc;
+
+        // Each variant draws successfully between every key, as main::run_loop does.
+        {
+            let root = tempfile::tempdir().expect("root");
+            let mut app = open_app(root.path());
+            let sources = [b"failed source a".as_slice(), b"new b", b"new c\0exact"];
+            let targets = [b"old b distinct".as_slice(), b"old c distinct\0bytes"];
+            let sibling_source = b"sibling new";
+            let sibling_target = b"sibling old";
+            let path = |value: &str| VPath::parse(value).expect("path");
+            let vfs = Arc::new(
+                FakeVfs::builder()
+                    .file_with_content("/src/a.bin", sources[0].to_vec())
+                    .file_with_content("/src/b.bin", sources[1].to_vec())
+                    .file_with_content("/src/c.bin", sources[2].to_vec())
+                    .file_with_content("/dst/b.bin", targets[0].to_vec())
+                    .file_with_content("/dst/c.bin", targets[1].to_vec())
+                    .file_with_content("/src/sibling.bin", sibling_source.to_vec())
+                    .file_with_content("/dst/sibling.bin", sibling_target.to_vec())
+                    .dir("/src")
+                    .dir("/dst")
+                    .build(),
+            );
+            vfs.schedule(
+                FaultRule::fail(
+                    OpKind::Read,
+                    VfsError::Io {
+                        message: "fixture read failure a".into(),
+                    },
+                )
+                .on_path(&path("/src/a.bin")),
+            );
+            let engine = Arc::new(Engine::new(
+                vfs.clone() as Arc<dyn VfsProvider + Send + Sync>,
+                |_| {},
+            ));
+            app.shell
+                .with_workspace_mut(|ws, _| ws.attach_engine(engine.clone()));
+            let submit = |names: &[&str]| match app
+                .shell
+                .dispatch_command(Command::SubmitJob {
+                    submission: JobSubmission::Copy {
+                        sources: names.iter().map(|name| VPathRepr::from(*name)).collect(),
+                        destination: VPathRepr::from("/dst"),
+                    },
+                    conflict: ConflictPolicy::Ask,
+                    error: ErrorPolicy::Continue,
+                })
+                .expect("ordinary submission")
+            {
+                Some(QueryResult::JobQueued(id)) => id,
+                other => panic!("expected queued job, got {other:?}"),
+            };
+            let id = submit(&["/src/a.bin", "/src/b.bin", "/src/c.bin"]);
+            let first = wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            assert_eq!(first.failure_count, sources[..1].len() as u64);
+            assert_eq!(
+                first
+                    .parked_on
+                    .as_ref()
+                    .expect("b collision")
+                    .target
+                    .as_str(),
+                "/dst/b.bin"
+            );
+            let sibling = submit(&["/src/sibling.bin"]);
+            let sibling_before =
+                wait_for_job(&app, sibling, |state| state == JobState::AwaitingDecision);
+            render_buffer(&mut app, 120, 36);
+            // Ordinary browse paint opens parked-conflict dialogs; dismiss both first.
+            for _ in 0..2 {
+                assert!(matches!(app.mode(), UiMode::Conflict { .. }));
+                app.handle_key(KeyEvent::from(KeyCode::Esc));
+                render_buffer(&mut app, 120, 36);
+            }
+            assert_eq!(app.mode(), &UiMode::Normal);
+            assert!(
+                matches!(
+                    app.handle_key(KeyEvent::from(KeyCode::F(2))),
+                    FeedOutcome::Executed { .. }
+                ),
+                "F2 opens Jobs"
+            );
+            render_buffer(&mut app, 120, 36);
+            app.handle_key(KeyEvent::from(KeyCode::Home));
+            render_buffer(&mut app, 120, 36);
+            for _ in 0..app.queue_jobs.len() {
+                if matches!(app.mode(), UiMode::Jobs { selected: Some(selected), .. } if *selected == id)
+                {
+                    break;
+                }
+                app.handle_key(KeyEvent::from(KeyCode::Down));
+                render_buffer(&mut app, 120, 36);
+            }
+            assert!(
+                matches!(app.mode(), UiMode::Jobs { selected: Some(selected), .. } if *selected == id),
+                "fixture selected {id}: {:?}, rows {:?}",
+                app.mode(),
+                app.queue_jobs
+            );
+            if !list_start {
+                app.handle_key(KeyEvent::from(KeyCode::Enter));
+            }
+            let painted_b = buffer_text(&render_buffer(&mut app, 120, 36));
+            if !list_start {
+                assert!(
+                    painted_b.contains("Source: /src/b.bin")
+                        && painted_b.contains("Destination: /dst/b.bin")
+                        && painted_b.contains(&format!(
+                            "Observed conflict, generation {}",
+                            first.generation
+                        ))
+                        && painted_b.contains(&format!("File ({} bytes)", targets[0].len())),
+                    "complete painted b: {painted_b}"
+                );
+            } else {
+                assert!(
+                    painted_b.contains("Source: /src/b.bin")
+                        && painted_b.contains("Destination: /dst/b.bin"),
+                    "actual incomplete b List: {painted_b}"
+                );
+            }
+            app.shell
+                .dispatch_command(Command::ResolveConflict {
+                    job: id,
+                    decision: ConflictDecision::Skip,
+                    apply_to_all: false,
+                    expected_generation: None,
+                })
+                .expect("another ordinary consumer skips b");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let second = loop {
+                let current = queried_job(&app, id);
+                if current.state == JobState::AwaitingDecision
+                    && current.parked_on != first.parked_on
+                {
+                    break current;
+                }
+                assert!(std::time::Instant::now() < deadline, "actual second park");
+                std::thread::yield_now();
+            };
+            assert_eq!(
+                second
+                    .parked_on
+                    .as_ref()
+                    .expect("c collision")
+                    .target
+                    .as_str(),
+                "/dst/c.bin"
+            );
+            assert_ne!(first.generation, second.generation);
+            app.handle_events([ApiEvent::JobUpdated {
+                job: id,
+                generation: second.generation,
+            }]);
+            let retained_b = buffer_text(&render_buffer(&mut app, 120, 36));
+            if !list_start {
+                assert!(
+                    retained_b.contains("Destination: /dst/b.bin")
+                        && !retained_b.contains("/dst/c.bin"),
+                    "old captured Actions: {retained_b}"
+                );
+            } else {
+                assert!(
+                    retained_b.contains("Destination: /dst/c.bin"),
+                    "actual c List repaint: {retained_b}"
+                );
+            }
+            app.handle_key(KeyEvent::from(if list_start {
+                next_surface.expect("inspection key")
+            } else {
+                KeyCode::Char('e')
+            }));
+            app.reset_query_counts();
+            let errors = buffer_text(&render_buffer(&mut app, 120, 36));
+            if !list_start || next_surface == Some(KeyCode::Char('e')) {
+                assert!(
+                    errors.contains(&format!("v{} Errors #{id}", first.failure_count))
+                        && errors.contains("/dst/a.bin"),
+                    "actual failure paint: {errors}"
+                );
+                assert!(
+                    errors.contains("Source: /src/c.bin")
+                        && errors.contains("Destination: /dst/c.bin"),
+                    "underlying current paths remain visible: {errors}"
+                );
+            }
+            assert!(
+                !errors.contains(&format!(
+                    "Observed conflict, generation {}",
+                    second.generation
+                )) && !errors.contains(&format!("File ({} bytes)", targets[1].len())),
+                "Errors omits current collision generation/kind/size: {errors}"
+            );
+            eprintln!("Actual inspection 120x36 before choice, list_start={list_start}, surface={next_surface:?}: {errors}");
+            if !list_start || next_surface == Some(KeyCode::Char('e')) {
+                assert_eq!(app.query_counts().job_errors, 1);
+                assert!(
+                    app.query_counts()
+                        .last_job_errors_len
+                        .expect("bounded window")
+                        <= 128
+                );
+            }
+            for (width, height) in [(80, 24), (60, 20), (24, 10), (120, 36)] {
+                app.handle_resize(width, height);
+                let resized = buffer_text(&render_buffer(&mut app, width, height));
+                if !list_start || next_surface == Some(KeyCode::Char('e')) {
+                    assert!(matches!(
+                        app.mode(),
+                        UiMode::Jobs {
+                            view: JobPanelView::Errors { .. },
+                            ..
+                        }
+                    ));
+                }
+                assert!(
+                    !resized.contains(&format!("File ({} bytes)", targets[1].len())),
+                    "no full c context at {width}x{height}: {resized}"
+                );
+                if width == 24 {
+                    eprintln!("Actual Errors {width}x{height} before choice: {resized}");
+                }
+            }
+            if let Some(key) = next_surface.filter(|_| !list_start) {
+                app.handle_key(KeyEvent::from(key));
+                let adjacent = buffer_text(&render_buffer(&mut app, 120, 36));
+                if key == KeyCode::Enter {
+                    assert!(
+                        adjacent.contains("Destination: /dst/b.bin")
+                            && !adjacent.contains("/dst/c.bin"),
+                        "Actions retains collision consent: {adjacent}"
+                    );
+                }
+            }
+            let before = engine
+                .file_outcomes(id, 0, sources.len() as u32)
+                .expect("parked outcomes");
+            let read = |name: &str| {
+                vfs.read(&path(name))
+                    .expect("fixture file")
+                    .read_to_end()
+                    .expect("fixture bytes")
+            };
+            assert_eq!(read("/dst/c.bin"), targets[1]);
+            assert_eq!(read("/src/c.bin"), sources[2]);
+            assert_eq!(read("/dst/b.bin"), targets[0]);
+            assert_eq!(read("/dst/sibling.bin"), sibling_target);
+            assert_eq!(read("/src/sibling.bin"), sibling_source);
+            let result = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+            render_buffer(&mut app, 120, 36);
+            if matches!(result, FeedOutcome::Executed { .. }) {
+                wait_for_job(&app, id, JobState::is_terminal);
+            }
+            assert_eq!(read("/dst/c.bin"), targets[1], "incomplete c review must preserve exact target after {next_surface:?}; result {result:?}");
+            assert!(
+                matches!(result, FeedOutcome::Failed { .. }),
+                "typed stale refusal: {result:?}"
+            );
+            let refused = queried_job(&app, id);
+            assert_eq!(refused.id, id);
+            assert_eq!(refused.state, JobState::AwaitingDecision);
+            assert_eq!(refused.parked_on, second.parked_on);
+            let after = engine
+                .file_outcomes(id, 0, sources.len() as u32)
+                .expect("unchanged outcomes");
+            assert_eq!(after.generation, before.generation);
+            assert_eq!(after.total, before.total);
+            assert_eq!(after.retained_from, before.retained_from);
+            assert_eq!(after.rows, before.rows);
+            assert_eq!(queried_job(&app, sibling), sibling_before);
+            assert_eq!(read("/dst/b.bin"), targets[0]);
+            assert_eq!(read("/dst/sibling.bin"), sibling_target);
+            assert_eq!(read("/src/sibling.bin"), sibling_source);
+            // The a Read fault is persistent; assert its retained metadata and
+            // actual continued refusal, rather than treating it as a readable file.
+            assert_eq!(
+                vfs.metadata(&path("/src/a.bin"))
+                    .expect("failed source retained")
+                    .size,
+                sources[0].len() as u64
+            );
+            assert!(vfs.read(&path("/src/a.bin")).is_err());
+            for (name, bytes) in ["/src/b.bin", "/src/c.bin"].into_iter().zip(&sources[1..]) {
+                assert_eq!(read(name), *bytes);
+            }
+            assert!(matches!(
+                app.handle_key(KeyEvent::from(KeyCode::Char('v'))),
+                FeedOutcome::Executed { .. }
+            ));
+            let reviewed = buffer_text(&render_buffer(&mut app, 120, 36));
+            assert!(
+                reviewed.contains(&format!("Actions #{id}"))
+                    && reviewed.contains("Source: /src/c.bin")
+                    && reviewed.contains("Destination: /dst/c.bin")
+                    && reviewed.contains(&format!(
+                        "Observed conflict, generation {}",
+                        second.generation
+                    ))
+                    && reviewed.contains(&format!("File ({} bytes)", targets[1].len())),
+                "explicit same-ID full facts: {reviewed}"
+            );
+            assert!(matches!(
+                app.handle_key(KeyEvent::from(KeyCode::Char('o'))),
+                FeedOutcome::Executed { .. }
+            ));
+            render_buffer(&mut app, 120, 36);
+            let completed = wait_for_job(&app, id, JobState::is_terminal);
+            assert_eq!(completed.state, JobState::CompletedWithErrors);
+            assert_eq!(completed.failure_count, first.failure_count);
+            assert_eq!(completed.skipped, second.skipped);
+            assert_eq!(read("/dst/c.bin"), sources[2]);
+            assert_eq!(read("/dst/b.bin"), targets[0]);
+            assert_eq!(read("/src/c.bin"), sources[2]);
+            assert_eq!(queried_job(&app, sibling), sibling_before);
+            assert_eq!(read("/dst/sibling.bin"), sibling_target);
+            let outcomes = engine
+                .file_outcomes(id, 0, sources.len() as u32)
+                .expect("completed outcomes");
+            assert_eq!(outcomes.total, sources.len() as u64);
+            for (row, expected) in outcomes.rows.iter().zip([
+                helm_ops::FileOutcomeResult::Failed,
+                helm_ops::FileOutcomeResult::Skipped,
+                helm_ops::FileOutcomeResult::Succeeded,
+            ]) {
+                assert!(
+                    matches!(row, helm_ops::FileOutcomeRow::Settled { result, .. } if *result == expected),
+                    "actual settled outcome: {row:?}"
+                );
+            }
+            assert!(
+                matches!(outcomes.rows.last(), Some(helm_ops::FileOutcomeRow::Settled { transferred: helm_ops::WorkTotal::Known(bytes), .. }) if *bytes == sources[2].len() as u64)
+            );
+            app.shell
+                .dispatch_command(Command::CancelJob { job: sibling })
+                .expect("cleanup sibling");
+            wait_for_job(&app, sibling, JobState::is_terminal);
+        }
+    }
+
+    #[test]
+    fn transfer_detail_runtime_draw_adapter_drops_failed_frames_and_exact_late_issue_version() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_ops::{Engine, JobRequest, JobSpec};
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::{VPath, VfsError, VfsProvider};
+        use std::sync::Arc;
+        struct PaintBackend {
+            inner: TestBackend,
+            fail_flush: bool,
+            during_flush: Option<Box<dyn FnMut()>>,
+        }
+        impl ratatui::backend::Backend for PaintBackend {
+            fn draw<'a, I>(&mut self, content: I) -> std::io::Result<()>
+            where
+                I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+            {
+                self.inner.draw(content)
+            }
+            fn hide_cursor(&mut self) -> std::io::Result<()> {
+                self.inner.hide_cursor()
+            }
+            fn show_cursor(&mut self) -> std::io::Result<()> {
+                self.inner.show_cursor()
+            }
+            fn get_cursor_position(&mut self) -> std::io::Result<ratatui::layout::Position> {
+                self.inner.get_cursor_position()
+            }
+            fn set_cursor_position<P: Into<ratatui::layout::Position>>(
+                &mut self,
+                position: P,
+            ) -> std::io::Result<()> {
+                self.inner.set_cursor_position(position)
+            }
+            fn clear(&mut self) -> std::io::Result<()> {
+                self.inner.clear()
+            }
+            fn size(&self) -> std::io::Result<ratatui::layout::Size> {
+                self.inner.size()
+            }
+            fn window_size(&mut self) -> std::io::Result<ratatui::backend::WindowSize> {
+                self.inner.window_size()
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.fail_flush {
+                    return Err(std::io::Error::other("held output failure"));
+                }
+                if let Some(mut interleave) = self.during_flush.take() {
+                    interleave();
+                }
+                self.inner.flush()
+            }
+        }
+        let root = tempfile::tempdir().expect("root");
+        let mut app = open_app(root.path());
+        let path = |text: &str| VPath::parse(text).expect("vpath");
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/src/a.bin", b"a".to_vec())
+                .file_with_content("/src/b.bin", b"b".to_vec())
+                .file_with_content("/src/c.bin", b"c".to_vec())
+                .file_with_content("/dst/b.bin", b"old b".to_vec())
+                .dir("/dst")
+                .build(),
+        );
+        for name in ["/src/a.bin", "/src/c.bin"] {
+            vfs.schedule(
+                FaultRule::fail(
+                    OpKind::Read,
+                    VfsError::Io {
+                        message: format!("refused {name}"),
+                    },
+                )
+                .on_path(&path(name)),
+            );
+        }
+        let engine = Arc::new(Engine::new(
+            vfs.clone() as Arc<dyn VfsProvider + Send + Sync>,
+            |_| {},
+        ));
+        app.shell
+            .with_workspace_mut(|ws, _| ws.attach_engine(engine.clone()));
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![path("/src/a.bin"), path("/src/b.bin"), path("/src/c.bin")],
+                    destination: path("/dst"),
+                },
+                helm_ops::ConflictPolicy::Ask,
+            ))
+            .expect("copy");
+        assert_eq!(engine.wait(id), Some(helm_ops::JobState::AwaitingDecision));
+        let painted_version = engine.failures(id, 0, 128).expect("first failure").total;
+        assert!(painted_version > 0);
+        open_panel_on(&mut app, id);
+        render_buffer(&mut app, 80, 24);
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        let mut terminal = Terminal::new(PaintBackend {
+            inner: TestBackend::new(80, 24),
+            fail_flush: true,
+            during_flush: None,
+        })
+        .expect("terminal");
+        assert!(app.render(&mut terminal).is_err());
+        assert_eq!(
+            app.rendered_issues, None,
+            "failed output discards acknowledgement candidate"
+        );
+        assert_eq!(
+            engine.has_unreviewed_issues(id),
+            Some(false),
+            "parked issue is not terminal attention yet"
+        );
+        terminal.backend_mut().fail_flush = false;
+        let engine_at_flush = engine.clone();
+        terminal.backend_mut().during_flush = Some(Box::new(move || {
+            engine_at_flush
+                .resolve_conflict(id, helm_ops::ConflictDecision::Skip, false)
+                .expect("other consumer");
+            assert_eq!(
+                engine_at_flush.wait(id),
+                Some(helm_ops::JobState::CompletedWithErrors)
+            );
+        }));
+        app.render(&mut terminal).expect("painted frame");
+        let painted = buffer_text(terminal.backend().inner.buffer());
+        assert!(
+            painted.contains(&format!("v{painted_version} Errors")),
+            "exact actually painted version: {painted}"
+        );
+        let latest = engine.failures(id, 0, 128).expect("later failure").total;
+        assert!(latest > painted_version);
+        assert_eq!(
+            engine.has_unreviewed_issues(id),
+            Some(true),
+            "unseen later issue must remain attention"
+        );
+        assert_eq!(
+            app.queue_summary
+                .as_ref()
+                .expect("explicit summary refresh")
+                .unreviewed_issue_total,
+            1
+        );
+        terminal.backend_mut().fail_flush = true;
+        assert!(app.render(&mut terminal).is_err());
+        assert_eq!(app.rendered_issues, None);
+        assert_eq!(
+            engine.has_unreviewed_issues(id),
+            Some(true),
+            "a failed terminal frame cannot clear attention"
+        );
+        terminal.backend_mut().fail_flush = false;
+        // A minimum frame must discard the old candidate without acknowledging.
+        render_buffer(&mut app, 24, 6);
+        assert_eq!(engine.has_unreviewed_issues(id), Some(true));
+        app.handle_resize(80, 24);
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(engine.has_unreviewed_issues(id), Some(true));
+        app.handle_key(KeyEvent::from(KeyCode::Char('e')));
+        render_buffer(&mut app, 80, 24);
+        assert_eq!(
+            engine.has_unreviewed_issues(id),
+            Some(false),
+            "a fresh successful frame reviews latest version"
+        );
+        assert_eq!(
+            engine.failures(id, 0, 128).expect("history retained").total,
+            latest
+        );
+        assert_eq!(
+            engine.job(id).expect("job retained").state,
+            helm_ops::JobState::CompletedWithErrors
+        );
+        let mut reader = vfs.read(&path("/dst/b.bin")).expect("old target");
+        let mut bytes = [0; 5];
+        assert_eq!(reader.read(&mut bytes).expect("read"), bytes.len());
+        assert_eq!(&bytes, b"old b");
+    }
+
+    #[test]
+    fn transfer_detail_runtime_progress_tracks_and_bounded_pending_files() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_ops::{Engine, JobRequest, JobSpec};
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::{VPath, VfsProvider};
+        use std::sync::Arc;
+        let root = tempfile::tempdir().expect("root");
+        let mut app = open_app(root.path());
+        let first = vec![17; 23];
+        let second = vec![41; 71];
+        let path = |value: &str| VPath::parse(value).expect("path");
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/src/first.bin", first.clone())
+                .file_with_content("/src/second.bin", second.clone())
+                .dir("/dst")
+                .build(),
+        );
+        let (rule, gate) = FaultRule::hang(OpKind::Write);
+        vfs.schedule(rule.on_path(&path("/dst/second.bin")));
+        struct Release(helm_testkit::HangGate);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.release();
+            }
+        }
+        let _release = Release(gate.clone());
+        let engine = Arc::new(Engine::new(
+            vfs.clone() as Arc<dyn VfsProvider + Send + Sync>,
+            |_| {},
+        ));
+        app.shell
+            .with_workspace_mut(|ws, _| ws.attach_engine(engine.clone()));
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![path("/src/first.bin"), path("/src/second.bin")],
+                    destination: path("/dst"),
+                },
+                helm_ops::ConflictPolicy::Fail,
+            ))
+            .expect("copy");
+        assert!(gate.wait_until_entered(std::time::Duration::from_secs(10)));
+        open_panel_on(&mut app, id);
+        render_buffer(&mut app, 120, 36);
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        let text = buffer_text(&render_buffer(&mut app, 120, 36));
+        let overall_percent = first.len() * 100 / (first.len() + second.len());
+        assert!(
+            text.contains(&format!(
+                "Overall: {} / {} bytes ({overall_percent}%)",
+                first.len(),
+                first.len() + second.len()
+            )),
+            "overall includes settled file: {text}"
+        );
+        assert!(
+            text.contains(&format!("Current file: 0 / {} bytes (0%)", second.len())),
+            "separately measured current file: {text}"
+        );
+        assert!(
+            text.contains("Rate: unknown") && text.contains("ETA: unknown"),
+            "no invented stalled measurement: {text}"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('l')));
+        for (width, height) in [(120, 36), (80, 24), (60, 20), (24, 10), (300, 200)] {
+            app.reset_query_counts();
+            let files = buffer_text(&render_buffer(&mut app, width, height));
+            assert_eq!(app.query_counts().file_outcomes, 1);
+            assert_eq!(*app.queried_detail_ids.borrow(), vec![id]);
+            assert_eq!(*app.queried_outcome_ids.borrow(), vec![id]);
+            assert_eq!(
+                app.query_counts().last_file_outcomes_len,
+                Some(app.file_outcomes_len())
+            );
+            assert!(app.file_outcomes_len() <= 128);
+            assert_eq!(
+                app.query_counts().transfer_detail,
+                1,
+                "only inspected ID, not other featured transfers"
+            );
+            if width >= 60 {
+                assert!(
+                    files.contains("Settled Succeeded") && files.contains("Pending"),
+                    "actual settled/pending rows: {files}"
+                );
+            }
+        }
+        gate.release();
+        assert_eq!(
+            wait_for_job(&app, id, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        let files = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            files.contains(&format!("Details #{id}")) && !files.contains("Pending"),
+            "completion preserves inspection: {files}"
+        );
+        for (name, expected) in [("/dst/first.bin", first), ("/dst/second.bin", second)] {
+            let mut reader = vfs.read(&path(name)).expect("destination");
+            let mut actual = vec![0; expected.len()];
+            assert_eq!(reader.read(&mut actual).expect("bytes"), expected.len());
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn transfer_detail_runtime_zero_and_reopened_expired_observations_are_honest() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let queue = root.path().join("queue");
+        let dst = root.path().join("dst");
+        std::fs::create_dir(&queue).expect("queue");
+        std::fs::create_dir(&dst).expect("destination");
+        let source = root.path().join("empty.bin");
+        std::fs::write(&source, []).expect("empty source");
+        let id = {
+            let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+            let id = submit_copy_job(&app, &source, &dst);
+            wait_for_job(&app, id, JobState::is_terminal);
+            app.open_jobs_panel().expect("Jobs");
+            app.handle_key(KeyEvent::from(KeyCode::Tab));
+            render_buffer(&mut app, 120, 36);
+            app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+            let text = buffer_text(&render_buffer(&mut app, 120, 36));
+            let observed = app
+                .query_transfer_detail(id)
+                .expect("empty-file observation");
+            assert_eq!(
+                observed.unit,
+                helm_api::WorkUnit::Items,
+                "engine counts an empty file as known item work"
+            );
+            assert!(
+                text.contains(&format!(
+                    "Overall: {} / {} items",
+                    queried_job(&app, id).progress.items_done,
+                    crate::transfer::amount(observed.total)
+                )),
+                "overall uses the engine's unit: {text}"
+            );
+            app.handle_key(KeyEvent::from(KeyCode::Char('l')));
+            let files = buffer_text(&render_buffer(&mut app, 120, 36));
+            assert!(
+                files.contains("0 / 0 bytes"),
+                "the empty file's measured row is known zero: {files}"
+            );
+            assert_eq!(
+                std::fs::read(dst.join("empty.bin")).expect("exact empty copy"),
+                Vec::<u8>::new()
+            );
+            id
+        };
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        assert_eq!(queried_job(&app, id).state, JobState::Completed);
+        app.open_jobs_panel().expect("Jobs");
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        render_buffer(&mut app, 120, 36);
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        let overview = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            overview.contains("split unavailable") && overview.contains("Elapsed: unavailable"),
+            "volatile measurements cannot be recreated: {overview}"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('l')));
+        let files = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            files.contains("Expired: detail unavailable") && !files.contains("Pending"),
+            "reopened row is expired: {files}"
+        );
+        let retained = format!(
+            "retained from {}",
+            app.query_file_outcomes(id, 0, 0)
+                .expect("authoritative retained range")
+                .retained_from
+        );
+        let mut narrow = buffer_text(&render_buffer(&mut app, 24, 10));
+        for _ in 0..12 {
+            if narrow.contains(&retained) {
+                break;
+            }
+            app.handle_key(KeyEvent::from(KeyCode::Right));
+            narrow = buffer_text(&render_buffer(&mut app, 24, 10));
+        }
+        assert!(
+            narrow.contains(&retained),
+            "retained-range metadata must remain inspectable in narrow Files: {narrow}"
+        );
+        assert_eq!(
+            std::fs::metadata(dst.join("empty.bin"))
+                .expect("destination unchanged")
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn recovery_detail_runtime_provider_waiting_cancel_is_addressed_and_terminal_stays_settled() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_ops::{Engine, JobRequest, JobSpec};
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::{VPath, VfsProvider};
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+        struct RecoveringProvider {
+            inner: Arc<FakeVfs>,
+            attempt: Mutex<Option<helm_vfs::ProviderRecoveryRef>>,
+            writes: AtomicUsize,
+            stops: AtomicUsize,
+            source_owner: AtomicBool,
+        }
+        impl VfsProvider for RecoveringProvider {
+            fn capabilities(&self) -> helm_vfs::Capabilities {
+                self.inner.capabilities()
+            }
+            fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, helm_vfs::VfsError> {
+                self.inner.metadata(path)
+            }
+            fn list(
+                &self,
+                path: &VPath,
+                opts: helm_vfs::ListOptions,
+            ) -> Result<helm_vfs::ListingStream, helm_vfs::VfsError> {
+                self.inner.list(path, opts)
+            }
+            fn read(&self, path: &VPath) -> Result<helm_vfs::ReadHandle, helm_vfs::VfsError> {
+                self.inner.read(path)
+            }
+            fn write(
+                &self,
+                path: &VPath,
+                opts: helm_vfs::WriteOptions,
+            ) -> Result<helm_vfs::WriteHandle, helm_vfs::VfsError> {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+                self.inner.write(path, opts)
+            }
+            fn mkdir(&self, path: &VPath) -> Result<(), helm_vfs::VfsError> {
+                self.inner.mkdir(path)
+            }
+            fn delete(
+                &self,
+                path: &VPath,
+                mode: helm_vfs::DeleteMode,
+            ) -> Result<(), helm_vfs::VfsError> {
+                self.inner.delete(path, mode)
+            }
+            fn rename(
+                &self,
+                from: &VPath,
+                to: &VPath,
+                opts: helm_vfs::RenameOptions,
+            ) -> Result<(), helm_vfs::VfsError> {
+                self.inner.rename(from, to, opts)
+            }
+            fn discard_incomplete(
+                &self,
+                path: &VPath,
+                tag: &helm_vfs::StagingTag,
+            ) -> Result<(), helm_vfs::VfsError> {
+                self.inner.discard_incomplete(path, tag)
+            }
+            fn recovery_attempt(&self, path: &VPath) -> Option<helm_vfs::ProviderRecoveryRef> {
+                // Like the existing source-recovery fixture, this port can return
+                // a different path owner's reference. Attempt numbers are scoped.
+                if path.display() == "/src/e.bin"
+                    || (path.display() == "/src/f.bin" && self.source_owner.load(Ordering::SeqCst))
+                {
+                    Some(helm_vfs::ProviderRecoveryRef {
+                        attempt_id: 42,
+                        generation: 1,
+                        stage: helm_vfs::ProviderRecoveryStage::Reconnecting,
+                        next_retry_in: None,
+                    })
+                } else if path.display().starts_with("/dst/") {
+                    *self.attempt.lock().expect("attempt")
+                } else {
+                    None
+                }
+            }
+            fn stop_recovery_attempt(
+                &self,
+                _path: &VPath,
+                id: u64,
+            ) -> helm_vfs::ProviderRecoveryOutcome {
+                self.stops.fetch_add(1, Ordering::SeqCst);
+                let mut attempt = self.attempt.lock().expect("attempt");
+                if attempt.is_some_and(|value| value.attempt_id == id) {
+                    *attempt = None;
+                    helm_vfs::ProviderRecoveryOutcome::Stopped
+                } else {
+                    helm_vfs::ProviderRecoveryOutcome::UnknownOrStale
+                }
+            }
+        }
+        let root = tempfile::tempdir().expect("root");
+        let mut app = open_app(root.path());
+        let path = |value: &str| VPath::parse(value).expect("path");
+        let a: Vec<u8> = (0..257).map(|n| (n % 251) as u8).collect();
+        let b: Vec<u8> = (0..519).map(|n| (n % 233) as u8).collect();
+        let c = b"failed publication source\0exact";
+        let fake = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/src/a.bin", a.clone())
+                .file_with_content("/src/b.bin", b.clone())
+                .file_with_content("/src/c.bin", c.to_vec())
+                .file_with_content("/src/d.bin", b"destination owner".to_vec())
+                .file_with_content("/src/e.bin", b"source owner".to_vec())
+                .file_with_content("/src/f.bin", b"same item owner".to_vec())
+                .dir("/dst")
+                .build(),
+        );
+        let (rule_a, gate_a) = FaultRule::hang(OpKind::Write);
+        let (rule_b, gate_b) = FaultRule::hang(OpKind::Write);
+        fake.schedule(rule_a.on_path(&path("/dst/a.bin")));
+        fake.schedule(rule_b.on_path(&path("/dst/b.bin")));
+        struct Release(helm_testkit::HangGate);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.release();
+            }
+        }
+        let _release_a = Release(gate_a.clone());
+        let _release_b = Release(gate_b.clone());
+        let attempt = helm_vfs::ProviderRecoveryRef {
+            attempt_id: 42,
+            generation: 7,
+            stage: helm_vfs::ProviderRecoveryStage::Reconnecting,
+            next_retry_in: None,
+        };
+        let provider = Arc::new(RecoveringProvider {
+            inner: fake.clone(),
+            attempt: Mutex::new(Some(attempt)),
+            writes: AtomicUsize::new(0),
+            stops: AtomicUsize::new(0),
+            source_owner: AtomicBool::new(false),
+        });
+        let engine = Arc::new(
+            Engine::new(
+                provider.clone() as Arc<dyn VfsProvider + Send + Sync>,
+                |_| {},
+            )
+            .with_max_concurrent(2),
+        );
+        app.shell
+            .with_workspace_mut(|ws, _| ws.attach_engine(engine.clone()));
+        let submit = |source: &str| {
+            engine
+                .submit(JobSpec::new(
+                    JobRequest::Copy {
+                        sources: vec![path(source)],
+                        destination: path("/dst"),
+                    },
+                    helm_ops::ConflictPolicy::Fail,
+                ))
+                .expect("copy")
+        };
+        let id = submit("/src/a.bin");
+        let sibling = submit("/src/b.bin");
+        assert!(gate_a.wait_until_entered(std::time::Duration::from_secs(10)));
+        assert!(gate_b.wait_until_entered(std::time::Duration::from_secs(10)));
+        open_panel_on(&mut app, id);
+        render_buffer(&mut app, 120, 36);
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        let text = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            text.contains("Provider retry #42")
+                && text.contains("Reconnecting")
+                && text.contains("generation 7"),
+            "actual addressed provider waiting: {text}"
+        );
+        assert!(
+            text.contains("Next retry: unknown")
+                && text.contains("Rate: unknown")
+                && text.contains("ETA: unknown"),
+            "no missing measurement invented: {text}"
+        );
+        let held = app.query_transfer_detail(id).expect("held observation");
+        assert!(held.waiting.is_some());
+        let sibling_held = app
+            .query_transfer_detail(sibling)
+            .expect("sibling held observation");
+        let sibling_files_held = app
+            .query_file_outcomes(sibling, 0, 1)
+            .expect("sibling pending row");
+        let changed_attempt = helm_vfs::ProviderRecoveryRef {
+            generation: attempt.generation + 1,
+            stage: helm_vfs::ProviderRecoveryStage::Waiting,
+            next_retry_in: Some(std::time::Duration::from_millis(250)),
+            ..attempt
+        };
+        *provider.attempt.lock().expect("attempt") = Some(changed_attempt);
+        let waiting = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            waiting.contains("Waiting") && waiting.contains("Next retry: 250 ms"),
+            "provider delay, without a UI timer: {waiting}"
+        );
+        assert_eq!(
+            app.transfer_observation
+                .as_ref()
+                .expect("current waiting")
+                .1
+                .waiting
+                .expect("provider waiting")
+                .generation,
+            changed_attempt.generation
+        );
+        let writes_while_held = provider.writes.load(Ordering::SeqCst);
+        for _ in 0..4 {
+            app.handle_events([ApiEvent::RecoveryChanged {
+                generation: changed_attempt.generation,
+            }]);
+            render_buffer(&mut app, 80, 24);
+        }
+        assert_eq!(
+            provider.writes.load(Ordering::SeqCst),
+            writes_while_held,
+            "redraw/invalidation cannot retry writes"
+        );
+        assert_eq!(queried_job(&app, id).state, JobState::Running);
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        if let UiMode::Jobs { selected, .. } = &mut app.mode {
+            *selected = Some(sibling);
+        }
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed { .. }
+        ));
+        gate_a.release();
+        assert_eq!(
+            wait_for_job(&app, id, JobState::is_terminal).state,
+            JobState::Cancelled
+        );
+        assert_eq!(queried_job(&app, sibling).state, JobState::Running);
+        assert_eq!(
+            provider.stops.load(Ordering::SeqCst),
+            0,
+            "job cancel does not stop shared provider retry"
+        );
+        assert_eq!(
+            *provider.attempt.lock().expect("attempt"),
+            Some(changed_attempt)
+        );
+        assert!(
+            fake.metadata(&path("/dst/a.bin")).is_err(),
+            "cancel leaves no destination orphan"
+        );
+        gate_b.release();
+        assert_eq!(
+            wait_for_job(&app, sibling, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        render_buffer(&mut app, 120, 36);
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        let terminal = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            terminal.contains("Completed")
+                && terminal.contains("Settled")
+                && !terminal.contains("Provider retry"),
+            "live provider attempt cannot revive terminal job: {terminal}"
+        );
+        assert!(
+            !app.apply_transfer_observation(sibling, sibling_held.clone()),
+            "an old waiting reply cannot revive the same terminal address"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('l')));
+        render_buffer(&mut app, 120, 36);
+        assert!(
+            !app.file_outcomes_current(sibling, &sibling_files_held),
+            "pre-terminal Pending rows cannot replace current terminal outcomes"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('t')));
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        let cancelled = queried_job(&app, id);
+        app.handle_events([ApiEvent::JobUpdated {
+            job: id,
+            generation: cancelled.generation,
+        }]);
+        assert!(
+            app.job_cache.contains_key(&id),
+            "history page interests refresh the actual cancelled metadata"
+        );
+        let cancelled_observation = app.query_transfer_detail(id).expect("real cancelled reply");
+        assert!(
+            !app.apply_transfer_observation(id, cancelled_observation),
+            "other-ID reply cannot replace captured terminal inspection"
+        );
+        assert_eq!(
+            app.transfer_observation
+                .as_ref()
+                .map(|(captured, _)| *captured),
+            Some(sibling)
+        );
+        for _ in 0..4 {
+            app.handle_events([
+                ApiEvent::JobUpdated {
+                    job: sibling,
+                    generation: sibling_held.generation,
+                },
+                ApiEvent::RecoveryChanged {
+                    generation: changed_attempt.generation,
+                },
+            ]);
+            render_buffer(&mut app, 120, 36);
+        }
+        assert_eq!(provider.writes.load(Ordering::SeqCst), writes_while_held);
+        assert_eq!(queried_job(&app, sibling).state, JobState::Completed);
+        assert_eq!(provider.stops.load(Ordering::SeqCst), 0);
+        for (name, expected) in [
+            ("/src/a.bin", a),
+            ("/src/b.bin", b.clone()),
+            ("/dst/b.bin", b),
+        ] {
+            let mut reader = fake.read(&path(name)).expect("retained exact bytes");
+            let mut actual = vec![0; expected.len()];
+            assert_eq!(reader.read(&mut actual).expect("read"), expected.len());
+            assert_eq!(actual, expected);
+        }
+        // A separate real waiting operation fails atomic publication, then stays failed.
+        let (rule_c, gate_c) = FaultRule::hang(OpKind::Write);
+        let _release_c = Release(gate_c.clone());
+        fake.schedule(rule_c.on_path(&path("/dst/c.bin")));
+        fake.schedule(
+            FaultRule::fail(
+                OpKind::NoReplacePublish,
+                helm_vfs::VfsError::Io {
+                    message: "provider refused atomic publication".into(),
+                },
+            )
+            .on_path(&path("/dst/c.bin")),
+        );
+        let failed = engine
+            .submit(
+                JobSpec::new(
+                    JobRequest::Copy {
+                        sources: vec![path("/src/c.bin")],
+                        destination: path("/dst"),
+                    },
+                    helm_ops::ConflictPolicy::Fail,
+                )
+                .with_error_policy(helm_ops::ErrorPolicy::Stop),
+            )
+            .expect("failing copy");
+        assert!(gate_c.wait_until_entered(std::time::Duration::from_secs(10)));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        open_panel_on(&mut app, failed);
+        render_buffer(&mut app, 120, 36);
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        assert!(buffer_text(&render_buffer(&mut app, 120, 36)).contains("Provider retry #42"));
+        let failed_while_waiting = app
+            .query_transfer_detail(failed)
+            .expect("real waiting before failure");
+        gate_c.release();
+        assert_eq!(
+            wait_for_job(&app, failed, JobState::is_terminal).state,
+            JobState::Failed
+        );
+        let failed_text = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            failed_text.contains("Failed")
+                && failed_text.contains("Settled")
+                && !failed_text.contains("Provider retry"),
+            "actual terminal failure wins over provider activity: {failed_text}"
+        );
+        assert!(!app.apply_transfer_observation(failed, failed_while_waiting));
+        let writes_after_failure = provider.writes.load(Ordering::SeqCst);
+        let jobs_after_failure = engine.jobs().len();
+        for key in [KeyCode::Char('p'), KeyCode::Char('r')] {
+            assert_eq!(
+                app.handle_key(KeyEvent::from(key)),
+                FeedOutcome::Ignored,
+                "no terminal resume/failure retry"
+            );
+        }
+        for _ in 0..4 {
+            app.handle_events([ApiEvent::RecoveryChanged {
+                generation: changed_attempt.generation,
+            }]);
+            render_buffer(&mut app, 120, 36);
+        }
+        assert_eq!(queried_job(&app, failed).state, JobState::Failed);
+        assert_eq!(provider.writes.load(Ordering::SeqCst), writes_after_failure);
+        assert_eq!(engine.jobs().len(), jobs_after_failure);
+        assert_eq!(provider.stops.load(Ordering::SeqCst), 0);
+        assert!(fake.metadata(&path("/dst/c.bin")).is_err());
+        let mut reader = fake
+            .read(&path("/src/c.bin"))
+            .expect("failed source unchanged");
+        let mut actual = vec![0; c.len()];
+        assert_eq!(reader.read(&mut actual).expect("bytes"), c.len());
+        assert_eq!(actual, c);
+        // Same item, unchanged job generation: source recovery takes priority
+        // over destination recovery, even when scoped attempt numbers coincide.
+        let (rule_f_read, gate_f_read) = FaultRule::hang(OpKind::Read);
+        let (rule_f_write, gate_f_write) = FaultRule::hang(OpKind::Write);
+        let _release_f_read = Release(gate_f_read.clone());
+        let _release_f_write = Release(gate_f_write.clone());
+        fake.schedule(rule_f_read.on_path(&path("/src/f.bin")));
+        fake.schedule(rule_f_write.on_path(&path("/dst/f.bin")));
+        let same_item = submit("/src/f.bin");
+        assert!(gate_f_read.wait_until_entered(std::time::Duration::from_secs(10)));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        open_panel_on(&mut app, same_item);
+        render_buffer(&mut app, 120, 36);
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        render_buffer(&mut app, 120, 36);
+        let destination_first = app
+            .query_transfer_detail(same_item)
+            .expect("destination reference");
+        assert_eq!(
+            destination_first
+                .waiting
+                .expect("destination owner")
+                .generation,
+            changed_attempt.generation
+        );
+        provider.source_owner.store(true, Ordering::SeqCst);
+        let source_first = app
+            .query_transfer_detail(same_item)
+            .expect("source takes priority");
+        assert_eq!(
+            source_first.generation, destination_first.generation,
+            "provider transition does not touch job execution"
+        );
+        assert_eq!(
+            source_first.current_item, destination_first.current_item,
+            "same in-flight item"
+        );
+        assert_eq!(
+            source_first.waiting.expect("source owner").attempt_id,
+            destination_first
+                .waiting
+                .expect("destination owner")
+                .attempt_id
+        );
+        assert!(
+            source_first.waiting.expect("source owner").generation
+                < destination_first
+                    .waiting
+                    .expect("destination owner")
+                    .generation
+        );
+        let flip = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            flip.contains("Provider retry #42")
+                && flip.contains("generation 1")
+                && flip.contains("f.bin"),
+            "same-item source/destination references are not globally comparable: {flip}"
+        );
+        gate_f_read.release();
+        assert!(gate_f_write.wait_until_entered(std::time::Duration::from_secs(10)));
+        gate_f_write.release();
+        assert_eq!(
+            wait_for_job(&app, same_item, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        let mut reader = fake
+            .read(&path("/dst/f.bin"))
+            .expect("same item exact destination");
+        let mut actual = vec![0; b"same item owner".len()];
+        assert_eq!(reader.read(&mut actual).expect("bytes"), actual.len());
+        assert_eq!(actual, b"same item owner");
+        // Next-item execution can switch from destination to source recovery.
+        // The new source's provider-scoped attempt number may equal the old one.
+        let (rule_d, gate_d) = FaultRule::hang(OpKind::Write);
+        let (rule_e, gate_e) = FaultRule::hang(OpKind::Read);
+        let _release_d = Release(gate_d.clone());
+        let _release_e = Release(gate_e.clone());
+        fake.schedule(rule_d.on_path(&path("/dst/d.bin")));
+        fake.schedule(rule_e.on_path(&path("/src/e.bin")));
+        let transition = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![path("/src/d.bin"), path("/src/e.bin")],
+                    destination: path("/dst"),
+                },
+                helm_ops::ConflictPolicy::Fail,
+            ))
+            .expect("two path owners");
+        assert!(gate_d.wait_until_entered(std::time::Duration::from_secs(10)));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        open_panel_on(&mut app, transition);
+        render_buffer(&mut app, 120, 36);
+        app.handle_key(KeyEvent::from(KeyCode::Char('d')));
+        render_buffer(&mut app, 120, 36);
+        let destination_owner = app
+            .query_transfer_detail(transition)
+            .expect("first owner's observation");
+        assert_eq!(
+            destination_owner
+                .waiting
+                .expect("destination owner")
+                .generation,
+            changed_attempt.generation
+        );
+        gate_d.release();
+        assert!(gate_e.wait_until_entered(std::time::Duration::from_secs(10)));
+        let source_owner = app
+            .query_transfer_detail(transition)
+            .expect("next source owner's observation");
+        assert!(source_owner.generation > destination_owner.generation);
+        assert!(
+            source_owner.waiting.expect("source owner").generation
+                < destination_owner
+                    .waiting
+                    .expect("destination owner")
+                    .generation
+        );
+        let next = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(next.contains("Provider retry #42") && next.contains("generation 1") && next.contains("e.bin"), "a newer execution item cannot be rejected because another owner's scoped attempt number matches: {next}");
+        gate_e.release();
+        assert_eq!(
+            wait_for_job(&app, transition, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        for (name, expected) in [
+            ("/dst/d.bin", b"destination owner".as_slice()),
+            ("/dst/e.bin", b"source owner".as_slice()),
+        ] {
+            let mut reader = fake.read(&path(name)).expect("exact next-item destination");
+            let mut actual = vec![0; expected.len()];
+            assert_eq!(reader.read(&mut actual).expect("bytes"), expected.len());
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn jobs_pause_ordinary_resume_use_real_gated_engine_and_preserve_sibling() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_ops::{Engine, JobRequest, JobSpec};
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::{VPath, VfsProvider};
+        use std::sync::Arc;
+        for external_pause in [false, true] {
+            let root = tempfile::tempdir().expect("root");
+            let mut app = open_app(root.path());
+            let bytes: Vec<u8> = (0..200_000).map(|n| (n % 251) as u8).collect();
+            let vfs = Arc::new(
+                FakeVfs::builder()
+                    .file_with_content("/src/held.bin", bytes.clone())
+                    .file_with_content("/src/sibling.txt", b"new-sibling".to_vec())
+                    .file_with_content("/dst/sibling.txt", b"old-sibling".to_vec())
+                    .dir("/dst")
+                    .build(),
+            );
+            let path = |path: &str| VPath::parse(path).expect("vpath");
+            let (rule, gate) = FaultRule::hang(OpKind::Write);
+            vfs.schedule(rule.on_path(&path("/dst/held.bin")));
+            struct ReleaseGate(helm_testkit::HangGate);
+            impl Drop for ReleaseGate {
+                fn drop(&mut self) {
+                    self.0.release();
+                }
+            }
+            let _release_on_failure = ReleaseGate(gate.clone());
+            let engine = Arc::new(
+                Engine::new(vfs.clone() as Arc<dyn VfsProvider + Send + Sync>, |_| {})
+                    .with_max_concurrent(2),
+            );
+            app.shell
+                .with_workspace_mut(|ws, _| ws.attach_engine(Arc::clone(&engine)));
+            let id = engine
+                .submit(JobSpec::new(
+                    JobRequest::Copy {
+                        sources: vec![path("/src/held.bin")],
+                        destination: path("/dst"),
+                    },
+                    helm_ops::ConflictPolicy::Fail,
+                ))
+                .expect("copy");
+            assert!(gate.wait_until_entered(std::time::Duration::from_secs(10)));
+            open_panel_on(&mut app, id);
+            render_buffer(&mut app, 24, 10);
+            let sibling = engine
+                .submit(JobSpec::new(
+                    JobRequest::Copy {
+                        sources: vec![path("/src/sibling.txt")],
+                        destination: path("/dst"),
+                    },
+                    helm_ops::ConflictPolicy::Ask,
+                ))
+                .expect("sibling");
+            let parked = wait_for_job(&app, sibling, |state| state == JobState::AwaitingDecision);
+            app.handle_events([ApiEvent::JobUpdated {
+                job: sibling,
+                generation: parked.generation,
+            }]);
+            let text = buffer_text(&render_buffer(&mut app, 24, 10));
+            assert!(
+                text.contains("outside"),
+                "priority reorder retains selected off-page identity: {text}"
+            );
+            assert!(
+                matches!(app.mode(), UiMode::Jobs { selected: Some(selected), .. } if *selected == id)
+            );
+            assert_eq!(app.queue_jobs.first().map(|job| job.id), Some(sibling));
+            if external_pause {
+                app.handle_key(KeyEvent::from(KeyCode::Enter));
+                app.shell
+                    .dispatch_command(Command::PauseJob { job: id })
+                    .expect("another ordinary consumer pauses");
+            } else {
+                assert!(matches!(
+                    app.handle_key(KeyEvent::from(KeyCode::Char('p'))),
+                    FeedOutcome::Executed { .. }
+                ));
+            }
+            gate.release();
+            assert_eq!(
+                wait_for_job(&app, id, |state| state == JobState::Paused).state,
+                JobState::Paused
+            );
+            let text = buffer_text(&render_buffer(&mut app, 80, 24));
+            assert!(text.contains("PAUSED"));
+            app.handle_key(KeyEvent::from(KeyCode::Enter));
+            assert!(buffer_text(&render_buffer(&mut app, 80, 24)).contains("p: Resume"));
+            assert!(matches!(
+                app.handle_key(KeyEvent::from(KeyCode::Char('p'))),
+                FeedOutcome::Executed { .. }
+            ));
+            if external_pause {
+                assert_ne!(queried_job(&app, id).state, JobState::Paused, "rendered Resume must act on the captured ID's current Paused state, not reapply its old Running-state Pause choice");
+            }
+            assert_eq!(
+                wait_for_job(&app, id, JobState::is_terminal).state,
+                JobState::Completed
+            );
+            let mut reader = vfs.read(&path("/dst/held.bin")).expect("destination");
+            let mut actual = Vec::new();
+            let mut chunk = [0; 4096];
+            loop {
+                let n = reader.read(&mut chunk).expect("read");
+                if n == 0 {
+                    break;
+                }
+                actual.extend_from_slice(&chunk[..n]);
+            }
+            assert_eq!(actual, bytes);
+            assert_eq!(queried_job(&app, sibling).state, JobState::AwaitingDecision);
+            app.shell
+                .dispatch_command(Command::CancelJob { job: sibling })
+                .expect("cleanup");
+            wait_for_job(&app, sibling, JobState::is_terminal);
+        }
+    }
+
+    #[test]
+    fn jobs_selected_completion_shrink_and_page_bounds_keep_address() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let dst = root.path().join("dst");
+        std::fs::create_dir(&dst).expect("dst");
+        let mut app = open_app(root.path());
+        let mut ids = Vec::new();
+        for n in 0..7 {
+            let name = format!("{n}.txt");
+            std::fs::write(root.path().join(&name), format!("source-{n}")).expect("source");
+            std::fs::write(dst.join(&name), format!("target-{n}")).expect("target");
+            let id = submit_copy_job(&app, &root.path().join(name), &dst);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            ids.push(id);
+        }
+        open_panel_on(&mut app, ids[0]);
+        render_buffer(&mut app, 24, 10);
+        app.handle_key(KeyEvent::from(KeyCode::End));
+        let selected = *ids.last().expect("last");
+        assert!(matches!(app.mode(), UiMode::Jobs { selected: Some(id), .. } if *id == selected));
+        for id in &ids {
+            app.shell
+                .dispatch_command(Command::CancelJob { job: *id })
+                .expect("cancel");
+            wait_for_job(&app, *id, JobState::is_terminal);
+        }
+        app.reset_query_counts();
+        let text = buffer_text(&render_buffer(&mut app, 80, 24));
+        assert!(
+            text.contains(&format!("#{selected}")) && text.contains("CANCELLED"),
+            "off-view selected outcome: {text}"
+        );
+        assert!(text.contains("History"));
+        assert_eq!(
+            app.queue_page_offset, 0,
+            "empty Active page has no stale offset"
+        );
+        assert_eq!(app.query_counts().jobs, 0);
+        assert!(app.query_counts().queue_rows_requested <= 2 * app.jobs_page_len());
+        assert!(matches!(app.mode(), UiMode::Jobs { selected: Some(id), .. } if *id == selected));
+        for n in 0..ids.len() {
+            assert_eq!(
+                std::fs::read(dst.join(format!("{n}.txt"))).expect("target intact"),
+                format!("target-{n}").as_bytes()
+            );
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        render_buffer(&mut app, 24, 10);
+        app.handle_key(KeyEvent::from(KeyCode::End));
+        render_buffer(&mut app, 300, 200);
+        assert_eq!(app.query_counts().last_queue_len, Some(128));
+        app.reset_query_counts();
+        render_buffer(&mut app, 24, 6);
+        assert_eq!(app.query_counts().queue_window, 0);
+        assert_eq!(app.query_counts().job, 0);
+        assert_eq!(app.query_counts().transfer_detail, 0);
+        for key in [
+            KeyCode::Tab,
+            KeyCode::Char('p'),
+            KeyCode::Char('v'),
+            KeyCode::Char('e'),
+            KeyCode::Char('o'),
+            KeyCode::Char('c'),
+        ] {
+            app.handle_key(KeyEvent::from(key));
+        }
+        assert_eq!(app.query_counts().queue_window, 0);
+        assert_eq!(
+            app.query_counts().job,
+            0,
+            "minimum Jobs controls cannot query unseen content"
+        );
+    }
+
+    #[test]
+    fn list_consent_runtime_repaint_keeps_next_collision_unapproved() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::{ConflictPolicy, ErrorPolicy, JobSubmission, VPathRepr};
+
+        for post_control in [false, true] {
+            let root = tempfile::tempdir().expect("root");
+            let dst = root.path().join("dst");
+            std::fs::create_dir(&dst).expect("dst");
+            let sources = [b"source b\0one".as_slice(), b"source c\0distinct bytes"];
+            let targets = [b"old b".as_slice(), b"old c\0longer distinct bytes"];
+            let names = ["b.bin", "c.bin"];
+            for ((name, source), target) in names.iter().zip(sources).zip(targets) {
+                std::fs::write(root.path().join(name), source).expect("source");
+                std::fs::write(dst.join(name), target).expect("target");
+            }
+            let sibling_source = b"sibling source\0";
+            let sibling_target = b"sibling target\0unchanged";
+            std::fs::write(root.path().join("sibling.bin"), sibling_source).expect("source");
+            std::fs::write(dst.join("sibling.bin"), sibling_target).expect("target");
+            let mut app = open_app(root.path());
+            let path = |value: &Path| {
+                VPathRepr::from(
+                    helm_vfs::VPath::from_os_path(&std::fs::canonicalize(value).expect("path"))
+                        .expect("vpath")
+                        .to_string(),
+                )
+            };
+            let Some(QueryResult::JobQueued(id)) = app
+                .shell
+                .dispatch_command(Command::SubmitJob {
+                    submission: JobSubmission::Copy {
+                        sources: names
+                            .iter()
+                            .map(|name| path(&root.path().join(name)))
+                            .collect(),
+                        destination: path(&dst),
+                    },
+                    conflict: ConflictPolicy::Ask,
+                    error: ErrorPolicy::Continue,
+                })
+                .expect("submit")
+            else {
+                panic!("job queued")
+            };
+            let first = wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            let sibling = submit_copy_job(&app, &root.path().join("sibling.bin"), &dst);
+            let sibling_before =
+                wait_for_job(&app, sibling, |state| state == JobState::AwaitingDecision);
+            render_buffer(&mut app, 120, 36);
+            for _ in 0..2 {
+                assert!(matches!(app.mode(), UiMode::Conflict { .. }));
+                app.handle_key(KeyEvent::from(KeyCode::Esc));
+                render_buffer(&mut app, 120, 36);
+            }
+            assert_eq!(app.mode(), &UiMode::Normal);
+            app.handle_key(KeyEvent::from(KeyCode::F(2)));
+            render_buffer(&mut app, 120, 36);
+            app.handle_key(KeyEvent::from(KeyCode::Home));
+            render_buffer(&mut app, 120, 36);
+            for _ in 0..app.queue_jobs.len() {
+                if matches!(app.mode(), UiMode::Jobs { selected: Some(selected), .. } if *selected == id)
+                {
+                    break;
+                }
+                app.handle_key(KeyEvent::from(KeyCode::Down));
+                render_buffer(&mut app, 120, 36);
+            }
+            assert!(
+                matches!(app.mode(), UiMode::Jobs { selected: Some(selected), view: JobPanelView::List, .. } if *selected == id)
+            );
+            assert!(buffer_text(&render_buffer(&mut app, 120, 36)).contains("b.bin"));
+            if post_control {
+                app.handle_key(KeyEvent::from(KeyCode::Enter));
+                let reviewed_b = buffer_text(&render_buffer(&mut app, 120, 36));
+                assert!(
+                    reviewed_b.contains(&format!(
+                        "Observed conflict, generation {}",
+                        first.generation
+                    )) && reviewed_b.contains(&format!("File ({} bytes)", targets[0].len())),
+                    "complete b before own Skip: {reviewed_b}"
+                );
+                app.job_command_interleave = Some(|app, id| {
+                    let old = app
+                        .painted_job
+                        .as_ref()
+                        .expect("painted b")
+                        .parked_on
+                        .clone();
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    loop {
+                        let current = queried_job(app, id);
+                        if current.state == JobState::AwaitingDecision && current.parked_on != old {
+                            break;
+                        }
+                        assert!(std::time::Instant::now() < deadline, "next actual park");
+                        std::thread::yield_now();
+                    }
+                });
+                assert!(matches!(
+                    app.handle_key(KeyEvent::from(KeyCode::Char('s'))),
+                    FeedOutcome::Executed { .. }
+                ));
+                render_buffer(&mut app, 120, 36);
+            } else {
+                app.shell
+                    .dispatch_command(Command::ResolveConflict {
+                        job: id,
+                        decision: ConflictDecision::Skip,
+                        apply_to_all: false,
+                        expected_generation: None,
+                    })
+                    .expect("other consumer skips b");
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let second = loop {
+                let current = queried_job(&app, id);
+                if current.state == JobState::AwaitingDecision
+                    && current.parked_on != first.parked_on
+                {
+                    break current;
+                }
+                assert!(std::time::Instant::now() < deadline, "actual c park");
+                std::thread::yield_now();
+            };
+            assert_ne!(first.generation, second.generation);
+            let facts = second.parked_on.as_ref().expect("c conflict");
+            assert_eq!(facts.target, path(&dst.join(names[1])));
+            assert_eq!(facts.existing_size, targets[1].len() as u64);
+            app.handle_events([ApiEvent::JobUpdated {
+                job: id,
+                generation: second.generation,
+            }]);
+            app.reset_query_counts();
+            let repainted = buffer_text(&render_buffer(&mut app, 120, 36));
+            assert!(
+                repainted.contains("c.bin"),
+                "current List paths: {repainted}"
+            );
+            assert!(
+                !repainted.contains(&format!(
+                    "Observed conflict, generation {}",
+                    second.generation
+                )) && !repainted.contains(&format!("File ({} bytes)", targets[1].len())),
+                "List lacks complete c review: {repainted}"
+            );
+            assert_eq!(app.query_counts().jobs, 0);
+            assert_eq!(app.query_counts().queue_window, 1);
+            assert!(app.query_counts().last_queue_len.expect("window") <= 128);
+            if !post_control {
+                // Navigation must not turn a partial List paint into consent.
+                app.handle_key(KeyEvent::from(KeyCode::End));
+                render_buffer(&mut app, 120, 36);
+                assert!(
+                    matches!(app.mode(), UiMode::Jobs { selected: Some(selected), .. } if *selected == sibling)
+                );
+                app.handle_key(KeyEvent::from(KeyCode::Home));
+                render_buffer(&mut app, 120, 36);
+                assert!(
+                    matches!(app.mode(), UiMode::Jobs { selected: Some(selected), .. } if *selected == id)
+                );
+            }
+            for ((name, source), target) in names.iter().zip(sources).zip(targets) {
+                assert_eq!(
+                    std::fs::read(root.path().join(name)).expect("source"),
+                    source
+                );
+                assert_eq!(
+                    std::fs::read(dst.join(name)).expect("target before choice"),
+                    target
+                );
+            }
+            assert_eq!(
+                std::fs::read(dst.join("sibling.bin")).expect("sibling"),
+                sibling_target
+            );
+            eprintln!("Actual List before old choice, post_control={post_control}, id={id}, b_generation={}, c_generation={}:\n{repainted}", first.generation, second.generation);
+            let result = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+            render_buffer(&mut app, 120, 36);
+            if matches!(result, FeedOutcome::Executed { .. }) {
+                wait_for_job(&app, id, JobState::is_terminal);
+            }
+            assert_eq!(
+                std::fs::read(dst.join(names[1])).expect("c bytes"),
+                targets[1],
+                "incomplete List review must preserve c; {result:?}"
+            );
+            assert!(
+                matches!(result, FeedOutcome::Failed { .. }),
+                "typed refusal: {result:?}"
+            );
+            for key in ['s', 'r', 'f', '1', '2', '3', '4'] {
+                app.reset_query_counts();
+                assert!(
+                    matches!(
+                        app.handle_key(KeyEvent::from(KeyCode::Char(key))),
+                        FeedOutcome::Failed { .. }
+                    ),
+                    "List key {key} requires review"
+                );
+                assert_eq!(
+                    app.query_counts().job,
+                    0,
+                    "refusal cannot adopt fresh dispatch facts"
+                );
+                render_buffer(&mut app, 120, 36);
+                assert_eq!(
+                    std::fs::read(dst.join(names[1])).expect("c intact"),
+                    targets[1]
+                );
+                assert_eq!(queried_job(&app, id).parked_on, second.parked_on);
+            }
+            assert_eq!(queried_job(&app, id).parked_on, second.parked_on);
+            assert_eq!(queried_job(&app, sibling), sibling_before);
+            app.handle_key(KeyEvent::from(KeyCode::Char('v')));
+            let reviewed = buffer_text(&render_buffer(&mut app, 120, 36));
+            assert!(
+                reviewed.contains(&format!("Actions #{id}"))
+                    && reviewed.contains(facts.source.as_ref().expect("source fact").as_str())
+                    && reviewed.contains(facts.target.as_str())
+                    && reviewed.contains(&format!(
+                        "Observed conflict, generation {}",
+                        second.generation
+                    ))
+                    && reviewed.contains(&format!("File ({} bytes)", targets[1].len())),
+                "explicit full c facts: {reviewed}"
+            );
+            assert!(matches!(
+                app.handle_key(KeyEvent::from(KeyCode::Char('o'))),
+                FeedOutcome::Executed { .. }
+            ));
+            render_buffer(&mut app, 120, 36);
+            assert_eq!(
+                wait_for_job(&app, id, JobState::is_terminal).state,
+                JobState::CompletedWithErrors
+            );
+            assert_eq!(
+                std::fs::read(dst.join(names[1])).expect("fresh overwrite"),
+                sources[1]
+            );
+            assert_eq!(
+                std::fs::read(dst.join(names[0])).expect("b unchanged"),
+                targets[0]
+            );
+            for (name, source) in names.iter().zip(sources) {
+                assert_eq!(
+                    std::fs::read(root.path().join(name)).expect("source"),
+                    source
+                );
+            }
+            assert_eq!(
+                std::fs::read(root.path().join("sibling.bin")).expect("sibling source"),
+                sibling_source
+            );
+            assert_eq!(
+                std::fs::read(dst.join("sibling.bin")).expect("sibling target"),
+                sibling_target
+            );
+            assert_eq!(queried_job(&app, sibling), sibling_before);
+            render_buffer(&mut app, 120, 36);
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::Char('o'))),
+                FeedOutcome::Ignored,
+                "terminal non-conflict List key retains its no-op"
+            );
+            app.shell
+                .dispatch_command(Command::CancelJob { job: sibling })
+                .expect("cleanup");
+            wait_for_job(&app, sibling, JobState::is_terminal);
+        }
+    }
+
+    #[test]
+    fn jobs_old_painted_choice_cannot_authorize_next_park_after_event_refresh() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::{ConflictPolicy, ErrorPolicy, JobSubmission, VPathRepr};
+        for (captured_actions, post_control) in [(false, false), (true, false), (false, true)] {
+            let root = tempfile::tempdir().expect("root");
+            let dst = root.path().join("dst");
+            std::fs::create_dir(&dst).expect("dst");
+            let mut app = open_app(root.path());
+            let names = ["first.txt", "second.txt"];
+            for name in names {
+                std::fs::write(root.path().join(name), format!("new-{name}")).expect("source");
+                std::fs::write(dst.join(name), format!("old-{name}")).expect("target");
+            }
+            let path = |path: &Path| {
+                VPathRepr::from(
+                    helm_vfs::VPath::from_os_path(&std::fs::canonicalize(path).expect("path"))
+                        .expect("vpath")
+                        .to_string(),
+                )
+            };
+            let Some(QueryResult::JobQueued(id)) = app
+                .shell
+                .dispatch_command(Command::SubmitJob {
+                    submission: JobSubmission::Copy {
+                        sources: names
+                            .iter()
+                            .map(|name| path(&root.path().join(name)))
+                            .collect(),
+                        destination: path(&dst),
+                    },
+                    conflict: ConflictPolicy::Ask,
+                    error: ErrorPolicy::Continue,
+                })
+                .expect("submit")
+            else {
+                panic!("job queued")
+            };
+            let first = wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            open_panel_on(&mut app, id);
+            let text = buffer_text(&render_buffer(&mut app, 120, 36));
+            assert!(text.contains("WAITING"), "actual first paint: {text}");
+            assert!(
+                text.contains("first.txt"),
+                "Jobs must paint its first observed target: {text}"
+            );
+            if captured_actions {
+                app.handle_key(KeyEvent::from(KeyCode::Enter));
+                let actions = buffer_text(&render_buffer(&mut app, 120, 36));
+                assert!(actions.contains("first.txt"));
+            }
+            if post_control {
+                app.handle_key(KeyEvent::from(KeyCode::Enter));
+                render_buffer(&mut app, 120, 36);
+                app.job_command_interleave = Some(|app, id| {
+                    let old_facts = app
+                        .painted_job
+                        .as_ref()
+                        .expect("first painted facts")
+                        .parked_on
+                        .clone();
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    loop {
+                        let info = queried_job(app, id);
+                        if info.state == JobState::AwaitingDecision && info.parked_on != old_facts {
+                            break;
+                        }
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "actual next park before post-control refresh"
+                        );
+                        std::thread::yield_now();
+                    }
+                });
+                assert!(matches!(
+                    app.handle_key(KeyEvent::from(KeyCode::Char('s'))),
+                    FeedOutcome::Executed { .. }
+                ));
+            } else {
+                app.shell
+                    .dispatch_command(Command::ResolveConflict {
+                        job: id,
+                        decision: ConflictDecision::Skip,
+                        apply_to_all: false,
+                        expected_generation: None,
+                    })
+                    .expect("other consumer");
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let second = loop {
+                let info = queried_job(&app, id);
+                if info.state == JobState::AwaitingDecision && info.parked_on != first.parked_on {
+                    break info;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "second distinct real park"
+                );
+                std::thread::yield_now();
+            };
+            assert_ne!(first.generation, second.generation);
+            if !post_control {
+                app.handle_events(vec![ApiEvent::JobUpdated {
+                    job: id,
+                    generation: second.generation,
+                }]);
+            }
+            // No draw/review occurred after first paint. Event invalidation is not consent.
+            let result = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+            if matches!(result, FeedOutcome::Executed { .. }) {
+                wait_for_job(&app, id, JobState::is_terminal);
+            }
+            for name in names {
+                assert_eq!(
+                    std::fs::read(dst.join(name)).expect("target"),
+                    format!("old-{name}").as_bytes(),
+                    "old choice must leave second target bytes"
+                );
+                assert_eq!(
+                    std::fs::read(root.path().join(name)).expect("source"),
+                    format!("new-{name}").as_bytes()
+                );
+            }
+            assert!(
+                matches!(result, FeedOutcome::Failed { .. }),
+                "stale choice: {result:?}"
+            );
+            assert_eq!(queried_job(&app, id).parked_on, second.parked_on);
+            if captured_actions {
+                let retained = buffer_text(&render_buffer(&mut app, 120, 36));
+                assert!(
+                    retained.contains("first.txt") && !retained.contains("second.txt"),
+                    "captured Actions retain old facts until explicit review: {retained}"
+                );
+            }
+            app.handle_key(KeyEvent::from(KeyCode::Char('v')));
+            let reviewed = buffer_text(&render_buffer(&mut app, 120, 36));
+            assert!(
+                reviewed.contains("second.txt"),
+                "Jobs must paint the explicitly reviewed target: {reviewed}"
+            );
+            assert!(matches!(
+                app.handle_key(KeyEvent::from(KeyCode::Char('r'))),
+                FeedOutcome::Executed { .. }
+            ));
+            wait_for_job(&app, id, JobState::is_terminal);
+            assert_eq!(
+                std::fs::read(dst.join("second (2).txt")).expect("reviewed copy"),
+                b"new-second.txt"
+            );
+            eprintln!(
+                "Jobs observed ID={id}, first generation={}, second generation={}",
+                first.generation, second.generation
+            );
+        }
+    }
+
+    #[test]
+    fn jobs_tabs_separate_active_history_and_restore_stable_selection() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let dst = root.path().join("dst");
+        std::fs::create_dir(&dst).expect("dst");
+        let mut app = open_app(root.path());
+        let mut active = Vec::new();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(root.path().join(name), format!("new-{name}")).expect("source");
+            std::fs::write(dst.join(name), format!("old-{name}")).expect("target");
+            let id = submit_copy_job(&app, &root.path().join(name), &dst);
+            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+            active.push(id);
+        }
+        app.shell
+            .dispatch_command(Command::CancelJob { job: active[0] })
+            .expect("cancel neighbor");
+        wait_for_job(&app, active[0], JobState::is_terminal);
+        open_panel_on(&mut app, active[2]);
+        app.reset_query_counts();
+        let text = buffer_text(&render_buffer(&mut app, 80, 24));
+        assert!(
+            text.contains("Active 2") && text.contains("History 1"),
+            "separate totals: {text}"
+        );
+        assert!(app.queue_jobs.iter().all(|job| !job.state.is_terminal()));
+        assert_eq!(app.query_counts().queue_window, 1);
+        assert_eq!(app.query_counts().jobs, 0);
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        let text = buffer_text(&render_buffer(&mut app, 60, 20));
+        assert_eq!(
+            app.queue_jobs.iter().map(|job| job.id).collect::<Vec<_>>(),
+            vec![active[0]]
+        );
+        assert!(text.contains("CANCELLED"), "History truth: {text}");
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        render_buffer(&mut app, 80, 24);
+        assert!(matches!(app.mode(), UiMode::Jobs { selected: Some(id), .. } if *id == active[2]));
+        for id in active.into_iter().skip(1) {
+            app.shell
+                .dispatch_command(Command::CancelJob { job: id })
+                .expect("cleanup");
+            wait_for_job(&app, id, JobState::is_terminal);
+        }
     }
 
     #[test]
@@ -15035,6 +19136,10 @@ theme = \"dark\"
             let id = submit_copy_job(&app, &source, &destination);
             wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
             open_panel_on(&mut app, id);
+
+            render_buffer(&mut app, 120, 36);
+            app.handle_key(KeyEvent::from(KeyCode::Enter));
+            render_buffer(&mut app, 120, 36);
 
             assert_eq!(
                 app.handle_key(KeyEvent::from(KeyCode::Char(key))),
@@ -17948,6 +22053,11 @@ theme = \"dark\"
             } else {
                 assert_eq!(first_state, JobState::Cancelled);
             }
+            let painted = buffer_text(&render_buffer(&mut app, 80, 24));
+            assert!(
+                painted.contains(&format!("Control observed: #{first}")),
+                "control result stays beside its own address: {painted}"
+            );
             assert_eq!(
                 queried_job(&app, second).state,
                 JobState::AwaitingDecision,
