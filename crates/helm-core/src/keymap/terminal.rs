@@ -148,6 +148,31 @@ mod tests {
             );
         }
 
+        #[test]
+        fn terminal_variant_adds_user_overridable_f12_pane_details_binding() {
+            let base = default_keymap().expect("base");
+            let variant = terminal_keymap().expect("terminal");
+            assert_eq!(resolve_one(&base, "F12"), Resolution::Unbound);
+            let terminal = compose(&base, None, Some(&variant), &Keymap::default());
+            assert_eq!(
+                command_id(&resolve_one(&terminal, "F12")),
+                "ui.pane_details_open"
+            );
+            let replacement = load_keymap(
+                "[[binding]]\nchord = \"F12\"\ncommand = \"panel.switch\"\n",
+                &phase2a_commands(),
+            )
+            .expect("replacement");
+            let rebound = compose(&base, None, Some(&variant), &replacement);
+            assert_eq!(command_id(&resolve_one(&rebound, "F12")), "panel.switch");
+            let mask =
+                load_keymap("[[unbind]]\nchord = \"F12\"\n", &phase2a_commands()).expect("mask");
+            assert_eq!(
+                resolve_one(&compose(&base, None, Some(&variant), &mask), "F12"),
+                Resolution::Unbound
+            );
+        }
+
         /// F3–F8, Tab, Enter, and Backspace stay on their default commands.
         #[test]
         fn terminal_variant_preserves_core_tc_chords() {

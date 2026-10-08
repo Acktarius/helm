@@ -1097,6 +1097,11 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     }
     // UI entry-point: frontend opens keyboard Help after Ok.
     registry.attach_handler::<NoArgs, _>(CommandId::new("ui.help_open"), |_ws, NoArgs| Ok(()))?;
+    // Presentation intent: terminal opens bounded, read-only pane details.
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("ui.pane_details_open"),
+        |_ws, NoArgs| Ok(()),
+    )?;
     // UI entry-point: frontend opens its local job panel after Ok. Queue
     // submission and control remain separate commands.
     registry

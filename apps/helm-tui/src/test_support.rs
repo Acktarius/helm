@@ -100,7 +100,7 @@ impl DerefMut for IsolatedApp {
 
 /// Open an app on `root` with private ambient store paths.
 pub(crate) fn open_isolated_app(root: &Path) -> IsolatedApp {
-    open_inner(root, None, None, None, None)
+    open_inner(root, None, None, None, None, None)
 }
 
 /// Open an app on `root` against a caller-supplied queue directory.
@@ -108,23 +108,44 @@ pub(crate) fn open_isolated_app(root: &Path) -> IsolatedApp {
 /// For the tests that seed a journal, break one on purpose, or read jobs back
 /// out of it. The settings file is still private.
 pub(crate) fn open_isolated_app_with_queue(root: &Path, queue: &Path) -> IsolatedApp {
-    open_inner(root, Some(queue), None, None, None)
+    open_inner(root, Some(queue), None, None, None, None)
 }
 
 /// Open an app with exact settings text at its private settings path.
 pub(crate) fn open_isolated_app_with_settings(root: &Path, settings_source: &str) -> IsolatedApp {
-    open_inner(root, None, Some(settings_source), None, None)
+    open_inner(root, None, Some(settings_source), None, None, None)
+}
+
+/// Open an app with exact user keymap text at its private keymap path.
+pub(crate) fn open_isolated_app_with_keymap(root: &Path, source: &str) -> IsolatedApp {
+    open_inner(
+        root,
+        None,
+        None,
+        None,
+        None,
+        Some(KeymapFixture::File(source)),
+    )
+}
+
+pub(crate) fn open_isolated_app_with_unreadable_keymap(root: &Path) -> IsolatedApp {
+    open_inner(root, None, None, None, None, Some(KeymapFixture::Directory))
+}
+
+enum KeymapFixture<'a> {
+    File(&'a str),
+    Directory,
 }
 
 pub(crate) fn open_isolated_app_with_connections(
     root: &Path,
     connections_source: Option<&str>,
 ) -> IsolatedApp {
-    open_inner(root, None, None, connections_source, None)
+    open_inner(root, None, None, connections_source, None, None)
 }
 
 pub(crate) fn open_isolated_app_with_connections_error(root: &Path, reason: &str) -> IsolatedApp {
-    open_inner(root, None, None, None, Some(reason))
+    open_inner(root, None, None, None, Some(reason), None)
 }
 
 fn open_inner(
@@ -133,10 +154,12 @@ fn open_inner(
     settings_source: Option<&str>,
     connections_source: Option<&str>,
     connections_error: Option<&str>,
+    keymap_source: Option<KeymapFixture<'_>>,
 ) -> IsolatedApp {
     let stores = tempfile::tempdir().expect("store tempdir");
     let private_queue = stores.path().join("queue");
     let settings = stores.path().join("settings.toml");
+    let keymap = stores.path().join("keymap.toml");
     let connections = stores.path().join("connections.toml");
     let hotlist = stores.path().join("hotlist.toml");
     let saved_searches = stores.path().join("saved-searches.json");
@@ -144,6 +167,15 @@ fn open_inner(
     std::fs::write(&known_hosts, "").expect("write isolated known_hosts fixture");
     if let Some(source) = settings_source {
         std::fs::write(&settings, source).expect("write isolated settings fixture");
+    }
+    match keymap_source {
+        Some(KeymapFixture::File(source)) => {
+            std::fs::write(&keymap, source).expect("write isolated keymap fixture")
+        }
+        Some(KeymapFixture::Directory) => {
+            std::fs::create_dir(&keymap).expect("unreadable keymap fixture")
+        }
+        None => {}
     }
     if let Some(source) = connections_source {
         std::fs::write(&connections, source).expect("write isolated connections fixture");
@@ -158,6 +190,7 @@ fn open_inner(
     // checkout gives on every machine — never the developer's real
     // settings.toml.
     let _settings_var = scoped_var(SETTINGS_FILE_ENV, Some(settings.as_os_str()));
+    let _keymap_var = scoped_var("HELM_KEYMAP_FILE", Some(keymap.as_os_str()));
     let _connections_var = scoped_var(CONNECTIONS_FILE_ENV, Some(connections.as_os_str()));
     let _hotlist_var = scoped_var(HOTLIST_FILE_ENV, Some(hotlist.as_os_str()));
     let _saved_searches_var = scoped_var(SAVED_SEARCHES_FILE_ENV, Some(saved_searches.as_os_str()));
@@ -174,6 +207,7 @@ fn open_inner(
     drop(_hotlist_var);
     drop(_connections_var);
     drop(_settings_var);
+    drop(_keymap_var);
     drop(_queue_var);
     drop(guard);
 

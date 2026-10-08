@@ -15,6 +15,10 @@ chord = "F2"
 command = "queue.panel_open"
 
 [[binding]]
+chord = "F12"
+command = "ui.pane_details_open"
+
+[[binding]]
 chord = "+"
 command = "select.pattern"
 

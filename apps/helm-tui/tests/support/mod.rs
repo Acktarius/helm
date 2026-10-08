@@ -96,6 +96,7 @@ fn open_inner(
     // A settings path that does not exist: the shipped defaults, which is what
     // a clean checkout gives on every machine.
     let private_settings = stores.path().join("settings.toml");
+    let private_keymap = stores.path().join("keymap.toml");
     let private_hotlist = stores.path().join("hotlist.toml");
     let private_connections = stores.path().join("connections.toml");
     let private_known_hosts = stores.path().join("known_hosts");
@@ -114,6 +115,7 @@ fn open_inner(
         HOTLIST_FILE_ENV,
         Some(hotlist.unwrap_or(&private_hotlist).as_os_str()),
     );
+    let _keymap_var = scoped_var("HELM_KEYMAP_FILE", Some(private_keymap.as_os_str()));
     let _connections_var = scoped_var(CONNECTIONS_FILE_ENV, Some(private_connections.as_os_str()));
     let _known_hosts_var = scoped_var(
         "HELM_SFTP_KNOWN_HOSTS",
@@ -125,6 +127,7 @@ fn open_inner(
     drop(_known_hosts_var);
     drop(_connections_var);
     drop(_hotlist_var);
+    drop(_keymap_var);
     drop(_settings_var);
     drop(_queue_var);
     drop(guard);

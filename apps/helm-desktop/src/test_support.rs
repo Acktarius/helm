@@ -61,6 +61,13 @@ pub(crate) fn pin_stores_in(dir: &Path) -> PinnedStores {
     )
 }
 
+/// Real shell startup with every store owned by the caller's fixture.
+pub(crate) fn open_isolated(root: &Path, stores: &Path) -> crate::ShellState {
+    let _guard = helm_testkit::env::env_lock();
+    let _pinned = pin_stores_in(stores);
+    crate::ShellState::open(root).expect("isolated desktop shell must open")
+}
+
 /// Point only the *unset* store paths inside `dir`, leaving any the caller
 /// deliberately chose alone.
 ///

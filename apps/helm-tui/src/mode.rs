@@ -52,6 +52,8 @@ pub enum UiMode {
     Connections,
     /// Full-screen bounded picker backed by `Query::Locations`.
     Locations,
+    /// Read-only, scrollable full pane identity and path presentation.
+    PaneDetails,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

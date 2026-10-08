@@ -2109,6 +2109,16 @@ helm-cli keymap list \
   --query panel.swap
 ```
 
+For the terminal layer stack, add `--terminal` to `keymap list`, `keymap
+resolve` or `keymap set`. For example, `helm-cli keymap resolve F12 --terminal --settings-store
+PATH --keymap-store PATH` resolves the shipped terminal inspection intent
+`ui.pane_details_open`. User bindings and masks still win, and `keymap reset`
+restores the lower terminal binding. Without `--terminal`, CLI composition
+retains the desktop/default map and leaves F12 unbound. `keymap set --terminal`
+reports terminal bindings it displaces and refuses sequences shadowed by a
+terminal prefix. Set/unset/reset continue to edit only the named shared override
+document.
+
 The final packaged-WebKit acceptance uses an isolated, runtime-random fixture.
 Its pointer-driven and keyboard-only paths each complete navigate → filter →
 select → copy → rename → view → find and check the resulting bytes, listings,

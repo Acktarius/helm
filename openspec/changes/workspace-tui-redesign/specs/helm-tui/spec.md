@@ -202,6 +202,14 @@ The TUI SHALL render pane identity/tabs, location/path, adaptive aligned columns
 - **WHEN** tabs overflow or a footer needs selected totals or capacity
 - **THEN** the active tab remains reachable, each capacity is shown once or as unavailable, and the TUI does not fetch the entire listing to compute chrome
 
+#### Scenario: Full name and paths remain inspectable
+- **WHEN** the named pane-details command opens after a bounded pane window was rendered
+- **THEN** full escaped paths and the current cursor name remain inspectable with scrolling, without another listing/content-window read
+
+#### Scenario: Cursor ownership changes before repaint
+- **WHEN** the cursor, active tab or source changes, including feeding Find results
+- **THEN** details uses core's current CursorPath and does not present the prior cached row as current
+
 ### Requirement: Terminal cursor and selection remain independent
 Every listing SHALL reserve independent cursor and selection markers. The active cursor SHALL use a brass marker in the explicit refresh palettes, and selected rows SHALL use a distinct selection fill with readable text. An inactive cursor SHALL remain identifiable without appearing active. All combinations SHALL retain meaning in System, named ANSI and colorless rendering. Explicit RGB Daylight and Night roles SHALL derive from finalized desktop semantic colors through tested mappings; existing theme IDs and System terminal-owned colors SHALL be preserved.
 

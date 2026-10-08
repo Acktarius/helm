@@ -85,9 +85,9 @@ use helm_vfs::{FileType, VPath};
 use crate::command::{phase2a_commands, Category as CoreCategory, Registry};
 use crate::connections::ConnectionKind as CoreConnectionKind;
 use crate::error::{CoreError, Result};
+use crate::keymap::default_keymap_from_attached_stores;
 use crate::keymap::{
-    default_keymap_from_attached_stores, display_sequence, parse_chord_sequence, Binding, Chord,
-    Keymap, KeymapSources, Resolution,
+    display_sequence, parse_chord_sequence, Binding, Chord, Keymap, KeymapSources, Resolution,
 };
 use crate::listing::{SortDirection as CoreSortDirection, SortKey as CoreSortKey};
 use crate::locations::{matching_smb_network_location, sftp_location_id};
@@ -593,8 +593,8 @@ fn handle_command_core(
                 })?;
             let store = user_keymap_store(workspace)?;
 
-            // The COMPOSED map (shipped default -> preset -> the user's
-            // PRIOR overrides) is what "displaced" is computed against —
+            // The COMPOSED map (default -> preset -> workspace variant ->
+            // user's PRIOR overrides) is what "displaced" is computed against —
             // see `displaced_by_rebind`'s doc comment. `settings_store`
             // is the same optional store `Query::Settings` reads; `None`
             // is a legitimate "no preset persisted" case here, not a
@@ -610,10 +610,16 @@ fn handle_command_core(
             // developer's own config (group-3 review, Important) — the
             // same class of bug `keymap::compose`'s module docs already
             // record for `helm-cli`/`helm-desktop`.
-            let composed = default_keymap_from_attached_stores(KeymapSources {
+            let sources = KeymapSources {
                 settings: workspace.settings_store(),
                 user: Some(store),
-            })?
+            };
+            let composed = match workspace.keymap_variant() {
+                crate::KeymapVariant::Base => default_keymap_from_attached_stores(sources),
+                variant => {
+                    crate::default_keymap_from_attached_stores_with_variant(sources, variant)
+                }
+            }?
             .keymap;
 
             // Dead on arrival: `Resolver::feed` checks exact bindings before

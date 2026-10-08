@@ -1597,6 +1597,9 @@ pub enum KeymapAction {
     Resolve {
         /// A chord string in [`Chord`]'s grammar, e.g. `"Ctrl+PgUp"`.
         chord: String,
+        /// Include the shipped terminal variant before user overrides.
+        #[arg(long)]
+        terminal: bool,
         /// Settings TOML path — where `[keymap] preset` is read from.
         /// Omitted → platform `data_dir()/settings.toml`.
         ///
@@ -1633,6 +1636,9 @@ pub enum KeymapAction {
         /// registry.
         #[arg(long)]
         query: Option<String>,
+        /// Include the shipped terminal variant before user overrides.
+        #[arg(long)]
+        terminal: bool,
         /// Settings TOML path — where `[keymap] preset` is read from.
         /// Omitted → platform `data_dir()/settings.toml`.
         #[arg(long, value_name = "PATH")]
@@ -1653,6 +1659,9 @@ pub enum KeymapAction {
         chord: String,
         /// A registered command id, e.g. `"nav.parent"`.
         command: String,
+        /// Validate rebinds against the terminal variant before user overrides.
+        #[arg(long)]
+        terminal: bool,
         /// Settings TOML path — the preset layer `RebindKey` composes
         /// against to compute which command(s) this rebind displaces.
         /// Omitted → platform `data_dir()/settings.toml`.
@@ -2022,29 +2031,44 @@ fn run_main_inner() -> Result<(), CliError> {
         Commands::Keymap { action } => match action {
             KeymapAction::Resolve {
                 chord,
+                terminal,
                 settings_store,
                 keymap_store,
             } => {
-                let out = run_keymap_resolve(&chord, settings_store, keymap_store)?;
+                let out =
+                    run_keymap_resolve_variant(&chord, settings_store, keymap_store, terminal)?;
                 print!("{out}");
                 Ok(())
             }
             KeymapAction::List {
                 query,
+                terminal,
                 settings_store,
                 keymap_store,
             } => {
-                let out = run_keymap_list(query.as_deref(), settings_store, keymap_store)?;
+                let out = run_keymap_list_variant(
+                    query.as_deref(),
+                    settings_store,
+                    keymap_store,
+                    terminal,
+                )?;
                 print!("{out}");
                 Ok(())
             }
             KeymapAction::Set {
                 chord,
                 command,
+                terminal,
                 settings_store,
                 keymap_store,
             } => {
-                let out = run_keymap_set(&chord, &command, settings_store, keymap_store)?;
+                let out = run_keymap_set_variant(
+                    &chord,
+                    &command,
+                    settings_store,
+                    keymap_store,
+                    terminal,
+                )?;
                 print!("{out}");
                 Ok(())
             }
@@ -2539,8 +2563,20 @@ impl DispatchContext {
         settings: Option<&helm_core::SettingsStore>,
         user: Option<&helm_core::UserKeymapStore>,
     ) -> Result<Self, CliError> {
-        let composed =
-            default_keymap_with_user_overrides(helm_core::KeymapSources { settings, user })?;
+        Self::with_stores_variant(settings, user, false)
+    }
+
+    fn with_stores_variant(
+        settings: Option<&helm_core::SettingsStore>,
+        user: Option<&helm_core::UserKeymapStore>,
+        terminal: bool,
+    ) -> Result<Self, CliError> {
+        let sources = helm_core::KeymapSources { settings, user };
+        let composed = if terminal {
+            helm_core::default_keymap_with_terminal_and_user_overrides(sources)?
+        } else {
+            default_keymap_with_user_overrides(sources)?
+        };
         for reason in &composed.errors {
             eprintln!("helm-cli: keymap: {reason}");
         }
@@ -7402,9 +7438,18 @@ pub fn run_keymap_resolve(
     settings_store: Option<PathBuf>,
     keymap_store: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    run_keymap_resolve_variant(chord_text, settings_store, keymap_store, false)
+}
+
+fn run_keymap_resolve_variant(
+    chord_text: &str,
+    settings_store: Option<PathBuf>,
+    keymap_store: Option<PathBuf>,
+    terminal: bool,
+) -> Result<String, CliError> {
     let settings = settings_store_from_flag(settings_store)?;
     let user = user_keymap_store_from_flag(keymap_store)?;
-    let ctx = DispatchContext::with_stores(Some(&settings), Some(&user))?;
+    let ctx = DispatchContext::with_stores_variant(Some(&settings), Some(&user), terminal)?;
     let result = handle_query(
         None,
         &ctx.registry,
@@ -7501,9 +7546,18 @@ pub fn run_keymap_list(
     settings_store: Option<PathBuf>,
     keymap_store: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    run_keymap_list_variant(query, settings_store, keymap_store, false)
+}
+
+fn run_keymap_list_variant(
+    query: Option<&str>,
+    settings_store: Option<PathBuf>,
+    keymap_store: Option<PathBuf>,
+    terminal: bool,
+) -> Result<String, CliError> {
     let settings = settings_store_from_flag(settings_store)?;
     let user = user_keymap_store_from_flag(keymap_store)?;
-    let ctx = DispatchContext::with_stores(Some(&settings), Some(&user))?;
+    let ctx = DispatchContext::with_stores_variant(Some(&settings), Some(&user), terminal)?;
     render_commands_query(&ctx, query)
 }
 
@@ -7555,7 +7609,22 @@ pub fn run_keymap_set(
     settings_store: Option<PathBuf>,
     keymap_store: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    run_keymap_set_variant(chord, command, settings_store, keymap_store, false)
+}
+
+fn run_keymap_set_variant(
+    chord: &str,
+    command: &str,
+    settings_store: Option<PathBuf>,
+    keymap_store: Option<PathBuf>,
+    terminal: bool,
+) -> Result<String, CliError> {
     let (mut ws, ctx, _root) = open_keymap_workspace(settings_store, keymap_store)?;
+    ws.set_keymap_variant(if terminal {
+        helm_core::KeymapVariant::Terminal
+    } else {
+        helm_core::KeymapVariant::Base
+    });
     let result = handle_command(
         &mut ws,
         &ctx.registry,

@@ -1,13 +1,13 @@
 {
   "change": "workspace-tui-redesign",
   "notApplicable": null,
-  "stage": "Existing viewer baseline bootstrap only. Required redesigned shell/search/connection/favorites/settings/help journeys are authored and executed by their approved acceptance tasks before final verification.",
+  "stage": "Current rebuilt workspace product step replaces the cached viewer-only bootstrap plan; original baseline captures/receipts are preserved and are not redesigned viewer acceptance. Required full shell/Jobs, Find, viewer, connection, Favorites and Settings/Help journeys are added and executed by their approved tasks before final verification.",
   "steps": [
     {
-      "name": "Viewer product loop: real content, mode/paging and exact pane restoration",
-      "cmd": "wsl.exe -d Ubuntu -u irena --exec env PYTHONDONTWRITEBYTECODE=1 TMPDIR=/mnt/s python3 /mnt/s/Projects/helm/design/workspace-refresh/evidence/workspace-tui-redesign/scripts/e2e_tui_viewer.py /mnt/s/Projects/helm/target/forge-linux-checks/debug/helm-tui",
-      "expect": "TUI_VIEWER_OK",
-      "timeoutMs": 180000
+      "name": "Rebuilt workspace: actual isolated keymap, rows, cursor/selection/filter/tab/page and resize restoration",
+      "cmd": "wsl.exe -d Ubuntu -u irena --exec python3 -B /mnt/s/Projects/helm/design/workspace-refresh/evidence/workspace-tui-redesign/scripts/e2e_tui_workspace.py --capture /mnt/s/Projects/helm/design/workspace-refresh/evidence/workspace-tui-redesign/captures/group03-workspace-hints-fixed-01.json",
+      "expect": "TUI_WORKSPACE_OK",
+      "timeoutMs": 600000
     }
   ]
 }

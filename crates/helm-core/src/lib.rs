@@ -62,11 +62,11 @@ pub use hotlist_store::{
     SCHEMA_VERSION as HOTLIST_SCHEMA_VERSION,
 };
 pub use keymap::{
-    compose as compose_keymap, default_keymap, default_keymap_with_terminal,
-    default_keymap_with_terminal_and_user_overrides, default_keymap_with_user_overrides,
-    load_keymap, terminal_keymap, user_keymap_default_path, Binding, Chord, ComposedKeymap, Key,
-    Keymap, KeymapConfigError, KeymapSources, Modifiers, Resolution, Resolver, UserKeymapStore,
-    UserOverrides,
+    compose as compose_keymap, default_keymap, default_keymap_from_attached_stores_with_variant,
+    default_keymap_with_terminal, default_keymap_with_terminal_and_user_overrides,
+    default_keymap_with_user_overrides, load_keymap, terminal_keymap, user_keymap_default_path,
+    Binding, Chord, ComposedKeymap, Key, Keymap, KeymapConfigError, KeymapSources, KeymapVariant,
+    Modifiers, Resolution, Resolver, UserKeymapStore, UserOverrides,
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use selection::{is_synthetic_parent, summarize_selection_entries, SelectionEntryInput};

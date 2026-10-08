@@ -1026,6 +1026,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             Some("F1"),
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("ui.pane_details_open"),
+            "Inspect Pane Details",
+            Category::Ui,
+            None,
+        ),
         // Phase 7-iii task 6.3: connection manager overlay entry point
         // (ADR-0051 shape — successful no-op; shell opens the overlay after
         // execute). No default binding — V2 D12 / palette-reachable only.

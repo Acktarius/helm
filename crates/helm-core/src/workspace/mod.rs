@@ -415,6 +415,8 @@ pub struct Workspace {
     /// read/write, from a store the caller resolved the same way it resolves
     /// [`Self::settings_store`].
     user_keymap_store: Option<crate::UserKeymapStore>,
+    /// Must match the map the caller composes for chord resolution.
+    keymap_variant: crate::KeymapVariant,
     /// Optional session TOML writer (`Query::Session` /
     /// `Command::SessionFlush`). `None` means no persistence — flush
     /// refuses with a typed error, mirroring [`Self::settings_store`].
@@ -794,6 +796,7 @@ impl Workspace {
             connection_store: None,
             settings_store: initial_settings,
             user_keymap_store: None,
+            keymap_variant: crate::KeymapVariant::Base,
             session_writer: None,
             session_dirty: false,
             session_load_error: None,
@@ -869,6 +872,15 @@ impl Workspace {
     /// temp path.
     pub fn set_user_keymap_store(&mut self, store: crate::UserKeymapStore) {
         self.user_keymap_store = Some(store);
+    }
+
+    /// Select the shipped variant used for keymap displacement and prefix checks.
+    pub fn set_keymap_variant(&mut self, variant: crate::KeymapVariant) {
+        self.keymap_variant = variant;
+    }
+
+    pub fn keymap_variant(&self) -> crate::KeymapVariant {
+        self.keymap_variant
     }
 
     /// The workspace's user keymap overrides store, if one was injected.

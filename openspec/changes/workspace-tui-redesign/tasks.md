@@ -13,10 +13,10 @@
 
 ## 3. Rebuild the file workspace
 
-- [ ] 3.1 Render adaptive aligned columns, display-width-aware clipping and escaped controls; test CJK, combining marks, emoji, long names and column-collapse thresholds.
-- [ ] 3.2 Render active tabs, bounded overflow, useful paths and one summary/capacity footer; test unknown capacity and prove chrome never triggers full-listing reads.
-- [ ] 3.3 Place live quick filter within its owning pane and live hints at the bottom; preserve exact-tab filtering, Escape/Enter semantics, terminal keymap and narrow-pane switching.
-- [ ] 3.4 Cover empty/loading/failed/unavailable listings and resize with cell/style snapshots; prove cursor, selection, scroll and filters survive through the existing shell PTY loop.
+- [x] 3.1 Render adaptive aligned columns, display-width-aware clipping and escaped controls; test CJK, combining marks, emoji, long names and column-collapse thresholds.
+- [x] 3.2 Render active tabs, bounded overflow, useful paths and one summary/capacity footer; test unknown capacity and prove chrome never triggers full-listing reads.
+- [x] 3.3 Place live quick filter within its owning pane and live hints at the bottom; preserve exact-tab filtering, Escape/Enter semantics, terminal keymap and narrow-pane switching.
+- [x] 3.4 Cover empty/loading/failed/unavailable listings and resize with cell/style snapshots; prove cursor, selection, scroll and filters survive through the existing shell PTY loop.
 
 ## 4. Make prompts and decisions readable
 

@@ -464,10 +464,24 @@ impl ShellState {
             Some(joined)
         };
 
+        let mut registry = build_registry().map_err(|err| ShellError::Startup(err.to_string()))?;
+        // This terminal presentation has no desktop presenter. Keep the
+        // ordinary command transport and every file/job handler unchanged.
+        registry
+            .attach_handler::<helm_core::NoArgs, _>(
+                helm_core::CommandId::new("ui.pane_details_open"),
+                |_ws, helm_core::NoArgs| {
+                    Err(helm_core::CoreError::CommandNotWired(
+                        "ui.pane_details_open".into(),
+                    ))
+                },
+            )
+            .map_err(|err| ShellError::Startup(err.to_string()))?;
+
         Ok(Self {
             inner: Mutex::new(Inner {
                 workspace,
-                registry: build_registry().map_err(|err| ShellError::Startup(err.to_string()))?,
+                registry,
                 keymap: composed.keymap,
             }),
             #[cfg(feature = "e2e-testing")]

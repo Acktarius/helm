@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use helm_core::{
-    build_registry, default_keymap_with_terminal_and_user_overrides, EventSubscription, Keymap,
+    build_registry, default_keymap_from_attached_stores_with_variant, EventSubscription, Keymap,
     KeymapSources, Registry, Workspace,
 };
 use helm_vfs::{MountTable, VPath};
@@ -12,6 +12,7 @@ use helm_vfs::{MountTable, VPath};
 use crate::connections_file::resolve_connections_store;
 use crate::error::ShellError;
 use crate::hotlist_file::resolve_hotlist_store;
+use crate::keymap_file::resolve_keymap_store;
 use crate::queue_dir::prepare_queue_dir;
 use crate::saved_searches_file::resolve_saved_searches_store;
 use crate::settings_file::resolve_settings_store;
@@ -87,6 +88,9 @@ impl ShellState {
         let resolved_settings = resolve_settings_store();
         let settings_store = resolved_settings.as_ref().ok().cloned();
         let settings_error = resolved_settings.err();
+        let resolved_keymap = resolve_keymap_store();
+        let keymap_store = resolved_keymap.as_ref().ok().cloned();
+        let keymap_resolution_error = resolved_keymap.err();
 
         let mut workspace = Workspace::new_with_settings(
             MountTable::platform_local(),
@@ -95,6 +99,11 @@ impl ShellState {
             settings_store.clone(),
         )
         .map_err(|err| ShellError::Startup(err.to_string()))?;
+
+        if let Some(store) = keymap_store.as_ref() {
+            workspace.set_user_keymap_store(store.clone());
+        }
+        workspace.set_keymap_variant(helm_core::KeymapVariant::Terminal);
 
         let connections_error = match resolved_connections {
             Ok(store) => {
@@ -140,25 +149,19 @@ impl ShellState {
             Err(reason) => (None, Some(reason)),
         };
 
-        // Compose from the SAME store this function just resolved — not a
-        // second, independent resolution inside the composition.
-        // `KeymapSources::default()` used to be passed here, which meant the
-        // preset layer fell back to `Ambient::PlatformDefault` and read
-        // `SettingsStore::open_default()` on its own, invisible to (and, once
-        // `HELM_SETTINGS_FILE` is set, inconsistent with) whatever this
-        // function resolved for the workspace above. Passing the resolved
-        // store here instead means an unset override still composes from
-        // the platform default (the `(Some(store), _)` arm of
-        // `KeymapSources` matching is exactly the ambient path, just
-        // resolved once) — no behavior change for the common case, but one
-        // mechanism instead of two once an override IS set.
-        let composed = default_keymap_with_terminal_and_user_overrides(KeymapSources {
-            settings: settings_store.as_ref(),
-            user: None,
-        })
+        // Compose from the same resolved settings and user stores attached
+        // above. A failed resolution contributes no layer; it never starts
+        // another ambient resolution behind the workspace's back.
+        let composed = default_keymap_from_attached_stores_with_variant(
+            KeymapSources {
+                settings: settings_store.as_ref(),
+                user: keymap_store.as_ref(),
+            },
+            workspace.keymap_variant(),
+        )
         .map_err(|err| ShellError::Startup(err.to_string()))?;
         let keymap_error = if composed.errors.is_empty() {
-            None
+            keymap_resolution_error
         } else {
             let joined = composed
                 .errors
@@ -237,6 +240,42 @@ impl ShellState {
 
     pub fn writes_available(&self) -> bool {
         self.with_workspace(|ws, _, _| ws.engine().is_some())
+    }
+
+    /// Dispatch typed mutations and refresh the live terminal map after a
+    /// successful rebind, mask, reset, or persisted preset change.
+    pub fn dispatch_command(
+        &self,
+        command: helm_api::Command,
+    ) -> Result<Option<helm_api::QueryResult>, helm_api::ApiError> {
+        let refresh = matches!(
+            &command,
+            helm_api::Command::RebindKey { .. }
+                | helm_api::Command::UnbindKey { .. }
+                | helm_api::Command::ResetKeymap { .. }
+                | helm_api::Command::UpdateSettings {
+                    preset: Some(_),
+                    ..
+                }
+        );
+        let result = self
+            .with_workspace_mut(|ws, registry| helm_core::handle_command(ws, registry, command));
+        if result.is_ok() && refresh {
+            let mut inner = lock(&self.inner);
+            let composed = default_keymap_from_attached_stores_with_variant(
+                KeymapSources {
+                    settings: inner.workspace.settings_store(),
+                    user: inner.workspace.user_keymap_store(),
+                },
+                inner.workspace.keymap_variant(),
+            )
+            .map_err(helm_api::ApiError::from)?;
+            for error in &composed.errors {
+                eprintln!("helm-tui: keymap: {error}");
+            }
+            inner.keymap = composed.keymap;
+        }
+        result
     }
 
     pub fn with_workspace_mut<T>(

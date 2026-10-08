@@ -4,12 +4,12 @@
   "rows": [
     {
       "capability": "Adaptive workspace, bounded listing and independent cursor/selection",
-      "library": "apps/helm-tui/src/layout.rs; apps/helm-tui/src/theme.rs; apps/helm-tui/src/window.rs",
-      "runtimeOwner": "helm-tui App::draw -> calculate_layout/calculate_pane_layout -> fetch_workspace_layout/build_pane/draw_pane -> pane_rows; App::handle_key",
+      "library": "apps/helm-tui/src/{layout,theme,window,presentation,keymap_file}.rs; shared keymap composition and registry",
+      "runtimeOwner": "helm-tui ShellState::open/dispatch_command -> attached shared stores and Terminal workspace variant; App::draw -> calculate_layout/calculate_pane_layout -> fetch_workspace_layout/build_pane/draw_pane -> pane_rows; App::handle_chord -> ResolveChord -> route_resolved_command and pane-details inspection",
       "writes": "Core cursor, selection, filter and tab commands; rendered terminal cells",
-      "reads": "Workspace, ListWindow, PaneChrome, SelectionSummary and layered keymap",
+      "reads": "Workspace, bounded ListWindow, PaneChrome, SelectionSummary, current CursorPath, Commands and ResolveChord from the live attached-store layered terminal keymap",
       "uiConsumer": "T01 file workspace",
-      "evidence": "Executed 2.1-geometry/2.2-layout/2.3-cursor-selection/2.4-themes receipts for actual rectangles, bounded reads and buffer styles; required task 3.x shell PTY/columns/chrome proof not yet complete"
+      "evidence": "Executed 2.x and 3.1-columns/3.2-chrome/3.3-filter-hints/3.4-workspace-pty receipts; actual renderer cell/style/bounded-read tests; current captures/group03-workspace-hints-fixed-01.json with exact pre/post source+embedded-TOML build hashes and binary SHA, 38 real PTY predicates incl distinctive F11/F12 overrides and live catalog-derived View/Trash hints; original37 stable-state predicates retained; previous native/collector-failure/repaired records preserved; real isolated CLI terminal override/mask/reset/prefix/displacement product proof; final all-surface visual matrix remains required"
     },
     {
       "capability": "Addressed name, safety and conflict dialogs",

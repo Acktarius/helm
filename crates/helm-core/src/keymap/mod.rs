@@ -68,8 +68,9 @@ mod user;
 pub(crate) use chord::{display_sequence, parse_chord_sequence};
 pub use chord::{Chord, Key, Modifiers};
 pub use compose::{
-    compose, default_keymap_from_attached_stores, default_keymap_with_terminal_and_user_overrides,
-    default_keymap_with_user_overrides, ComposedKeymap, KeymapConfigError, KeymapSources,
+    compose, default_keymap_from_attached_stores, default_keymap_from_attached_stores_with_variant,
+    default_keymap_with_terminal_and_user_overrides, default_keymap_with_user_overrides,
+    ComposedKeymap, KeymapConfigError, KeymapSources, KeymapVariant,
 };
 pub use default::default_keymap;
 pub use loader::load as load_keymap;

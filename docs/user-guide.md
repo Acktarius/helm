@@ -183,6 +183,31 @@ These mouse, tab-control, and splitter interactions describe the desktop; the
 TUI reuses Helm's core selection, navigation, tab, and keymap behavior but does
 not provide pointer chrome or a graphical splitter.
 
+Terminal panes adapt columns to their own width: Name/Ext/Size/Modified at 56
+cells or more, Name/Size at 40–55, and Name with directory suffixes below 40.
+Cursor `>`, selection `*`, and pending cut `~` have independent marker cells.
+Symlinks carry an `@ ` tag inside Name, including when terminal color is absent.
+The active tab stays visible when the tab strip overflows; the footer reports
+core selection totals and unknown sizes, item count, and capacity when space
+permits. Missing capacity is labelled Unknown.
+
+The terminal keymap binds **F12** to `ui.pane_details_open`, a read-only Pane
+details view with the full directory, current cursor path/name and tab paths.
+Rebinding or explicitly unbinding the chord takes priority; Reset restores
+the terminal default. Commands and bottom hints show the live binding.
+Use **Up/Down**, **PgUp/PgDn**, **Home/End** to inspect long details, and
+**Escape** to close without changing pane state. This is terminal presentation,
+not a file Properties command. **Ctrl+F**
+edits the captured pane's live filter; **Enter** keeps the last applied filter,
+while **Escape** clears it through core.
+
+`HELM_KEYMAP_FILE` replaces the complete user keymap TOML path in the terminal
+and desktop; a missing file means no overrides. Relative paths use the process
+working directory. The shared `[[binding]]` and `[[unbind]]` schema and an
+environment example are in `apps/helm-tui/.env.example`. A malformed or unreadable
+file is reported with its path while browsing remains available; resetting all
+overrides can repair a malformed document.
+
 Each desktop pane also has Name, Ext, Size, and Modified sort buttons, typed
 provider/breadcrumb controls, a Location strip, and a live quick-filter field.
 Press **Ctrl+F** to focus the active pane's field, type to filter the displayed

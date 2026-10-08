@@ -13,11 +13,13 @@ mod connections;
 pub mod connections_file;
 mod error;
 pub mod hotlist_file;
+pub mod keymap_file;
 mod layout;
 mod locations;
 mod mode;
 #[allow(dead_code)]
 mod palette;
+mod presentation;
 mod queue;
 pub mod queue_dir;
 pub mod saved_searches_file;

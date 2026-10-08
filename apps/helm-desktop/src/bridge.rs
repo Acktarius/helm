@@ -276,6 +276,41 @@ pub async fn config_diagnostics(state: State<'_, ShellState>) -> BridgeResult<Co
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn desktop_refuses_terminal_pane_details_intent() {
+        let root = tempfile::tempdir().expect("root");
+        let stores = tempfile::tempdir().expect("stores");
+        let state = crate::test_support::open_isolated(root.path(), stores.path());
+        assert!(
+            state.writes_available(),
+            "real isolated startup attaches queue"
+        );
+        assert_eq!(
+            state.with_workspace(|ws, _, _| ws.keymap_variant()),
+            helm_core::KeymapVariant::Base
+        );
+        let before_panes = super::ask(&state, helm_api::Query::Workspace).unwrap();
+        let before_jobs = super::ask(&state, helm_api::Query::Jobs).unwrap();
+        let error = super::dispatch(
+            &state,
+            helm_api::Command::Execute {
+                id: "ui.pane_details_open".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect_err("a terminal presentation must not claim success in desktop");
+        assert_eq!(error.kind, helm_api::ApiErrorKind::CommandNotWired);
+        assert_eq!(error.target.as_deref(), Some("ui.pane_details_open"));
+        assert_eq!(
+            super::ask(&state, helm_api::Query::Workspace).unwrap(),
+            before_panes
+        );
+        assert_eq!(
+            super::ask(&state, helm_api::Query::Jobs).unwrap(),
+            before_jobs
+        );
+    }
+
     /// This module's own source, embedded at compile time.
     ///
     /// Reading our own source to assert a structural property is unusual, and

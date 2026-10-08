@@ -99,6 +99,15 @@ pub struct KeymapSources<'a> {
     pub user: Option<&'a UserKeymapStore>,
 }
 
+/// Shipped frontend variant used by workspace keymap mutation validation.
+/// This is process-local composition policy, not a persisted user setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KeymapVariant {
+    #[default]
+    Base,
+    Terminal,
+}
+
 /// One user-editable configuration file the composition could not read, and
 /// which layer was dropped as a result.
 ///
@@ -302,7 +311,20 @@ enum Ambient {
 /// # Errors
 /// Same contract as [`default_keymap_with_user_overrides`].
 pub fn default_keymap_from_attached_stores(sources: KeymapSources<'_>) -> Result<ComposedKeymap> {
-    compose_from_sources(sources, None, Ambient::NoLayer)
+    default_keymap_from_attached_stores_with_variant(sources, KeymapVariant::Base)
+}
+
+/// Variant composition for a shell that has already resolved its stores.
+/// Absent attached stores contribute no layer, never an ambient document.
+pub fn default_keymap_from_attached_stores_with_variant(
+    sources: KeymapSources<'_>,
+    variant: KeymapVariant,
+) -> Result<ComposedKeymap> {
+    let variant = match variant {
+        KeymapVariant::Base => None,
+        KeymapVariant::Terminal => Some(terminal_keymap()?),
+    };
+    compose_from_sources(sources, variant.as_ref(), Ambient::NoLayer)
 }
 
 /// The one place both entry points compose from, so the terminal variant
@@ -620,6 +642,30 @@ mod tests {
         let (_dir, settings, user) = empty_stores();
         default_keymap_with_terminal_and_user_overrides(sources(&settings, &user))
             .expect("must load even when no override file is present");
+    }
+
+    #[test]
+    fn attached_terminal_variant_uses_no_ambient_stores() {
+        let base = default_keymap_from_attached_stores_with_variant(
+            KeymapSources::default(),
+            KeymapVariant::Base,
+        )
+        .expect("base");
+        let terminal = default_keymap_from_attached_stores_with_variant(
+            KeymapSources::default(),
+            KeymapVariant::Terminal,
+        )
+        .expect("terminal");
+        assert!(base.errors.is_empty() && terminal.errors.is_empty());
+        assert_eq!(resolve_one(&base.keymap, "F12"), Resolution::Unbound);
+        assert_eq!(
+            command_id(&resolve_one(&terminal.keymap, "F12")),
+            "ui.pane_details_open"
+        );
+        assert_eq!(
+            resolve_one(&base.keymap, "Ctrl+F"),
+            resolve_one(&terminal.keymap, "Ctrl+F")
+        );
     }
 
     /// REJECT-1, the blind spot itself: the entry point the three frontends

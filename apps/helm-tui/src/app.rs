@@ -27,6 +27,7 @@ use crate::mode::{
     format_conflict_body, name_prompt_label, requires_name_prompt, JobPanelView, UiMode,
 };
 use crate::palette::{project_palette, PaletteLayout, PaletteState};
+use crate::presentation::{self, Columns};
 use crate::queue::{
     aggregate_queue, can_cancel_job, conflict_job_command, primary_job_command, with_undo_status,
     QueueKind, QueueSummary,
@@ -43,6 +44,20 @@ use crate::viewer::{
 use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowRequest};
 
 const JOB_ERRORS_PAGE_LEN: u32 = 20;
+
+struct PaneDetails {
+    lines: Vec<String>,
+    scroll: usize,
+    page_rows: usize,
+    max_scroll: usize,
+}
+
+/// One display-only name from each already-bounded pane window.
+struct PaneCursorName {
+    identity: (helm_api::TabId, u64, u64, u64),
+    directory: String,
+    name: String,
+}
 
 /// Outcome of feeding one chord — surfaced for tests and the live loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,6 +257,8 @@ pub struct App {
     palette_needs_initial_refresh: bool,
     connections: Option<ConnectionManagerState>,
     locations: Option<LocationPickerState>,
+    pane_details: Option<PaneDetails>,
+    pane_cursor_names: [Option<PaneCursorName>; 2],
     pub should_quit: bool,
     last_error: Option<String>,
     queue_jobs: Vec<JobInfo>,
@@ -266,6 +283,8 @@ struct QueryCounts {
     workspace: u32,
     list_window: u32,
     list_rows_requested: u32,
+    pane_chrome: u32,
+    selection_summary: u32,
     view: u32,
     quick_view: u32,
     last_quick_view_len: Option<u32>,
@@ -284,6 +303,9 @@ struct PaneRender {
     request: WindowRequest,
     scroll_top: u64,
     body_height: u16,
+    tabs: Vec<TabSnapshot>,
+    chrome: Option<helm_api::PaneChromeSnapshot>,
+    summary: Option<helm_api::SelectionSummary>,
 }
 
 impl PaneRender {
@@ -318,6 +340,8 @@ impl App {
             palette_needs_initial_refresh: false,
             connections: None,
             locations: None,
+            pane_details: None,
+            pane_cursor_names: [None, None],
             should_quit: false,
             last_error: None,
             queue_jobs: Vec::new(),
@@ -605,7 +629,8 @@ impl App {
             | UiMode::Search
             | UiMode::Palette
             | UiMode::Connections
-            | UiMode::Locations => return FeedOutcome::Ignored,
+            | UiMode::Locations
+            | UiMode::PaneDetails => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -642,6 +667,17 @@ impl App {
     }
 
     fn route_resolved_command(&mut self, id: String, args: serde_json::Value) -> FeedOutcome {
+        if id == "ui.pane_details_open" {
+            return match self
+                .dispatch_execute(&id, args)
+                .and_then(|()| self.open_pane_details())
+            {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                }),
+            };
+        }
         if matches!(
             id.as_str(),
             "file.clipboard_copy"
@@ -985,6 +1021,9 @@ impl App {
         if matches!(self.mode, UiMode::Palette) {
             return self.handle_palette_key(event);
         }
+        if matches!(self.mode, UiMode::PaneDetails) {
+            return self.handle_pane_details_key(event);
+        }
         if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
             self.clear_pending_connect();
             self.should_quit = true;
@@ -1039,6 +1078,7 @@ impl App {
             UiMode::Palette => return FeedOutcome::Ignored,
             UiMode::Connections => return FeedOutcome::Ignored,
             UiMode::Locations => return FeedOutcome::Ignored,
+            UiMode::PaneDetails => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -2778,9 +2818,7 @@ impl App {
             | Command::ResolveConflict { job, .. } => *job,
             _ => return FeedOutcome::Ignored,
         };
-        let dispatched = self
-            .shell
-            .with_workspace_mut(|ws, reg| handle_command(ws, reg, command));
+        let dispatched = self.shell.dispatch_command(command);
         if let Err(err) = dispatched {
             return self.record_outcome(FeedOutcome::Failed {
                 message: format_api_error(&err),
@@ -3089,6 +3127,10 @@ impl App {
 
         if matches!(self.mode, UiMode::Locations) {
             self.draw_locations_shell(frame, area, &theme);
+            return;
+        }
+        if matches!(self.mode, UiMode::PaneDetails) {
+            self.draw_pane_details(frame, area, &theme);
             return;
         }
 
@@ -3951,7 +3993,7 @@ impl App {
     ) -> Result<(PaneRender, PaneRender, PaneSide), ApiError> {
         #[cfg(test)]
         self.bump_query_count(|counts| counts.workspace += 1);
-        self.shell.with_workspace(|ws, reg, km| {
+        let rendered = self.shell.with_workspace(|ws, reg, km| {
             let snapshot = match handle_query(Some(ws), reg, km, Query::Workspace)? {
                 QueryResult::Workspace(s) => s,
                 other => {
@@ -3967,7 +4009,7 @@ impl App {
                 find_tab(&snapshot.right.tabs, snapshot.right.active_tab).ok_or_else(|| {
                     api_internal("active right tab missing from workspace snapshot".to_string())
                 })?;
-            let left = self.build_pane(
+            let mut left = self.build_pane(
                 left_tab,
                 snapshot.active_side == PaneSide::Left,
                 layout
@@ -3984,7 +4026,7 @@ impl App {
                 reg,
                 km,
             )?;
-            let right = self.build_pane(
+            let mut right = self.build_pane(
                 right_tab,
                 snapshot.active_side == PaneSide::Right,
                 layout
@@ -4001,8 +4043,15 @@ impl App {
                 reg,
                 km,
             )?;
+            left.tabs = snapshot.left.tabs;
+            right.tabs = snapshot.right.tabs;
             Ok((left, right, snapshot.active_side))
-        })
+        })?;
+        self.pane_cursor_names = [
+            cursor_name_from_pane(&rendered.0),
+            cursor_name_from_pane(&rendered.1),
+        ];
+        Ok(rendered)
     }
 
     fn fetch_active_pane(&self, body_height: u16, side: PaneSide) -> Result<PaneRender, ApiError> {
@@ -4018,7 +4067,7 @@ impl App {
             let tab = find_tab(&pane.tabs, pane.active_tab).ok_or_else(|| {
                 api_internal("active quick-view pane tab missing from snapshot".to_string())
             })?;
-            self.build_pane(
+            let mut render = self.build_pane(
                 tab,
                 true,
                 body_height,
@@ -4027,7 +4076,9 @@ impl App {
                 ws,
                 reg,
                 km,
-            )
+            )?;
+            render.tabs = pane.tabs.clone();
+            Ok(render)
         })
     }
 
@@ -4047,7 +4098,7 @@ impl App {
                 find_tab(&pane_snapshot(&snapshot, side).tabs, tab).ok_or_else(|| {
                     api_internal(format!("quick filter target tab {tab:?} disappeared"))
                 })?;
-            self.build_pane(
+            let mut render = self.build_pane(
                 tab_snapshot,
                 false,
                 body_height,
@@ -4056,7 +4107,9 @@ impl App {
                 ws,
                 reg,
                 km,
-            )
+            )?;
+            render.tabs = pane_snapshot(&snapshot, side).tabs.clone();
+            Ok(render)
         })
     }
 
@@ -4092,6 +4145,9 @@ impl App {
                 active,
                 window: None,
                 catalogue: Some(tab.route.clone()),
+                tabs: Vec::new(),
+                chrome: None,
+                summary: None,
                 request: window_for(
                     Viewport {
                         visible_rows,
@@ -4113,6 +4169,9 @@ impl App {
                 active,
                 window: None,
                 catalogue: None,
+                tabs: Vec::new(),
+                chrome: None,
+                summary: None,
                 request: WindowRequest { offset: 0, len: 0 },
                 scroll_top: scroll.top,
                 body_height,
@@ -4183,6 +4242,24 @@ impl App {
             }
         }
 
+        #[cfg(test)]
+        self.bump_query_count(|counts| {
+            counts.pane_chrome += 1;
+            counts.selection_summary += 1;
+        });
+        let chrome = match handle_query(Some(ws), reg, km, Query::PaneChrome { tab: tab_id })? {
+            QueryResult::PaneChrome(chrome) => chrome,
+            other => return Err(api_internal(format!("expected PaneChrome, got {other:?}"))),
+        };
+        let summary =
+            match handle_query(Some(ws), reg, km, Query::SelectionSummary { tab: tab_id })? {
+                QueryResult::SelectionSummary(summary) => summary,
+                other => {
+                    return Err(api_internal(format!(
+                        "expected SelectionSummary, got {other:?}"
+                    )))
+                }
+            };
         Ok(PaneRender {
             tab: tab_id,
             path: display_path(tab.path.as_ref().ok_or_else(not_file_route)?),
@@ -4193,6 +4270,9 @@ impl App {
             request,
             scroll_top,
             body_height,
+            tabs: Vec::new(),
+            chrome: Some(chrome),
+            summary: Some(summary),
         })
     }
 
@@ -4228,32 +4308,49 @@ impl App {
         } else {
             ""
         };
-        let identity = format!("{side_label} tab {}{destination}", pane.tab.get());
+        let identity_prefix = format!("{side_label}{destination} ");
+        let identity = format!(
+            "{identity_prefix}{}",
+            pane_tab_strip(
+                pane,
+                usize::from(area.width).saturating_sub(presentation::width(&identity_prefix))
+            )
+        );
         if layout.identity.height > 0 {
             frame.render_widget(
                 Paragraph::new(identity).style(border_style),
                 layout.identity,
             );
             frame.render_widget(
-                Paragraph::new(pane.path.clone()).style(theme.primary),
+                Paragraph::new(pane_path(pane, usize::from(area.width))).style(theme.primary),
                 layout.path,
             );
         } else {
             frame.render_widget(
-                Paragraph::new(format!("{side_label}{destination} {}", pane.path))
-                    .style(border_style),
+                Paragraph::new(format!(
+                    "{side_label}{destination} {}",
+                    pane_path(
+                        pane,
+                        usize::from(area.width)
+                            .saturating_sub(side_label.len() + destination.len() + 1)
+                    )
+                ))
+                .style(border_style),
                 layout.path,
             );
         }
         if layout.columns.height > 0 {
-            frame.render_widget(Paragraph::new("   Name").style(theme.muted), layout.columns);
+            frame.render_widget(
+                Paragraph::new(Columns::new(area.width).header()).style(theme.muted),
+                layout.columns,
+            );
         }
         frame.render_widget(
-            Paragraph::new(format!("{} items", pane.total())).style(theme.muted),
+            Paragraph::new(pane_footer(pane, usize::from(area.width))).style(theme.muted),
             layout.footer,
         );
 
-        let items = pane_rows(pane, theme);
+        let items = pane_rows_at_width(pane, theme, area.width);
         let list = List::new(items).style(theme.primary);
 
         frame.render_widget(list, layout.body);
@@ -4547,7 +4644,19 @@ impl App {
             } if *tab == pane.tab => {
                 if draft == committed {
                     (
-                        format!("Filter [editing]: {draft}█ — {} matches", pane.total()),
+                        if area.width >= 56 {
+                            format!(
+                                "Filter [editing]: {}█ — {} matches",
+                                presentation::escape(draft),
+                                pane.total()
+                            )
+                        } else {
+                            let label = if area.width <= 24 { "F" } else { "Filter" };
+                            let count = format!(" | {} matches", pane.total());
+                            let budget = usize::from(area.width)
+                                .saturating_sub(label.len() + 3 + count.len());
+                            format!("{label}: {}_{count}", presentation::clip(draft, budget, ""))
+                        },
                         theme.selection,
                     )
                 } else {
@@ -4630,7 +4739,7 @@ impl App {
             }
             UiMode::QuickFilter { .. } => self
                 .normal_status_text(theme)
-                .unwrap_or_else(|| (String::new(), theme.primary)),
+                .unwrap_or_else(|| ("Enter Keep | Esc Clear".into(), theme.muted)),
             UiMode::Jobs { .. } => self
                 .normal_status_text(theme)
                 .unwrap_or_else(|| (String::new(), theme.primary)),
@@ -4654,12 +4763,56 @@ impl App {
             UiMode::Palette => ("Command Palette".to_string(), theme.muted),
             UiMode::Connections => ("Connections".to_string(), theme.muted),
             UiMode::Locations => ("Locations".to_string(), theme.muted),
+            UiMode::PaneDetails => ("Esc Close".into(), theme.muted),
+        };
+        let text = if text.is_empty() && matches!(self.mode, UiMode::Normal) {
+            self.browse_shortcut_hints(usize::from(area.width))
+        } else {
+            text
         };
         if text.is_empty() {
             return;
         }
         let paragraph = Paragraph::new(Line::from(Span::styled(text, style)));
         frame.render_widget(paragraph, area);
+    }
+
+    fn browse_shortcut_hints(&self, cells: usize) -> String {
+        let Ok(commands) = self.query_commands(&Query::Commands { query: None }) else {
+            return String::new();
+        };
+        let mut text = String::new();
+        for (id, label) in [
+            ("ui.pane_details_open", "Details"),
+            ("panel.switch", "Switch"),
+            ("view.open", "View"),
+            ("file.edit", "Edit"),
+            ("file.copy", "Copy"),
+            ("file.move", "Move"),
+            ("file.mkdir", "Mkdir"),
+            ("file.trash", "Trash"),
+            ("queue.panel_open", "Jobs"),
+            ("ui.quick_filter_open", "Filter"),
+            ("palette.open", "Commands"),
+        ] {
+            let Some(binding) = commands
+                .iter()
+                .find(|command| command.id == id)
+                .and_then(|command| command.bindings.first())
+            else {
+                continue;
+            };
+            let hint = format!("{binding} {label}");
+            let next = if text.is_empty() {
+                hint
+            } else {
+                format!("{text} | {hint}")
+            };
+            if presentation::width(&next) <= cells {
+                text = next;
+            }
+        }
+        text
     }
 
     fn draw_minimum_size(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
@@ -4689,6 +4842,7 @@ impl App {
                 | UiMode::Palette
                 | UiMode::Connections
                 | UiMode::Locations
+                | UiMode::PaneDetails
         ) {
             return;
         }
@@ -4743,6 +4897,162 @@ impl App {
                 other => Err(api_internal(format!("expected Commands, got {other:?}"))),
             }
         })
+    }
+
+    fn open_pane_details(&mut self) -> Result<(), ApiError> {
+        let snapshot = self.workspace_snapshot()?;
+        let pane = pane_snapshot(&snapshot, snapshot.active_side);
+        let tab = find_tab(&pane.tabs, pane.active_tab).ok_or_else(not_file_route)?;
+        let path = match &tab.route {
+            helm_api::PaneRoute::File { path, .. }
+            | helm_api::PaneRoute::Unavailable { path, .. } => path.as_str().to_string(),
+            helm_api::PaneRoute::Server { host, .. } => format!("Server: {host}"),
+            _ => "Network".into(),
+        };
+        let mut lines = vec![
+            format!("{:?} pane, tab {}", snapshot.active_side, tab.tab.get()),
+            format!("Path: {path}"),
+        ];
+        let cached = self.pane_cursor_names[if snapshot.active_side == PaneSide::Left {
+            0
+        } else {
+            1
+        }]
+        .as_ref();
+        let cursor_path = self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::CursorPath)? {
+                QueryResult::CursorPath(path) => Ok(path),
+                other => Err(api_internal(format!("expected CursorPath, got {other:?}"))),
+            }
+        })?;
+        if let Some(cursor_path) = cursor_path {
+            let current_path = cursor_path.as_str();
+            if let Some(cached) = cached.filter(|cached| {
+                cached.identity.0 == tab.tab
+                    && tab
+                        .path
+                        .as_ref()
+                        .is_some_and(|path| path.as_str() == cached.directory)
+                    && (cached.name == current_path
+                        || current_path.rsplit('/').next() == Some(cached.name.as_str()))
+            }) {
+                lines.push(format!("Name: {}", cached.name));
+            }
+            // Core resolves the current cursor, including fed Find results.
+            // This metadata observation never asks for rows or provider content.
+            lines.push(format!("Cursor path: {current_path}"));
+        }
+        if matches!(tab.route, helm_api::PaneRoute::File { .. }) {
+            let chrome = self.shell.with_workspace(|ws, reg, km| {
+                match handle_query(Some(ws), reg, km, Query::PaneChrome { tab: tab.tab })? {
+                    QueryResult::PaneChrome(chrome) => Ok(chrome),
+                    other => Err(api_internal(format!("expected PaneChrome, got {other:?}"))),
+                }
+            })?;
+            lines[1] = format!("Path: {}", chrome.path.as_str());
+            lines.push(format!("Provider: {}", chrome.provider_label));
+            lines.push(chrome.capacity.map_or_else(
+                || "Free Unknown".into(),
+                |capacity| format!("Free {}", format_bytes(capacity.available_bytes)),
+            ));
+            let summary = self.query_selection_summary(tab.tab)?;
+            lines.push(format!(
+                "{} selected, {}, {} unknown sizes",
+                summary.selected_count,
+                format_bytes(summary.known_bytes),
+                summary.unknown_size_count
+            ));
+            if let Some(filter) = &tab.filter {
+                lines.push(format!("Filter: {filter}"));
+            }
+        }
+        lines.push("Tabs:".into());
+        for (index, tab) in pane.tabs.iter().enumerate() {
+            let path = tab
+                .path
+                .as_ref()
+                .map_or_else(|| format!("{:?}", tab.route), |path| path.as_str().into());
+            lines.push(format!(
+                "{}{}: {path}",
+                if tab.tab == pane.active_tab { ">" } else { " " },
+                index + 1
+            ));
+        }
+        self.pane_details = Some(PaneDetails {
+            lines,
+            scroll: 0,
+            page_rows: 1,
+            max_scroll: 0,
+        });
+        self.mode = UiMode::PaneDetails;
+        Ok(())
+    }
+
+    fn handle_pane_details_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+        if event.code == KeyCode::Esc && event.modifiers.is_empty() {
+            self.pane_details = None;
+            self.mode = UiMode::Normal;
+            return FeedOutcome::Ignored;
+        }
+        if let Some(details) = &mut self.pane_details {
+            details.scroll = match event.code {
+                KeyCode::Up => details.scroll.saturating_sub(1),
+                KeyCode::Down => details.scroll.saturating_add(1),
+                KeyCode::PageUp => details.scroll.saturating_sub(details.page_rows),
+                KeyCode::PageDown => details.scroll.saturating_add(details.page_rows),
+                KeyCode::Home => 0,
+                KeyCode::End => details.max_scroll,
+                _ => details.scroll,
+            }
+            .min(details.max_scroll);
+        }
+        FeedOutcome::Ignored
+    }
+
+    fn draw_pane_details(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let Some(details) = &mut self.pane_details else {
+            return;
+        };
+        let body = Rect::new(
+            area.x,
+            area.y.saturating_add(1),
+            area.width,
+            area.height.saturating_sub(2),
+        );
+        let lines = details
+            .lines
+            .iter()
+            .flat_map(|line| presentation::wrap(line, usize::from(body.width)))
+            .collect::<Vec<_>>();
+        details.page_rows = usize::from(body.height).max(1);
+        details.max_scroll = lines.len().saturating_sub(details.page_rows);
+        details.scroll = details.scroll.min(details.max_scroll);
+        frame.render_widget(
+            Paragraph::new("Pane details").style(theme.active_border),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(
+                lines
+                    .into_iter()
+                    .skip(details.scroll)
+                    .take(details.page_rows)
+                    .map(Line::raw)
+                    .collect::<Vec<_>>(),
+            )
+            .style(theme.primary),
+            body,
+        );
+        frame.render_widget(
+            Paragraph::new("Esc Close | Up/Down PgUp/PgDn").style(theme.muted),
+            Rect::new(
+                area.x,
+                area.bottom().saturating_sub(1),
+                area.width,
+                u16::from(area.height > 1),
+            ),
+        );
     }
 
     fn query_connections(&self) -> Result<Vec<helm_api::ConnectionInfo>, ApiError> {
@@ -5009,6 +5319,18 @@ impl App {
     }
 }
 
+fn cursor_name_from_pane(pane: &PaneRender) -> Option<PaneCursorName> {
+    let window = pane.window.as_ref()?;
+    let cursor = window.cursor_index?;
+    let offset = cursor.checked_sub(pane.request.offset)?;
+    let row = window.rows.get(usize::try_from(offset).ok()?)?;
+    Some(PaneCursorName {
+        identity: (pane.tab, window.source_id, window.generation, cursor),
+        directory: pane.chrome.as_ref()?.path.as_str().into(),
+        name: row.name.clone(),
+    })
+}
+
 fn changes_active_tab_or_pane(command_id: &str) -> bool {
     matches!(
         command_id,
@@ -5196,8 +5518,171 @@ fn non_empty(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }
 
+fn pane_tab_strip(pane: &PaneRender, cells: usize) -> String {
+    let labels = pane
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            let label = tab.path.as_ref().map_or_else(
+                || match &tab.route {
+                    helm_api::PaneRoute::Server { host, .. } => host.as_str(),
+                    helm_api::PaneRoute::Unavailable { .. } => "Unavailable",
+                    _ => "Network",
+                },
+                |path| {
+                    path.as_str()
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("/")
+                },
+            );
+            if tab.tab == pane.tab {
+                format!("[{} {}]", index + 1, presentation::escape(label))
+            } else {
+                format!("{} {}", index + 1, presentation::escape(label))
+            }
+        })
+        .collect::<Vec<_>>();
+    let all = labels.join(" | ");
+    if presentation::width(&all) <= cells && !labels.is_empty() {
+        return all;
+    }
+    let index = pane
+        .tabs
+        .iter()
+        .position(|tab| tab.tab == pane.tab)
+        .unwrap_or(0);
+    let active = labels
+        .get(index)
+        .cloned()
+        .unwrap_or_else(|| format!("[tab {}]", pane.tab.get()));
+    let overflow = if labels.len() > 1 {
+        format!(" +{}", labels.len() - 1)
+    } else {
+        String::new()
+    };
+    format!(
+        "{}{overflow}",
+        presentation::clip(&active, cells.saturating_sub(overflow.len()), "]")
+    )
+}
+
+fn pane_path(pane: &PaneRender, cells: usize) -> String {
+    let path = presentation::escape(&pane.path);
+    if presentation::width(&path) <= cells {
+        return path;
+    }
+    let root = pane
+        .chrome
+        .as_ref()
+        .and_then(|c| c.breadcrumbs.first())
+        .map_or("/", |b| b.label.as_str());
+    let folder = path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(&path);
+    let root = presentation::clip(root, cells / 3, "");
+    let prefix = format!("{}/.../", root.trim_end_matches('/'));
+    format!(
+        "{prefix}{}",
+        presentation::clip(
+            folder,
+            cells.saturating_sub(presentation::width(&prefix)),
+            ""
+        )
+    )
+}
+
+fn pane_footer(pane: &PaneRender, cells: usize) -> String {
+    if let Some(route) = &pane.catalogue {
+        return match route {
+            helm_api::PaneRoute::Unavailable { .. } => "Offline | Free Unknown".into(),
+            _ => "Catalogue | Free Unknown".into(),
+        };
+    }
+    let mut parts = Vec::new();
+    if let Some(window) = &pane.window {
+        let state = match window.enumeration_phase {
+            EnumerationPhase::Complete => None,
+            EnumerationPhase::Streaming => Some("Loading"),
+            EnumerationPhase::Slow => Some("Loading (slow)"),
+            EnumerationPhase::Stalled => Some("Stalled"),
+            EnumerationPhase::Cancelled => Some("Cancelled"),
+            EnumerationPhase::Failed => Some("Failed"),
+        };
+        if let Some(state) = state {
+            parts.push(state.into());
+        }
+    }
+    if let Some(summary) = &pane.summary {
+        if summary.selected_count > 0 {
+            let unknown = if summary.unknown_size_count > 0 {
+                format!(" +{} unknown", summary.unknown_size_count)
+            } else {
+                String::new()
+            };
+            let text = format!(
+                "{} selected {}{unknown}",
+                summary.selected_count,
+                format_bytes(summary.known_bytes)
+            );
+            parts.push(if presentation::width(&text) <= cells {
+                text
+            } else {
+                format!(
+                    "{} selected{}",
+                    summary.selected_count,
+                    if summary.unknown_size_count > 0 {
+                        format!(" ?{}", summary.unknown_size_count)
+                    } else {
+                        String::new()
+                    }
+                )
+            });
+            if summary.hidden_selected_count > 0 {
+                parts.push(format!("{} hidden", summary.hidden_selected_count));
+            }
+        }
+    }
+    parts.push(format!("{} items", pane.total()));
+    if let Some(filter) = pane.filter.as_deref() {
+        parts.push(format!("Filter: {}", presentation::escape(filter)));
+    }
+    parts.push(
+        pane.chrome
+            .as_ref()
+            .and_then(|chrome| chrome.capacity.as_ref())
+            .map_or_else(
+                || "Free Unknown".into(),
+                |capacity| format!("Free {}", format_bytes(capacity.available_bytes)),
+            ),
+    );
+    let mut text = String::new();
+    for part in parts {
+        let next = if text.is_empty() {
+            part
+        } else {
+            format!("{text} | {part}")
+        };
+        if presentation::width(&next) > cells {
+            break;
+        }
+        text = next;
+    }
+    text
+}
+
+#[cfg(test)]
 fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
-    let Some(window) = &pane.window else {
+    pane_rows_at_width(pane, theme, 80)
+}
+
+fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<ListItem<'static>> {
+    if pane.catalogue.is_some() || pane.window.is_none() {
         // Task 4.2, closing a filed finding: an Unavailable route is
         // neither a Network nor a Server catalogue — the path line above
         // this body already reads `Unavailable: …` (`build_pane`), and the
@@ -5210,10 +5695,38 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
             _ => "Network catalogue",
         };
         return vec![
-            ListItem::new(title),
-            ListItem::new("Use Back to return to the previous location."),
+            ListItem::new(title).style(theme.warning),
+            ListItem::new("Use Back to return to the previous location.").style(theme.muted),
         ];
+    }
+    let Some(window) = &pane.window else {
+        return Vec::new();
     };
+    if window.rows.is_empty() {
+        let (text, style) = match window.enumeration_phase {
+            EnumerationPhase::Complete if pane.filter.is_some() => {
+                ("No matches".into(), theme.muted)
+            }
+            EnumerationPhase::Complete => ("Empty folder".into(), theme.muted),
+            EnumerationPhase::Streaming => ("Loading".into(), theme.muted),
+            EnumerationPhase::Slow => ("Loading (slow)".into(), theme.muted),
+            EnumerationPhase::Stalled => ("Stalled".into(), theme.warning),
+            EnumerationPhase::Cancelled => ("Cancelled".into(), theme.warning),
+            EnumerationPhase::Failed => (
+                window.listing_error.as_ref().map_or_else(
+                    || "Failed".into(),
+                    |error| {
+                        format!(
+                            "Failed · {}",
+                            presentation::escape(&format_typed_api_error(error))
+                        )
+                    },
+                ),
+                theme.failure,
+            ),
+        };
+        return vec![ListItem::new(Line::styled(text, style))];
+    }
 
     // The fetched window starts OVERSCAN_ROWS above the viewport (clamped
     // against both listing ends), so the first window row is usually NOT
@@ -5235,7 +5748,13 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
                 .scroll_top
                 .saturating_add(u64::try_from(i).unwrap_or(0));
             let is_cursor = cursor == Some(index);
-            let item = ListItem::new(format_row(row, is_cursor, pane.active, theme));
+            let item = ListItem::new(format_row_at_width(
+                row,
+                is_cursor,
+                pane.active,
+                theme,
+                width,
+            ));
             if row.selected {
                 item.style(theme.selection)
             } else {
@@ -5257,7 +5776,18 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
     items
 }
 
+#[cfg(test)]
 fn format_row(row: &Row, is_cursor: bool, active: bool, theme: &TuiTheme) -> Line<'static> {
+    format_row_at_width(row, is_cursor, active, theme, 80)
+}
+
+fn format_row_at_width(
+    row: &Row,
+    is_cursor: bool,
+    active: bool,
+    theme: &TuiTheme,
+    width: u16,
+) -> Line<'static> {
     // Cursor, selection and pending Cut each own a cell and retain meaning
     // even when a terminal strips color and modifiers.
     let cursor = Span::styled(
@@ -5278,21 +5808,64 @@ fn format_row(row: &Row, is_cursor: bool, active: bool, theme: &TuiTheme) -> Lin
     );
     let cut = Span::styled(if row.pending_cut { "~" } else { " " }, theme.warning);
     let name_style = row_style(row, theme);
-    let name = Span::styled(row.name.clone(), name_style);
+    let columns = Columns::new(width);
+    let extension = if row.is_dir {
+        ""
+    } else {
+        row.name.rsplit_once('.').map_or("", |(_, ext)| ext)
+    };
+    let suffix = if row.is_dir {
+        "/".to_string()
+    } else if extension.is_empty() {
+        String::new()
+    } else {
+        format!(".{extension}")
+    };
+    let displayed_name = if row.is_dir && !columns.size {
+        format!("{}/", row.name)
+    } else {
+        row.name.clone()
+    };
+    // The link tag belongs to Name, not to the independent state markers.
+    // Reserve it before clipping so it survives even without terminal color.
+    let link_tag = if row.is_symlink { "@ " } else { "" };
+    let displayed_name = format!(
+        "{link_tag}{}",
+        presentation::clip(
+            &displayed_name,
+            columns.name.saturating_sub(link_tag.len()),
+            &suffix,
+        )
+    );
+    let name = Span::styled(
+        presentation::padded(&displayed_name, columns.name, false),
+        name_style,
+    );
     let metadata_style = if row.selected {
         theme.selection
     } else {
         theme.muted
     };
-    let size = Span::styled(format_size(row), metadata_style);
-    Line::from(vec![
-        cursor,
-        mark,
-        cut,
-        name,
-        Span::styled(" ", name_style),
-        size,
-    ])
+    let mut spans = vec![cursor, mark, cut, name];
+    if columns.extended {
+        spans.push(Span::styled(
+            format!(" {}", presentation::padded(extension, 7, false)),
+            metadata_style,
+        ));
+    }
+    if columns.size {
+        spans.push(Span::styled(
+            format!(" {}", presentation::padded(&format_size(row), 9, true)),
+            metadata_style,
+        ));
+    }
+    if columns.extended {
+        spans.push(Span::styled(
+            format!(" {}", presentation::modified(row.mtime)),
+            metadata_style,
+        ));
+    }
+    Line::from(spans)
 }
 
 fn row_style(row: &Row, theme: &TuiTheme) -> Style {
@@ -5422,6 +5995,9 @@ mod tests {
                                 listing_error: None,
                             }),
                             catalogue: None,
+                            tabs: Vec::new(),
+                            chrome: None,
+                            summary: None,
                             request: WindowRequest { offset: 0, len: 4 },
                             scroll_top: 0,
                             body_height: 4,
@@ -5482,7 +6058,10 @@ mod tests {
                                 assert_eq!(name.bg, theme.selection.bg.unwrap());
                                 assert_eq!(name.fg, theme.selection.fg.unwrap());
                                 assert!(!name.modifier.contains(Modifier::REVERSED));
-                                let metadata = buffer[(3 + row.name.len() as u16 + 1, y)].clone();
+                                // Size is right-aligned in this 40-cell pane;
+                                // inspect an actual value cell, not name padding.
+                                let metadata = buffer[(39, y)].clone();
+                                assert_ne!(metadata.symbol(), " ");
                                 assert_eq!(metadata.bg, name.bg);
                                 assert_eq!(metadata.fg, name.fg);
                             }
@@ -10576,6 +11155,851 @@ theme = \"dark\"
             .clone()
     }
 
+    #[test]
+    fn workspace_symlinks_have_ascii_text_meaning_in_narrow_and_extended_columns() {
+        let theme = TuiTheme::from_choice(ThemeChoice::System);
+        for width in [24, 39, 40, 56, 72] {
+            for is_dir in [false, true] {
+                let row = Row {
+                    name: "link-with-a-very-long-authoritative-name.tar.gz".into(),
+                    size: 1024,
+                    is_dir,
+                    is_symlink: true,
+                    is_hidden: false,
+                    mtime: Some(0),
+                    selected: true,
+                    pending_cut: true,
+                    entry_token: None,
+                };
+                let original = row.name.clone();
+                let line = format_row_at_width(&row, true, true, &theme, width);
+                let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+                let buffer = terminal
+                    .draw(|frame| frame.render_widget(Paragraph::new(line), frame.area()))
+                    .unwrap()
+                    .buffer
+                    .clone();
+                // Only cells remain: color and font modifiers cannot carry link meaning.
+                let text = buffer_text(&buffer);
+                assert!(
+                    text.starts_with(">*~@ "),
+                    "width {width}, directory {is_dir}: {text}"
+                );
+                if !is_dir {
+                    assert!(text.contains(".gz"), "extension remains useful: {text}");
+                }
+                if is_dir && width < 40 {
+                    assert!(text.trim_end().ends_with('/'), "directory suffix: {text}");
+                }
+                if is_dir && width >= 40 {
+                    assert!(text.contains("<DIR>"), "directory size marker: {text}");
+                }
+                assert_eq!(
+                    row.name, original,
+                    "inspection retains the authoritative name"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_columns_align_at_each_pane_width_and_escape_names() {
+        let root = fixture();
+        let app = open_app(root.path());
+        let theme = TuiTheme::from_choice(ThemeChoice::System);
+        let names = [
+            "tiny.txt",
+            "界e\u{301}👩\u{200d}💻-very-long-archive.tar.gz",
+            "bad\u{1b}[31m\n.txt",
+        ];
+        for width in [24, 39, 40, 55, 56, 72] {
+            let rows = names
+                .iter()
+                .map(|name| Row {
+                    name: (*name).into(),
+                    size: 1024,
+                    is_dir: false,
+                    is_symlink: false,
+                    is_hidden: false,
+                    mtime: Some(0),
+                    selected: true,
+                    pending_cut: false,
+                    entry_token: None,
+                })
+                .collect::<Vec<_>>();
+            let pane = PaneRender {
+                tab: helm_api::TabId::new(1),
+                path: "/fixture".into(),
+                filter: None,
+                active: true,
+                request: WindowRequest {
+                    offset: 0,
+                    len: rows.len() as u32,
+                },
+                scroll_top: 0,
+                body_height: 6,
+                catalogue: None,
+                tabs: Vec::new(),
+                chrome: None,
+                summary: None,
+                window: Some(WindowResult {
+                    source_id: 0,
+                    total: rows.len() as u64,
+                    rows,
+                    generation: 0,
+                    cursor_index: Some(0),
+                    complete: true,
+                    enumeration_phase: EnumerationPhase::Complete,
+                    listing_error: None,
+                }),
+            };
+            let mut terminal = Terminal::new(TestBackend::new(width, 10)).expect("terminal");
+            let buffer = terminal
+                .draw(|frame| app.draw_pane(frame, frame.area(), PaneSide::Left, &pane, &theme))
+                .expect("draw")
+                .buffer
+                .clone();
+            let line = |y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            let header = line(2);
+            assert_eq!(
+                header.contains("Size"),
+                width >= 40,
+                "width {width}: {header}"
+            );
+            assert_eq!(
+                header.contains("Ext"),
+                width >= 56,
+                "width {width}: {header}"
+            );
+            assert_eq!(
+                header.contains("Modified"),
+                width >= 56,
+                "width {width}: {header}"
+            );
+            assert!(
+                line(4).contains(".gz"),
+                "useful extension at width {width}: {}",
+                line(4)
+            );
+            assert_eq!(buffer[(3, 4)].symbol(), "界");
+            assert_eq!(buffer[(5, 4)].symbol(), "e\u{301}");
+            assert_eq!(buffer[(6, 4)].symbol(), "👩\u{200d}💻");
+            assert!(!buffer_text(&buffer).chars().any(char::is_control));
+            if width >= 40 {
+                let size_x = if width >= 56 { width - 20 } else { width - 9 };
+                for y in 3..6 {
+                    let cells = (size_x..size_x + 9)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>();
+                    assert_eq!(cells.trim(), "1.0 KB", "aligned size width {width}, y {y}");
+                }
+            }
+            if width >= 56 {
+                assert!(line(3).contains("1970-01-01"));
+                let modified = &buffer[(width - 10, 3)];
+                assert_eq!(modified.symbol(), "1");
+                assert_eq!(modified.fg, theme.selection.fg.unwrap());
+                assert_eq!(modified.bg, theme.selection.bg.unwrap());
+                assert!(!modified.modifier.contains(Modifier::DIM));
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_chrome_shows_core_selection_tabs_path_and_unknown_capacity_without_extra_rows() {
+        let root = tempfile::tempdir().expect("root");
+        let folder = root
+            .path()
+            .join("deep-parent-with-a-very-long-name")
+            .join("working-folder");
+        std::fs::create_dir_all(folder.join("selected-dir")).expect("directory");
+        std::fs::write(folder.join("selected.txt"), vec![0_u8; 2048]).expect("selected file");
+        for index in 0..64 {
+            std::fs::write(folder.join(format!("file-{index:02}.txt")), b"x").expect("file");
+        }
+        let mut app = open_app(&folder);
+        for _ in 0..7 {
+            app.execute_command("tab.new", serde_json::Value::Null)
+                .expect("new tab");
+        }
+        move_active_cursor_to_name(&mut app, "selected-dir");
+        app.execute_command("select.toggle", serde_json::Value::Null)
+            .expect("select dir");
+        move_active_cursor_to_name(&mut app, "selected.txt");
+        app.execute_command("select.toggle", serde_json::Value::Null)
+            .expect("select file");
+        app.execute_command("cursor.first", serde_json::Value::Null)
+            .expect("first");
+        app.reset_query_counts();
+        let buffer = render_buffer(&mut app, 160, 24);
+        let line = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        assert!(line(0).contains("[8 working-folder]"), "{}", line(0));
+        assert!(
+            line(0).contains("+7"),
+            "bounded active-tab overflow: {}",
+            line(0)
+        );
+        assert!(
+            line(1).contains("working-folder"),
+            "path retains trailing folder: {}",
+            line(1)
+        );
+        let footer = line(21);
+        assert!(footer.contains("2 selected"), "core aggregate: {footer}");
+        assert!(footer.contains("2.0 KB"), "known bytes: {footer}");
+        assert!(
+            footer.contains("1 unknown"),
+            "directory size uncertainty: {footer}"
+        );
+        assert!(footer.contains("66 items"), "listing count: {footer}");
+        assert!(footer.contains("Free Unknown"), "capacity truth: {footer}");
+        assert_eq!(app.query_counts().list_window, 2);
+        assert_eq!(app.query_counts().pane_chrome, 2);
+        assert_eq!(app.query_counts().selection_summary, 2);
+        assert!(
+            app.query_counts().list_rows_requested < 2 * 66,
+            "chrome must not request a full listing"
+        );
+        let narrow = render_buffer(&mut app, 60, 20);
+        let path = (0..60).map(|x| narrow[(x, 1)].symbol()).collect::<String>();
+        assert!(path.starts_with('/'), "path retains root: {path}");
+        assert!(
+            path.contains("working-folder"),
+            "path retains folder: {path}"
+        );
+        app.reset_query_counts();
+        render_buffer(&mut app, 23, 6);
+        assert_eq!(app.query_counts().list_window, 0);
+        assert_eq!(app.query_counts().pane_chrome, 0);
+        assert_eq!(app.query_counts().selection_summary, 0);
+    }
+
+    #[test]
+    fn workspace_pane_details_exposes_full_path_without_content_reads_or_state_changes() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let folder = root
+            .path()
+            .join("first-long-path-component")
+            .join("second-long-path-component")
+            .join("working-folder");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("chosen.txt"), b"chosen").expect("file");
+        let mut app = open_app(&folder);
+        move_active_cursor_to_name(&mut app, "chosen.txt");
+        app.execute_command("select.toggle", serde_json::Value::Null)
+            .expect("mark");
+        let before = app.workspace_snapshot().unwrap();
+        let full_path = find_tab(&before.left.tabs, before.left.active_tab)
+            .unwrap()
+            .path
+            .as_ref()
+            .unwrap()
+            .as_str();
+        render_buffer(&mut app, 60, 20);
+        app.reset_query_counts();
+        assert!(matches!(
+            app.handle_chord(Chord::from_str("F12").unwrap()),
+            FeedOutcome::Executed { .. }
+        ));
+        let buffer = render_buffer(&mut app, 60, 20);
+        let joined = (1..18)
+            .map(|y| {
+                (0..60)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<String>();
+        assert!(joined.contains(full_path), "full path: {joined}");
+        assert!(buffer_text(&buffer).contains("1 selected"));
+        assert!(buffer_text(&buffer).contains("Esc Close"));
+        assert_eq!(app.query_counts().list_window, 0);
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        render_buffer(&mut app, 24, 6);
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.workspace_snapshot().unwrap(), before);
+        assert!(buffer_text(&render_buffer(&mut app, 60, 20)).contains("chosen.txt"));
+    }
+
+    #[test]
+    fn workspace_view_trash_hints_follow_live_catalog_rebinds_and_masks() {
+        let root = fixture();
+        let mut app = open_app(root.path());
+        for (id, label, rebound) in [
+            ("view.open", "View", "Alt+V"),
+            ("file.trash", "Trash", "Alt+T"),
+        ] {
+            let commands = app
+                .query_commands(&Query::Commands { query: None })
+                .unwrap();
+            let defaults = commands
+                .iter()
+                .find(|command| command.id == id)
+                .expect("registered default action")
+                .bindings
+                .clone();
+            assert!(!defaults.is_empty(), "{id} has a default binding");
+            let hint = format!("{} {label}", defaults[0]);
+            assert!(
+                buffer_text(&render_buffer(&mut app, 200, 36)).contains(&hint),
+                "startup browse hints must expose the live action: {hint}"
+            );
+            for chord in &defaults {
+                app.shell
+                    .dispatch_command(Command::UnbindKey {
+                        chord: chord.clone(),
+                    })
+                    .unwrap();
+            }
+            app.shell
+                .dispatch_command(Command::RebindKey {
+                    chord: rebound.into(),
+                    command: id.into(),
+                })
+                .unwrap();
+            let commands = app
+                .query_commands(&Query::Commands { query: None })
+                .unwrap();
+            assert_eq!(
+                commands
+                    .iter()
+                    .find(|command| command.id == id)
+                    .unwrap()
+                    .bindings,
+                [rebound]
+            );
+            assert!(matches!(app.resolve_sequence(&[rebound.into()]).unwrap(),
+                ChordResolution::Command { id: resolved, .. } if resolved == id));
+            assert!(buffer_text(&render_buffer(&mut app, 200, 36))
+                .contains(&format!("{rebound} {label}")));
+            assert!(!app.browse_shortcut_hints(200).contains(&hint));
+            app.shell
+                .dispatch_command(Command::UnbindKey {
+                    chord: rebound.into(),
+                })
+                .unwrap();
+            let commands = app
+                .query_commands(&Query::Commands { query: None })
+                .unwrap();
+            assert!(commands
+                .iter()
+                .find(|command| command.id == id)
+                .unwrap()
+                .bindings
+                .is_empty());
+            for chord in defaults.iter().map(String::as_str).chain([rebound]) {
+                assert_eq!(
+                    app.resolve_sequence(&[chord.into()]).unwrap(),
+                    ChordResolution::Unbound
+                );
+            }
+            assert!(!buffer_text(&render_buffer(&mut app, 200, 36)).contains(label));
+        }
+    }
+
+    #[test]
+    fn workspace_pane_details_terminal_rebind_reports_actual_displacement() {
+        let root = fixture();
+        let app = open_app(root.path());
+        let result = app
+            .shell
+            .dispatch_command(Command::RebindKey {
+                chord: "F12".into(),
+                command: "panel.switch".into(),
+            })
+            .unwrap();
+        assert!(
+            matches!(result, Some(QueryResult::KeymapRebound { displaced })
+            if displaced == ["ui.pane_details_open"]),
+            "terminal intent must be reported as displaced"
+        );
+    }
+
+    #[test]
+    fn workspace_pane_details_terminal_prefix_cannot_hide_a_rebind() {
+        let root = fixture();
+        let app = open_app(root.path());
+        let error = app
+            .shell
+            .dispatch_command(Command::RebindKey {
+                chord: "F12, Ctrl+U".into(),
+                command: "panel.switch".into(),
+            })
+            .expect_err("F12 resolves immediately, so its longer sequence cannot fire");
+        assert_eq!(error.kind, helm_api::ApiErrorKind::InvalidChord);
+        assert!(
+            error.reason.contains("ui.pane_details_open"),
+            "{}",
+            error.reason
+        );
+        let store_path = app
+            .shell
+            .with_workspace(|ws, _, _| ws.user_keymap_store().unwrap().path().to_path_buf());
+        assert!(
+            !store_path.exists(),
+            "refused validation must not write overrides"
+        );
+    }
+
+    #[test]
+    fn workspace_pane_details_preset_change_updates_live_filter_binding() {
+        let root = fixture();
+        let app = crate::test_support::open_isolated_app_with_settings(root.path(),
+            "version = 1\n[ui]\ndensity = \"comfortable\"\nicon_size = \"large\"\n[viewer]\nwrap_f3 = false\nmaximized_f3 = false\n");
+        let before = app
+            .shell
+            .with_workspace(|ws, _, _| ws.settings_store().unwrap().load().unwrap());
+        assert!(matches!(app.resolve_sequence(&["Ctrl+F".into()]).unwrap(),
+            ChordResolution::Command { id, .. } if id == "ui.quick_filter_open"));
+        let command: Command = serde_json::from_value(serde_json::json!({
+            "UpdateSettings": { "preset": "vanilla-tc" }
+        }))
+        .unwrap();
+        app.shell.dispatch_command(command).unwrap();
+        let after = app
+            .shell
+            .with_workspace(|ws, _, _| ws.settings_store().unwrap().load().unwrap());
+        assert_eq!(
+            after.ui, before.ui,
+            "preset edit preserves desktop appearance"
+        );
+        assert_eq!(
+            after.viewer, before.viewer,
+            "preset edit preserves viewer settings"
+        );
+        assert!(matches!(app.resolve_sequence(&["Ctrl+F".into()]).unwrap(),
+            ChordResolution::Command { id, .. } if id == "connections.connect"));
+        let commands = app
+            .query_commands(&Query::Commands { query: None })
+            .unwrap();
+        assert!(commands
+            .iter()
+            .find(|c| c.id == "connections.connect")
+            .unwrap()
+            .bindings
+            .contains(&"Ctrl+F".into()));
+        assert!(!app.browse_shortcut_hints(200).contains("Ctrl+F Filter"));
+    }
+
+    #[test]
+    fn workspace_pane_details_find_cursor_path_replaces_cached_directory_row() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("directory-cursor.log"), b"directory").unwrap();
+        std::fs::create_dir(root.path().join("nested")).unwrap();
+        let hit = root
+            .path()
+            .join("nested")
+            .join("full-inspectable-result-name.txt");
+        std::fs::write(&hit, b"hit").unwrap();
+        let mut app = open_app(root.path());
+        move_active_cursor_to_name(&mut app, "directory-cursor.log");
+        render_buffer(&mut app, 60, 20);
+        app.execute_command("find.start", serde_json::json!({ "name": "*.txt" }))
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app
+            .shell
+            .with_workspace(|ws, _, _| ws.find_session().is_some_and(|s| s.is_complete()))
+        {
+            assert!(std::time::Instant::now() < deadline, "find settles");
+            std::thread::yield_now();
+        }
+        app.execute_command("find.feed_to_listbox", serde_json::Value::Null)
+            .unwrap();
+        app.reset_query_counts();
+        app.handle_chord(Chord::from_str("F12").unwrap());
+        let lines = &app.pane_details.as_ref().unwrap().lines;
+        let full_path = helm_vfs::VPath::from_os_path(&std::fs::canonicalize(&hit).unwrap())
+            .unwrap()
+            .display();
+        assert!(
+            lines.contains(&format!("Cursor path: {full_path}")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("directory-cursor.log")),
+            "{lines:?}"
+        );
+        assert_eq!(app.query_counts().list_window, 0);
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        render_buffer(&mut app, 60, 20);
+        app.handle_chord(Chord::from_str("F12").unwrap());
+        assert!(app
+            .pane_details
+            .as_ref()
+            .unwrap()
+            .lines
+            .contains(&format!("Name: {full_path}")));
+    }
+
+    #[test]
+    fn workspace_pane_details_live_keymap_mutations_recompose_the_actual_resolver() {
+        let root = fixture();
+        let mut app = open_app(root.path());
+        let apply = |app: &mut crate::test_support::IsolatedApp, command| {
+            app.shell.dispatch_command(command).unwrap()
+        };
+        apply(
+            &mut app,
+            Command::RebindKey {
+                chord: "F12".into(),
+                command: "panel.switch".into(),
+            },
+        );
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F12").unwrap()),
+            FeedOutcome::Executed {
+                id: "panel.switch".into()
+            }
+        );
+        assert_eq!(
+            app.workspace_snapshot().unwrap().active_side,
+            PaneSide::Right
+        );
+        assert!(app.browse_shortcut_hints(200).contains("F12 Switch"));
+        apply(
+            &mut app,
+            Command::UnbindKey {
+                chord: "F12".into(),
+            },
+        );
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F12").unwrap()),
+            FeedOutcome::Unbound
+        );
+        assert!(!app.browse_shortcut_hints(200).contains("Details"));
+        let commands = app
+            .query_commands(&Query::Commands { query: None })
+            .unwrap();
+        assert!(commands
+            .iter()
+            .find(|c| c.id == "ui.pane_details_open")
+            .unwrap()
+            .bindings
+            .is_empty());
+        apply(
+            &mut app,
+            Command::ResetKeymap {
+                chord: Some("F12".into()),
+            },
+        );
+        assert!(app.browse_shortcut_hints(200).contains("F12 Details"));
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F12").unwrap()),
+            FeedOutcome::Executed {
+                id: "ui.pane_details_open".into()
+            }
+        );
+    }
+
+    #[test]
+    fn workspace_pane_details_unreadable_store_reports_path_and_refuses_reset_write() {
+        let root = fixture();
+        let app = crate::test_support::open_isolated_app_with_unreadable_keymap(root.path());
+        let path = app
+            .shell
+            .with_workspace(|ws, _, _| ws.user_keymap_store().unwrap().path().to_path_buf());
+        let error = app.shell.keymap_error().expect("I/O diagnostic");
+        assert!(error.contains(&path.display().to_string()), "{error}");
+        assert!(path.is_dir());
+        app.shell
+            .dispatch_command(Command::ResetKeymap { chord: None })
+            .expect_err("an unreadable directory cannot be overwritten as a user document");
+        assert!(path.is_dir());
+        assert!(app.browse_shortcut_hints(200).contains("F12 Details"));
+    }
+
+    #[test]
+    fn workspace_pane_details_malformed_store_is_reported_and_resettable() {
+        let root = fixture();
+        let app =
+            crate::test_support::open_isolated_app_with_keymap(root.path(), "bad = [ malformed");
+        let path = app.shell.with_workspace(|ws, _, _| {
+            ws.user_keymap_store()
+                .expect("broken store remains attached")
+                .path()
+                .to_path_buf()
+        });
+        let error = app.shell.keymap_error().expect("parse error is surfaced");
+        assert!(error.contains(&path.display().to_string()), "{error}");
+        app.shell
+            .dispatch_command(Command::ResetKeymap { chord: None })
+            .unwrap();
+        assert!(helm_core::UserKeymapStore::at(path)
+            .load(&helm_core::phase2a_commands())
+            .is_ok());
+    }
+
+    #[test]
+    fn workspace_pane_details_named_binding_and_explicit_mask() {
+        let root = fixture();
+        let mut app = open_app(root.path());
+        let commands = app
+            .query_commands(&Query::Commands { query: None })
+            .unwrap();
+        let details = commands
+            .iter()
+            .find(|command| command.id == "ui.pane_details_open")
+            .expect("named details entry");
+        assert_eq!(details.title, "Inspect Pane Details");
+        assert_eq!(details.bindings, ["F12"]);
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F12").unwrap()),
+            FeedOutcome::Executed {
+                id: details.id.clone()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::PaneDetails);
+
+        let mut masked = crate::test_support::open_isolated_app_with_keymap(
+            root.path(),
+            "[[unbind]]\nchord = \"F12\"\n",
+        );
+        assert_eq!(
+            masked.handle_chord(Chord::from_str("F12").unwrap()),
+            FeedOutcome::Unbound
+        );
+        assert_eq!(masked.mode(), &UiMode::Normal);
+        assert!(!masked.browse_shortcut_hints(200).contains("Details"));
+    }
+
+    #[test]
+    fn workspace_pane_details_full_cursor_name_is_current_and_bounded() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().unwrap();
+        let name = "long-authoritative-filename-that-is-clipped-in-the-pane-but-inspectable.txt";
+        std::fs::write(root.path().join(name), b"fixture").unwrap();
+        std::fs::write(root.path().join("other.txt"), b"other").unwrap();
+        let mut app = open_app(root.path());
+        move_active_cursor_to_name(&mut app, name);
+        render_buffer(&mut app, 60, 20);
+        app.reset_query_counts();
+        app.handle_chord(Chord::from_str("F12").unwrap());
+        let buffer = render_buffer(&mut app, 60, 20);
+        let text = (1..18)
+            .map(|y| {
+                (0..60)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<String>();
+        assert!(
+            text.contains(name),
+            "full authoritative cursor name: {text}"
+        );
+        assert!(app
+            .pane_details
+            .as_ref()
+            .unwrap()
+            .lines
+            .contains(&format!("Name: {name}")));
+        assert_eq!(app.query_counts().list_window, 0);
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        app.execute_command("cursor.last", serde_json::Value::Null)
+            .unwrap();
+        app.handle_chord(Chord::from_str("F12").unwrap());
+        assert!(
+            !app.pane_details
+                .as_ref()
+                .unwrap()
+                .lines
+                .iter()
+                .any(|line| line.contains(name)),
+            "cursor change before a draw must invalidate the cached name"
+        );
+    }
+
+    #[test]
+    fn workspace_pane_details_fallback_never_steals_a_user_binding() {
+        let root = fixture();
+        let mut app = crate::test_support::open_isolated_app_with_keymap(
+            root.path(),
+            "[[binding]]\nchord = \"F12\"\ncommand = \"panel.switch\"\n",
+        );
+        assert_eq!(
+            app.handle_chord(Chord::from_str("F12").unwrap()),
+            FeedOutcome::Executed {
+                id: "panel.switch".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert_eq!(
+            app.workspace_snapshot().unwrap().active_side,
+            PaneSide::Right
+        );
+        let text = buffer_text(&render_buffer(&mut app, 60, 20));
+        assert!(text.contains("F12 Switch"));
+        assert!(!text.contains("F12 Details"));
+    }
+
+    #[test]
+    fn workspace_filter_owner_and_bottom_hints_follow_live_terminal_commands() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        for name in ["alpha.txt", "beta.log"] {
+            std::fs::write(root.path().join(name), b"x").expect("file");
+        }
+        let mut app = open_app(root.path());
+        let idle = render_buffer(&mut app, 80, 24);
+        let status = (0..80).map(|x| idle[(x, 23)].symbol()).collect::<String>();
+        let commands = app
+            .query_commands(&Query::Commands { query: None })
+            .expect("live catalog");
+        let copy = commands.iter().find(|c| c.id == "file.copy").expect("copy");
+        assert!(
+            status.contains(&format!("{} Copy", copy.bindings[0])),
+            "live keymap: {status}"
+        );
+        let before = app.workspace_snapshot().expect("before");
+        app.open_quick_filter().expect("filter");
+        for c in "*.txt".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        let buffer = render_buffer(&mut app, 80, 24);
+        let filter = (0..40)
+            .map(|x| buffer[(x, 20)].symbol())
+            .collect::<String>();
+        assert!(filter.contains("*.txt"));
+        assert!(
+            filter.contains("1 matches"),
+            "owning-pane live count: {filter}"
+        );
+        let other = (41..80)
+            .map(|x| buffer[(x, 20)].symbol())
+            .collect::<String>();
+        assert!(!other.contains("Filter"));
+        let hints = (0..80)
+            .map(|x| buffer[(x, 23)].symbol())
+            .collect::<String>();
+        assert!(hints.contains("Enter Keep"));
+        assert!(hints.contains("Esc Clear"));
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        let right = render_buffer(&mut app, 60, 20);
+        assert!(buffer_text(&right).contains("[R active]"));
+        assert!(buffer_text(&right).contains("beta.log"));
+        assert!(buffer_text(&right).contains("dest L"));
+        app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        let snapshot = app.workspace_snapshot().expect("after switch");
+        assert_eq!(snapshot.left.active_tab, before.left.active_tab);
+        assert_eq!(
+            find_tab(&snapshot.left.tabs, snapshot.left.active_tab)
+                .unwrap()
+                .filter
+                .as_deref(),
+            Some("*.txt")
+        );
+        app.open_quick_filter().expect("reopen");
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        let cleared = app.workspace_snapshot().expect("cleared");
+        assert_eq!(
+            find_tab(&cleared.left.tabs, cleared.left.active_tab)
+                .unwrap()
+                .filter,
+            None
+        );
+    }
+
+    #[test]
+    fn workspace_listing_states_render_distinct_cells_and_styles_without_stale_unavailable_rows() {
+        let root = fixture();
+        let app = open_app(root.path());
+        let theme = TuiTheme::from_choice(ThemeChoice::System);
+        let mut pane = PaneRender {
+            tab: helm_api::TabId::new(1),
+            path: "/fixture".into(),
+            filter: None,
+            active: true,
+            request: WindowRequest { offset: 0, len: 6 },
+            scroll_top: 0,
+            body_height: 6,
+            tabs: Vec::new(),
+            chrome: None,
+            summary: None,
+            catalogue: None,
+            window: Some(WindowResult {
+                source_id: 0,
+                rows: Vec::new(),
+                total: 0,
+                generation: 0,
+                cursor_index: None,
+                complete: true,
+                enumeration_phase: EnumerationPhase::Complete,
+                listing_error: None,
+            }),
+        };
+        for (phase, expected, style) in [
+            (EnumerationPhase::Complete, "Empty folder", theme.muted),
+            (EnumerationPhase::Streaming, "Loading", theme.muted),
+            (EnumerationPhase::Slow, "Loading (slow)", theme.muted),
+            (EnumerationPhase::Stalled, "Stalled", theme.warning),
+            (EnumerationPhase::Cancelled, "Cancelled", theme.warning),
+            (EnumerationPhase::Failed, "Failed", theme.failure),
+        ] {
+            let window = pane.window.as_mut().unwrap();
+            window.enumeration_phase = phase;
+            window.complete = matches!(
+                phase,
+                EnumerationPhase::Complete | EnumerationPhase::Failed | EnumerationPhase::Cancelled
+            );
+            window.listing_error = (phase == EnumerationPhase::Failed).then(|| ApiError {
+                kind: helm_api::ApiErrorKind::Vfs,
+                target: Some("/fixture".into()),
+                reason: "open denied".into(),
+                action: Some("check access".into()),
+            });
+            let mut terminal = Terminal::new(TestBackend::new(56, 10)).unwrap();
+            let buffer = terminal
+                .draw(|frame| app.draw_pane(frame, frame.area(), PaneSide::Left, &pane, &theme))
+                .unwrap()
+                .buffer
+                .clone();
+            let line = (0..56).map(|x| buffer[(x, 3)].symbol()).collect::<String>();
+            assert!(line.contains(expected), "{phase:?}: {line}");
+            assert_eq!(buffer[(0, 3)].fg, style.fg.unwrap());
+            assert!(!buffer[(0, 3)].modifier.contains(Modifier::DIM));
+        }
+        pane.window.as_mut().unwrap().rows.push(Row {
+            name: "stale-secret.txt".into(),
+            size: 7,
+            is_dir: false,
+            is_symlink: false,
+            is_hidden: false,
+            mtime: None,
+            selected: true,
+            pending_cut: false,
+            entry_token: None,
+        });
+        pane.catalogue = Some(helm_api::PaneRoute::Unavailable {
+            path: "/remote/offline".into(),
+            remote: None,
+            cause: helm_api::UnavailableCause::UnreachableHost,
+            has_cached_context: true,
+        });
+        let mut terminal = Terminal::new(TestBackend::new(56, 10)).unwrap();
+        let buffer = terminal
+            .draw(|frame| app.draw_pane(frame, frame.area(), PaneSide::Left, &pane, &theme))
+            .unwrap()
+            .buffer
+            .clone();
+        let text = buffer_text(&buffer);
+        assert!(text.contains("Unavailable"));
+        assert!(text.contains("Offline"));
+        assert!(!text.contains("stale-secret.txt"));
+    }
+
     fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
         buffer.content().iter().map(|c| c.symbol()).collect()
     }
@@ -12945,6 +14369,9 @@ theme = \"dark\"
             body_height: 10,
             window: Some(window),
             catalogue: None,
+            tabs: Vec::new(),
+            chrome: None,
+            summary: None,
         };
         let theme = TuiTheme::from_choice(ThemeChoice::System);
         let items = pane_rows(&pane, &theme);
@@ -12984,6 +14411,9 @@ theme = \"dark\"
             body_height: 10,
             window: Some(window),
             catalogue: None,
+            tabs: Vec::new(),
+            chrome: None,
+            summary: None,
         };
         let theme = TuiTheme::from_choice(ThemeChoice::System);
 
@@ -13007,6 +14437,9 @@ theme = \"dark\"
         let pane = PaneRender {
             tab: helm_api::TabId::new(1),
             path: "Unavailable: /remote/sftp/host/22/user/docs".to_string(),
+            tabs: Vec::new(),
+            chrome: None,
+            summary: None,
             filter: None,
             active: true,
             request: WindowRequest { offset: 0, len: 10 },

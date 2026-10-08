@@ -27,6 +27,177 @@ fn run(args: &[&str]) -> Output {
         .expect("helm-cli binary must spawn and run to completion")
 }
 
+/// Real product entry points must expose terminal composition without
+/// changing the default CLI/desktop layer stack or flattening overrides.
+#[test]
+fn terminal_pane_details_binding_override_mask_reset_product_loop() {
+    let stores = tempfile::tempdir().unwrap();
+    let settings = stores.path().join("settings.toml");
+    let keymap = stores.path().join("keymap.toml");
+    let settings = settings.to_str().unwrap();
+    let keymap = keymap.to_str().unwrap();
+    let checked = |args: &[&str]| {
+        let output = run(args);
+        assert!(
+            output.status.success(),
+            "argv={args:?}, stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let read = || {
+        checked(&[
+            "keymap",
+            "resolve",
+            "F12",
+            "--terminal",
+            "--settings-store",
+            settings,
+            "--keymap-store",
+            keymap,
+        ])
+    };
+    assert_eq!(read().trim(), "ui.pane_details_open");
+    let listed = checked(&[
+        "keymap",
+        "list",
+        "--terminal",
+        "--query",
+        "ui.pane_details_open",
+        "--settings-store",
+        settings,
+        "--keymap-store",
+        keymap,
+    ]);
+    assert_eq!(listed.trim(), "ui.pane_details_open F12");
+    assert_eq!(
+        checked(&[
+            "keymap",
+            "resolve",
+            "F12",
+            "--settings-store",
+            settings,
+            "--keymap-store",
+            keymap
+        ])
+        .trim(),
+        "no binding"
+    );
+    checked(&[
+        "keymap",
+        "set",
+        "F12",
+        "panel.switch",
+        "--settings-store",
+        settings,
+        "--keymap-store",
+        keymap,
+    ]);
+    assert_eq!(read().trim(), "panel.switch");
+    let document = std::fs::read_to_string(keymap).unwrap();
+    assert!(document.contains("panel.switch"));
+    assert!(
+        !document.contains("file.copy"),
+        "only the override is persisted"
+    );
+    checked(&["keymap", "unset", "F12", "--keymap-store", keymap]);
+    assert_eq!(read().trim(), "no binding");
+    let listed = checked(&[
+        "keymap",
+        "list",
+        "--terminal",
+        "--query",
+        "ui.pane_details_open",
+        "--settings-store",
+        settings,
+        "--keymap-store",
+        keymap,
+    ]);
+    assert_eq!(listed.trim(), "ui.pane_details_open (unbound)");
+    assert!(std::fs::read_to_string(keymap)
+        .unwrap()
+        .contains("[[unbind]]"));
+    checked(&[
+        "keymap",
+        "reset",
+        "--chord",
+        "F12",
+        "--keymap-store",
+        keymap,
+    ]);
+    assert_eq!(read().trim(), "ui.pane_details_open");
+    assert_eq!(
+        checked(&[
+            "keymap",
+            "resolve",
+            "F12",
+            "--settings-store",
+            settings,
+            "--keymap-store",
+            keymap
+        ])
+        .trim(),
+        "no binding"
+    );
+}
+
+#[test]
+fn terminal_keymap_set_validates_prefix_and_reports_displacement() {
+    let stores = tempfile::tempdir().unwrap();
+    let settings = stores.path().join("settings.toml");
+    let keymap = stores.path().join("keymap.toml");
+    let args = |chord: &str| {
+        run(&[
+            "keymap",
+            "set",
+            chord,
+            "panel.switch",
+            "--terminal",
+            "--settings-store",
+            settings.to_str().unwrap(),
+            "--keymap-store",
+            keymap.to_str().unwrap(),
+        ])
+    };
+    let prefix = args("F12, Ctrl+U");
+    assert!(!prefix.status.success());
+    let error = String::from_utf8_lossy(&prefix.stderr);
+    assert!(
+        error.contains("ui.pane_details_open") && error.contains("could never fire"),
+        "{error}"
+    );
+    assert!(
+        !keymap.exists(),
+        "rejected unreachable sequence writes nothing"
+    );
+    let replaced = args("F12");
+    assert!(
+        replaced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replaced.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&replaced.stdout).trim(),
+        "bound: F12 -> panel.switch (displaced: ui.pane_details_open)"
+    );
+    let base = stores.path().join("base-keymap.toml");
+    let output = run(&[
+        "keymap",
+        "set",
+        "F12",
+        "panel.switch",
+        "--settings-store",
+        settings.to_str().unwrap(),
+        "--keymap-store",
+        base.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "bound: F12 -> panel.switch"
+    );
+}
+
 /// Resolve `chord` against the stores at `settings`/`keymap` (which need not
 /// exist yet — a missing file means "no overrides/preset", same as
 /// `keymap resolve` documents) and return the trimmed stdout line.

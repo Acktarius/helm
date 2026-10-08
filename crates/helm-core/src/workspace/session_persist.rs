@@ -310,6 +310,7 @@ impl Workspace {
             connection_store: None,
             settings_store: None,
             user_keymap_store: None,
+            keymap_variant: crate::KeymapVariant::Base,
             session_writer: Some(Arc::new(SessionWriter::new(store))),
             session_dirty: false,
             session_load_error: load_error,
