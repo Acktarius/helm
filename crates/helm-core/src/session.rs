@@ -756,6 +756,8 @@ pub(crate) struct CursorCapture {
 pub(crate) struct ContextRow {
     pub(crate) id: EntryId,
     pub(crate) name: String,
+    /// Exact native operation component, copied under the identity lock.
+    pub(crate) raw_name: helm_vfs::VfsName,
     /// Whether the resolved row is a directory, read under the same lock.
     pub(crate) is_dir: bool,
     pub(crate) epoch: u64,
@@ -1256,6 +1258,85 @@ impl ListingSession {
         Ok(names)
     }
 
+    /// Read bounded listing ownership and, for cursor fallback only, its
+    /// object token while holding the listing-table lock. No selection IDs
+    /// or row payloads leave this observation.
+    pub(crate) fn capture_chosen_identity(
+        &self,
+        expected_epoch: u64,
+        cursor: Option<EntryId>,
+        selected: bool,
+    ) -> Result<(u64, u64, Option<String>)> {
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        if epoch != expected_epoch {
+            return Err(CoreError::ContextScopeStale);
+        }
+        let token = if selected {
+            None
+        } else {
+            let id = cursor
+                .filter(|id| table.get(*id).is_some())
+                .ok_or(CoreError::NothingChosen)?;
+            Some(entry_token_for(&table, epoch, id))
+        };
+        Ok((self.generation(), epoch, token))
+    }
+
+    /// Validate and copy every chosen native name under one table lock.
+    /// Watch workers cannot recycle a slot between these checks and reads.
+    pub(crate) fn resolve_captured_chosen(
+        &self,
+        capture: &helm_api::ChosenSource,
+        ids: &[EntryId],
+        cursor: Option<EntryId>,
+    ) -> Result<Vec<VfsName>> {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let helm_api::ChosenSource::Directory {
+            source_id,
+            generation,
+            epoch,
+            cursor_token,
+            ..
+        } = capture
+        else {
+            return Err(CoreError::ContextScopeStale);
+        };
+        let actual = self.generation();
+        if actual != *generation {
+            return Err(CoreError::CursorGenerationMismatch {
+                expected: *generation,
+                actual,
+            });
+        }
+        if *source_id == 0
+            || self.shared.source_id != *source_id
+            || self.shared.enumeration_epoch.load(Ordering::SeqCst) != *epoch
+        {
+            return Err(CoreError::ContextScopeStale);
+        }
+        if ids.is_empty() {
+            let id = cursor
+                .filter(|id| table.get(*id).is_some())
+                .ok_or(CoreError::ContextScopeStale)?;
+            if cursor_token.as_deref() != Some(entry_token_for(&table, *epoch, id).as_str()) {
+                return Err(CoreError::ContextScopeStale);
+            }
+            return table
+                .raw_name(id)
+                .map(|name| vec![name.clone()])
+                .ok_or(CoreError::ContextScopeStale);
+        }
+        if cursor_token.is_some() {
+            return Err(CoreError::ContextScopeStale);
+        }
+        ids.iter()
+            .map(|id| table.raw_name(*id).cloned())
+            .collect::<Option<Vec<_>>>()
+            .ok_or(CoreError::ContextScopeStale)
+    }
+
     /// Resolve every id in `ids` **under one acquisition of the table lock**,
     /// and only while `expected_epoch` still matches this session's
     /// [`Self::enumeration_epoch`] — `None` the moment it does not.
@@ -1284,6 +1365,8 @@ impl ListingSession {
     /// than `ids` (and is empty for an empty `ids`, which is still a
     /// meaningful answer: "the epoch is current, you asked for nothing").
     pub fn rows_within_epoch(&self, expected_epoch: u64, ids: &[EntryId]) -> Option<Vec<Row>> {
+        #[cfg(test)]
+        self.run_view_resolve_interleave();
         let table = lock_or_recover(&self.shared.table);
         // Under the lock, so this cannot be overtaken by `rescan` between
         // the comparison and the reads below.
@@ -1754,6 +1837,10 @@ impl ListingSession {
             .get(id)
             .map(|row| (row.name().to_owned(), row.is_dir()))
             .ok_or(CoreError::NothingChosen)?;
+        let raw_name = table
+            .raw_name(id)
+            .cloned()
+            .ok_or(CoreError::NothingChosen)?;
         // A captured object token, when the caller supplied one, is checked
         // here — under the same lock hold that resolved the row — so a slot
         // recycled between the frontend's refresh reconciliation and this
@@ -1768,6 +1855,7 @@ impl ListingSession {
         Ok(ContextRow {
             id,
             name,
+            raw_name,
             is_dir,
             epoch,
             generation: actual_generation,

@@ -419,7 +419,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "confirmed": true }))
                 .expect("explicit confirmed: true");
         assert!(confirmed.confirmed);
-        let value = serde_json::to_value(confirmed).expect("serializes");
+        let value = serde_json::to_value(&confirmed).expect("serializes");
         let round_tripped: DeletePermanentArgs =
             serde_json::from_value(value).expect("round trips");
         assert_eq!(round_tripped, confirmed);
@@ -466,7 +466,7 @@ mod tests {
         let confirmed: TrashArgs = serde_json::from_value(serde_json::json!({ "confirmed": true }))
             .expect("explicit confirmed: true");
         assert!(confirmed.confirmed);
-        let value = serde_json::to_value(confirmed).expect("serializes");
+        let value = serde_json::to_value(&confirmed).expect("serializes");
         let round_tripped: TrashArgs = serde_json::from_value(value).expect("round trips");
         assert_eq!(round_tripped, confirmed);
     }
@@ -824,6 +824,11 @@ pub struct NameArgs {
 pub struct RenameArgs {
     /// The new basename.
     pub name: String,
+    /// Optional fed-Find ownership from Query::ChosenScope. Only its Find
+    /// variant is valid here; rename addresses one hit, never directory marks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "helm_api::ChosenScope")]
+    pub find_capture: Option<helm_api::ChosenScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -856,6 +861,8 @@ impl<'de> Deserialize<'de> for RenameArgs {
         #[derive(Deserialize)]
         struct Raw {
             name: String,
+            #[serde(default, deserialize_with = "deserialize_chosen_capture")]
+            find_capture: Option<helm_api::ChosenScope>,
             #[serde(default)]
             index: Option<u64>,
             #[serde(default)]
@@ -873,6 +880,7 @@ impl<'de> Deserialize<'de> for RenameArgs {
         let raw = raw.ok_or_else(|| serde::de::Error::custom("missing field `name`"))?;
         Ok(Self {
             name: raw.name,
+            find_capture: raw.find_capture,
             index: raw.index,
             generation: raw.generation,
             source_id: raw.source_id,
@@ -1741,11 +1749,19 @@ impl<'de> Deserialize<'de> for FileActivateArgs {
 /// expects `{"name": 42}` refused as `InvalidArguments` for every probed
 /// `file.*` command, and an unknown field silently ignored would accept it
 /// instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+///
+/// A supplied `capture` pins the chosen scope through confirmation. Its
+/// absence retains current-selection behavior; a null or malformed capture
+/// is refused. The bounded envelope never exports selected paths or IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, JsonSchema)]
 pub struct DeletePermanentArgs {
     /// Explicit confirmation. Omitted / `false` -> unconfirmed.
     #[serde(default)]
     pub confirmed: bool,
+    /// Optional pinned scope. Omission preserves legacy current-selection semantics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "helm_api::ChosenScope")]
+    pub capture: Option<helm_api::ChosenScope>,
 }
 
 /// Confirmation flag for `file.trash` (F8/Delete).
@@ -1764,11 +1780,15 @@ pub struct DeletePermanentArgs {
 /// `helm-core/tests/file_commands.rs`'s generic bad-arguments probe
 /// dispatches every probeable `file.*` command with `{"name": 42}` and
 /// requires a typed `InvalidArguments` refusal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, JsonSchema)]
 pub struct TrashArgs {
     /// Explicit confirmation. Omitted / `false` -> unconfirmed.
     #[serde(default)]
     pub confirmed: bool,
+    /// Optional pinned scope; malformed supplied scopes are never legacy calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "helm_api::ChosenScope")]
+    pub capture: Option<helm_api::ChosenScope>,
 }
 
 impl<'de> Deserialize<'de> for TrashArgs {
@@ -1780,12 +1800,15 @@ impl<'de> Deserialize<'de> for TrashArgs {
         struct Raw {
             #[serde(default)]
             confirmed: bool,
+            #[serde(default, deserialize_with = "deserialize_chosen_capture")]
+            capture: Option<helm_api::ChosenScope>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
             None => Self::default(),
             Some(r) => Self {
                 confirmed: r.confirmed,
+                capture: r.capture,
             },
         })
     }
@@ -1800,15 +1823,25 @@ impl<'de> Deserialize<'de> for DeletePermanentArgs {
         struct Raw {
             #[serde(default)]
             confirmed: bool,
+            #[serde(default, deserialize_with = "deserialize_chosen_capture")]
+            capture: Option<helm_api::ChosenScope>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
             None => Self::default(),
             Some(r) => Self {
                 confirmed: r.confirmed,
+                capture: r.capture,
             },
         })
     }
+}
+
+/// A supplied capture must be an actual scope; only omission means legacy.
+fn deserialize_chosen_capture<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<helm_api::ChosenScope>, D::Error> {
+    helm_api::ChosenScope::deserialize(deserializer).map(Some)
 }
 
 /// Optional row address for the four clipboard capture commands

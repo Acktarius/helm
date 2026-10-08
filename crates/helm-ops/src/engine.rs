@@ -3296,6 +3296,27 @@ impl Engine {
         decision: ConflictDecision,
         apply_to_all: bool,
     ) -> Result<()> {
+        self.resolve_conflict_observed(id, decision, apply_to_all, None)
+    }
+
+    /// Resolve only the parked observation the caller displayed when supplied.
+    /// Validation and choice installation share the jobs lock. Generations are
+    /// live process observations, not persisted/restart-safe identities.
+    pub fn resolve_conflict_observed(
+        &self,
+        id: JobId,
+        decision: ConflictDecision,
+        apply_to_all: bool,
+        expected_generation: Option<u64>,
+    ) -> Result<()> {
+        #[cfg(test)]
+        {
+            let hook = conflict_precedence_tests::BEFORE_CONFLICT_RESOLVE
+                .with(|slot| slot.borrow_mut().take());
+            if let Some(hook) = hook {
+                hook(self);
+            }
+        }
         {
             let mut jobs = lock(&self.shared.jobs);
             let record = jobs
@@ -3304,6 +3325,13 @@ impl Engine {
             if record.state != JobState::AwaitingDecision {
                 return Err(OpsError::InvalidRequest {
                     message: format!("{id} is {:?}, not awaiting a decision", record.state),
+                });
+            }
+            if expected_generation.is_some_and(|expected| expected != record.generation) {
+                return Err(OpsError::InvalidRequest {
+                    message: format!(
+                        "{id} conflict changed; dismiss and review the current conflict"
+                    ),
                 });
             }
             if apply_to_all {
@@ -5684,6 +5712,11 @@ mod conflict_precedence_tests {
     use helm_testkit::FakeVfs;
     use helm_vfs::VPath;
 
+    type ResolutionHook = Box<dyn FnOnce(&Engine)>;
+    thread_local! {
+        pub(super) static BEFORE_CONFLICT_RESOLVE: std::cell::RefCell<Option<ResolutionHook>> = const { std::cell::RefCell::new(None) };
+    }
+
     fn vp(path: &str) -> VPath {
         VPath::parse(path).expect("valid test path")
     }
@@ -5693,6 +5726,71 @@ mod conflict_precedence_tests {
             .expect("read must open")
             .read_to_end()
             .expect("read must drain")
+    }
+
+    #[test]
+    fn conflict_dialog_engine_refuses_observation_after_another_resolution() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/a.txt", b"mine-a".to_vec())
+                .file_with_content("/b.txt", b"mine-b".to_vec())
+                .dir("/dst")
+                .file_with_content("/dst/a.txt", b"theirs-a".to_vec())
+                .file_with_content("/dst/b.txt", b"theirs-b".to_vec())
+                .build(),
+        );
+        let engine = Engine::new(Arc::clone(&vfs) as Arc<_>, |_| {});
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/a.txt"), vp("/b.txt")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        let displayed = engine.job(id).expect("displayed question");
+        // Even a successful frontend precheck is insufficient: another
+        // ordinary consumer and the worker can advance after that read.
+        assert_eq!(
+            engine.job(id).expect("precheck").generation,
+            displayed.generation
+        );
+        BEFORE_CONFLICT_RESOLVE.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |engine| {
+                engine
+                    .resolve_conflict(id, ConflictDecision::Skip, false)
+                    .expect("other consumer");
+                assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+            }))
+        });
+        let result = engine.resolve_conflict_observed(
+            id,
+            ConflictDecision::Overwrite,
+            false,
+            Some(displayed.generation),
+        );
+        if result.is_ok() {
+            engine.wait(id);
+        }
+        assert_eq!(
+            read(&vfs, "/dst/b.txt"),
+            b"theirs-b",
+            "late resolution must not apply the old decision to the next item"
+        );
+        assert!(result.is_err(), "outdated observation must refuse");
+        let next = engine.job(id).expect("next conflict");
+        assert_ne!(
+            next.parked_on.as_ref().map(|c| &c.target),
+            displayed.parked_on.as_ref().map(|c| &c.target)
+        );
+        assert_ne!(next.generation, displayed.generation);
+        assert_eq!(
+            engine.job(id).expect("job").state,
+            JobState::AwaitingDecision
+        );
+        assert_eq!(read(&vfs, "/dst/a.txt"), b"theirs-a");
     }
 
     /// A one-shot decision taken while an apply-to-all is already standing

@@ -131,6 +131,7 @@ fn copy_settles_and_conflict_parks_then_resolves() {
             job: conflict_id,
             decision: ConflictDecision::Overwrite,
             apply_to_all: false,
+            expected_generation: None,
         },
     )
     .expect("resolve");

@@ -277,7 +277,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<DeletePermanentArgs, _>(
         CommandId::new("file.delete_permanent"),
         |ws, args: DeletePermanentArgs| {
-            let targets = ws.chosen_paths()?;
+            let targets = ws.chosen_paths_captured(args.capture.as_ref())?;
             if !args.confirmed && ws.confirm_permanent_delete_required() {
                 return Err(CoreError::ConfirmationRequired {
                     target: confirmation_target(&targets),
@@ -310,7 +310,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<TrashArgs, _>(
         CommandId::new("file.trash"),
         |ws, args: TrashArgs| {
-            let targets = ws.chosen_paths()?;
+            let targets = ws.chosen_paths_captured(args.capture.as_ref())?;
             let provider = ws.vfs_provider();
             let permanent_subset: Vec<VPath> = targets
                 .iter()
@@ -1255,6 +1255,93 @@ impl Workspace {
             .collect())
     }
 
+    /// Capture only bounded ownership. Selection IDs remain inside the core.
+    pub fn capture_chosen_scope(&self) -> Result<helm_api::ChosenScope> {
+        let pane = self.active_side();
+        let tab = self.column(pane).active();
+        let file = tab.file()?;
+        let source = if self.active_tab_in_find_mode() {
+            let (hit, session) = self
+                .active_find_view()
+                .ok_or(CoreError::ContextScopeStale)?;
+            session.hit_at(hit).ok_or(CoreError::NothingChosen)?;
+            helm_api::ChosenSource::Find {
+                source_id: session.source_id(),
+                hit: hit as u64,
+            }
+        } else {
+            let (generation, epoch, cursor_token) = file.session().capture_chosen_identity(
+                file.enumeration_epoch(),
+                file.cursor(),
+                !file.selection().is_empty(),
+            )?;
+            helm_api::ChosenSource::Directory {
+                source_id: file.session().source_id(),
+                generation,
+                epoch,
+                selection_revision: file.selection_revision(),
+                cursor_token,
+            }
+        };
+        Ok(helm_api::ChosenScope {
+            pane,
+            tab: tab.id(),
+            source,
+        })
+    }
+
+    fn chosen_paths_captured(&self, capture: Option<&helm_api::ChosenScope>) -> Result<Vec<VPath>> {
+        let Some(capture) = capture else {
+            return self.chosen_paths();
+        };
+        let tab = self.column(self.active_side()).active();
+        if capture.pane != self.active_side() || capture.tab != tab.id() {
+            return Err(CoreError::ContextScopeStale);
+        }
+        let file = tab.file()?;
+        match &capture.source {
+            helm_api::ChosenSource::Find { source_id, hit } => {
+                let (cursor, session) = self
+                    .active_find_view()
+                    .ok_or(CoreError::ContextScopeStale)?;
+                if cursor as u64 != *hit || session.source_id() != *source_id {
+                    return Err(CoreError::ContextScopeStale);
+                }
+                session
+                    .hit_at(cursor)
+                    .map(|h| vec![h.path])
+                    .ok_or(CoreError::ContextScopeStale)
+            }
+            helm_api::ChosenSource::Directory {
+                epoch,
+                selection_revision,
+                ..
+            } => {
+                if self.active_tab_in_find_mode()
+                    || file.selection_revision() != *selection_revision
+                    || file.enumeration_epoch() != *epoch
+                {
+                    return Err(CoreError::ContextScopeStale);
+                }
+                let ids = file.selection().iter().copied().collect::<Vec<_>>();
+                let mut names =
+                    file.session()
+                        .resolve_captured_chosen(&capture.source, &ids, file.cursor())?;
+                names.sort_unstable();
+                let folder = file.path().segments();
+                Ok(names
+                    .into_iter()
+                    .map(|name| {
+                        let mut segments = Vec::with_capacity(folder.len() + 1);
+                        segments.extend_from_slice(folder);
+                        segments.push(name);
+                        VPath::from_segments(segments)
+                    })
+                    .collect())
+            }
+        }
+    }
+
     /// The entry under the cursor, for the operations that act on exactly one.
     ///
     /// Refuses a superseded enumeration the same way [`Self::chosen_paths`]
@@ -1376,6 +1463,9 @@ impl Workspace {
     /// Omitted identity keeps the historical meaning — the cursor row —
     /// byte for byte the behavior `helm-cli`, the TUI and the Shift+F6 chord
     /// rely on.
+    /// `find_capture` is additive: it addresses the original hit in its live
+    /// fed session and renames within that hit's native parent, independent
+    /// of the current Find cursor. Legacy Find destination remains unchanged.
     ///
     /// Nothing about the target is mutated here: a rename of a non-cursor row
     /// must not move the cursor, change marks, or switch panes. When the
@@ -1415,7 +1505,43 @@ impl Workspace {
 
         let has_identity =
             args.index.is_some() || args.generation.is_some() || args.source_id.is_some();
-        let (from, to) = if has_identity {
+        let (from, to) = if let Some(capture) = &args.find_capture {
+            if has_identity
+                || args.entry_token.is_some()
+                || !matches!(capture.source, helm_api::ChosenSource::Find { .. })
+            {
+                return Err(CoreError::ContextScopeStale);
+            }
+            // Rename owns the original immutable hit even if the live cursor
+            // moves; destructive chosen-set confirmation has different rules.
+            if capture.pane != self.active_side() || capture.tab != self.active_tab().id() {
+                return Err(CoreError::ContextScopeStale);
+            }
+            let helm_api::ChosenSource::Find { source_id, hit } = &capture.source else {
+                return Err(CoreError::ContextScopeStale);
+            };
+            let (_, session) = self
+                .active_find_view()
+                .ok_or(CoreError::ContextScopeStale)?;
+            if session.source_id() != *source_id {
+                return Err(CoreError::ContextScopeStale);
+            }
+            let hit = usize::try_from(*hit).map_err(|_| CoreError::ContextScopeStale)?;
+            let from = session
+                .hit_at(hit)
+                .ok_or(CoreError::ContextScopeStale)?
+                .path;
+            let (_, parent) = from
+                .segments()
+                .split_last()
+                .ok_or(CoreError::ContextScopeStale)?;
+            let mut to = VPath::from_segments(parent.to_vec());
+            to.push(new_name.clone());
+            (from, to)
+        } else if has_identity {
+            if self.active_tab_in_find_mode() {
+                return Err(CoreError::ContextScopeStale);
+            }
             let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
             let row = self.active_tab().file()?.session().resolve_context_row(
                 args.index,
@@ -1426,7 +1552,7 @@ impl Workspace {
                 args.entry_token.as_deref(),
             )?;
             let mut from = self.active_tab_path()?;
-            from.push(VfsName::from(row.name.as_str()));
+            from.push(row.raw_name);
             let mut to = self.active_tab_path()?;
             to.push(new_name.clone());
             (from, to)
@@ -3220,6 +3346,935 @@ mod tests {
     }
 
     // ------------------------------- F60: superseded enumeration ids ---
+
+    #[test]
+    fn safety_dialog_legacy_late_watch_retarget_diagnostic() {
+        safety_dialog_late_watch(false, Some("b.txt"));
+    }
+
+    #[test]
+    fn safety_dialog_captured_refuses_late_watch_retarget() {
+        safety_dialog_late_watch(true, Some("b.txt"));
+    }
+
+    #[test]
+    fn safety_dialog_captured_same_name_equal_metadata_replacement_is_refused() {
+        safety_dialog_late_watch(true, Some("a.txt"));
+    }
+
+    #[test]
+    fn safety_dialog_captured_watch_deletion_never_falls_back_to_the_cursor() {
+        safety_dialog_late_watch(true, None);
+    }
+
+    fn safety_dialog_late_watch(captured: bool, replacement: Option<&'static str>) {
+        use helm_vfs::{DeleteMode, RenameOptions, WatchEvent, WatchEventKind};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .file_with_content("/a/a.txt", b"old".to_vec())
+                .file_with_content("/a/keep.txt", b"keep".to_vec())
+                .file_with_content("/donor", b"new".to_vec())
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let mut ws = Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace");
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .session(),
+        );
+        let registry = build_registry().expect("registry");
+        let engine = Arc::new(helm_ops::Engine::new(vfs.clone(), ws.job_event_sink()));
+        ws.attach_engine(engine.clone());
+        cursor_to_name(&mut ws, "a.txt");
+        registry
+            .dispatch(&mut ws, "select.toggle", serde_json::Value::Null)
+            .expect("mark a");
+        let error = registry
+            .dispatch(&mut ws, "file.delete_permanent", serde_json::Value::Null)
+            .expect_err("confirmation");
+        assert!(
+            matches!(error, CoreError::ConfirmationRequired { ref target, .. } if target == "/a/a.txt")
+        );
+        let session = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session();
+        let before = session.query_window_with_ids(0, 2, None).0;
+        let (old_ids, epoch) = session.resolve_basenames(&["a.txt"]);
+        let token = before
+            .rows
+            .iter()
+            .find(|r| r.name == "a.txt")
+            .expect("a")
+            .entry_token
+            .clone();
+        let args = if captured {
+            json!({"confirmed": true, "capture": {"pane": "left", "tab": ws.column(PaneSide::Left).active().id(),
+                "source": {"kind": "directory", "source_id": before.source_id, "generation": before.generation,
+                    "epoch": epoch, "selection_revision": ws.column(PaneSide::Left).active().file().expect("file").selection_revision(),
+                    "cursor_token": null}}})
+        } else {
+            json!({"confirmed": true})
+        };
+        let fired = Arc::new(AtomicBool::new(false));
+        let hook_fired = fired.clone();
+        let hook_vfs = vfs.clone();
+        crate::session::arm_view_resolve_interleave(move |session| {
+            hook_fired.store(true, Ordering::SeqCst);
+            hook_vfs
+                .delete(&vp("/a/a.txt"), DeleteMode::Single)
+                .expect("delete old");
+            script.emit(WatchEvent {
+                path: vp("/a/a.txt"),
+                kind: WatchEventKind::Deleted,
+            });
+            until("delete batch", || session.query_window(0, 2).total == 1);
+            assert_eq!(session.enumeration_epoch(), epoch);
+            assert_ne!(session.generation(), before.generation);
+            let Some(replacement) = replacement else {
+                return;
+            };
+            let replacement_path = vp(&format!("/a/{replacement}"));
+            hook_vfs
+                .rename(&vp("/donor"), &replacement_path, RenameOptions::default())
+                .expect("replace");
+            script.emit(WatchEvent {
+                path: replacement_path,
+                kind: WatchEventKind::Created,
+            });
+            until("create batch", || session.query_window(0, 2).total == 2);
+            let after = session.query_window_with_ids(0, 2, None).0;
+            let (new_ids, new_epoch) = session.resolve_basenames(&[replacement]);
+            assert_eq!(new_ids, old_ids, "actual recycled slot");
+            assert_eq!(new_epoch, epoch, "same enumeration");
+            assert_ne!(after.generation, before.generation);
+            assert_ne!(
+                after
+                    .rows
+                    .iter()
+                    .find(|r| r.name == replacement)
+                    .expect("replacement")
+                    .entry_token,
+                token
+            );
+        });
+        let result = registry.dispatch(&mut ws, "file.delete_permanent", args);
+        if captured {
+            assert!(
+                matches!(
+                    result,
+                    Err(CoreError::CursorGenerationMismatch { .. })
+                        | Err(CoreError::ContextScopeStale)
+                ),
+                "captured command must refuse at the table boundary: {result:?}"
+            );
+        } else {
+            result.expect("legacy current-selection dispatch");
+        }
+        assert!(fired.load(Ordering::SeqCst));
+        assert_eq!(engine.jobs().len(), usize::from(!captured));
+        until("delete completes", || {
+            engine.jobs().iter().all(|j| j.state.is_terminal())
+        });
+        assert_eq!(
+            vfs.read(&vp("/a/keep.txt"))
+                .expect("keep")
+                .read_to_end()
+                .expect("bytes"),
+            b"keep"
+        );
+        if captured {
+            if let Some(replacement) = replacement {
+                assert_eq!(
+                    vfs.read(&vp(&format!("/a/{replacement}")))
+                        .expect("replacement survives")
+                        .read_to_end()
+                        .expect("bytes"),
+                    b"new"
+                );
+            } else {
+                assert_eq!(
+                    vfs.read(&vp("/donor"))
+                        .expect("donor")
+                        .read_to_end()
+                        .expect("bytes"),
+                    b"new"
+                );
+            }
+        } else {
+            assert!(
+                vfs.metadata(&vp("/a/b.txt")).is_err(),
+                "legacy call intentionally resolves the current selected slot"
+            );
+        }
+    }
+
+    fn safety_capture_query(
+        ws: &mut Workspace,
+        registry: &Registry<Workspace>,
+    ) -> helm_api::ChosenScope {
+        let result = crate::handle_query(
+            Some(ws),
+            registry,
+            &crate::default_keymap().expect("keymap"),
+            helm_api::Query::ChosenScope,
+        )
+        .expect("read-only capture");
+        match result {
+            helm_api::QueryResult::ChosenScope(capture) => capture,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn safety_dialog_malformed_capture_cannot_fall_back_to_legacy() {
+        for value in [
+            json!({"confirmed":true,"capture":null}),
+            json!({"confirmed":true,"capture":{}}),
+            json!({"confirmed":true,"capture":{"pane":"left","tab":1,"source":{"kind":"unsupported"}}}),
+        ] {
+            assert!(
+                serde_json::from_value::<TrashArgs>(value.clone()).is_err(),
+                "trash must reject invalid capture {value}"
+            );
+            assert!(
+                serde_json::from_value::<DeletePermanentArgs>(value.clone()).is_err(),
+                "delete must reject invalid capture {value}"
+            );
+        }
+        for value in [json!(null), json!({}), json!({"confirmed":true})] {
+            assert!(serde_json::from_value::<TrashArgs>(value.clone())
+                .expect("legacy trash")
+                .capture
+                .is_none());
+            assert!(serde_json::from_value::<DeletePermanentArgs>(value)
+                .expect("legacy delete")
+                .capture
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn safety_dialog_selection_capture_is_bounded_and_resolves_every_chosen_row() {
+        let names = (0..6)
+            .map(|i| format!("chosen-{i}.txt"))
+            .collect::<Vec<_>>();
+        let mut builder = FakeVfs::builder()
+            .dir("/a")
+            .file_with_content("/a/keep.bin", b"keep".to_vec());
+        for name in &names {
+            builder = builder.file_with_content(&format!("/a/{name}"), name.as_bytes().to_vec());
+        }
+        let vfs = Arc::new(builder.build());
+        let mut ws = Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace");
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .session(),
+        );
+        let registry = build_registry().expect("registry");
+        let engine = Arc::new(helm_ops::Engine::new(vfs.clone(), ws.job_event_sink()));
+        ws.attach_engine(engine.clone());
+        registry
+            .dispatch(&mut ws, "select.pattern", json!({"pattern":"*.txt"}))
+            .expect("chosen marks");
+        let capture = safety_capture_query(&mut ws, &registry);
+        let serialized = serde_json::to_string(&capture).expect("bounded capture");
+        assert!(
+            serialized.len() < 256,
+            "capture contains only ownership: {serialized}"
+        );
+        for name in &names {
+            assert!(!serialized.contains(name));
+        }
+        let args = json!({"capture":capture});
+        let error = registry
+            .dispatch(&mut ws, "file.delete_permanent", args.clone())
+            .expect_err("confirm");
+        assert!(
+            matches!(error,CoreError::ConfirmationRequired { ref target,.. } if *target==format!("{} items in /a",names.len()))
+        );
+        cursor_to_name(&mut ws, "keep.bin");
+        let mut args = args;
+        args["confirmed"] = json!(true);
+        registry
+            .dispatch(&mut ws, "file.delete_permanent", args)
+            .expect("marks win over cursor");
+        until("whole chosen set", || {
+            engine.jobs().iter().all(|j| j.state.is_terminal())
+        });
+        for name in &names {
+            assert!(
+                vfs.metadata(&vp(&format!("/a/{name}"))).is_err(),
+                "chosen item removed"
+            );
+        }
+        assert_eq!(
+            vfs.read(&vp("/a/keep.bin"))
+                .expect("cursor survives")
+                .read_to_end()
+                .expect("bytes"),
+            b"keep"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn name_dialog_captured_rename_preserves_native_source_not_lossy_alias() {
+        #[cfg(unix)]
+        let native = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(b"bad\xff.txt".to_vec())
+        };
+        #[cfg(windows)]
+        let native = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0x62, 0x61, 0x64, 0xd800, 0x2e, 0x74, 0x78, 0x74])
+        };
+        let raw_name = VfsName::from(native);
+        let alias_name = VfsName::from(raw_name.display());
+        assert_ne!(raw_name, alias_name);
+        assert_eq!(raw_name.display(), alias_name.display());
+        let mut raw_path = vp("/a");
+        raw_path.push(raw_name.clone());
+        let mut alias_path = vp("/a");
+        alias_path.push(alias_name);
+        let raw_size = 3;
+        let alias_bytes = b"distinct alias";
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .file_named("/a", raw_name.clone(), raw_size)
+                .file_with_content(&alias_path.display(), alias_bytes.to_vec())
+                .file_with_content("/a/keep.txt", b"keeper".to_vec())
+                .build(),
+        );
+        let mut ws = Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace");
+        wait_complete(ws.active_tab().file().expect("file").session());
+        let registry = build_registry().expect("registry");
+        let engine = Arc::new(helm_ops::Engine::new(vfs.clone(), ws.job_event_sink()));
+        ws.attach_engine(engine.clone());
+        let window = ws.active_tab().file().expect("file").query_window(0, 3);
+        let index = window
+            .rows
+            .iter()
+            .position(|row| row.name == raw_name.display() && row.size == raw_size)
+            .expect("raw row");
+        let args = json!({"name":"renamed.txt","index":index,"generation":window.generation,"source_id":window.source_id,"entry_token":window.rows[index].entry_token,"pane":"left","tab":ws.active_tab().id()});
+        registry
+            .dispatch(&mut ws, "file.rename", args)
+            .expect("registered captured rename");
+        until("rename completes", || {
+            engine.jobs().iter().all(|job| job.state.is_terminal())
+        });
+        assert_eq!(engine.jobs().len(), 1);
+        assert_eq!(engine.jobs()[0].state, helm_api::JobState::Completed);
+        if vfs.metadata(&raw_path).is_ok() {
+            assert!(
+                vfs.metadata(&alias_path).is_err(),
+                "the failed guard must identify the actually renamed alias"
+            );
+            assert_eq!(
+                vfs.read(&vp("/a/renamed.txt"))
+                    .expect("wrong alias destination")
+                    .read_to_end()
+                    .expect("bytes"),
+                alias_bytes
+            );
+        }
+        assert!(
+            vfs.metadata(&raw_path).is_err(),
+            "captured rename must remove the exact native source rather than its display alias"
+        );
+        assert_eq!(
+            vfs.read(&alias_path)
+                .expect("alias survives")
+                .read_to_end()
+                .expect("alias bytes"),
+            alias_bytes
+        );
+        assert_eq!(
+            vfs.read(&vp("/a/renamed.txt"))
+                .expect("renamed native")
+                .read_to_end()
+                .expect("bytes"),
+            vec![0; raw_size as usize]
+        );
+        assert_eq!(
+            vfs.read(&vp("/a/keep.txt"))
+                .expect("keeper")
+                .read_to_end()
+                .expect("bytes"),
+            b"keeper"
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn safety_dialog_captured_native_name_never_deletes_its_lossy_alias() {
+        #[cfg(unix)]
+        let native = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(b"bad\xff.txt".to_vec())
+        };
+        #[cfg(windows)]
+        let native = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0x62, 0x61, 0x64, 0xd800, 0x2e, 0x74, 0x78, 0x74])
+        };
+        let raw_name = VfsName::from(native);
+        let alias_name = VfsName::from(raw_name.display());
+        assert_ne!(
+            raw_name, alias_name,
+            "native fixture must differ from display alias"
+        );
+        assert_eq!(raw_name.display(), alias_name.display());
+        let mut raw_path = vp("/a");
+        raw_path.push(raw_name.clone());
+        let mut alias_path = vp("/a");
+        alias_path.push(alias_name.clone());
+        let raw_size = 3;
+        let alias_bytes = b"alias";
+        for command in ["file.trash", "file.delete_permanent"] {
+            for marked in [false, true] {
+                let vfs = Arc::new(
+                    FakeVfs::builder()
+                        .dir("/a")
+                        .file_named("/a", raw_name.clone(), raw_size)
+                        .file_with_content(&alias_path.display(), alias_bytes.to_vec())
+                        .file_with_content("/a/keep.txt", b"keep".to_vec())
+                        .build(),
+                );
+                let mut ws =
+                    Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace");
+                wait_complete(
+                    ws.column(PaneSide::Left)
+                        .active()
+                        .file()
+                        .expect("file")
+                        .session(),
+                );
+                let registry = build_registry().expect("registry");
+                let engine = Arc::new(helm_ops::Engine::new(vfs.clone(), ws.job_event_sink()));
+                ws.attach_engine(engine.clone());
+                let window = ws
+                    .column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("file")
+                    .session()
+                    .query_window(0, 3);
+                let index = window
+                    .rows
+                    .iter()
+                    .position(|row| row.name == raw_name.display() && row.size == raw_size)
+                    .expect("raw row") as u64;
+                registry
+                    .dispatch(&mut ws, "cursor.to", json!({"index":index}))
+                    .expect("raw cursor");
+                if marked {
+                    registry
+                        .dispatch(&mut ws, "select.toggle_at", json!({"index":index}))
+                        .expect("mark raw");
+                }
+                let capture = safety_capture_query(&mut ws, &registry);
+                let mut args = json!({"capture":capture});
+                assert!(matches!(
+                    registry.dispatch(&mut ws, command, args.clone()),
+                    Err(CoreError::ConfirmationRequired { .. })
+                ));
+                assert!(
+                    engine.jobs().is_empty(),
+                    "unconfirmed native action queues nothing"
+                );
+                assert_eq!(
+                    vfs.read(&raw_path)
+                        .expect("raw survives unconfirmed")
+                        .read_to_end()
+                        .expect("bytes"),
+                    vec![0; raw_size as usize]
+                );
+                assert_eq!(
+                    vfs.read(&alias_path)
+                        .expect("alias survives unconfirmed")
+                        .read_to_end()
+                        .expect("bytes"),
+                    alias_bytes
+                );
+                args["confirmed"] = json!(true);
+                registry
+                    .dispatch(&mut ws, command, args)
+                    .expect("captured raw action");
+                assert_eq!(engine.jobs().len(), 1);
+                until("native operation", || {
+                    engine.jobs().iter().all(|job| job.state.is_terminal())
+                });
+                assert!(vfs.metadata(&alias_path).is_ok(),"captured native operation must not remove distinct valid-UTF replacement-character alias");
+                assert_eq!(
+                    vfs.read(&alias_path)
+                        .expect("alias remains")
+                        .read_to_end()
+                        .expect("bytes"),
+                    alias_bytes
+                );
+                assert!(
+                    vfs.metadata(&raw_path).is_err(),
+                    "the exact native chosen path was removed"
+                );
+                assert_eq!(
+                    vfs.read(&vp("/a/keep.txt"))
+                        .expect("keep")
+                        .read_to_end()
+                        .expect("bytes"),
+                    b"keep"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn safety_dialog_directory_context_changes_refuse_without_mutating_files() {
+        for command in ["file.trash", "file.delete_permanent"] {
+            for change in ["cursor", "selection", "pane", "tab", "source"] {
+                let vfs = Arc::new(
+                    FakeVfs::builder()
+                        .dir("/a")
+                        .file_with_content("/a/a.txt", b"a".to_vec())
+                        .file_with_content("/a/keep.txt", b"keep".to_vec())
+                        .build(),
+                );
+                let mut ws =
+                    Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace");
+                wait_complete(
+                    ws.column(PaneSide::Left)
+                        .active()
+                        .file()
+                        .expect("file")
+                        .session(),
+                );
+                let registry = build_registry().expect("registry");
+                let engine = Arc::new(helm_ops::Engine::new(vfs.clone(), ws.job_event_sink()));
+                ws.attach_engine(engine.clone());
+                cursor_to_name(&mut ws, "a.txt");
+                let capture = safety_capture_query(&mut ws, &registry);
+                let args = json!({"capture": capture});
+                assert!(matches!(
+                    registry.dispatch(&mut ws, command, args.clone()),
+                    Err(CoreError::ConfirmationRequired { .. })
+                ));
+                match change {
+                    "cursor" => cursor_to_name(&mut ws, "keep.txt"),
+                    "selection" => registry
+                        .dispatch(&mut ws, "select.pattern", json!({"pattern":"keep.txt"}))
+                        .expect("marks"),
+                    "pane" => registry
+                        .dispatch(&mut ws, "panel.switch", json!(null))
+                        .expect("pane"),
+                    "tab" => registry
+                        .dispatch(&mut ws, "tab.new", json!(null))
+                        .expect("tab"),
+                    "source" => registry
+                        .dispatch(&mut ws, "nav.refresh", json!(null))
+                        .expect("source"),
+                    _ => unreachable!(),
+                }
+                let mut args = args;
+                args["confirmed"] = json!(true);
+                assert!(
+                    matches!(
+                        registry.dispatch(&mut ws, command, args),
+                        Err(CoreError::ContextScopeStale)
+                            | Err(CoreError::CursorGenerationMismatch { .. })
+                    ),
+                    "{command} {change}"
+                );
+                assert!(engine.jobs().is_empty());
+                assert_eq!(
+                    vfs.read(&vp("/a/a.txt"))
+                        .expect("a")
+                        .read_to_end()
+                        .expect("bytes"),
+                    b"a"
+                );
+                assert_eq!(
+                    vfs.read(&vp("/a/keep.txt"))
+                        .expect("keep")
+                        .read_to_end()
+                        .expect("bytes"),
+                    b"keep"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn name_dialog_find_capture_rejects_malformed_and_mixed_directory_identity() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .dir("/hits")
+                .file_with_content("/a/keep.txt", b"keep".to_vec())
+                .file_with_content("/hits/one.hit", b"hit".to_vec())
+                .build(),
+        );
+        let mut ws = Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace");
+        wait_complete(ws.active_tab().file().expect("file").session());
+        let registry = build_registry().expect("registry");
+        let engine = Arc::new(helm_ops::Engine::new(vfs.clone(), ws.job_event_sink()));
+        ws.attach_engine(engine.clone());
+        cursor_to_name(&mut ws, "keep.txt");
+        let directory = safety_capture_query(&mut ws, &registry);
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({"name":"*.hit","root":"/hits"}),
+            )
+            .expect("find");
+        until("find", || ws.find_session().expect("find").is_complete());
+        registry
+            .dispatch(&mut ws, "find.feed_to_listbox", json!(null))
+            .expect("feed");
+        let capture = safety_capture_query(&mut ws, &registry);
+        for value in [json!(null), json!({}), json!({"source":{"kind":"unknown"}})] {
+            assert!(matches!(
+                registry.dispatch(
+                    &mut ws,
+                    "file.rename",
+                    json!({"name":"renamed.hit","find_capture":value})
+                ),
+                Err(CoreError::InvalidArguments { .. })
+            ));
+        }
+        for args in [
+            json!({"name":"renamed.hit","find_capture":directory}),
+            json!({"name":"renamed.hit","find_capture":capture,"index":0}),
+            json!({"name":"renamed.hit","index":0}),
+        ] {
+            assert!(matches!(
+                registry.dispatch(&mut ws, "file.rename", args),
+                Err(CoreError::ContextScopeStale)
+            ));
+        }
+        assert!(engine.jobs().is_empty());
+        assert_eq!(
+            vfs.read(&vp("/hits/one.hit"))
+                .expect("hit")
+                .read_to_end()
+                .expect("bytes"),
+            b"hit"
+        );
+        assert_eq!(
+            vfs.read(&vp("/a/keep.txt"))
+                .expect("keep")
+                .read_to_end()
+                .expect("bytes"),
+            b"keep"
+        );
+    }
+
+    #[test]
+    fn safety_dialog_find_capture_uses_exact_hit_preserves_marks_and_refuses_changed_owner() {
+        for command in ["file.trash", "file.delete_permanent"] {
+            for change in ["none", "hit", "session", "cancel", "close"] {
+                let vfs = Arc::new(
+                    FakeVfs::builder()
+                        .dir("/a")
+                        .dir("/hits")
+                        .file_with_content("/a/keep.txt", b"keep".to_vec())
+                        .file_with_content("/hits/a.txt", b"hit-a".to_vec())
+                        .file_with_content("/hits/b.txt", b"hit-b".to_vec())
+                        .build(),
+                );
+                let mut ws =
+                    Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace");
+                wait_complete(
+                    ws.column(PaneSide::Left)
+                        .active()
+                        .file()
+                        .expect("file")
+                        .session(),
+                );
+                let registry = build_registry().expect("registry");
+                let engine = Arc::new(helm_ops::Engine::new(vfs.clone(), ws.job_event_sink()));
+                ws.attach_engine(engine.clone());
+                cursor_to_name(&mut ws, "keep.txt");
+                registry
+                    .dispatch(&mut ws, "select.toggle", json!(null))
+                    .expect("mark underlying");
+                let marks = ws
+                    .column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("file")
+                    .selection()
+                    .clone();
+                registry
+                    .dispatch(
+                        &mut ws,
+                        "find.start",
+                        json!({"name":"*.txt", "root":"/hits"}),
+                    )
+                    .expect("find");
+                until("find", || ws.find_session().expect("find").is_complete());
+                registry
+                    .dispatch(&mut ws, "find.feed_to_listbox", json!(null))
+                    .expect("feed");
+                let hit = ws.active_find_cursor_hit().expect("fed").expect("hit");
+                let capture = safety_capture_query(&mut ws, &registry);
+                assert!(matches!(
+                    capture.source,
+                    helm_api::ChosenSource::Find { .. }
+                ));
+                let args = json!({"capture": capture});
+                let error = registry
+                    .dispatch(&mut ws, command, args.clone())
+                    .expect_err("confirm exact hit");
+                assert!(
+                    matches!(error, CoreError::ConfirmationRequired { ref target, .. } if *target == hit.path.display())
+                );
+                if command == "file.trash" {
+                    assert!(
+                        matches!(error, CoreError::ConfirmationRequired { subject: ConfirmationSubject::TrashPermanentFallback(ref paths), .. } if *paths == hit.path.display())
+                    );
+                }
+                match change {
+                    "hit" => registry
+                        .dispatch(&mut ws, "cursor.down", json!(null))
+                        .expect("other hit"),
+                    "session" => registry
+                        .dispatch(
+                            &mut ws,
+                            "find.start",
+                            json!({"name":"b.txt", "root":"/hits"}),
+                        )
+                        .expect("new find"),
+                    "cancel" => registry
+                        .dispatch(&mut ws, "find.cancel", json!(null))
+                        .expect("cancel find"),
+                    "close" => registry
+                        .dispatch(&mut ws, "find.close_results", json!(null))
+                        .expect("close overlay"),
+                    _ => {}
+                }
+                let mut args = args;
+                args["confirmed"] = json!(true);
+                let result = registry.dispatch(&mut ws, command, args);
+                if change == "none" {
+                    result.expect("current stable hit succeeds");
+                    assert_eq!(engine.jobs().len(), 1);
+                    until("hit operation", || {
+                        engine.jobs().iter().all(|j| j.state.is_terminal())
+                    });
+                    assert!(
+                        vfs.metadata(&hit.path).is_err(),
+                        "exact full hit path removed"
+                    );
+                    let other = if hit.path == vp("/hits/a.txt") {
+                        ("/hits/b.txt", b"hit-b")
+                    } else {
+                        ("/hits/a.txt", b"hit-a")
+                    };
+                    assert_eq!(
+                        vfs.read(&vp(other.0))
+                            .expect("other hit")
+                            .read_to_end()
+                            .expect("bytes"),
+                        other.1
+                    );
+                } else {
+                    assert!(
+                        matches!(result, Err(CoreError::ContextScopeStale)),
+                        "{command} {change}: {result:?}"
+                    );
+                    assert!(engine.jobs().is_empty());
+                    assert_eq!(
+                        vfs.read(&vp("/hits/a.txt"))
+                            .expect("a survives")
+                            .read_to_end()
+                            .expect("bytes"),
+                        b"hit-a"
+                    );
+                    assert_eq!(
+                        vfs.read(&vp("/hits/b.txt"))
+                            .expect("b survives")
+                            .read_to_end()
+                            .expect("bytes"),
+                        b"hit-b"
+                    );
+                }
+                assert_eq!(
+                    ws.column(PaneSide::Left)
+                        .active()
+                        .file()
+                        .expect("file")
+                        .selection(),
+                    &marks
+                );
+                assert_eq!(
+                    vfs.read(&vp("/a/keep.txt"))
+                        .expect("underlying keep")
+                        .read_to_end()
+                        .expect("bytes"),
+                    b"keep"
+                );
+            }
+        }
+    }
+
+    /// Task 4.1: the watch replacement lands after frontend validation but
+    /// before registered rename takes the table lock. Outer locking alone
+    /// cannot protect the row; the complete RenameArgs identity must refuse.
+    #[test]
+    fn name_dialog_rename_refuses_late_watch_slot_replacement() {
+        use helm_api::{ApiErrorKind, Command, Query, QueryResult};
+        use helm_vfs::{DeleteMode, RenameOptions, WatchEvent, WatchEventKind};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .file_with_content("/a/a.txt", b"old".to_vec())
+                .file_with_content("/a/keep.txt", b"keep".to_vec())
+                .file_with_content("/donor", b"new".to_vec())
+                .build(),
+        );
+        let script = vfs.watch_script(&vp("/a"));
+        let mut ws = Workspace::new(mounts_shared(&vfs), vp("/a"), vp("/a")).expect("workspace");
+        let tab = ws.column(PaneSide::Left).active().id();
+        wait_complete(
+            ws.find_tab(tab)
+                .expect("tab")
+                .file()
+                .expect("file")
+                .session(),
+        );
+        let registry = build_registry().expect("registry");
+        let keymap = crate::default_keymap().expect("keymap");
+        let engine = Arc::new(helm_ops::Engine::new(vfs.clone(), ws.job_event_sink()));
+        ws.attach_engine(engine);
+        let session = ws
+            .find_tab(tab)
+            .expect("tab")
+            .file()
+            .expect("file")
+            .session();
+        let before = session.query_window_with_ids(0, 2, None).0;
+        let index = before
+            .rows
+            .iter()
+            .position(|row| row.name == "a.txt")
+            .expect("a.txt") as u64;
+        let token = before.rows[index as usize]
+            .entry_token
+            .clone()
+            .expect("token");
+        let (old_ids, epoch) = session.resolve_basenames(&["a.txt"]);
+        let validation = crate::handle_query(
+            Some(&mut ws),
+            &registry,
+            &keymap,
+            Query::RenameTargetValidate {
+                tab,
+                index,
+                generation: before.generation,
+                source_id: before.source_id,
+                entry_token: token.clone(),
+            },
+        )
+        .expect("frontend validation");
+        assert!(matches!(validation, QueryResult::RenameTarget(ref target) if target.same_object));
+
+        let fired = Arc::new(AtomicBool::new(false));
+        let hook_fired = fired.clone();
+        let hook_vfs = vfs.clone();
+        crate::session::arm_view_resolve_interleave(move |session| {
+            hook_fired.store(true, Ordering::SeqCst);
+            hook_vfs
+                .delete(&vp("/a/a.txt"), DeleteMode::Single)
+                .expect("delete old");
+            script.emit(WatchEvent {
+                path: vp("/a/a.txt"),
+                kind: WatchEventKind::Deleted,
+            });
+            until("delete batch", || session.query_window(0, 2).total == 1);
+            hook_vfs
+                .rename(&vp("/donor"), &vp("/a/a.txt"), RenameOptions::default())
+                .expect("replace");
+            script.emit(WatchEvent {
+                path: vp("/a/a.txt"),
+                kind: WatchEventKind::Created,
+            });
+            until("replacement batch", || {
+                session.query_window(0, 2).total == 2
+            });
+            let after = session.query_window_with_ids(0, 2, None).0;
+            let (new_ids, new_epoch) = session.resolve_basenames(&["a.txt"]);
+            assert_eq!(new_ids, old_ids, "the deleted slot was really recycled");
+            assert_eq!(
+                new_epoch, epoch,
+                "ordinary watch batches keep enumeration epoch"
+            );
+            assert_ne!(after.generation, before.generation);
+            let replacement = after
+                .rows
+                .iter()
+                .find(|row| row.name == "a.txt")
+                .expect("replacement");
+            assert_ne!(replacement.entry_token.as_deref(), Some(token.as_str()));
+        });
+        let args = json!({"name": "renamed.txt", "pane": "left", "tab": tab, "index": index,
+            "generation": before.generation, "source_id": before.source_id,
+            "entry_token": before.rows[index as usize].entry_token});
+        let error = crate::handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                id: "file.rename".into(),
+                args,
+            },
+        )
+        .expect_err("late replacement must refuse");
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "actual rename resolution hook ran"
+        );
+        assert!(
+            matches!(
+                error.kind,
+                ApiErrorKind::CursorGenerationMismatch { .. } | ApiErrorKind::ContextScopeStale
+            ),
+            "{error:?}"
+        );
+        assert!(
+            ws.engine().expect("engine").jobs().is_empty(),
+            "no rename queued"
+        );
+        assert_eq!(
+            vfs.read(&vp("/a/a.txt"))
+                .expect("replacement survives")
+                .read_to_end()
+                .expect("bytes"),
+            b"new"
+        );
+        assert_eq!(
+            vfs.read(&vp("/a/keep.txt"))
+                .expect("keep")
+                .read_to_end()
+                .expect("bytes"),
+            b"keep"
+        );
+        assert!(vfs.metadata(&vp("/a/renamed.txt")).is_err());
+    }
 
     /// Mount `vfs` at the root, keeping the caller's handle on the concrete
     /// [`FakeVfs`] so a test can change the tree *behind the workspace's

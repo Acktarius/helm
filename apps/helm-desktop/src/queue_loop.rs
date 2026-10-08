@@ -134,6 +134,7 @@ fn run_full(app: &AppHandle) -> Result<&'static str, String> {
             job: conflict_id,
             decision: ConflictDecision::Overwrite,
             apply_to_all: false,
+            expected_generation: None,
         },
     )?;
     let resolved = wait_job(&state, conflict_id, |s| s.is_terminal())?;

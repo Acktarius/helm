@@ -447,12 +447,13 @@ fn handle_command_core(
             job,
             decision,
             apply_to_all,
+            expected_generation,
         } => {
             // `apply_to_all` arrives already defaulted to `false` by serde
             // when omitted, and is forwarded as it stands: an omitted flag
             // means *this one*, never *all of them* (8.8).
             engine(workspace)?
-                .resolve_conflict(job, decision, apply_to_all)
+                .resolve_conflict_observed(job, decision, apply_to_all, expected_generation)
                 .map_err(from_ops)?;
             Ok(None)
         }
@@ -942,6 +943,10 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
+        Query::ChosenScope => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .capture_chosen_scope()
+            .map(QueryResult::ChosenScope),
         Query::FolderFavoriteDraft { source } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .folder_favorite_draft(source)

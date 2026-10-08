@@ -192,8 +192,9 @@ export function confirmationRequiredReason(err: unknown): string | null {
 /**
  * Args for the confirmed re-dispatch.
  *
- * `confirmed` alone: `DeletePermanentArgs` denies unknown fields, and adding
- * anything here would be the shell inventing wire shape.
+ * This compatibility helper omits optional capture and retains historical
+ * current-selection targeting. Captured clients retain the plain scope from
+ * Query::ChosenScope through both unconfirmed and confirmed dispatch instead.
  */
 export function confirmedDeleteArgs(): { confirmed: true } {
   return { confirmed: true };

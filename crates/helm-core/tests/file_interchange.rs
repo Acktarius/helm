@@ -387,6 +387,7 @@ fn desktop_file_tools_import_uses_existing_conflict_resolution() {
             job: id,
             decision: helm_api::ConflictDecision::Overwrite,
             apply_to_all: false,
+            expected_generation: None,
         },
     )
     .unwrap();

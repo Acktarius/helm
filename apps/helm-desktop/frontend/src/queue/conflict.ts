@@ -125,12 +125,14 @@ export function resolveConflictCommand(
   jobId: number,
   decision: ConflictDecision,
   applyToAll: boolean,
+  expectedGeneration?: number,
 ): Command {
   return {
     ResolveConflict: {
       job: jobId,
       decision,
       apply_to_all: applyToAll,
+      ...(expectedGeneration === undefined ? {} : { expected_generation: expectedGeneration }),
     },
   };
 }

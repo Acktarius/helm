@@ -465,6 +465,7 @@ fn the_whole_job_surface_still_refuses_a_workspace_with_no_engine() {
             job,
             decision: ConflictDecision::Skip,
             apply_to_all: false,
+            expected_generation: None,
         },
     ];
     for command in commands {
@@ -543,6 +544,7 @@ fn an_unknown_job_id_answers_none_for_the_query_and_fails_for_the_commands() {
             job,
             decision: ConflictDecision::Skip,
             apply_to_all: false,
+            expected_generation: None,
         },
     ] {
         let err = wire
@@ -633,6 +635,7 @@ fn a_recovered_queued_job_resumes_only_via_resume_recovered() {
         job: id,
         decision: ConflictDecision::Overwrite,
         apply_to_all: false,
+        expected_generation: None,
     })
     .expect("ResolveConflict must be accepted");
     until("the recovered job to finish after resolve", || {
@@ -697,6 +700,7 @@ fn execute_queue_resume_recovered_starts_the_named_recovered_job() {
         job: id,
         decision: ConflictDecision::Overwrite,
         apply_to_all: false,
+        expected_generation: None,
     })
     .expect("ResolveConflict must be accepted");
     until("the recovered job to finish after registry resume", || {
@@ -937,6 +941,7 @@ fn a_parked_conflict_is_readable_and_resolvable_as_plain_data() {
         job: id,
         decision: ConflictDecision::Overwrite,
         apply_to_all: true,
+        expected_generation: None,
     })
     .expect("ResolveConflict must be accepted");
 

@@ -1861,6 +1861,106 @@ expression: rendered
         }
       ]
     },
+    "ChosenScope": {
+      "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address one append-only stable hit.",
+      "type": "object",
+      "required": [
+        "pane",
+        "source",
+        "tab"
+      ],
+      "properties": {
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "source": {
+          "$ref": "#/definitions/ChosenSource"
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ChosenSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "epoch",
+            "generation",
+            "kind",
+            "selection_revision",
+            "source_id"
+          ],
+          "properties": {
+            "cursor_token": {
+              "description": "Present only when the cursor, rather than marks, is chosen.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "epoch": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "generation": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "directory"
+              ]
+            },
+            "selection_revision": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "source_id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "hit",
+            "kind",
+            "source_id"
+          ],
+          "properties": {
+            "hit": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "find"
+              ]
+            },
+            "source_id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "Command": {
       "description": "Imperative frontend commands (fire-and-forget or await).\n\nEvery variant other than [`Command::Execute`] acts on the workspace's currently active pane's active tab — the same \"current context\" a keybinding acts on. A frontend that wants to act on a specific, possibly-inactive tab first switches to it (`Execute` with a tab/pane-switching command id), then dispatches.",
       "oneOf": [
@@ -2299,6 +2399,15 @@ expression: rendered
                 },
                 "decision": {
                   "$ref": "#/definitions/ConflictDecision"
+                },
+                "expected_generation": {
+                  "description": "Generation of the displayed parked job, checked atomically with resolution. Omission retains legacy current-conflict semantics. A live process observation fence, not a durable/restart CAS token.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
                 },
                 "job": {
                   "type": "integer",
@@ -9222,6 +9331,13 @@ expression: rendered
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
         {
+          "description": "Capture the active chosen source without changing marks or cursor.",
+          "type": "string",
+          "enum": [
+            "ChosenScope"
+          ]
+        },
+        {
           "type": "object",
           "required": [
             "FolderFavoriteDraft"
@@ -10451,6 +10567,19 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "description": "Answers [`Query::ChosenScope`].",
+          "type": "object",
+          "required": [
+            "ChosenScope"
+          ],
+          "properties": {
+            "ChosenScope": {
+              "$ref": "#/definitions/ChosenScope"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [

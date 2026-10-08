@@ -9,7 +9,7 @@ use helm_core::{handle_command, handle_query, Chord};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph};
 use ratatui::Frame;
 
 use std::collections::HashSet;
@@ -23,8 +23,8 @@ use crate::layout::{
 };
 use crate::locations::LocationPickerState;
 use crate::mode::{
-    confirm_delete_prompt, confirm_trash_prompt, confirmed_name_args, conflict_key_hints,
-    format_conflict_body, name_prompt_label, requires_name_prompt, JobPanelView, UiMode,
+    confirm_delete_prompt, confirm_trash_prompt, confirmed_name_args, name_prompt_label,
+    requires_name_prompt, JobPanelView, UiMode,
 };
 use crate::palette::{project_palette, PaletteLayout, PaletteState};
 use crate::presentation::{self, Columns};
@@ -50,6 +50,69 @@ struct PaneDetails {
     scroll: usize,
     page_rows: usize,
     max_scroll: usize,
+}
+
+struct NameDialog {
+    args: serde_json::Value,
+    folder: helm_api::FolderTarget,
+    route_generation: u64,
+    target: String,
+    error: Option<ApiError>,
+    scroll: usize,
+    max_scroll: usize,
+    page_rows: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static NAME_CAPTURE_INTERLEAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct SafetyDialog {
+    args: serde_json::Value,
+    job: Option<JobId>,
+    target: String,
+    error: Option<String>,
+    scroll: usize,
+    max_scroll: usize,
+    page_rows: usize,
+}
+
+struct ConflictDialog {
+    job: JobId,
+    generation: u64,
+    facts: helm_api::JobConflict,
+    apply_to_all: bool,
+    focus: usize,
+    body: SafetyDialog,
+}
+
+impl SafetyDialog {
+    fn new(args: serde_json::Value, job: Option<JobId>, target: String) -> Self {
+        Self {
+            args,
+            job,
+            target,
+            error: None,
+            scroll: 0,
+            max_scroll: 0,
+            page_rows: 1,
+        }
+    }
+
+    fn inspect(&mut self, key: crossterm::event::KeyCode) {
+        use crossterm::event::KeyCode;
+        self.scroll = match key {
+            KeyCode::Up => self.scroll.saturating_sub(1),
+            KeyCode::Down => self.scroll.saturating_add(1),
+            KeyCode::PageUp => self.scroll.saturating_sub(self.page_rows),
+            KeyCode::PageDown => self.scroll.saturating_add(self.page_rows),
+            KeyCode::Home => 0,
+            KeyCode::End => self.max_scroll,
+            _ => self.scroll,
+        }
+        .min(self.max_scroll);
+    }
 }
 
 /// One display-only name from each already-bounded pane window.
@@ -226,6 +289,9 @@ pub struct App {
     mode: UiMode,
     pending_chords: Vec<String>,
     name_prompt_input: String,
+    name_dialog: Option<NameDialog>,
+    safety_dialog: Option<SafetyDialog>,
+    conflict_dialog: Option<ConflictDialog>,
     conflict_dismissed: HashSet<JobId>,
     left_scroll: PaneScroll,
     right_scroll: PaneScroll,
@@ -324,6 +390,9 @@ impl App {
             mode: UiMode::default(),
             pending_chords: Vec::new(),
             name_prompt_input: String::new(),
+            name_dialog: None,
+            safety_dialog: None,
+            conflict_dialog: None,
             conflict_dismissed: HashSet::new(),
             left_scroll: PaneScroll::default(),
             right_scroll: PaneScroll::default(),
@@ -736,7 +805,21 @@ impl App {
             };
         }
         if requires_name_prompt(&id) {
-            self.name_prompt_input.clear();
+            let dialog = match self.capture_name_dialog(&id, args) {
+                Ok(dialog) => dialog,
+                Err(err) => {
+                    return self.record_outcome(FeedOutcome::Failed {
+                        message: format_typed_api_error(&err),
+                    })
+                }
+            };
+            self.name_prompt_input = dialog
+                .args
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            self.name_dialog = Some(dialog);
             self.mode = UiMode::NamePrompt {
                 command_id: id.clone(),
             };
@@ -903,7 +986,40 @@ impl App {
     /// default; confirm-trash-delete task 4.1 extends the same parked-confirm
     /// flow to `file.trash`).
     fn execute_or_confirm(&mut self, id: &str, args: serde_json::Value) -> FeedOutcome {
-        match self.dispatch_execute(id, args) {
+        let (args, result) = if matches!(id, "file.trash" | "file.delete_permanent") {
+            self.shell.with_workspace_mut(|ws, reg| {
+                let mut args = args;
+                let result = (|| {
+                    if args.is_null() {
+                        args = serde_json::json!({});
+                    }
+                    if let Some(map) = args.as_object_mut() {
+                        if !map.contains_key("capture") {
+                            let capture = ws.capture_chosen_scope().map_err(ApiError::from)?;
+                            map.insert(
+                                "capture".into(),
+                                serde_json::to_value(capture)
+                                    .map_err(|e| api_internal(e.to_string()))?,
+                            );
+                        }
+                    }
+                    handle_command(
+                        ws,
+                        reg,
+                        Command::Execute {
+                            id: id.to_owned(),
+                            args: args.clone(),
+                        },
+                    )?;
+                    Ok(())
+                })();
+                (args, result)
+            })
+        } else {
+            let result = self.dispatch_execute(id, args.clone());
+            (args, result)
+        };
+        match result {
             Ok(()) => {
                 if id == "view.open" {
                     self.enter_full_view();
@@ -942,6 +1058,7 @@ impl App {
                     && (id == "file.delete_permanent" || id == "file.trash") =>
             {
                 let target = err.target.clone().unwrap_or_else(|| err.reason.clone());
+                self.safety_dialog = Some(SafetyDialog::new(args, None, target.clone()));
                 self.mode = UiMode::ConfirmDelete {
                     command_id: id.to_string(),
                     target,
@@ -1059,6 +1176,15 @@ impl App {
                 return FeedOutcome::Quit;
             }
             return self.handle_jobs_key(event);
+        }
+        if matches!(self.mode, UiMode::NamePrompt { .. }) {
+            return self.handle_name_prompt_key(event);
+        }
+        if matches!(self.mode, UiMode::ConfirmDelete { .. }) {
+            return self.handle_confirm_delete_key(event);
+        }
+        if matches!(self.mode, UiMode::Conflict { .. }) {
+            return self.handle_conflict_key(event);
         }
         if event.code == KeyCode::Char('q') && event.modifiers.is_empty() {
             self.clear_pending_connect();
@@ -2584,24 +2710,75 @@ impl App {
         match event.code {
             KeyCode::Esc => {
                 self.name_prompt_input.clear();
+                self.name_dialog = None;
                 self.mode = UiMode::Normal;
                 FeedOutcome::NameCancelled
             }
             KeyCode::Enter => {
-                let Some(args) = confirmed_name_args(&self.name_prompt_input) else {
+                let Some(name_args) = confirmed_name_args(&self.name_prompt_input) else {
                     return FeedOutcome::Ignored;
                 };
-                self.name_prompt_input.clear();
-                self.mode = UiMode::Normal;
-                match self.dispatch_execute(&command_id, args) {
-                    Ok(()) => self.record_outcome(FeedOutcome::Executed { id: command_id }),
-                    Err(err) => self.record_outcome(FeedOutcome::Failed {
-                        message: format_api_error(&err),
-                    }),
+                let Some(dialog) = self.name_dialog.as_ref() else {
+                    return FeedOutcome::Ignored;
+                };
+                let mut args = dialog.args.clone();
+                args["name"] = name_args["name"].clone();
+                let result = self.shell.with_workspace_mut(|ws, reg| {
+                    let pane = ws.active_side();
+                    let tab = ws.column(pane).active();
+                    let file = tab.file().map_err(ApiError::from)?;
+                    // A replaced listing session advances route_generation under
+                    // this lock; it cannot retain this captured folder source.
+                    if pane != dialog.folder.pane
+                        || tab.id() != dialog.folder.tab
+                        || tab.route_generation() != dialog.route_generation
+                        || file.path().display() != dialog.folder.path.as_str()
+                    {
+                        return Err(ApiError::from(helm_core::CoreError::ContextScopeStale));
+                    }
+                    // The outer lock owns directory/session changes. Child watch
+                    // generations are irrelevant to mkdir; rename additionally
+                    // checks its complete row identity under the table lock.
+                    handle_command(
+                        ws,
+                        reg,
+                        Command::Execute {
+                            id: command_id.clone(),
+                            args,
+                        },
+                    )
+                    .map(|_| ())
+                });
+                match result {
+                    Ok(()) => {
+                        self.name_prompt_input.clear();
+                        self.name_dialog = None;
+                        self.mode = UiMode::Normal;
+                        self.record_outcome(FeedOutcome::Executed { id: command_id })
+                    }
+                    Err(err) => {
+                        let message = format_typed_api_error(&err);
+                        if let Some(dialog) = self.name_dialog.as_mut() {
+                            dialog.error = Some(err);
+                        }
+                        FeedOutcome::Failed { message }
+                    }
                 }
             }
             KeyCode::Backspace => {
                 self.name_prompt_input.pop();
+                FeedOutcome::Ignored
+            }
+            KeyCode::PageUp | KeyCode::PageDown | KeyCode::Up | KeyCode::Down => {
+                if let Some(dialog) = self.name_dialog.as_mut() {
+                    dialog.scroll = match event.code {
+                        KeyCode::PageUp => dialog.scroll.saturating_sub(dialog.page_rows),
+                        KeyCode::PageDown => dialog.scroll.saturating_add(dialog.page_rows),
+                        KeyCode::Up => dialog.scroll.saturating_sub(1),
+                        _ => dialog.scroll.saturating_add(1),
+                    }
+                    .min(dialog.max_scroll);
+                }
                 FeedOutcome::Ignored
             }
             KeyCode::Char(c)
@@ -2612,6 +2789,162 @@ impl App {
             }
             _ => FeedOutcome::Ignored,
         }
+    }
+
+    fn capture_name_dialog(
+        &self,
+        id: &str,
+        mut args: serde_json::Value,
+    ) -> Result<NameDialog, ApiError> {
+        if args.is_null() {
+            args = serde_json::json!({});
+        }
+        if !args.is_object() {
+            return Err(ApiError::from(helm_core::CoreError::InvalidArguments {
+                id: id.to_owned(),
+                message: "expected an argument object".into(),
+            }));
+        }
+        let (width, height) = self.palette_size.get();
+        self.shell.with_workspace(|ws, reg, km| {
+            let pane = ws.active_side();
+            let tab = ws.column(pane).active();
+            let file = tab.file().map_err(ApiError::from)?;
+            let useful =
+                calculate_layout(Rect::new(0, 0, width, height), ShellSurface::Browse(pane))
+                    .pane_area(pane)
+                    .is_some_and(|area| calculate_pane_layout(area, false).body.height > 0);
+            if !useful {
+                return Err(api_internal(
+                    "Resize to at least 24x6 before opening a name dialog".into(),
+                ));
+            }
+            let capture_generation = file.session().generation();
+            let index = args
+                .get("index")
+                .and_then(serde_json::Value::as_u64)
+                .or_else(|| file.cursor_view_index());
+            #[cfg(test)]
+            NAME_CAPTURE_INTERLEAVE.with(|hook| {
+                if hook.replace(false) {
+                    let native = ws
+                        .vfs_provider()
+                        .to_os_path(file.path())
+                        .expect("local fixture");
+                    std::fs::write(native.join("aardvark.txt"), b"watch newcomer")
+                        .expect("watch insert");
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while !file
+                        .query_window(0, 10)
+                        .rows
+                        .iter()
+                        .any(|row| row.name == "aardvark.txt")
+                    {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "real watch insert lands during capture"
+                        );
+                        std::thread::yield_now();
+                    }
+                }
+            });
+            let is_find = id == "file.rename"
+                && ws
+                    .pane_chrome(tab.id())
+                    .map_err(ApiError::from)?
+                    .listing_kind
+                    == helm_api::ListingKind::FindResults;
+            let window = file.query_window(index.unwrap_or(0), if is_find { 0 } else { 1 });
+            // A worker may publish between cursor-index and row observation.
+            // Refuse that split view instead of minting identity for its new row.
+            if id == "file.rename" && !is_find && capture_generation != window.generation {
+                return Err(ApiError::from(helm_core::CoreError::ContextScopeStale));
+            }
+            let folder = helm_api::FolderTarget {
+                pane,
+                tab: tab.id(),
+                source_id: window.source_id,
+                path: file.path().display().into(),
+            };
+            let route_generation = tab.route_generation();
+            let target = if is_find {
+                if ["index", "generation", "source_id", "entry_token"]
+                    .iter()
+                    .any(|key| args.get(*key).is_some_and(|value| !value.is_null()))
+                {
+                    return Err(ApiError::from(helm_core::CoreError::ContextScopeStale));
+                }
+                let capture = ws.capture_chosen_scope().map_err(ApiError::from)?;
+                for (key, value) in [
+                    ("find_capture", serde_json::json!(capture)),
+                    ("pane", serde_json::json!(pane)),
+                    ("tab", serde_json::json!(tab.id())),
+                ] {
+                    if let Some(original) = args.get(key) {
+                        if original != &value {
+                            return Err(ApiError::from(helm_core::CoreError::ContextScopeStale));
+                        }
+                    } else {
+                        args[key] = value;
+                    }
+                }
+                let QueryResult::CursorPath(Some(path)) =
+                    handle_query(Some(ws), reg, km, Query::CursorPath)?
+                else {
+                    return Err(ApiError::from(helm_core::CoreError::NothingChosen));
+                };
+                path.as_str().to_owned()
+            } else if id == "file.rename" {
+                if args.get("find_capture").is_some() {
+                    return Err(ApiError::from(helm_core::CoreError::ContextScopeStale));
+                }
+                let index =
+                    index.ok_or_else(|| ApiError::from(helm_core::CoreError::NothingChosen))?;
+                let row = window
+                    .rows
+                    .first()
+                    .ok_or_else(|| ApiError::from(helm_core::CoreError::NothingChosen))?;
+                let token = row
+                    .entry_token
+                    .as_ref()
+                    .ok_or_else(|| ApiError::from(helm_core::CoreError::ContextScopeStale))?;
+                // Keep addressed arguments verbatim. Only missing identity fields
+                // are filled from this bounded, read-only row capture.
+                for (key, value) in [
+                    ("index", serde_json::json!(index)),
+                    ("generation", serde_json::json!(window.generation)),
+                    ("source_id", serde_json::json!(window.source_id)),
+                    ("pane", serde_json::json!(pane)),
+                    ("tab", serde_json::json!(tab.id())),
+                    ("entry_token", serde_json::json!(token)),
+                ] {
+                    if let Some(original) = args.get(key).filter(|value| !value.is_null()) {
+                        if original != &value {
+                            return Err(ApiError::from(helm_core::CoreError::ContextScopeStale));
+                        }
+                    } else {
+                        args[key] = value;
+                    }
+                }
+                format!(
+                    "{}/{}",
+                    folder.path.as_str().trim_end_matches('/'),
+                    row.name
+                )
+            } else {
+                folder.path.as_str().to_owned()
+            };
+            Ok(NameDialog {
+                args,
+                folder,
+                route_generation,
+                target,
+                error: None,
+                scroll: 0,
+                max_scroll: 0,
+                page_rows: 1,
+            })
+        })
     }
 
     fn handle_quick_filter_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
@@ -2678,21 +3011,34 @@ impl App {
         ) {
             return match event.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    let selected = match self.mode {
-                        UiMode::Jobs { selected, .. } => selected,
-                        _ => None,
+                    let job = self.safety_dialog.as_ref().and_then(|dialog| dialog.job);
+                    let Some(job) = job else {
+                        return FeedOutcome::Ignored;
                     };
-                    selected.map_or(FeedOutcome::Ignored, |job| {
-                        self.run_job_command(Command::CancelJob { job }, "job.cancel")
-                    })
+                    let outcome = self.run_job_command(Command::CancelJob { job }, "job.cancel");
+                    if let FeedOutcome::Failed { message } = &outcome {
+                        if let Some(dialog) = &mut self.safety_dialog {
+                            dialog.error = Some(message.clone());
+                        }
+                        self.last_error = None;
+                    } else {
+                        self.safety_dialog = None;
+                    }
+                    outcome
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                     if let UiMode::Jobs { view, .. } = &mut self.mode {
                         *view = JobPanelView::List;
                     }
+                    self.safety_dialog = None;
                     FeedOutcome::Ignored
                 }
-                _ => FeedOutcome::Ignored,
+                key => {
+                    if let Some(dialog) = &mut self.safety_dialog {
+                        dialog.inspect(key);
+                    }
+                    FeedOutcome::Ignored
+                }
             };
         }
 
@@ -2799,6 +3145,18 @@ impl App {
                 .and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
                 .is_some_and(can_cancel_job);
             if cancellable {
+                if let Some(job) =
+                    selected.and_then(|id| self.queue_jobs.iter().find(|job| job.id == id))
+                {
+                    self.safety_dialog = Some(SafetyDialog::new(
+                        serde_json::Value::Null,
+                        Some(job.id),
+                        format!(
+                            "Job #{}: {}\nObserved state: {:?}",
+                            job.id, job.verb, job.state
+                        ),
+                    ));
+                }
                 if let UiMode::Jobs { view, .. } = &mut self.mode {
                     *view = JobPanelView::ConfirmCancel;
                 }
@@ -2993,7 +3351,66 @@ impl App {
             KeyCode::Esc => {
                 self.conflict_dismissed.insert(job);
                 self.mode = UiMode::Normal;
+                self.conflict_dialog = None;
                 FeedOutcome::ConflictDismissed { job }
+            }
+            KeyCode::Char('a') => {
+                if let Some(dialog) = &mut self.conflict_dialog {
+                    dialog.apply_to_all = !dialog.apply_to_all;
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char('v') => {
+                let current = self.query_job(job);
+                let Some(dialog) = &mut self.conflict_dialog else {
+                    return FeedOutcome::Ignored;
+                };
+                let error = match current {
+                    Ok(Some(info)) if info.state == JobState::AwaitingDecision => {
+                        if let Some(facts) = info.parked_on {
+                            dialog.generation = info.generation;
+                            dialog.facts = facts;
+                            dialog.focus = 0;
+                            dialog.apply_to_all = false;
+                            dialog.body.error = None;
+                            dialog.body.scroll = 0;
+                            return FeedOutcome::Ignored;
+                        }
+                        "No conflict facts are available; keep the job parked.".to_owned()
+                    }
+                    Ok(Some(info)) => format!(
+                        "Job #{} is {:?}, not awaiting a decision.",
+                        job.get(),
+                        info.state
+                    ),
+                    Ok(None) => format!("Job #{} is no longer available.", job.get()),
+                    Err(error) => format_typed_api_error(&error),
+                };
+                dialog.body.error = Some(error.clone());
+                dialog.body.scroll = usize::MAX;
+                FeedOutcome::Failed { message: error }
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                if let Some(dialog) = &mut self.conflict_dialog {
+                    dialog.focus =
+                        (dialog.focus + if event.code == KeyCode::Tab { 1 } else { 4 }) % 5;
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Enter => {
+                let decision =
+                    self.conflict_dialog
+                        .as_ref()
+                        .and_then(|dialog| match dialog.focus {
+                            1 => Some(ConflictDecision::Skip),
+                            2 => Some(ConflictDecision::Overwrite),
+                            3 => Some(ConflictDecision::Rename),
+                            4 => Some(ConflictDecision::Fail),
+                            _ => None,
+                        });
+                decision.map_or(FeedOutcome::Ignored, |decision| {
+                    self.resolve_conflict(job, decision)
+                })
             }
             KeyCode::Char('o') | KeyCode::Char('1') => {
                 self.resolve_conflict(job, ConflictDecision::Overwrite)
@@ -3007,7 +3424,12 @@ impl App {
             KeyCode::Char('f') | KeyCode::Char('4') => {
                 self.resolve_conflict(job, ConflictDecision::Fail)
             }
-            _ => FeedOutcome::Ignored,
+            key => {
+                if let Some(dialog) = &mut self.conflict_dialog {
+                    dialog.body.inspect(key);
+                }
+                FeedOutcome::Ignored
+            }
         }
     }
 
@@ -3026,19 +3448,51 @@ impl App {
 
         match event.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
-                self.mode = UiMode::Normal;
-                self.execute_or_confirm(&command_id, serde_json::json!({ "confirmed": true }))
+                let Some(dialog) = &self.safety_dialog else {
+                    return FeedOutcome::Ignored;
+                };
+                let mut args = dialog.args.clone();
+                let Some(map) = args.as_object_mut() else {
+                    return FeedOutcome::Ignored;
+                };
+                map.insert("confirmed".into(), serde_json::json!(true));
+                match self.dispatch_execute(&command_id, args) {
+                    Ok(()) => {
+                        self.mode = UiMode::Normal;
+                        self.safety_dialog = None;
+                        self.record_outcome(FeedOutcome::Executed { id: command_id })
+                    }
+                    Err(error) => {
+                        let message = format_typed_api_error(&error);
+                        if let Some(dialog) = &mut self.safety_dialog {
+                            dialog.error = Some(message.clone());
+                        }
+                        FeedOutcome::Failed { message }
+                    }
+                }
             }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                 self.mode = UiMode::Normal;
+                self.safety_dialog = None;
                 FeedOutcome::ConfirmationCancelled { id: command_id }
             }
-            _ => FeedOutcome::Ignored,
+            key => {
+                if let Some(dialog) = &mut self.safety_dialog {
+                    dialog.inspect(key);
+                }
+                FeedOutcome::Ignored
+            }
         }
     }
 
     /// Resolve a parked conflict (test helper and conflict keys).
     pub fn resolve_conflict(&mut self, job: JobId, decision: ConflictDecision) -> FeedOutcome {
+        let captured = self
+            .conflict_dialog
+            .as_ref()
+            .filter(|dialog| dialog.job == job);
+        let expected_generation = captured.map(|dialog| dialog.generation);
+        let apply_to_all = captured.is_some_and(|dialog| dialog.apply_to_all);
         match self
             .shell
             .with_workspace_mut(|ws, reg| -> Result<(), ApiError> {
@@ -3048,7 +3502,8 @@ impl App {
                     Command::ResolveConflict {
                         job,
                         decision,
-                        apply_to_all: false,
+                        apply_to_all,
+                        expected_generation,
                     },
                 )?;
                 Ok(())
@@ -3057,12 +3512,18 @@ impl App {
                 self.conflict_dismissed.remove(&job);
                 if matches!(self.mode, UiMode::Conflict { job: focused } if focused == job) {
                     self.mode = UiMode::Normal;
+                    self.conflict_dialog = None;
                 }
                 self.record_outcome(FeedOutcome::ConflictResolved { job })
             }
-            Err(err) => self.record_outcome(FeedOutcome::Failed {
-                message: format_api_error(&err),
-            }),
+            Err(err) => {
+                let message = format_typed_api_error(&err);
+                if let Some(dialog) = &mut self.conflict_dialog {
+                    dialog.body.error = Some(message.clone());
+                    dialog.body.scroll = usize::MAX;
+                }
+                FeedOutcome::Failed { message }
+            }
         }
     }
 
@@ -3087,6 +3548,33 @@ impl App {
             }
         };
         frame.render_widget(Block::default().style(theme.surface), area);
+
+        if matches!(self.mode, UiMode::Conflict { .. }) {
+            if area.width >= 24 && area.height >= 20 {
+                let queue = match self.query_jobs() {
+                    Ok(jobs) => {
+                        self.queue_jobs = jobs;
+                        aggregate_queue(
+                            self.shell.writes_available(),
+                            self.shell.queue_error(),
+                            &self.queue_jobs,
+                        )
+                    }
+                    Err(error) => QueueSummary {
+                        kind: QueueKind::Unavailable,
+                        text: format!("[UNAVAILABLE] queue status: {}", format_api_error(&error)),
+                    },
+                };
+                self.draw_queue_strip(
+                    frame,
+                    Rect::new(area.x, area.bottom() - 1, area.width, 1),
+                    &theme,
+                    &self.with_undo_query(queue),
+                );
+            }
+            self.draw_conflict_dialog(frame, area, &theme);
+            return;
+        }
 
         let viewer_layout = calculate_viewer_layout(area, ViewerSurface::Full);
         let viewer_rows = viewer_layout
@@ -3136,6 +3624,7 @@ impl App {
 
         if matches!(self.mode, UiMode::Jobs { .. }) {
             self.draw_jobs_shell(frame, area, &theme, settings_error.as_deref());
+            self.draw_safety_dialog(frame, area, &theme);
             return;
         }
 
@@ -3148,12 +3637,16 @@ impl App {
         };
         if self.quick_view.is_some() {
             self.draw_quick_view_shell(frame, area, active, &theme, settings_error.as_deref());
+            self.draw_name_dialog(frame, area, &theme);
+            self.draw_safety_dialog(frame, area, &theme);
             return;
         }
         let layout = calculate_layout(area, ShellSurface::Browse(active));
 
         if let ShellContent::Minimum { area } = layout.content {
             self.draw_minimum_size(frame, area, &theme);
+            self.draw_name_dialog(frame, area, &theme);
+            self.draw_safety_dialog(frame, area, &theme);
             return;
         }
 
@@ -3166,6 +3659,8 @@ impl App {
             Err(err) => {
                 self.last_error = Some(format_api_error(&err));
                 self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
+                self.draw_name_dialog(frame, area, &theme);
+                self.draw_safety_dialog(frame, area, &theme);
                 return;
             }
         };
@@ -3267,6 +3762,316 @@ impl App {
             self.right_scroll.top = right.scroll_top;
         }
         self.active_side.set(active);
+        self.draw_name_dialog(frame, area, &theme);
+        self.draw_safety_dialog(frame, area, &theme);
+    }
+
+    fn draw_conflict_dialog(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let Some(dialog) = &mut self.conflict_dialog else {
+            return;
+        };
+        if area.width < 24 || area.height < 6 {
+            frame.render_widget(Clear, area);
+            frame.render_widget(Block::default().style(theme.surface), area);
+            frame.render_widget(
+                Paragraph::new("Resize to 24x6\nEsc Keep").style(theme.warning),
+                area,
+            );
+            return;
+        }
+        let width = area.width.min(72);
+        let height = area.height.min(16);
+        let outer = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        frame.render_widget(Clear, outer);
+        frame.render_widget(Block::default().style(theme.surface), outer);
+        let marker = if dialog.body.error.is_some() {
+            "!"
+        } else {
+            "|"
+        };
+        let title = format!("Conflict #{} {marker} PgUp/PgDn", dialog.job.get());
+        let title = if title.len() > usize::from(width) {
+            format!("Conflict {marker} PgUp/PgDn")
+        } else {
+            title
+        };
+        frame.render_widget(
+            Paragraph::new(title).style(if dialog.body.error.is_some() {
+                theme.failure
+            } else {
+                theme.warning
+            }),
+            Rect::new(outer.x, outer.y, width, 1),
+        );
+        let source = dialog
+            .facts
+            .source
+            .as_ref()
+            .map(|p| p.as_str())
+            .unwrap_or("unavailable (no source)");
+        let kind = if dialog.facts.existing_is_dir {
+            "directory"
+        } else {
+            "file"
+        };
+        let fields = [
+            format!("Job #{}",dialog.job.get()),
+            format!("Source: {source}"),
+            format!("Destination: {}",dialog.facts.target.as_str()),
+            format!("Existing: {kind}, {} bytes",dialog.facts.existing_size),
+            "Overwrite requests replacement; the engine may refuse it. Skip keeps the destination. Rename asks the engine for another name. Fail records this item's failure. Apply to all affects later conflicts in this job only.".into(),
+            "Source size and source/destination modified times: unavailable.".into(),
+        ];
+        let mut lines = fields
+            .iter()
+            .flat_map(|field| presentation::wrap(field, usize::from(width)))
+            .map(|line| Line::styled(line, theme.primary))
+            .collect::<Vec<_>>();
+        if let Some(error) = &dialog.body.error {
+            lines.extend(
+                presentation::wrap(&format!("Error: {error}"), usize::from(width))
+                    .into_iter()
+                    .map(|line| Line::styled(line, theme.failure)),
+            );
+        }
+        let body = Rect::new(outer.x, outer.y + 1, width, height - 4);
+        dialog.body.page_rows = usize::from(body.height);
+        dialog.body.max_scroll = lines.len().saturating_sub(dialog.body.page_rows);
+        dialog.body.scroll = dialog.body.scroll.min(dialog.body.max_scroll);
+        frame.render_widget(
+            Paragraph::new(
+                lines
+                    .into_iter()
+                    .skip(dialog.body.scroll)
+                    .take(dialog.body.page_rows)
+                    .collect::<Vec<_>>(),
+            ),
+            body,
+        );
+        let all = if dialog.apply_to_all { "on" } else { "off" };
+        let options = if width >= 40 {
+            format!("a Apply to all: {all} | Tab actions | v Review")
+        } else {
+            format!("a All: {all} Tab v Review")
+        };
+        frame.render_widget(
+            Paragraph::new(options).style(theme.muted),
+            Rect::new(outer.x, outer.bottom() - 3, width, 1),
+        );
+        let choice = |focus, wide: &str, compact: &str| {
+            let text = if width >= 40 { wide } else { compact };
+            if dialog.focus == focus {
+                Span::styled(format!("[{text}]"), theme.cursor)
+            } else {
+                Span::styled(text.to_owned(), theme.primary)
+            }
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                choice(0, "Esc Keep", "Esc Keep"),
+                Span::raw(" "),
+                choice(2, "o/1 Overwrite", "1 Overwrite"),
+            ])),
+            Rect::new(outer.x, outer.bottom() - 2, width, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                choice(1, "s/2 Skip", "2 Skip"),
+                Span::raw(" "),
+                choice(3, "r/3 Rename", "3 Rename"),
+                Span::raw(" "),
+                choice(4, "f/4 Fail", "4 Fail"),
+            ])),
+            Rect::new(outer.x, outer.bottom() - 1, width, 1),
+        );
+    }
+
+    fn draw_safety_dialog(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let (title, text) = match &self.mode {
+            UiMode::ConfirmDelete {
+                command_id,
+                target,
+                reason,
+            } => {
+                let title = if command_id == "file.trash" {
+                    "Trash"
+                } else if area.width >= 40 {
+                    "Permanently delete"
+                } else {
+                    "Delete"
+                };
+                let prompt = if command_id == "file.trash" {
+                    confirm_trash_prompt(target, reason)
+                } else {
+                    confirm_delete_prompt(target)
+                };
+                (
+                    title,
+                    format!("Target: {target}\n{prompt}\nReason: {reason}"),
+                )
+            }
+            UiMode::Jobs {
+                view: JobPanelView::ConfirmCancel,
+                ..
+            } => {
+                let Some(dialog) = &self.safety_dialog else {
+                    return;
+                };
+                ("Cancel job", dialog.target.clone())
+            }
+            _ => return,
+        };
+        let Some(dialog) = &mut self.safety_dialog else {
+            return;
+        };
+        if area.width < 24 || area.height < 6 {
+            frame.render_widget(Clear, area);
+            frame.render_widget(Block::default().style(theme.surface), area);
+            frame.render_widget(
+                Paragraph::new("Resize to 24x6\nEsc Cancel").style(theme.warning),
+                area,
+            );
+            return;
+        }
+        let width = area.width.min(72);
+        let height = area.height.min(16);
+        let outer = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        frame.render_widget(Clear, outer);
+        frame.render_widget(Block::default().style(theme.surface), outer);
+        frame.render_widget(
+            Paragraph::new(format!("{title} | PgUp/PgDn")).style(theme.warning),
+            Rect::new(outer.x, outer.y, width, 1),
+        );
+        let body = Rect::new(outer.x, outer.y + 1, width, height - 2);
+        let mut lines = presentation::wrap(&text, usize::from(width))
+            .into_iter()
+            .map(|line| Line::styled(line, theme.primary))
+            .collect::<Vec<_>>();
+        if let Some(error) = &dialog.error {
+            lines.extend(
+                presentation::wrap(
+                    &format!("Error: {error}\nCancel and reopen to refresh the target."),
+                    usize::from(width),
+                )
+                .into_iter()
+                .map(|line| Line::styled(line, theme.failure)),
+            );
+        }
+        dialog.page_rows = usize::from(body.height);
+        dialog.max_scroll = lines.len().saturating_sub(dialog.page_rows);
+        dialog.scroll = dialog.scroll.min(dialog.max_scroll);
+        frame.render_widget(
+            Paragraph::new(
+                lines
+                    .into_iter()
+                    .skip(dialog.scroll)
+                    .take(dialog.page_rows)
+                    .collect::<Vec<_>>(),
+            ),
+            body,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("[n/Esc Keep]", theme.cursor),
+                Span::styled(" | y Confirm", theme.primary),
+            ])),
+            Rect::new(outer.x, outer.bottom() - 1, width, 1),
+        );
+    }
+
+    fn draw_name_dialog(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let UiMode::NamePrompt { command_id } = &self.mode else {
+            return;
+        };
+        let Some(dialog) = self.name_dialog.as_mut() else {
+            return;
+        };
+        if area.width < 24 || area.height < 6 {
+            frame.render_widget(Clear, area);
+            frame.render_widget(Block::default().style(theme.surface), area);
+            frame.render_widget(
+                Paragraph::new("Resize to 24x6\nEsc Cancel").style(theme.warning),
+                area,
+            );
+            return;
+        }
+        let width = area.width.min(72);
+        let height = area.height.min(16);
+        let outer = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        frame.render_widget(Clear, outer);
+        frame.render_widget(Block::default().style(theme.surface), outer);
+        let title = if width >= 40 {
+            format!(
+                "{} | Up/Down PgUp/PgDn inspect",
+                name_prompt_label(command_id)
+            )
+        } else {
+            format!("{} | PgUp/PgDn", name_prompt_label(command_id))
+        };
+        frame.render_widget(
+            Paragraph::new(title).style(theme.active_border),
+            Rect::new(outer.x, outer.y, width, 1),
+        );
+        let body = Rect::new(outer.x, outer.y + 1, width, height - 3);
+        let mut lines =
+            presentation::wrap(&format!("Target: {}", dialog.target), usize::from(width))
+                .into_iter()
+                .map(|line| Line::styled(line, theme.primary))
+                .collect::<Vec<_>>();
+        if let Some(error) = &dialog.error {
+            lines.extend(
+                presentation::wrap(
+                    &format!("Error: {}", format_typed_api_error(error)),
+                    usize::from(width),
+                )
+                .into_iter()
+                .map(|line| Line::styled(line, theme.failure)),
+            );
+        }
+        dialog.page_rows = usize::from(body.height);
+        dialog.max_scroll = lines.len().saturating_sub(dialog.page_rows);
+        dialog.scroll = dialog.scroll.min(dialog.max_scroll);
+        frame.render_widget(
+            Paragraph::new(
+                lines
+                    .into_iter()
+                    .skip(dialog.scroll)
+                    .take(dialog.page_rows)
+                    .collect::<Vec<_>>(),
+            ),
+            body,
+        );
+        let input = format!(
+            "Name: {}_",
+            presentation::clip(
+                &self.name_prompt_input,
+                usize::from(width.saturating_sub(7)),
+                ""
+            )
+        );
+        frame.render_widget(
+            Paragraph::new(input).style(theme.warning),
+            Rect::new(outer.x, outer.bottom() - 2, width, 1),
+        );
+        frame.render_widget(
+            Paragraph::new("Enter Save | Esc Cancel").style(theme.primary),
+            Rect::new(outer.x, outer.bottom() - 1, width, 1),
+        );
     }
 
     fn draw_viewer_shell(
@@ -4479,7 +5284,7 @@ impl App {
             *scroll = selected
                 .and_then(|id| ids.iter().position(|candidate| *candidate == id))
                 .unwrap_or(0) as u64;
-            if *selected != before {
+            if *selected != before && *view != JobPanelView::ConfirmCancel {
                 *view = JobPanelView::List;
                 self.visible_job_errors = None;
             }
@@ -4548,22 +5353,6 @@ impl App {
                             Block::default()
                                 .borders(Borders::ALL)
                                 .title(" Job actions "),
-                        )
-                        .style(theme.warning),
-                        area,
-                    );
-                }
-            } else if view == JobPanelView::ConfirmCancel {
-                if let Some(job) = selected {
-                    frame.render_widget(
-                        Paragraph::new(format!(
-                            "Cancel job #{}? [y] Confirm  [n/Esc] Keep running",
-                            job.id
-                        ))
-                        .block(
-                            Block::default()
-                                .borders(Borders::ALL)
-                                .title(" Confirm cancel "),
                         )
                         .style(theme.warning),
                         area,
@@ -4693,28 +5482,9 @@ impl App {
         settings_error: Option<&str>,
     ) {
         let (text, style) = match &self.mode {
-            UiMode::NamePrompt { command_id } => (
-                format!(
-                    "Prompt: {}: {}{}",
-                    name_prompt_label(command_id),
-                    self.name_prompt_input,
-                    "█"
-                ),
-                theme.warning,
-            ),
+            UiMode::NamePrompt { .. } => ("Name dialog | Up/Down inspect".into(), theme.muted),
             UiMode::Conflict { job } => {
-                let body = self
-                    .query_job(*job)
-                    .ok()
-                    .flatten()
-                    .and_then(|info| info.parked_on)
-                    .as_ref()
-                    .map(|c| format_conflict_body(Some(c)))
-                    .unwrap_or_else(|| format_conflict_body(None));
-                (
-                    format!("Conflict: #{job} — {body} — {}", conflict_key_hints()),
-                    theme.failure,
-                )
+                (format!("Conflict #{} | Esc Keep", job.get()), theme.warning)
             }
             UiMode::Normal => {
                 if let Some(error) = settings_error {
@@ -4725,18 +5495,10 @@ impl App {
                     (String::new(), theme.primary)
                 }
             }
-            UiMode::ConfirmDelete {
-                command_id,
-                target,
-                reason,
-            } => {
-                let prompt = if command_id == "file.trash" {
-                    confirm_trash_prompt(target, reason)
-                } else {
-                    confirm_delete_prompt(target)
-                };
-                (format!("Confirm: {prompt}"), theme.warning)
-            }
+            UiMode::ConfirmDelete { .. } => (
+                "Confirmation open | n/Esc Keep | y Confirm".into(),
+                theme.warning,
+            ),
             UiMode::QuickFilter { .. } => self
                 .normal_status_text(theme)
                 .unwrap_or_else(|| ("Enter Keep | Esc Clear".into(), theme.muted)),
@@ -4830,6 +5592,26 @@ impl App {
     }
 
     fn sync_conflict_mode(&mut self) {
+        if let UiMode::Conflict { job } = self.mode {
+            let current = self.query_job(job);
+            if let Some(dialog) = &mut self.conflict_dialog {
+                let error = match current {
+                    Ok(Some(info)) if info.state == JobState::AwaitingDecision
+                        && info.generation == dialog.generation
+                        && info.parked_on.as_ref() == Some(&dialog.facts) => None,
+                    Ok(Some(info)) => Some(format!("Job #{} is {:?} or its conflict changed. v Review the current conflict; Esc keeps it parked.", job.get(), info.state)),
+                    Ok(None) => Some(format!("Job #{} is no longer available. Esc to dismiss.", job.get())),
+                    Err(error) => Some(format_typed_api_error(&error)),
+                };
+                if let Some(error) = error {
+                    if dialog.body.error.as_ref() != Some(&error) {
+                        dialog.body.error = Some(error);
+                        dialog.body.scroll = usize::MAX;
+                    }
+                }
+            }
+            return;
+        }
         if matches!(
             self.mode,
             UiMode::NamePrompt { .. }
@@ -4859,20 +5641,23 @@ impl App {
         self.conflict_dismissed
             .retain(|id| parked.iter().any(|j| j.id == *id));
 
-        if let UiMode::Conflict { job } = self.mode {
-            if parked.iter().any(|j| j.id == job) {
-                return;
-            }
-            self.mode = UiMode::Normal;
-        }
-
         if matches!(self.mode, UiMode::Normal) {
-            if let Some(job) = parked
+            if let Some(info) = parked
                 .iter()
-                .find(|j| !self.conflict_dismissed.contains(&j.id))
-                .map(|j| j.id)
+                .find(|j| !self.conflict_dismissed.contains(&j.id) && j.parked_on.is_some())
             {
-                self.mode = UiMode::Conflict { job };
+                let Some(facts) = info.parked_on.clone() else {
+                    return;
+                };
+                self.conflict_dialog = Some(ConflictDialog {
+                    job: info.id,
+                    generation: info.generation,
+                    facts,
+                    apply_to_all: false,
+                    focus: 0,
+                    body: SafetyDialog::new(serde_json::Value::Null, Some(info.id), String::new()),
+                });
+                self.mode = UiMode::Conflict { job: info.id };
             }
         }
     }
@@ -13303,6 +14088,26 @@ theme = \"dark\"
                 .max(80);
             let headers = render_buffer(&mut app, header_width, 24);
             assert_eq!(buffer_text(&headers).matches(&path).count(), 2);
+            assert!(matches!(
+                app.handle_chord(Chord::from_str("F7").expect("F7")),
+                FeedOutcome::NeedsName { .. }
+            ));
+            let prompt = render_buffer(&mut app, 80, 24);
+            assert_cell_style(
+                cell_at_text(&prompt, "Name:"),
+                theme.warning,
+                "name input role",
+            );
+            assert_cell_style(
+                cell_at_text(&prompt, "New folder"),
+                theme.active_border,
+                "dialog title role",
+            );
+            assert_cell_style(
+                cell_at_text(&prompt, "Enter Save"),
+                theme.primary,
+                "fixed action role",
+            );
         }
 
         let mut narrow = crate::test_support::open_isolated_app_with_settings(
@@ -13324,9 +14129,14 @@ theme = \"dark\"
         let minimum = buffer_text(&render_buffer(&mut narrow, 20, 5));
         assert!(minimum.contains("Terminal too small"));
 
-        narrow.handle_chord(Chord::from_str("F7").expect("F7"));
+        // Opening requires useful browse geometry for a bounded source capture.
+        render_buffer(&mut narrow, 80, 24);
+        assert!(matches!(
+            narrow.handle_chord(Chord::from_str("F7").expect("F7")),
+            FeedOutcome::NeedsName { .. }
+        ));
         let prompt = render_buffer(&mut narrow, 80, 24);
-        let prompt_cell = cell_at_text(&prompt, "Prompt:");
+        let prompt_cell = cell_at_text(&prompt, "Name:");
         assert_eq!(prompt_cell.fg, Color::Yellow);
         assert!(prompt_cell.modifier.contains(Modifier::BOLD));
 
@@ -13856,6 +14666,7 @@ theme = \"dark\"
                         job: id,
                         decision: ConflictDecision::Fail,
                         apply_to_all: false,
+                        expected_generation: None,
                     },
                 )
             })
@@ -14938,6 +15749,704 @@ theme = \"dark\"
     }
 
     #[test]
+    fn name_dialog_resize_has_fixed_actions_scrollable_target_and_local_error() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.execute_command("cursor.to", serde_json::json!({"index": 0}))
+            .expect("cursor");
+        app.handle_chord(Chord::from_str("Shift+F6").expect("rename"));
+        for c in "..".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let before = app.workspace_snapshot().expect("before");
+        for (width, height) in [(120, 36), (80, 24), (60, 20), (24, 6), (23, 5), (0, 0)] {
+            app.handle_resize(width, height);
+            app.reset_query_counts();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+            terminal.draw(|frame| app.draw(frame)).expect("draw");
+            let buffer = terminal.backend().buffer();
+            let text = buffer
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            if width >= 24 && height >= 6 {
+                assert!(text.contains("Rename"), "{width}x{height}: {text}");
+                assert!(text.contains("Enter Save"), "fixed Save action: {text}");
+                assert!(text.contains("Esc Cancel"), "fixed Cancel action: {text}");
+                assert!(text.contains("Name: .."), "separate name field: {text}");
+                assert!(
+                    text.contains("PgUp/PgDn"),
+                    "inspection remains discoverable: {text}"
+                );
+                if width == 24 && height == 6 {
+                    let title = (0..width)
+                        .map(|x| buffer[(x, 0)].symbol())
+                        .collect::<String>();
+                    assert_eq!(
+                        title.trim_end(),
+                        "Rename | PgUp/PgDn",
+                        "dialog clears underlying cells"
+                    );
+                }
+                let dialog = app.name_dialog.as_ref().expect("dialog");
+                assert!(dialog.error.is_some(), "typed local error survives resize");
+            } else if width > 0 {
+                assert!(text.contains("Resize"), "actionable minimum: {text}");
+                assert!(text.contains("Esc"), "dismissal stays visible: {text}");
+            }
+            assert_eq!(app.name_prompt_input, "..");
+            if width < 24 || height < 6 {
+                assert_eq!(
+                    app.query_counts().list_window,
+                    0,
+                    "minimum geometry reads no content"
+                );
+            }
+            assert_eq!(app.workspace_snapshot().expect("after"), before);
+        }
+        app.handle_resize(24, 6);
+        let mut inspected = String::new();
+        for _ in 0..32 {
+            inspected.push_str(&buffer_text(&render_buffer(&mut app, 24, 6)));
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        assert!(app.name_dialog.as_ref().expect("dialog").max_scroll > 0);
+        assert!(
+            inspected.contains("InvalidPath"),
+            "the wrapped local reason is inspectable"
+        );
+        assert_eq!(app.name_prompt_input, "..");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert_eq!(app.workspace_snapshot().expect("dismissed"), before);
+        assert!(
+            app.last_error.is_none(),
+            "dismissal clears the dialog's local error"
+        );
+        assert!(app.query_jobs().expect("jobs").is_empty());
+    }
+
+    #[test]
+    fn name_dialog_capture_refuses_generation_change_between_cursor_and_row() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        render_buffer(&mut app, 80, 24);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.shell.with_workspace(|ws, _, _| {
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .query_window(0, 0)
+                .complete
+        }) {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        app.execute_command(
+            "view.sort",
+            serde_json::json!({"key":"Name","direction":"Asc"}),
+        )
+        .expect("known initial order");
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        app.execute_command("select.toggle", serde_json::Value::Null)
+            .expect("mark");
+        move_active_cursor_to_name(&mut app, "beta.txt");
+        let marks = app.shell.with_workspace(|ws, _, _| {
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .selection()
+                .clone()
+        });
+        NAME_CAPTURE_INTERLEAVE.with(|hook| hook.set(true));
+        let outcome = app.route_resolved_command("file.rename".into(), serde_json::json!({}));
+        if matches!(outcome, FeedOutcome::NeedsName { .. }) {
+            let target = &app.name_dialog.as_ref().expect("wrong capture").target;
+            assert!(
+                target.ends_with("/alpha.txt"),
+                "actual watch interleave must capture Alpha in the former Beta index: {target}"
+            );
+            app.name_prompt_input = "wrong-source.txt".into();
+            assert!(matches!(
+                app.handle_key(crossterm::event::KeyEvent::from(
+                    crossterm::event::KeyCode::Enter
+                )),
+                FeedOutcome::Executed { .. }
+            ));
+            let jobs = wait_for_jobs(&app, 1);
+            assert_eq!(
+                wait_for_job(&app, jobs[0].id, JobState::is_terminal).state,
+                JobState::Completed
+            );
+            assert_eq!(
+                std::fs::read(fixture.path().join("wrong-source.txt"))
+                    .expect("actual wrong source renamed"),
+                b"a"
+            );
+            assert_eq!(
+                std::fs::read(fixture.path().join("beta.txt"))
+                    .expect("original Beta cursor wrongly left intact"),
+                b"b"
+            );
+        }
+        assert!(matches!(outcome,FeedOutcome::Failed {..}),"a landed generation change must refuse capture rather than observe a different row: {outcome:?}");
+        assert!(app.query_jobs().expect("jobs").is_empty());
+        assert_eq!(
+            std::fs::read(fixture.path().join("alpha.txt")).expect("alpha"),
+            b"a"
+        );
+        assert_eq!(
+            std::fs::read(fixture.path().join("beta.txt")).expect("beta"),
+            b"b"
+        );
+        assert_eq!(
+            std::fs::read(fixture.path().join("aardvark.txt"))
+                .expect("watch newcomer survives refused capture"),
+            b"watch newcomer"
+        );
+        assert_eq!(
+            app.shell.with_workspace(|ws, _, _| ws
+                .column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .selection()
+                .clone()),
+            marks
+        );
+    }
+
+    #[test]
+    fn name_dialog_fed_find_renames_visible_source_not_underlying_mark() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let fixture = fixture();
+        let hits = fixture.path().join("hits");
+        std::fs::create_dir(&hits).expect("hits");
+        std::fs::write(hits.join("one.hit"), b"distinct hit").expect("hit");
+        std::fs::write(hits.join("two.hit"), b"sibling").expect("sibling");
+        let mut app = open_app(fixture.path());
+        render_buffer(&mut app, 80, 24);
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        app.execute_command("select.toggle", serde_json::Value::Null)
+            .expect("mark");
+        let marks = app.shell.with_workspace(|ws, _, _| {
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .selection()
+                .clone()
+        });
+        app.execute_command("find.start", serde_json::json!({"name":"*.hit"}))
+            .expect("find");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app
+            .shell
+            .with_workspace(|ws, _, _| ws.find_session().expect("find").is_complete())
+        {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        app.execute_command("find.feed_to_listbox", serde_json::Value::Null)
+            .expect("feed");
+        let QueryResult::CursorPath(Some(hit)) = app
+            .shell
+            .with_workspace(|ws, reg, km| handle_query(Some(ws), reg, km, Query::CursorPath))
+            .expect("hit")
+        else {
+            panic!("hit path")
+        };
+        let hit_path = app
+            .shell
+            .with_workspace(|ws, _, _| {
+                ws.vfs_provider()
+                    .to_os_path(&helm_vfs::VPath::parse(hit.as_str()).expect("path"))
+            })
+            .expect("native path");
+        let hit_bytes = std::fs::read(&hit_path).expect("hit bytes");
+        assert!(matches!(
+            app.route_resolved_command(
+                "file.rename".into(),
+                serde_json::json!({"original_argument":"retain"})
+            ),
+            FeedOutcome::NeedsName { .. }
+        ));
+        assert_eq!(
+            app.name_dialog.as_ref().expect("capture").args["original_argument"],
+            "retain"
+        );
+        assert_eq!(
+            app.name_dialog.as_ref().expect("capture").target,
+            hit.as_str()
+        );
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("other visible hit");
+        app.name_prompt_input = "renamed.hit".into();
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { .. }
+        ));
+        let jobs = wait_for_jobs(&app, 1);
+        assert_eq!(
+            wait_for_job(&app, jobs[0].id, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        // Assert SOURCE first: legacy destination placement is a separate contract.
+        assert!(
+            !hit_path.exists(),
+            "captured rename must remove the visible full-path Find hit, not the underlying row"
+        );
+        assert_eq!(
+            std::fs::read(fixture.path().join("alpha.txt")).expect("underlying unchanged"),
+            b"a"
+        );
+        assert_eq!(
+            std::fs::read(fixture.path().join("beta.txt")).expect("underlying sibling"),
+            b"b"
+        );
+        assert_eq!(
+            app.shell.with_workspace(|ws, _, _| ws
+                .column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .selection()
+                .clone()),
+            marks
+        );
+        assert_eq!(
+            std::fs::read(hit_path.parent().expect("parent").join("renamed.hit"))
+                .expect("same-parent captured destination"),
+            hit_bytes
+        );
+    }
+
+    #[test]
+    fn name_dialog_find_capture_refuses_changed_owner_and_retains_exact_draft() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        for change in ["session", "cancel", "close", "refresh"] {
+            let fixture = fixture();
+            let hits = fixture.path().join("hits");
+            std::fs::create_dir(&hits).expect("hits");
+            std::fs::write(hits.join("one.hit"), b"first").expect("one");
+            std::fs::write(hits.join("two.hit"), b"second").expect("two");
+            let mut app = open_app(fixture.path());
+            render_buffer(&mut app, 80, 24);
+            move_active_cursor_to_name(&mut app, "alpha.txt");
+            app.execute_command("select.toggle", serde_json::Value::Null)
+                .expect("mark");
+            let marks = app.shell.with_workspace(|ws, _, _| {
+                ws.column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("file")
+                    .selection()
+                    .clone()
+            });
+            app.execute_command("find.start", serde_json::json!({"name":"*.hit"}))
+                .expect("find");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !app
+                .shell
+                .with_workspace(|ws, _, _| ws.find_session().expect("find").is_complete())
+            {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            app.execute_command("find.feed_to_listbox", serde_json::Value::Null)
+                .expect("feed");
+            assert!(matches!(
+                app.route_resolved_command(
+                    "file.rename".into(),
+                    serde_json::json!({"original_argument":"preserve me"})
+                ),
+                FeedOutcome::NeedsName { .. }
+            ));
+            let capture = app.name_dialog.as_ref().expect("dialog").args.clone();
+            let target = app.name_dialog.as_ref().expect("dialog").target.clone();
+            app.name_prompt_input = "retained-name.hit".into();
+            match change {
+                "hit" => app.execute_command("cursor.down", serde_json::Value::Null),
+                "session" => {
+                    app.execute_command("find.start", serde_json::json!({"name":"two.hit"}))
+                }
+                "cancel" => app.execute_command("find.cancel", serde_json::Value::Null),
+                "close" => app.execute_command("find.close_results", serde_json::Value::Null),
+                _ => app.execute_command("nav.refresh", serde_json::Value::Null),
+            }
+            .expect("change ownership");
+            if change == "session" {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !app.shell.with_workspace(|ws, _, _| {
+                    ws.find_session().expect("replacement").is_complete()
+                }) {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+            }
+            // Refresh owns its ordinary mark reconciliation; submission must
+            // preserve the live state rather than restore the captured marks.
+            let live_marks = app.shell.with_workspace(|ws, _, _| {
+                ws.column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("file")
+                    .selection()
+                    .clone()
+            });
+            if change != "refresh" {
+                assert_eq!(live_marks, marks);
+            }
+            render_buffer(&mut app, 24, 6);
+            let outcome = app.handle_key(KeyEvent::from(KeyCode::Enter));
+            if matches!(outcome, FeedOutcome::Executed { .. }) {
+                let jobs = wait_for_jobs(&app, 1);
+                assert_eq!(
+                    wait_for_job(&app, jobs[0].id, JobState::is_terminal).state,
+                    JobState::Completed
+                );
+                assert_eq!(
+                    std::fs::read(hits.join("retained-name.hit"))
+                        .expect("wrong replacement-session hit renamed"),
+                    b"second"
+                );
+            }
+            assert!(matches!(outcome, FeedOutcome::Failed { .. }), "{change}");
+            let dialog = app.name_dialog.as_ref().expect("retained");
+            assert_eq!(dialog.args, capture);
+            assert_eq!(dialog.target, target);
+            assert!(matches!(
+                dialog.error.as_ref().expect("typed refusal").kind,
+                helm_api::ApiErrorKind::ContextScopeStale
+            ));
+            assert_eq!(app.name_prompt_input, "retained-name.hit");
+            assert!(app.query_jobs().expect("jobs").is_empty());
+            assert_eq!(std::fs::read(hits.join("one.hit")).expect("one"), b"first");
+            assert_eq!(std::fs::read(hits.join("two.hit")).expect("two"), b"second");
+            assert_eq!(
+                std::fs::read(fixture.path().join("alpha.txt")).expect("alpha"),
+                b"a"
+            );
+            assert_eq!(
+                app.shell.with_workspace(|ws, _, _| ws
+                    .column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("file")
+                    .selection()
+                    .clone()),
+                live_marks
+            );
+            app.handle_key(KeyEvent::from(KeyCode::Esc));
+            assert_eq!(app.mode(), &UiMode::Normal);
+        }
+    }
+
+    #[test]
+    fn name_dialog_keeps_addressed_rename_over_later_cursor_and_marks() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let tab = app.workspace_snapshot().expect("workspace").left.active_tab;
+        let window = app.shell.with_workspace(|ws, _, _| {
+            ws.find_tab(tab)
+                .expect("tab")
+                .file()
+                .expect("file")
+                .query_window(0, 2)
+        });
+        let index = window
+            .rows
+            .iter()
+            .position(|row| row.name == "beta.txt")
+            .expect("beta") as u64;
+        let args = serde_json::json!({
+            "index": index, "generation": window.generation, "source_id": window.source_id,
+            "pane": "left", "tab": tab, "entry_token": window.rows[index as usize].entry_token,
+            "original_argument": "retain me"
+        });
+        assert!(matches!(
+            app.route_resolved_command("file.rename".into(), args),
+            FeedOutcome::NeedsName { .. }
+        ));
+        assert_eq!(
+            app.name_dialog.as_ref().expect("capture").args["original_argument"],
+            "retain me"
+        );
+        app.execute_command("cursor.to", serde_json::json!({"index": 0}))
+            .expect("cursor");
+        app.execute_command("select.toggle_at", serde_json::json!({"index": 0}))
+            .expect("mark");
+        for c in "renamed.txt".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        let outcome = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            matches!(outcome, FeedOutcome::Executed { .. }),
+            "{outcome:?}"
+        );
+        let jobs = wait_for_jobs(&app, 1);
+        wait_for_job(&app, jobs[0].id, JobState::is_terminal);
+        assert_eq!(
+            std::fs::read(fixture.path().join("renamed.txt")).expect("renamed"),
+            b"b"
+        );
+        assert_eq!(
+            std::fs::read(fixture.path().join("alpha.txt")).expect("alpha unchanged"),
+            b"a"
+        );
+        assert!(!fixture.path().join("beta.txt").exists());
+        assert_eq!(app.mode(), &UiMode::Normal);
+        let after = app.shell.with_workspace(|ws, _, _| {
+            ws.find_tab(tab)
+                .expect("tab")
+                .file()
+                .expect("file")
+                .query_window(0, 2)
+        });
+        assert!(after
+            .rows
+            .iter()
+            .any(|row| row.name == "alpha.txt" && row.selected));
+    }
+
+    #[test]
+    fn name_dialog_watch_replacement_refuses_and_keeps_draft() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        app.handle_chord(Chord::from_str("Shift+F6").expect("rename"));
+        let args = app.name_dialog.as_ref().expect("capture").args.clone();
+        let tab = app.workspace_snapshot().expect("workspace").left.active_tab;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        std::fs::remove_file(fixture.path().join("alpha.txt")).expect("delete captured object");
+        loop {
+            let window = app.shell.with_workspace(|ws, _, _| {
+                ws.find_tab(tab)
+                    .expect("tab")
+                    .file()
+                    .expect("file")
+                    .query_window(0, 2)
+            });
+            if window.rows.iter().all(|row| row.name != "alpha.txt") {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "delete batch must land"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::fs::rename(
+            fixture.path().join("beta.txt"),
+            fixture.path().join("alpha.txt"),
+        )
+        .expect("same-name replacement");
+        loop {
+            let window = app.shell.with_workspace(|ws, _, _| {
+                ws.find_tab(tab)
+                    .expect("tab")
+                    .file()
+                    .expect("file")
+                    .query_window(0, 2)
+            });
+            if let Some(row) = window.rows.iter().find(|row| row.name == "alpha.txt") {
+                assert_ne!(
+                    serde_json::json!(row.entry_token),
+                    args["entry_token"],
+                    "distinct replacement object"
+                );
+                assert_ne!(
+                    window.generation,
+                    args["generation"].as_u64().expect("generation")
+                );
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "replacement batch must land"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        app.handle_resize(24, 6);
+        for c in "keep-draft.txt".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        let outcome = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(app.name_prompt_input, "keep-draft.txt");
+        let dialog = app.name_dialog.as_ref().expect("retained dialog");
+        assert_eq!(dialog.args, args);
+        assert!(matches!(
+            dialog.error.as_ref().expect("typed refusal").kind,
+            helm_api::ApiErrorKind::CursorGenerationMismatch { .. }
+                | helm_api::ApiErrorKind::ContextScopeStale
+        ));
+        assert!(app.query_jobs().expect("jobs").is_empty());
+        assert_eq!(
+            std::fs::read(fixture.path().join("alpha.txt")).expect("replacement survives"),
+            b"b"
+        );
+        assert!(!fixture.path().join("keep-draft.txt").exists());
+    }
+
+    #[test]
+    fn name_dialog_stale_rename_keeps_original_args_and_queues_nothing() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        app.handle_chord(Chord::from_str("Shift+F6").expect("rename"));
+        let args = app.name_dialog.as_ref().expect("capture").args.clone();
+        app.name_prompt_input = "renamed.txt".into();
+        app.execute_command("nav.refresh", serde_json::Value::Null)
+            .expect("refresh");
+        let tab = app.workspace_snapshot().expect("workspace").left.active_tab;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let window = app.shell.with_workspace(|ws, _, _| {
+                ws.find_tab(tab)
+                    .expect("tab")
+                    .file()
+                    .expect("file")
+                    .query_window(0, 2)
+            });
+            if window.complete && window.source_id != args["source_id"].as_u64().expect("source") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "refresh must land");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let result = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(result, FeedOutcome::Failed { .. }), "{result:?}");
+        let dialog = app.name_dialog.as_ref().expect("stale dialog retained");
+        assert_eq!(dialog.args, args);
+        assert!(matches!(
+            dialog.error.as_ref().expect("typed error").kind,
+            helm_api::ApiErrorKind::CursorGenerationMismatch { .. }
+                | helm_api::ApiErrorKind::ContextScopeStale
+        ));
+        assert_eq!(app.name_prompt_input, "renamed.txt");
+        assert!(app.query_jobs().expect("jobs").is_empty());
+        assert_eq!(
+            std::fs::read(fixture.path().join("alpha.txt")).expect("source"),
+            b"a"
+        );
+        assert!(!fixture.path().join("renamed.txt").exists());
+    }
+
+    #[test]
+    fn name_dialog_mkdir_allows_unrelated_watch_updates_but_refuses_new_pane() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("F7").expect("mkdir"));
+        let tab = app.workspace_snapshot().expect("workspace").left.active_tab;
+        let before = app
+            .shell
+            .with_workspace(|ws, _, _| {
+                ws.find_tab(tab)
+                    .expect("tab")
+                    .file()
+                    .expect("file")
+                    .query_window(0, 3)
+            })
+            .generation;
+        std::fs::write(fixture.path().join("background.txt"), b"background").expect("watch update");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let window = app.shell.with_workspace(|ws, _, _| {
+                ws.find_tab(tab)
+                    .expect("tab")
+                    .file()
+                    .expect("file")
+                    .query_window(0, 3)
+            });
+            if window.generation != before
+                && window.rows.iter().any(|row| row.name == "background.txt")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "watch update must land"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        app.name_prompt_input = "new-folder".into();
+        assert!(matches!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            FeedOutcome::Executed { .. }
+        ));
+        let jobs = wait_for_jobs(&app, 1);
+        assert_eq!(
+            wait_for_job(&app, jobs[0].id, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        assert!(fixture.path().join("new-folder").is_dir());
+        app.handle_chord(Chord::from_str("F7").expect("mkdir"));
+        app.name_prompt_input = "wrong-pane".into();
+        app.execute_command("panel.switch", serde_json::Value::Null)
+            .expect("external switch");
+        assert!(matches!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            FeedOutcome::Failed { .. }
+        ));
+        assert_eq!(
+            app.name_dialog
+                .as_ref()
+                .expect("retained")
+                .error
+                .as_ref()
+                .expect("typed")
+                .kind,
+            helm_api::ApiErrorKind::ContextScopeStale
+        );
+        assert_eq!(app.name_prompt_input, "wrong-pane");
+        assert_eq!(app.query_jobs().expect("jobs").len(), 1);
+        assert!(!fixture.path().join("wrong-pane").exists());
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(
+            app.workspace_snapshot().expect("browse focus").active_side,
+            PaneSide::Right
+        );
+    }
+
+    #[test]
+    fn name_dialog_rejection_keeps_draft_and_input_ownership() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.execute_command("cursor.to", serde_json::json!({"index": 0}))
+            .expect("cursor");
+        app.handle_chord(Chord::from_str("Shift+F6").expect("rename"));
+        for c in "..".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        let outcome = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }), "{outcome:?}");
+        assert!(
+            matches!(app.mode(), UiMode::NamePrompt { .. }),
+            "rejected draft stays open"
+        );
+        assert_eq!(app.name_prompt_input, "..");
+        app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert_eq!(app.name_prompt_input, "..q");
+        assert!(!app.should_quit);
+        assert!(app.query_jobs().expect("jobs").is_empty());
+        assert_eq!(
+            std::fs::read(fixture.path().join("alpha.txt")).expect("alpha"),
+            b"a"
+        );
+    }
+
+    #[test]
     fn f7_enters_name_prompt_without_executing() {
         let fixture = fixture();
         let mut app = open_app(fixture.path());
@@ -15189,6 +16698,604 @@ theme = \"dark\"
         });
         assert_eq!(outcome, FeedOutcome::Ignored);
         assert!(matches!(app.mode(), UiMode::NamePrompt { .. }));
+    }
+
+    #[test]
+    fn conflict_dialog_all_shortcuts_drive_real_work_and_pin_sibling_jobs() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        for key in ['o', '1', 's', '2', 'r', '3', 'f', '4'] {
+            let root = tempfile::tempdir().expect("root");
+            let destination = root.path().join("destination");
+            let queue = root.path().join("queue");
+            std::fs::create_dir_all(&destination).expect("destination");
+            std::fs::create_dir_all(&queue).expect("queue");
+            let source = root.path().join("choice.txt");
+            let target = destination.join("choice.txt");
+            let sibling_source = root.path().join("sibling.txt");
+            let sibling_target = destination.join("sibling.txt");
+            std::fs::write(&source, b"chosen new").expect("source");
+            std::fs::write(&target, b"chosen old").expect("target");
+            std::fs::write(&sibling_source, b"other new").expect("sibling");
+            std::fs::write(&sibling_target, b"other old").expect("sibling target");
+            let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+            let id = submit_copy_job(&app, &source, &destination);
+            wait_for_job(&app, id, |s| s == JobState::AwaitingDecision);
+            render_buffer(&mut app, 80, 24);
+            let captured = app
+                .conflict_dialog
+                .as_ref()
+                .expect("captured")
+                .facts
+                .clone();
+            let sibling = submit_copy_job(&app, &sibling_source, &destination);
+            let sibling_info = wait_for_job(&app, sibling, |s| s == JobState::AwaitingDecision);
+            // A new parked row and a different selected/cached job cannot
+            // replace the already displayed dialog's job or facts.
+            app.job_cache.insert(sibling, sibling_info.clone());
+            render_buffer(&mut app, 24, 6);
+            assert_eq!(app.conflict_dialog.as_ref().expect("same dialog").job, id);
+            assert_eq!(app.conflict_dialog.as_ref().expect("facts").facts, captured);
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::Char(key))),
+                FeedOutcome::ConflictResolved { job: id }
+            );
+            let terminal = wait_for_job(&app, id, JobState::is_terminal);
+            match key {
+                'o' | '1' => {
+                    assert_eq!(terminal.state, JobState::Completed);
+                    assert_eq!(std::fs::read(&target).expect("overwrite"), b"chosen new");
+                }
+                's' | '2' => {
+                    assert_eq!(terminal.skipped, 1);
+                    assert_eq!(std::fs::read(&target).expect("skip"), b"chosen old");
+                }
+                'r' | '3' => {
+                    assert_eq!(terminal.state, JobState::Completed);
+                    assert_eq!(std::fs::read(&target).expect("kept"), b"chosen old");
+                    assert_eq!(
+                        std::fs::read(destination.join("choice (2).txt")).expect("rename"),
+                        b"chosen new"
+                    );
+                }
+                'f' | '4' => {
+                    assert!(terminal.failure_count > 0);
+                    assert_eq!(std::fs::read(&target).expect("fail"), b"chosen old");
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(queried_job(&app, sibling).parked_on, sibling_info.parked_on);
+            assert_eq!(queried_job(&app, sibling).state, JobState::AwaitingDecision);
+            assert_eq!(
+                std::fs::read(&sibling_target).expect("other target"),
+                b"other old"
+            );
+            assert_eq!(
+                std::fs::read(&sibling_source).expect("other source"),
+                b"other new"
+            );
+        }
+    }
+
+    #[test]
+    fn conflict_dialog_terminal_update_retains_facts_error_and_apply_draft() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        let source = root.path().join("held.txt");
+        let target = destination.join("held.txt");
+        std::fs::write(&source, b"new").expect("source");
+        std::fs::write(&target, b"old").expect("target");
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let id = submit_copy_job(&app, &source, &destination);
+        wait_for_job(&app, id, |s| s == JobState::AwaitingDecision);
+        render_buffer(&mut app, 80, 24);
+        let facts = app.conflict_dialog.as_ref().expect("dialog").facts.clone();
+        app.handle_key(KeyEvent::from(KeyCode::Char('a')));
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        app.shell
+            .with_workspace_mut(|ws, reg| handle_command(ws, reg, Command::CancelJob { job: id }))
+            .expect("other cancels");
+        wait_for_job(&app, id, JobState::is_terminal);
+        for (width, height) in [(120, 36), (80, 24), (60, 20), (24, 6), (23, 5), (0, 0)] {
+            render_buffer(&mut app, width, height);
+            assert_eq!(app.mode(), &UiMode::Conflict { job: id });
+            let dialog = app.conflict_dialog.as_ref().expect("still held");
+            assert_eq!(dialog.facts, facts);
+            assert!(dialog.apply_to_all);
+            assert_eq!(dialog.focus, 1);
+            assert!(dialog
+                .body
+                .error
+                .as_deref()
+                .expect("currentness")
+                .contains("Cancelled"));
+        }
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Failed { .. }
+        ));
+        assert_eq!(queried_job(&app, id).state, JobState::Cancelled);
+        assert_eq!(std::fs::read(&target).expect("kept"), b"old");
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('v'))),
+            FeedOutcome::Failed { .. }
+        ));
+        assert_eq!(
+            app.conflict_dialog
+                .as_ref()
+                .expect("terminal review retains facts")
+                .facts,
+            facts
+        );
+        assert_eq!(queried_job(&app, id).state, JobState::Cancelled);
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(app.conflict_dialog.is_none());
+        assert!(
+            app.last_error.is_none(),
+            "local refusal is cleared with dialog"
+        );
+    }
+
+    #[test]
+    fn conflict_dialog_body_actions_resize_and_input_ownership() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let queue = root.path().join("queue");
+        let mut source_dir = root.path().join("source");
+        let mut destination = root.path().join("destination");
+        for _ in 0..5 {
+            source_dir = source_dir.join("long-wide-界-path-with-source-facts");
+            destination = destination.join("long-wide-界-path-with-target-facts");
+        }
+        std::fs::create_dir_all(&source_dir).expect("source dirs");
+        std::fs::create_dir_all(&destination).expect("target dirs");
+        std::fs::create_dir_all(&queue).expect("queue");
+        let source = source_dir.join("inspect.txt");
+        let target = destination.join("inspect.txt");
+        std::fs::write(&source, b"source payload").expect("source");
+        let original = b"different existing destination";
+        std::fs::write(&target, original).expect("target");
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let id = submit_copy_job(&app, &source, &destination);
+        let facts = wait_for_job(&app, id, |s| s == JobState::AwaitingDecision).parked_on;
+        for (width, height) in [(120, 36), (80, 24), (60, 20), (24, 6)] {
+            app.reset_query_counts();
+            let text = buffer_text(&render_buffer(&mut app, width, height));
+            assert_eq!(
+                app.query_counts().list_window,
+                0,
+                "opaque conflict dialog never reads hidden pane content"
+            );
+            assert!(
+                text.contains(&format!("Conflict #{}", id.get())),
+                "addressed dialog: {text}"
+            );
+            for action in [
+                "Esc Keep",
+                "Overwrite",
+                "Skip",
+                "Rename",
+                "Fail",
+                "PgUp/PgDn",
+            ] {
+                assert!(
+                    text.contains(action),
+                    "reachable {action} at {width}x{height}: {text}"
+                );
+            }
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::Enter)),
+                FeedOutcome::Ignored
+            );
+            for key in [
+                KeyCode::Char('q'),
+                KeyCode::F(5),
+                KeyCode::F(7),
+                KeyCode::Left,
+            ] {
+                assert_eq!(app.handle_key(KeyEvent::from(key)), FeedOutcome::Ignored);
+            }
+            assert!(!app.should_quit);
+            assert_eq!(queried_job(&app, id).parked_on, facts);
+            assert_eq!(std::fs::read(&target).expect("retained"), original);
+        }
+        app.handle_key(KeyEvent::from(KeyCode::End));
+        let text = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(
+            text.contains("unavailable"),
+            "honest absent facts inspectable: {text}"
+        );
+        app.reset_query_counts();
+        let minimum = buffer_text(&render_buffer(&mut app, 23, 5));
+        assert!(minimum.contains("Esc Keep"), "minimum dismissal: {minimum}");
+        assert_eq!(app.query_counts().list_window, 0);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::ConflictDismissed { job: id }
+        );
+        assert_eq!(queried_job(&app, id).state, JobState::AwaitingDecision);
+        assert_eq!(std::fs::read(&target).expect("parked"), original);
+    }
+
+    #[test]
+    fn conflict_dialog_styles_controls_and_full_text_are_inspectable() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let facts = helm_api::JobConflict {
+            source: None,
+            target: helm_api::VPathRepr::from(format!(
+                "/{}TARGET_END",
+                "界-e\u{301}-😀-\u{1b}[31m-\t-path/".repeat(20)
+            )),
+            existing_is_dir: true,
+            existing_size: 123,
+        };
+        app.mode = UiMode::Conflict {
+            job: JobId::new(u64::MAX),
+        };
+        app.conflict_dialog = Some(ConflictDialog {
+            job: JobId::new(u64::MAX),
+            generation: 7,
+            facts: facts.clone(),
+            apply_to_all: true,
+            focus: 0,
+            body: SafetyDialog::new(serde_json::Value::Null, None, String::new()),
+        });
+        for choice in [
+            ThemeChoice::System,
+            ThemeChoice::Dark,
+            ThemeChoice::Light,
+            ThemeChoice::NightHelm,
+        ] {
+            for truecolor in [false, true] {
+                let theme = TuiTheme::from_choice_with_truecolor(choice, truecolor);
+                for (width, height) in [(120, 36), (80, 24), (60, 20), (24, 6)] {
+                    let backend = ratatui::backend::TestBackend::new(width, height);
+                    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+                    terminal
+                        .draw(|frame| app.draw_conflict_dialog(frame, frame.area(), &theme))
+                        .expect("draw");
+                    let buffer = terminal.backend().buffer();
+                    let text = buffer_text(buffer);
+                    assert!(!text.contains('\u{1b}') && !text.contains('\t'));
+                    assert!(
+                        text.contains("PgUp/PgDn")
+                            && text.contains("Overwrite")
+                            && text.contains("Fail"),
+                        "{text}"
+                    );
+                    assert_cell_style(cell_at_text(buffer, "Conflict"), theme.warning, "title");
+                    assert_cell_style(
+                        cell_at_text(buffer, "[Esc Keep]"),
+                        theme.cursor,
+                        "safe focus",
+                    );
+                    assert_eq!(app.conflict_dialog.as_ref().expect("facts").facts, facts);
+                    assert!(
+                        app.conflict_dialog
+                            .as_ref()
+                            .expect("apply draft")
+                            .apply_to_all
+                    );
+                }
+            }
+        }
+        let mut inspected = String::new();
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        loop {
+            let backend = ratatui::backend::TestBackend::new(24, 6);
+            let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+            let theme = TuiTheme::from_choice_with_truecolor(ThemeChoice::System, false);
+            terminal
+                .draw(|frame| app.draw_conflict_dialog(frame, frame.area(), &theme))
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            for y in 1..3 {
+                let row = (0..24)
+                    .map(|x| buffer.cell((x, y)).expect("body cell").symbol())
+                    .collect::<String>();
+                inspected.push_str(row.trim_end());
+                inspected.push(' ');
+            }
+            let dialog = app.conflict_dialog.as_ref().expect("scroll");
+            if dialog.body.scroll == dialog.body.max_scroll {
+                break;
+            }
+            let before = dialog.body.scroll;
+            app.handle_key(KeyEvent::from(KeyCode::PageDown));
+            assert!(app.conflict_dialog.as_ref().expect("paged").body.scroll > before);
+        }
+        let inspected = inspected
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>();
+        for fact in [
+            "TARGET_END",
+            "directory",
+            "unavailable",
+            "Overwrite",
+            "Skip",
+            "Rename",
+            "Fail",
+        ] {
+            assert!(
+                inspected.contains(fact),
+                "full escaped body includes {fact}"
+            );
+        }
+        assert!(
+            inspected.contains(&format!("{}bytes", facts.existing_size)),
+            "observed size: {inspected}"
+        );
+        assert!(
+            inspected.contains(&format!("Job#{}", u64::MAX)),
+            "full addressed ID is inspectable"
+        );
+    }
+
+    #[test]
+    fn conflict_dialog_apply_all_and_focused_enter_use_engine_policy() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        let names = ["a.txt", "b.txt"];
+        for name in names {
+            std::fs::write(root.path().join(name), format!("new-{name}")).expect("source");
+            std::fs::write(destination.join(name), format!("old-{name}")).expect("target");
+        }
+        let path = |p: &Path| {
+            helm_api::VPathRepr::from(
+                helm_vfs::VPath::from_os_path(&std::fs::canonicalize(p).expect("path"))
+                    .expect("vpath")
+                    .display(),
+            )
+        };
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let id = match app
+            .shell
+            .with_workspace_mut(|ws, reg| {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::SubmitJob {
+                        submission: helm_api::JobSubmission::Copy {
+                            sources: names.iter().map(|n| path(&root.path().join(n))).collect(),
+                            destination: path(&destination),
+                        },
+                        conflict: helm_api::ConflictPolicy::Ask,
+                        error: helm_api::ErrorPolicy::Continue,
+                    },
+                )
+            })
+            .expect("submit")
+        {
+            Some(QueryResult::JobQueued(id)) => id,
+            other => panic!("job: {other:?}"),
+        };
+        wait_for_job(&app, id, |s| s == JobState::AwaitingDecision);
+        render_buffer(&mut app, 80, 24);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Ignored
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('a')));
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        render_buffer(&mut app, 24, 6);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::ConflictResolved { job: id }
+        );
+        let done = wait_for_job(&app, id, JobState::is_terminal);
+        assert_eq!(done.skipped, names.len() as u64);
+        assert_eq!(done.state, JobState::CompletedWithErrors);
+        for name in names {
+            assert_eq!(
+                std::fs::read(destination.join(name)).expect("kept"),
+                format!("old-{name}").as_bytes()
+            );
+            assert_eq!(
+                std::fs::read(root.path().join(name)).expect("source"),
+                format!("new-{name}").as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn conflict_dialog_missing_address_refuses_without_falling_to_another_job() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("root");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        let source = root.path().join("live.txt");
+        let target = destination.join("live.txt");
+        std::fs::write(&source, b"new-live").expect("source");
+        std::fs::write(&target, b"old-live").expect("target");
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let live = submit_copy_job(&app, &source, &destination);
+        let live_info = wait_for_job(&app, live, |s| s == JobState::AwaitingDecision);
+        render_buffer(&mut app, 80, 24);
+        // Inject only an unavailable addressed ID; the query and refusal are
+        // real, and a distinct actual parked job must never become a fallback.
+        let absent = JobId::new(live.get() + 100);
+        app.mode = UiMode::Conflict { job: absent };
+        app.conflict_dialog.as_mut().expect("capture").job = absent;
+        let facts = app.conflict_dialog.as_ref().expect("facts").facts.clone();
+        render_buffer(&mut app, 24, 6);
+        assert!(app
+            .conflict_dialog
+            .as_ref()
+            .expect("missing")
+            .body
+            .error
+            .as_deref()
+            .expect("error")
+            .contains("no longer available"));
+        for key in [KeyCode::Char('v'), KeyCode::Char('o')] {
+            assert!(matches!(
+                app.handle_key(KeyEvent::from(key)),
+                FeedOutcome::Failed { .. }
+            ));
+            assert_eq!(
+                app.conflict_dialog
+                    .as_ref()
+                    .expect("capture retained")
+                    .facts,
+                facts
+            );
+            assert_eq!(queried_job(&app, live).parked_on, live_info.parked_on);
+            assert_eq!(queried_job(&app, live).state, JobState::AwaitingDecision);
+            assert_eq!(
+                std::fs::read(&target).expect("other unchanged"),
+                b"old-live"
+            );
+        }
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::ConflictDismissed { job: absent }
+        );
+        assert_eq!(std::fs::read(&source).expect("source"), b"new-live");
+    }
+
+    #[test]
+    fn conflict_dialog_old_decision_cannot_resolve_next_parked_target() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::{ConflictPolicy, ErrorPolicy, JobSubmission, VPathRepr};
+        let root = tempfile::tempdir().expect("root");
+        let destination = root.path().join("destination");
+        let queue = root.path().join("queue");
+        std::fs::create_dir_all(&destination).expect("destination");
+        std::fs::create_dir_all(&queue).expect("queue");
+        let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+        let names = ["first.txt", "second.txt"];
+        for name in names {
+            std::fs::write(root.path().join(name), format!("new-{name}")).expect("source");
+            std::fs::write(destination.join(name), format!("old-{name}")).expect("target");
+        }
+        let path = |path: &Path| {
+            VPathRepr::from(
+                helm_vfs::VPath::from_os_path(&std::fs::canonicalize(path).expect("path"))
+                    .expect("vpath")
+                    .to_string(),
+            )
+        };
+        let id = match app
+            .shell
+            .with_workspace_mut(|ws, reg| {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::SubmitJob {
+                        submission: JobSubmission::Copy {
+                            sources: names
+                                .iter()
+                                .map(|name| path(&root.path().join(name)))
+                                .collect(),
+                            destination: path(&destination),
+                        },
+                        conflict: ConflictPolicy::Ask,
+                        error: ErrorPolicy::Continue,
+                    },
+                )
+            })
+            .expect("submit")
+        {
+            Some(QueryResult::JobQueued(id)) => id,
+            other => panic!("expected job: {other:?}"),
+        };
+        let first = wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        render_buffer(&mut app, 80, 24);
+        assert_eq!(app.mode(), &UiMode::Conflict { job: id });
+        // A second ordinary consumer answers the displayed question. The worker
+        // then parks on another real target while this dialog still owns input.
+        app.shell
+            .with_workspace_mut(|ws, reg| {
+                handle_command(
+                    ws,
+                    reg,
+                    Command::ResolveConflict {
+                        job: id,
+                        decision: ConflictDecision::Skip,
+                        apply_to_all: false,
+                        expected_generation: None,
+                    },
+                )
+            })
+            .expect("other consumer skips");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let second = loop {
+            let current = queried_job(&app, id);
+            if current.state == JobState::AwaitingDecision && current.parked_on != first.parked_on {
+                break current;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "second real collision"
+            );
+            std::thread::yield_now();
+        };
+        assert_ne!(first.parked_on, second.parked_on);
+        let result = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
+        if matches!(result, FeedOutcome::ConflictResolved { .. }) {
+            wait_for_job(&app, id, JobState::is_terminal);
+        }
+        for name in names {
+            assert_eq!(
+                std::fs::read(destination.join(name)).expect("target bytes"),
+                format!("old-{name}").as_bytes(),
+                "old displayed choice must not overwrite the next collision"
+            );
+        }
+        assert!(
+            matches!(result, FeedOutcome::Failed { .. }),
+            "stale decision: {result:?}"
+        );
+        assert_eq!(queried_job(&app, id).parked_on, second.parked_on);
+        assert_eq!(
+            app.conflict_dialog
+                .as_ref()
+                .expect("old facts retained")
+                .facts,
+            first.parked_on.expect("first facts")
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('v')));
+        assert_eq!(
+            app.conflict_dialog.as_ref().expect("explicit review").facts,
+            second.parked_on.expect("second facts")
+        );
+        assert_eq!(app.conflict_dialog.as_ref().expect("review focus").focus, 0);
+        assert!(
+            !app.conflict_dialog
+                .as_ref()
+                .expect("review apply")
+                .apply_to_all
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('3'))),
+            FeedOutcome::ConflictResolved { job: id }
+        );
+        wait_for_job(&app, id, JobState::is_terminal);
+        assert_eq!(
+            std::fs::read(destination.join("second (2).txt")).expect("reviewed renamed copy"),
+            b"new-second.txt"
+        );
+        assert_eq!(
+            std::fs::read(destination.join("first.txt")).expect("first kept"),
+            b"old-first.txt"
+        );
+        assert_eq!(
+            std::fs::read(destination.join("second.txt")).expect("second kept"),
+            b"old-second.txt"
+        );
     }
 
     #[test]
@@ -15615,6 +17722,567 @@ theme = \"dark\"
         );
         assert!(matches!(app.mode(), UiMode::Normal));
         assert!(target.exists(), "a cancelled delete must keep the file");
+    }
+
+    #[test]
+    fn safety_dialog_cursor_change_keeps_capture_and_refuses_without_a_job() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        render_buffer(&mut app, 80, 24);
+        app.execute_command("cursor.to", serde_json::json!({"index": 0}))
+            .expect("alpha");
+        app.handle_chord(Chord::from_str("Shift+Delete").expect("delete"));
+        let target = match app.mode() {
+            UiMode::ConfirmDelete { target, .. } => target.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Ignored
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('q'))),
+            FeedOutcome::Ignored
+        );
+        assert!(
+            !app.should_quit,
+            "confirmation owns printable input before global quit"
+        );
+        app.execute_command("cursor.to", serde_json::json!({"index": 1}))
+            .expect("beta");
+        let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }), "{outcome:?}");
+        assert!(
+            matches!(app.mode(), UiMode::ConfirmDelete { target: current, .. } if *current == target)
+        );
+        assert!(app.query_jobs().expect("jobs").is_empty());
+        assert_eq!(
+            std::fs::read(fixture.path().join("alpha.txt")).expect("alpha survives"),
+            b"a"
+        );
+        assert_eq!(
+            std::fs::read(fixture.path().join("beta.txt")).expect("beta survives"),
+            b"b"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(matches!(app.mode(), UiMode::Normal));
+    }
+
+    #[test]
+    fn safety_dialog_full_core_text_is_scrollable_with_fixed_safe_actions() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        render_buffer(&mut app, 80, 24);
+        app.execute_command("cursor.to", serde_json::json!({"index":0}))
+            .expect("alpha");
+        app.handle_chord(Chord::from_str("Shift+Delete").expect("delete"));
+        if let UiMode::ConfirmDelete { target, reason, .. } = &mut app.mode {
+            *target = format!("{} TARGET_END", "long-wide-界\u{1b}[31m-path/".repeat(40));
+            *reason = format!(
+                "{} PERMANENT_SUBSET_END",
+                "permanent fallback reason ".repeat(40)
+            );
+        }
+        for (width, height) in [(120, 36), (80, 24), (60, 20), (24, 6)] {
+            let text = buffer_text(&render_buffer(&mut app, width, height));
+            assert!(
+                text.contains("n/Esc"),
+                "fixed safe action at {width}x{height}: {text}"
+            );
+            assert!(
+                text.contains("PgUp/PgDn"),
+                "inspection is discoverable: {text}"
+            );
+            assert!(
+                !text.contains('\u{1b}'),
+                "escape sequences must not reach cells"
+            );
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::Enter)),
+                FeedOutcome::Ignored
+            );
+        }
+        app.handle_key(KeyEvent::from(KeyCode::End));
+        let text = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(
+            text.contains("PERMANENT_SUBSET_END"),
+            "full core reason: {text}"
+        );
+        app.reset_query_counts();
+        let text = buffer_text(&render_buffer(&mut app, 23, 5));
+        assert!(text.contains("Esc Cancel"), "honest minimum: {text}");
+        assert_eq!(
+            app.query_counts().list_window,
+            0,
+            "minimum never fetches pane content"
+        );
+        assert!(app.query_jobs().expect("jobs").is_empty());
+        assert_eq!(
+            std::fs::read(fixture.path().join("alpha.txt")).expect("untouched"),
+            b"a"
+        );
+    }
+
+    #[test]
+    fn safety_dialog_cancel_pins_job_when_queue_selection_changes() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::JobProgress;
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let first = JobInfo {
+            id: JobId::new(91),
+            verb: "copy".into(),
+            state: JobState::Running,
+            progress: JobProgress::default(),
+            generation: 1,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            awaiting_resume: false,
+            finish_time: None,
+        };
+        let second = JobInfo {
+            id: JobId::new(92),
+            ..first.clone()
+        };
+        app.queue_jobs = vec![first.clone(), second.clone()];
+        app.mode = UiMode::Jobs {
+            selected: Some(first.id),
+            scroll: 0,
+            view: JobPanelView::List,
+        };
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        app.queue_jobs = vec![second.clone()];
+        app.reconcile_job_selection();
+        assert!(
+            matches!(
+                app.mode(),
+                UiMode::Jobs {
+                    view: JobPanelView::ConfirmCancel,
+                    ..
+                }
+            ),
+            "queue changes retain pending confirmation"
+        );
+        if let UiMode::Jobs { selected, .. } = &mut app.mode {
+            *selected = Some(second.id);
+        }
+        let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+        assert!(
+            matches!(outcome, FeedOutcome::Failed { ref message } if message.contains("91")),
+            "honest stale refusal for pinned job91: {outcome:?}"
+        );
+        assert!(app.query_jobs().expect("jobs").is_empty());
+    }
+
+    #[test]
+    fn safety_dialog_real_cancel_changes_only_pinned_job_and_keeps_conflict_bytes() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        for complete_before_confirm in [false, true] {
+            let root = tempfile::tempdir().expect("root");
+            let destination = root.path().join("dst");
+            std::fs::create_dir(&destination).expect("dst");
+            for name in ["first.txt", "second.txt"] {
+                std::fs::write(root.path().join(name), format!("source-{name}")).expect("source");
+                std::fs::write(destination.join(name), format!("destination-{name}"))
+                    .expect("target");
+            }
+            let mut app = open_app(root.path());
+            let first = submit_copy_job(&app, &root.path().join("first.txt"), &destination);
+            let second = submit_copy_job(&app, &root.path().join("second.txt"), &destination);
+            wait_for_job(&app, first, |state| state == JobState::AwaitingDecision);
+            wait_for_job(&app, second, |state| state == JobState::AwaitingDecision);
+            app.queue_jobs = app.query_jobs().expect("jobs");
+            app.mode = UiMode::Jobs {
+                selected: Some(first),
+                scroll: 0,
+                view: JobPanelView::List,
+            };
+            app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+            assert_eq!(
+                app.handle_key(KeyEvent::from(KeyCode::Enter)),
+                FeedOutcome::Ignored
+            );
+            app.handle_key(KeyEvent::from(KeyCode::Char('N')));
+            assert_eq!(queried_job(&app, first).state, JobState::AwaitingDecision);
+            assert_eq!(queried_job(&app, second).state, JobState::AwaitingDecision);
+            app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+            let terminal_before = if complete_before_confirm {
+                app.shell
+                    .with_workspace_mut(|ws, reg| {
+                        handle_command(
+                            ws,
+                            reg,
+                            Command::ResolveConflict {
+                                job: first,
+                                decision: ConflictDecision::Skip,
+                                apply_to_all: false,
+                                expected_generation: None,
+                            },
+                        )
+                    })
+                    .expect("first completes externally");
+                Some(wait_for_job(&app, first, JobState::is_terminal).state)
+            } else {
+                None
+            };
+            app.queue_jobs.reverse();
+            if let UiMode::Jobs { selected, .. } = &mut app.mode {
+                *selected = Some(second);
+            }
+            let text = buffer_text(&render_buffer(&mut app, 24, 6));
+            assert!(
+                text.contains(&format!("Job #{first}")),
+                "pinned identity remains readable: {text}"
+            );
+            assert!(text.contains("n/Esc"));
+            assert!(matches!(
+                app.handle_key(KeyEvent::from(KeyCode::Char('Y'))),
+                FeedOutcome::Executed { .. }
+            ));
+            let first_state = wait_for_job(&app, first, JobState::is_terminal).state;
+            if let Some(before) = terminal_before {
+                assert_eq!(first_state, before);
+            } else {
+                assert_eq!(first_state, JobState::Cancelled);
+            }
+            assert_eq!(
+                queried_job(&app, second).state,
+                JobState::AwaitingDecision,
+                "replacement was not cancelled"
+            );
+            for name in ["first.txt", "second.txt"] {
+                assert_eq!(
+                    std::fs::read(root.path().join(name)).expect("source intact"),
+                    format!("source-{name}").as_bytes()
+                );
+                assert_eq!(
+                    std::fs::read(destination.join(name)).expect("target intact"),
+                    format!("destination-{name}").as_bytes()
+                );
+            }
+            app.shell
+                .with_workspace_mut(|ws, reg| {
+                    handle_command(
+                        ws,
+                        reg,
+                        Command::ResolveConflict {
+                            job: second,
+                            decision: ConflictDecision::Skip,
+                            apply_to_all: false,
+                            expected_generation: None,
+                        },
+                    )
+                })
+                .expect("cleanup second");
+            wait_for_job(&app, second, JobState::is_terminal);
+        }
+    }
+
+    #[test]
+    fn safety_dialog_real_watch_replacement_refuses_and_retains_original_context() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        for command in ["file.trash", "file.delete_permanent"] {
+            let fixture = fixture();
+            let mut app = open_app(fixture.path());
+            render_buffer(&mut app, 80, 24);
+            move_active_cursor_to_name(&mut app, "alpha.txt");
+            assert!(matches!(
+                app.execute_or_confirm(command, serde_json::json!({"confirmed":false})),
+                FeedOutcome::NeedsConfirmation { .. }
+            ));
+            let args = app.safety_dialog.as_ref().expect("dialog").args.clone();
+            let tab = app.workspace_snapshot().expect("workspace").left.active_tab;
+            std::fs::remove_file(fixture.path().join("alpha.txt")).expect("delete original");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let window = app.shell.with_workspace(|ws, _, _| {
+                    ws.find_tab(tab)
+                        .expect("tab")
+                        .file()
+                        .expect("file")
+                        .query_window(0, 3)
+                });
+                if !window.rows.iter().any(|row| row.name == "alpha.txt") {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "watch deletion");
+                std::thread::yield_now();
+            }
+            std::fs::rename(
+                fixture.path().join("beta.txt"),
+                fixture.path().join("alpha.txt"),
+            )
+            .expect("replacement");
+            loop {
+                let window = app.shell.with_workspace(|ws, _, _| {
+                    ws.find_tab(tab)
+                        .expect("tab")
+                        .file()
+                        .expect("file")
+                        .query_window(0, 3)
+                });
+                if window.rows.iter().any(|row| row.name == "alpha.txt")
+                    && !window.rows.iter().any(|row| row.name == "beta.txt")
+                {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "watch replacement");
+                std::thread::yield_now();
+            }
+            render_buffer(&mut app, 24, 6);
+            assert!(matches!(
+                app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+                FeedOutcome::Failed { .. }
+            ));
+            assert_eq!(app.safety_dialog.as_ref().expect("retained").args, args);
+            assert!(app.safety_dialog.as_ref().expect("dialog").error.is_some());
+            assert!(app.query_jobs().expect("jobs").is_empty());
+            assert_eq!(
+                std::fs::read(fixture.path().join("alpha.txt")).expect("replacement survives"),
+                b"b"
+            );
+            app.handle_key(KeyEvent::from(KeyCode::Esc));
+            assert!(app.safety_dialog.is_none());
+            assert!(app.last_error.is_none(), "local stale error dismissed");
+        }
+    }
+
+    #[test]
+    fn safety_dialog_fed_find_acts_on_hit_and_refuses_changed_hit_or_session() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use std::sync::Arc;
+        for command in ["file.trash", "file.delete_permanent"] {
+            for change in ["none", "hit", "session"] {
+                let fixture = fixture();
+                let hits = fixture.path().join("hits");
+                std::fs::create_dir(&hits).expect("hits");
+                std::fs::write(hits.join("one.hit"), b"one").expect("one");
+                std::fs::write(hits.join("two.hit"), b"two").expect("two");
+                let mut app = open_app(fixture.path());
+                let trash = Arc::new(helm_platform::trash::FakeTrash::new());
+                app.shell.with_workspace_mut(|ws, _| {
+                    let engine = helm_ops::Engine::new(ws.vfs_provider(), ws.job_event_sink())
+                        .with_trash(trash.clone());
+                    ws.attach_engine(Arc::new(engine));
+                });
+                render_buffer(&mut app, 80, 24);
+                move_active_cursor_to_name(&mut app, "alpha.txt");
+                app.execute_command("select.toggle", serde_json::Value::Null)
+                    .expect("mark alpha");
+                let marks = app.shell.with_workspace(|ws, _, _| {
+                    ws.column(PaneSide::Left)
+                        .active()
+                        .file()
+                        .expect("file")
+                        .selection()
+                        .clone()
+                });
+                app.execute_command("find.start", serde_json::json!({"name":"*.hit"}))
+                    .expect("find");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !app
+                    .shell
+                    .with_workspace(|ws, _, _| ws.find_session().expect("find").is_complete())
+                {
+                    assert!(std::time::Instant::now() < deadline, "find finishes");
+                    std::thread::yield_now();
+                }
+                app.execute_command("find.feed_to_listbox", serde_json::Value::Null)
+                    .expect("feed");
+                let hit = app
+                    .shell
+                    .with_workspace(|ws, reg, km| {
+                        handle_query(Some(ws), reg, km, Query::CursorPath)
+                    })
+                    .expect("cursor hit");
+                let QueryResult::CursorPath(Some(hit)) = hit else {
+                    panic!("hit path");
+                };
+                let hit_path = app
+                    .shell
+                    .with_workspace(|ws, _, _| {
+                        ws.vfs_provider()
+                            .to_os_path(&helm_vfs::VPath::parse(hit.as_str()).expect("path"))
+                    })
+                    .expect("os path");
+                let hit_bytes = std::fs::read(&hit_path).expect("hit bytes");
+                assert!(matches!(
+                    app.execute_or_confirm(command, serde_json::Value::Null),
+                    FeedOutcome::NeedsConfirmation { .. }
+                ));
+                assert_eq!(
+                    app.safety_dialog.as_ref().expect("capture").args["capture"]["source"]["kind"],
+                    "find"
+                );
+                assert!(
+                    matches!(app.mode(),UiMode::ConfirmDelete { target,.. } if target == hit.as_str())
+                );
+                match change {
+                    "hit" => app
+                        .execute_command("cursor.down", serde_json::Value::Null)
+                        .expect("next hit"),
+                    "session" => app
+                        .execute_command("find.start", serde_json::json!({"name":"two.hit"}))
+                        .expect("new session"),
+                    _ => {}
+                }
+                let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('Y')));
+                if change == "none" {
+                    assert!(
+                        matches!(outcome, FeedOutcome::Executed { .. }),
+                        "{outcome:?}"
+                    );
+                    let jobs = app.query_jobs().expect("jobs");
+                    assert_eq!(jobs.len(), 1);
+                    assert_eq!(
+                        wait_for_job(&app, jobs[0].id, JobState::is_terminal).state,
+                        JobState::Completed
+                    );
+                    assert!(!hit_path.exists(), "real full hit path acted on");
+                    let other = if hit_path.file_name().expect("name") == "one.hit" {
+                        "two.hit"
+                    } else {
+                        "one.hit"
+                    };
+                    assert_eq!(
+                        std::fs::read(hits.join(other)).expect("other survives"),
+                        if other == "one.hit" { b"one" } else { b"two" }
+                    );
+                    if command == "file.trash" {
+                        trash
+                            .restore_path(&hit_path)
+                            .expect("actual recoverable trash");
+                        assert_eq!(std::fs::read(&hit_path).expect("restored"), hit_bytes);
+                    }
+                } else {
+                    assert!(matches!(outcome, FeedOutcome::Failed { .. }), "{outcome:?}");
+                    assert!(app.query_jobs().expect("jobs").is_empty());
+                    assert_eq!(std::fs::read(hits.join("one.hit")).expect("one"), b"one");
+                    assert_eq!(std::fs::read(hits.join("two.hit")).expect("two"), b"two");
+                    app.handle_key(KeyEvent::from(KeyCode::Esc));
+                }
+                assert_eq!(
+                    app.shell.with_workspace(|ws, _, _| ws
+                        .column(PaneSide::Left)
+                        .active()
+                        .file()
+                        .expect("file")
+                        .selection()
+                        .clone()),
+                    marks
+                );
+                assert_eq!(
+                    std::fs::read(fixture.path().join("alpha.txt"))
+                        .expect("underlying marked file"),
+                    b"a"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn safety_dialog_inspects_actual_core_permanent_subset_before_confirmed_trash() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_vfs::VfsProvider;
+        use std::sync::Arc;
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let first = format!("first-{}.bin", "long-界-".repeat(35));
+        let second = format!("second-{}.bin", "long-path-".repeat(35));
+        let first_path = helm_vfs::VPath::parse(&format!("/a/{first}")).expect("first path");
+        let second_path = helm_vfs::VPath::parse(&format!("/a/{second}")).expect("second path");
+        let vfs = Arc::new(
+            helm_testkit::FakeVfs::builder()
+                .dir("/a")
+                .file_with_content(&first_path.display(), b"first".to_vec())
+                .file_with_content(&second_path.display(), b"second".to_vec())
+                .file_with_content("/a/keep.txt", b"keep".to_vec())
+                .build(),
+        );
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(helm_vfs::VPath::parse("/").expect("root"), vfs.clone());
+        let mut ws = helm_core::Workspace::new(
+            mounts,
+            helm_vfs::VPath::parse("/a").expect("a"),
+            helm_vfs::VPath::parse("/a").expect("a"),
+        )
+        .expect("workspace");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session()
+            .is_complete()
+        {
+            assert!(std::time::Instant::now() < deadline, "listing");
+            std::thread::yield_now();
+        }
+        ws.attach_engine(Arc::new(helm_ops::Engine::new(
+            vfs.clone(),
+            ws.job_event_sink(),
+        )));
+        app.shell.with_workspace_mut(|live, _| *live = ws);
+        app.execute_command("select.pattern", serde_json::json!({"pattern":"*.bin"}))
+            .expect("chosen subset");
+        let core = app
+            .execute_command("file.trash", serde_json::Value::Null)
+            .expect_err("real core permanent subset");
+        assert!(core.reason.contains("permanently deleted"));
+        assert!(core.reason.contains(&first_path.display()));
+        assert!(core.reason.contains(&second_path.display()));
+        assert!(matches!(
+            app.execute_or_confirm("file.trash", serde_json::Value::Null),
+            FeedOutcome::NeedsConfirmation { .. }
+        ));
+        assert!(
+            matches!(app.mode(),UiMode::ConfirmDelete { target,reason,.. } if Some(target)==core.target.as_ref() && reason==&core.reason)
+        );
+        let original = app.safety_dialog.as_ref().expect("capture").args.clone();
+        render_buffer(&mut app, 24, 6);
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Ignored
+        );
+        assert!(app.query_jobs().expect("jobs").is_empty());
+        let mut cells = String::new();
+        let pages = app.safety_dialog.as_ref().expect("dialog").max_scroll + 1;
+        for _ in 0..pages {
+            cells.push_str(&buffer_text(&render_buffer(&mut app, 24, 6)));
+            app.handle_key(KeyEvent::from(KeyCode::Down));
+        }
+        assert!(
+            cells.contains("permanently"),
+            "the actual permanent reason is inspectable"
+        );
+        assert!(cells.contains("deleted"));
+        assert_eq!(
+            app.safety_dialog.as_ref().expect("unchanged capture").args,
+            original
+        );
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            FeedOutcome::Executed { .. }
+        ));
+        let jobs = app.query_jobs().expect("jobs");
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            wait_for_job(&app, jobs[0].id, JobState::is_terminal).state,
+            JobState::Completed
+        );
+        assert!(vfs.metadata(&first_path).is_err());
+        assert!(vfs.metadata(&second_path).is_err());
+        assert_eq!(
+            vfs.read(&helm_vfs::VPath::parse("/a/keep.txt").expect("keep"))
+                .expect("keep survives")
+                .read_to_end()
+                .expect("bytes"),
+            b"keep"
+        );
     }
 
     /// confirm-trash-delete task 4.1: at the shipped default (`confirm_trash

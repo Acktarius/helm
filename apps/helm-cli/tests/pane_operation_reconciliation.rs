@@ -490,6 +490,104 @@ impl Session {
     }
 }
 
+#[test]
+fn conflict_dialog_live_cli_fences_stale_choice_and_executes_fresh_rename() {
+    for stale in [true, false] {
+        let names = ["first.txt", "second.txt"];
+        let root = fixture(&[]);
+        for name in names {
+            fs::write(root.path().join(name), format!("new-{name}")).expect("source");
+            fs::write(root.path().join("dst").join(name), format!("old-{name}")).expect("target");
+        }
+        let mut session = Session::open(root.path());
+        let submit = serde_json::json!({"SubmitJob": {
+            "submission": {"Copy":{"sources":names.iter().map(|n|vfs(&root.path().join(n))).collect::<Vec<_>>(),
+                "destination":vfs(&root.path().join("dst"))}}, "conflict":"Ask", "error":"Continue"
+        }});
+        session.send(&format!("command-nowait {submit}\n"));
+        let queued = json(
+            session
+                .read_line()
+                .strip_prefix("result: ")
+                .expect("queued result"),
+        );
+        let id = queued["JobQueued"].as_u64().expect("job id");
+        let query = format!("{{\"Job\":{{\"job\":{id}}}}}");
+        let deadline = Instant::now() + WATCH_DEADLINE;
+        let first = loop {
+            let job = session.query_api(&query)["Job"].clone();
+            if job["state"] == "AwaitingDecision" {
+                break job;
+            }
+            assert!(Instant::now() < deadline, "first park: {job}");
+            std::thread::yield_now();
+        };
+        let generation = first["generation"].as_u64().expect("observed generation");
+        assert_eq!(first["id"], id);
+        if stale {
+            let legacy = serde_json::json!({"ResolveConflict":{"job":id,"decision":"Skip"}});
+            session.send(&format!("command-nowait {legacy}\n"));
+            let second = loop {
+                let job = session.query_api(&query)["Job"].clone();
+                if job["state"] == "AwaitingDecision" && job["parked_on"] != first["parked_on"] {
+                    break job;
+                }
+                assert!(Instant::now() < deadline, "next park: {job}");
+                std::thread::yield_now();
+            };
+            assert_ne!(second["generation"], generation);
+            let guarded = serde_json::json!({"ResolveConflict":{"job":id,"decision":"Overwrite",
+                "apply_to_all":true,"expected_generation":generation}});
+            session.send(&format!("command-nowait {guarded}\n"));
+            drop(session.stdin);
+            let output = session.child.wait_with_output().expect("refused process");
+            assert!(!output.status.success(), "stale decision must refuse");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("conflict changed"),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for name in names {
+                assert_eq!(
+                    fs::read(root.path().join("dst").join(name)).expect("retained"),
+                    format!("old-{name}").as_bytes()
+                );
+            }
+        } else {
+            let guarded = serde_json::json!({"ResolveConflict":{"job":id,"decision":"Rename",
+                "apply_to_all":true,"expected_generation":generation}});
+            session.send(&format!("command-nowait {guarded}\n"));
+            let done = loop {
+                let job = session.query_api(&query)["Job"].clone();
+                if job["state"] == "Completed" {
+                    break job;
+                }
+                assert!(Instant::now() < deadline, "completed guarded rename: {job}");
+                std::thread::yield_now();
+            };
+            assert_eq!(done["id"], id);
+            for name in names {
+                assert_eq!(
+                    fs::read(root.path().join("dst").join(name)).expect("existing"),
+                    format!("old-{name}").as_bytes()
+                );
+                let renamed = name.replace(".txt", " (2).txt");
+                assert_eq!(
+                    fs::read(root.path().join("dst").join(renamed)).expect("renamed bytes"),
+                    format!("new-{name}").as_bytes()
+                );
+            }
+            session.finish();
+        }
+        for name in names {
+            assert_eq!(
+                fs::read(root.path().join(name)).expect("source kept"),
+                format!("new-{name}").as_bytes()
+            );
+        }
+    }
+}
+
 /// `name`'s position in the pane's own view order — never assumed from how the
 /// fixture happens to sort.
 fn index_of(rows: &[String], name: &str) -> usize {
@@ -539,6 +637,287 @@ fn sorted(names: &[&str]) -> Vec<String> {
 /// The four fixture files this half of the file works with. Distinct sizes
 /// (16 + n bytes) so a size re-sort really reorders the view.
 const FILES: [&str; 4] = ["alpha.txt", "beta.txt", "delta.txt", "gamma.txt"];
+
+/// The actual generic wire query and registered arguments keep a held prompt
+/// from acting on a later cursor. Legacy confirmed-only calls remain current.
+#[test]
+fn safety_dialog_public_capture_refuses_stale_then_legacy_deletes_current() {
+    let dir = fixture(&["alpha.txt", "beta.txt"]);
+    let alpha = fs::read(dir.path().join("alpha.txt")).expect("alpha bytes");
+    let beta = fs::read(dir.path().join("beta.txt")).expect("beta bytes");
+    let mut session = Session::open(dir.path());
+    let rows = session.rows();
+    let alpha_index = index_of(&rows, "alpha.txt");
+    let beta_index = index_of(&rows, "beta.txt");
+    session.send(&format!("exec cursor.to {{\"index\":{alpha_index}}}\n"));
+    let result = session.query_api("\"ChosenScope\"");
+    let capture = result["ChosenScope"].clone();
+    assert_eq!(capture["source"]["kind"], "directory");
+    let args = serde_json::json!({"capture":capture});
+    for old in ["null", "{}"] {
+        session.send(&format!("exec-refused file.delete_permanent {old}\n"));
+        let refusal = json(
+            session
+                .read_line()
+                .strip_prefix("refused: ")
+                .expect("refused"),
+        );
+        assert!(
+            refusal["error"]
+                .as_str()
+                .expect("error")
+                .contains("ConfirmationRequired"),
+            "{refusal}"
+        );
+    }
+    session.send(&format!("exec-refused file.delete_permanent {args}\n"));
+    let refusal = json(
+        session
+            .read_line()
+            .strip_prefix("refused: ")
+            .expect("refused"),
+    );
+    assert!(
+        refusal["error"]
+            .as_str()
+            .expect("error")
+            .contains("alpha.txt"),
+        "{refusal}"
+    );
+    session.send(&format!("exec cursor.to {{\"index\":{beta_index}}}\n"));
+    let args = serde_json::json!({"confirmed":true,"capture":capture});
+    for command in ["file.delete_permanent", "file.trash"] {
+        session.send(&format!("exec-refused {command} {args}\n"));
+        let refusal = json(
+            session
+                .read_line()
+                .strip_prefix("refused: ")
+                .expect("refused"),
+        );
+        assert!(
+            refusal["error"]
+                .as_str()
+                .expect("typed refusal")
+                .contains("ContextScopeStale"),
+            "{refusal}"
+        );
+    }
+    assert_eq!(
+        session.query_api("\"Jobs\""),
+        serde_json::json!({"Jobs":[]})
+    );
+    assert_eq!(
+        fs::read(dir.path().join("alpha.txt")).expect("alpha survives"),
+        alpha
+    );
+    assert_eq!(
+        fs::read(dir.path().join("beta.txt")).expect("beta survives"),
+        beta
+    );
+    let current = session.query_api("\"ChosenScope\"")["ChosenScope"].clone();
+    session.send(&format!(
+        "exec file.delete_permanent {}\n",
+        serde_json::json!({"confirmed":true,"capture":current})
+    ));
+    session.rows_when(|rows| !rows.iter().any(|row| row == "beta.txt"));
+    assert!(
+        !dir.path().join("beta.txt").exists(),
+        "captured current command executes real delete"
+    );
+    assert_eq!(
+        fs::read(dir.path().join("alpha.txt")).expect("alpha preserved"),
+        alpha
+    );
+    let alpha_index = index_of(&session.rows(), "alpha.txt");
+    session.send(&format!("exec cursor.to {{\"index\":{alpha_index}}}\n"));
+    session.send("exec file.delete_permanent {\"confirmed\":true}\n");
+    session.rows_when(|rows| !rows.iter().any(|row| row == "alpha.txt"));
+    session.finish();
+    assert!(
+        !dir.path().join("alpha.txt").exists(),
+        "legacy confirmed-only remains current-selection"
+    );
+}
+
+#[test]
+fn name_dialog_find_capture_rename_proves_same_parent_and_legacy_destination() {
+    for captured in [true, false] {
+        let dir = fixture(&["alpha.txt", "beta.txt"]);
+        let hits = dir.path().join("hits");
+        fs::create_dir(&hits).expect("hits");
+        fs::write(hits.join("one.hit"), b"one payload").expect("one");
+        fs::write(hits.join("two.hit"), b"two payload").expect("two");
+        let alpha = fs::read(dir.path().join("alpha.txt")).expect("alpha");
+        let beta = fs::read(dir.path().join("beta.txt")).expect("beta");
+        let mut session = Session::open(dir.path());
+        session.send("exec select.pattern {\"pattern\":\"alpha.txt\"}\nexec find.start {\"name\":\"*.hit\"}\nexec find.feed_to_listbox\n");
+        let capture = session.query_api("\"ChosenScope\"")["ChosenScope"].clone();
+        assert_eq!(capture["source"]["kind"], "find");
+        let first = session.query_api("\"CursorPath\"")["CursorPath"]
+            .as_str()
+            .expect("first")
+            .to_owned();
+        if captured {
+            session.send("exec find.start {\"name\":\"*.hit\"}\nexec find.feed_to_listbox\n");
+            session.send(&format!(
+                "exec-refused file.rename {}\n",
+                serde_json::json!({"name":"stale.hit","find_capture":capture})
+            ));
+            let refusal = json(
+                session
+                    .read_line()
+                    .strip_prefix("refused: ")
+                    .expect("refused"),
+            );
+            assert!(refusal["error"]
+                .as_str()
+                .expect("typed")
+                .contains("ContextScopeStale"));
+            assert_eq!(
+                session.query_api("\"Jobs\""),
+                serde_json::json!({"Jobs":[]})
+            );
+            assert!(hits.join("one.hit").exists() && hits.join("two.hit").exists());
+        }
+        let current = session.query_api("\"CursorPath\"")["CursorPath"]
+            .as_str()
+            .expect("hit")
+            .to_owned();
+        assert!(first == vfs(&hits.join("one.hit")) || first == vfs(&hits.join("two.hit")));
+        let removed = if current == vfs(&hits.join("one.hit")) {
+            "one.hit"
+        } else {
+            "two.hit"
+        };
+        let survivor = if removed == "one.hit" {
+            "two.hit"
+        } else {
+            "one.hit"
+        };
+        let bytes = fs::read(hits.join(removed)).expect("source bytes");
+        let survivor_bytes = fs::read(hits.join(survivor)).expect("sibling bytes");
+        let mut args = serde_json::json!({"name":"renamed.hit"});
+        if captured {
+            args["find_capture"] = session.query_api("\"ChosenScope\"")["ChosenScope"].clone();
+            session.send("exec cursor.down\n");
+            assert_ne!(
+                session.query_api("\"CursorPath\"")["CursorPath"]
+                    .as_str()
+                    .expect("moved hit"),
+                current,
+                "fixture must move to a distinct hit after capture"
+            );
+        }
+        session.send(&format!(
+            "exec file.rename {args}\nexec find.close_results\n"
+        ));
+        assert_eq!(session.ask("selection"), "alpha.txt");
+        session.finish();
+        assert!(
+            !hits.join(removed).exists(),
+            "exact full-path source removed"
+        );
+        let destination = if captured {
+            hits.join("renamed.hit")
+        } else {
+            dir.path().join("renamed.hit")
+        };
+        assert_eq!(fs::read(destination).expect("actual renamed bytes"), bytes);
+        assert_eq!(
+            fs::read(hits.join(survivor)).expect("sibling"),
+            survivor_bytes
+        );
+        assert_eq!(
+            fs::read(dir.path().join("alpha.txt")).expect("alpha"),
+            alpha
+        );
+        assert_eq!(fs::read(dir.path().join("beta.txt")).expect("beta"), beta);
+    }
+}
+
+#[test]
+fn safety_dialog_fed_find_capture_is_typed_and_preserves_underlying_marks() {
+    let dir = fixture(&["alpha.txt", "beta.txt"]);
+    let hits = dir.path().join("hits");
+    fs::create_dir(&hits).expect("hits");
+    fs::write(hits.join("one.hit"), b"one").expect("one");
+    fs::write(hits.join("two.hit"), b"two").expect("two");
+    let alpha = fs::read(dir.path().join("alpha.txt")).expect("alpha");
+    let mut session = Session::open(dir.path());
+    session.send("exec select.pattern {\"pattern\":\"alpha.txt\"}\nexec find.start {\"name\":\"*.hit\"}\nexec find.feed_to_listbox\n");
+    let capture = session.query_api("\"ChosenScope\"")["ChosenScope"].clone();
+    assert_eq!(capture["source"]["kind"], "find");
+    let original = session.query_api("\"CursorPath\"")["CursorPath"]
+        .as_str()
+        .expect("full hit path")
+        .to_owned();
+    assert!(original == vfs(&hits.join("one.hit")) || original == vfs(&hits.join("two.hit")));
+    session.send("exec cursor.down\n");
+    let args = serde_json::json!({"capture":capture,"confirmed":true});
+    for command in ["file.trash", "file.delete_permanent"] {
+        session.send(&format!("exec-refused {command} {args}\n"));
+        let refusal = json(
+            session
+                .read_line()
+                .strip_prefix("refused: ")
+                .expect("refused"),
+        );
+        assert!(
+            refusal["error"]
+                .as_str()
+                .expect("typed error")
+                .contains("ContextScopeStale"),
+            "{refusal}"
+        );
+    }
+    assert_eq!(
+        session.query_api("\"Jobs\""),
+        serde_json::json!({"Jobs":[]})
+    );
+    assert_eq!(
+        fs::read(hits.join("one.hit")).expect("one survives"),
+        b"one"
+    );
+    assert_eq!(
+        fs::read(hits.join("two.hit")).expect("two survives"),
+        b"two"
+    );
+    let capture = session.query_api("\"ChosenScope\"")["ChosenScope"].clone();
+    let current = session.query_api("\"CursorPath\"")["CursorPath"]
+        .as_str()
+        .expect("hit")
+        .to_owned();
+    let removed = if current == vfs(&hits.join("one.hit")) {
+        "one.hit"
+    } else {
+        "two.hit"
+    };
+    let survivor = if removed == "one.hit" {
+        "two.hit"
+    } else {
+        "one.hit"
+    };
+    let expected = fs::read(hits.join(survivor)).expect("survivor bytes");
+    session.send(&format!(
+        "exec file.delete_permanent {}\nexec find.close_results\n",
+        serde_json::json!({"capture":capture,"confirmed":true})
+    ));
+    assert_eq!(
+        session.ask("selection"),
+        "alpha.txt",
+        "underlying mark survives the exact hit operation"
+    );
+    session.finish();
+    assert!(!hits.join(removed).exists());
+    assert_eq!(
+        fs::read(hits.join(survivor)).expect("other hit survives"),
+        expected
+    );
+    assert_eq!(
+        fs::read(dir.path().join("alpha.txt")).expect("underlying bytes"),
+        alpha
+    );
+}
 
 /// MOVE. The bytes really move, the mark of the source it proved really goes,
 /// and — the rule the audit was actually about — the cursor lands on the

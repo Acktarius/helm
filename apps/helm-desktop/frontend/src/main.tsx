@@ -237,7 +237,7 @@ import {
   previewCursorStep,
 } from "./panel/cursorPreview";
 import { focusQuickFilter } from "./panel/quickFilterFocus";
-import { ConflictCard } from "./queue/ConflictCard";
+import { QueueConflictCard } from "./queue/QueueConflictCard";
 import { JobPanel } from "./queue/JobPanel";
 import { ActivityRow } from "./queue/ActivityRow.tsx";
 import { TransferDetails } from "./queue/TransferDetails.tsx";
@@ -5359,14 +5359,9 @@ function App(props: AppProps) {
           </div>
         )}
       </Show>
-      <ConflictCard
+      <QueueConflictCard
         job={focusedConflictJob()}
-        onDismiss={() => queue.dismissConflict()}
-        onResolve={(decision, applyToAll) => {
-          const id = queue.focusedConflictId();
-          if (id == null) return;
-          void queue.resolveConflict(id, decision, applyToAll);
-        }}
+        queue={queue}
       />
       {/* One suspended inline rename. Visible, keyboard-reachable controls —
           "Resume rename" and "Discard" — because a parked draft must never be

@@ -12,7 +12,7 @@ const DECISIONS: ConflictDecision[] = ["Skip", "Overwrite", "Rename", "Fail"];
 export interface ConflictCardProps {
   job: JobInfo | null | undefined;
   onDismiss: () => void;
-  onResolve: (decision: ConflictDecision, applyToAll: boolean) => void;
+  onResolve: (decision: ConflictDecision, applyToAll: boolean, observed: JobInfo) => void;
 }
 
 export function ConflictCard(props: ConflictCardProps) {
@@ -57,7 +57,7 @@ export function ConflictCard(props: ConflictCardProps) {
                     type="button"
                     class="conflict-card__btn"
                     data-decision={decision}
-                    onClick={() => props.onResolve(decision, applyToAll())}
+                    onClick={() => props.onResolve(decision, applyToAll(), job)}
                   >
                     {decision}
                   </button>

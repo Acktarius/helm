@@ -9,16 +9,16 @@
       "writes": "Core cursor, selection, filter and tab commands; rendered terminal cells",
       "reads": "Workspace, bounded ListWindow, PaneChrome, SelectionSummary, current CursorPath, Commands and ResolveChord from the live attached-store layered terminal keymap",
       "uiConsumer": "T01 file workspace",
-      "evidence": "Executed 2.x and 3.1-columns/3.2-chrome/3.3-filter-hints/3.4-workspace-pty receipts; actual renderer cell/style/bounded-read tests; current captures/group03-workspace-hints-fixed-01.json with exact pre/post source+embedded-TOML build hashes and binary SHA, 38 real PTY predicates incl distinctive F11/F12 overrides and live catalog-derived View/Trash hints; original37 stable-state predicates retained; previous native/collector-failure/repaired records preserved; real isolated CLI terminal override/mask/reset/prefix/displacement product proof; final all-surface visual matrix remains required"
+      "evidence": "Executed 2.x and 3.1-columns/3.2-chrome/3.3-filter-hints/3.4-workspace-pty receipts; actual renderer cell/style/bounded-read tests; historical group3 checkpoint captures/group03-workspace-hints-fixed-01.json binds its own pre/post source+embedded-TOML inputs and binary SHA to 38 PTY predicates incl distinctive F11/F12 overrides and catalog-derived View/Trash hints, with original37 state predicates retained. Group4 source changes mean this is NOT current-source dialog/all-journey binary proof. Prior native/collector-failure/repaired records preserved; real isolated CLI terminal override/mask/reset/prefix/displacement proof. Fresh current-build task5.5/task8 all-journey visual matrix remains required."
     },
     {
       "capability": "Addressed name, safety and conflict dialogs",
-      "library": "apps/helm-tui/src/mode.rs; apps/helm-tui/src/app.rs",
-      "runtimeOwner": "helm-tui App dialog input modes and ordinary file/conflict dispatch",
-      "writes": "Captured mkdir/rename/delete target or addressed job conflict; local drafts and typed errors",
-      "reads": "Captured tab/source/entry/selection state, core refusal reason and Job.parked_on",
+      "library": "apps/helm-tui/src/{mode,app}.rs; helm-api ChosenScope; helm-core captured native context/chosen resolution; helm-ops conflict resolution",
+      "runtimeOwner": "App::capture_name_dialog/execute_or_confirm/handle_name_prompt_key/handle_confirm_delete_key/handle_jobs_key; shared Query::ChosenScope and registered file handlers; App conflict modes and typed ResolveConflict -> core dispatch -> ops engine",
+      "writes": "Captured mkdir/rename/Trash/delete request, pinned cancel/conflict job, local draft/error/scroll state; existing operation engine executes actual requests",
+      "reads": "Captured pane/tab/source/listing-generation/selection ownership and native entry token, immutable Find hit, whole bounded core confirmation text, addressed Job generation/parked_on; raw native components stay under core resolution locks",
       "uiConsumer": "T03 dialogs",
-      "evidence": "Executed task 4.x receipts; shell PTY exact destination bytes and durable journal"
+      "evidence": "Current executed 4.1-name-dialog/4.2-safety-dialogs/4.1-find-capture/4.3-conflict-dialog receipts and production App/renderer/Core/CLI domain proofs: native watch interleaves, exact native-name alias bytes, immutable captured Find hit, typed stale/no-job, pinned cancellation/sibling preservation, full text/fixed geometry and same-process conflict generation checked under the engine jobs lock. Final TUI251, API60, Core job-surface13, Ops23+11 and actual CLI reconciliation13 checks passed; desktop generation forwarding has typecheck and23 tests. Windows and Unix raw-name positive proofs separately attributed; initial runtime, compile and supplemental mutation evidence retained. Independent whole-group4 review APPROVED after real desktop rendered-click correction; current downstream47-test suite and typecheck passed. Byte-identical reports/Forge ledgers/independent reviews/prechecks are preserved under design/workspace-refresh/evidence/workspace-tui-redesign/verification/group04/. Source is ready for the coherent scoped commit. Registered open5.5-queue-pty requires freshly rebuilt native F7/rename/dialog/copy/history exact-byte/durable-ID proof; task8 consolidated acceptance remains mandatory."
     },
     {
       "capability": "Authoritative activity, Active/History Jobs and bounded transfer details",
@@ -27,7 +27,7 @@
       "writes": "Addressed shared pause/resume/recovered-resume/cancel/resolve and issue acknowledgement",
       "reads": "QueueSummary, QueueWindow, Job, TransferDetail, FileOutcomeWindow, JobErrors, Undo and recovery",
       "uiConsumer": "T02 Jobs and T01 activity",
-      "evidence": "Executed task 5.x receipts; shell PTY exact bytes, history/details and addressed durable outcomes"
+      "evidence": "PENDING: planned task5.x executed receipts and freshly rebuilt shell PTY exact bytes, history/details and addressed durable outcomes. Group5 source and native acceptance are not implemented/verified yet."
     },
     {
       "capability": "Expanded Find and stable hit/result restoration",
@@ -36,7 +36,7 @@
       "writes": "Typed start/refine/cursor/jump/feed/close/stop/cancel and saved/recent search commands",
       "reads": "FindStatus, FindResults, FindPreview, FindSkipped, extension groups and saved/recent queries",
       "uiConsumer": "T04 Find, fed pane and Commands",
-      "evidence": "Executed 6.1/expanded-Find receipts; search PTY exact hits and addressed fed-tab restoration"
+      "evidence": "PENDING: planned task6.1/expanded-Find executed receipts and current-source search PTY exact hits and addressed fed-tab restoration. Expanded criteria/preset/preview/coverage presentation and acceptance are not delivered yet."
     },
     {
       "capability": "Bounded viewer, quick view, shared search and goto",
@@ -45,7 +45,7 @@
       "writes": "Shared open/close/mode/search/line-offset commands; bounded presentation offsets",
       "reads": "View, QuickView and shared viewer search observations",
       "uiConsumer": "T05 viewer and quick view",
-      "evidence": "Executed task 6.2 receipts; viewer PTY actual content and exact pane restoration"
+      "evidence": "PENDING: planned task6.2 executed receipts and current-source viewer PTY actual content/search/goto and exact pane restoration. Old cached viewer baseline is not redesign acceptance."
     },
     {
       "capability": "Typed Locations/network, saved connection identity, trust and recovery",
@@ -54,7 +54,7 @@
       "writes": "Shared addressed location, saved-record, connection-attempt and recovery commands",
       "reads": "Locations, PaneRoute, NetworkCatalogue, Connections, ConnectionRecord, attempt and recovery snapshots",
       "uiConsumer": "T06 Locations, Network and Connections",
-      "evidence": "Executed 6.3-6.5 receipts; SFTP PTY exact remote bytes, persisted records and changed-key refusal"
+      "evidence": "PENDING: planned task6.3-6.5 executed receipts and current-source typed Network/Server domain fixtures plus SFTP PTY exact remote bytes, stable persisted records and changed-key refusal. Existing baseline stopped after disconnect and did not reach changed-key acceptance."
     },
     {
       "capability": "Shared Favorites picker, revision-aware manager and remote repair",
@@ -63,7 +63,7 @@
       "writes": "Shared folders.open intents, local completion and hotlist revision/Undo mutations",
       "reads": "FolderSearch, FolderContext, FolderOpen, FolderCompletion, FolderFavoriteDraft, Hotlist and Favorite",
       "uiConsumer": "Terminal Favorites picker and separate manager",
-      "evidence": "Executed 6.6-6.8 receipts; Favorites PTY restart, target/revision/source preservation and remote assertions"
+      "evidence": "PENDING: planned task6.6-6.8 executed receipts and current-source Favorites PTY restart, stable target/revision/source preservation and remote assertions. Completed predecessor core/desktop proof is a handoff, not terminal picker/manager acceptance."
     },
     {
       "capability": "Typed persisted Settings, live Help and ordinary Commands",
@@ -72,7 +72,7 @@
       "writes": "Shared UpdateSettings/RebindKey/UnbindKey/ResetKeymap and ordinary selected-command dispatch",
       "reads": "Settings, Commands and ResolveChord with live terminal bindings",
       "uiConsumer": "T07 Settings and T08 Help/Commands",
-      "evidence": "Executed task 7.x receipts; Settings/Help PTY persisted values, failed writes and rebound behavior"
+      "evidence": "PENDING: planned task7.x executed receipts and current-source Settings/Help PTY persisted values, failed writes/Retry, context restoration and actual rebound behavior. Shared stores/live-map primitives exist; required Settings/Help presentation and acceptance remain unimplemented."
     }
   ]
 }

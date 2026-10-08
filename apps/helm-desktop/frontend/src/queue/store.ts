@@ -120,6 +120,7 @@ export interface QueueStore {
     jobId: number,
     decision: ConflictDecision,
     applyToAll: boolean,
+    expectedGeneration?: number,
   ) => Promise<void>;
   dismissConflict: () => void;
   reopenConflict: (jobId: number) => void;
@@ -464,8 +465,9 @@ export function createQueueStore(deps: {
     jobId: number,
     decision: ConflictDecision,
     applyToAll: boolean,
+    expectedGeneration?: number,
   ): Promise<void> {
-    await send(resolveConflictCommand(jobId, decision, applyToAll));
+    await send(resolveConflictCommand(jobId, decision, applyToAll, expectedGeneration));
     conflict.clearAfterResolve(jobId);
   }
 

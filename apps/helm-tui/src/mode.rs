@@ -1,6 +1,6 @@
 //! UI modes — exclusive input focus (normal, quick filter, prompts, conflict).
 
-use helm_api::{JobConflict, JobId, PaneSide, TabId};
+use helm_api::{JobId, PaneSide, TabId};
 
 /// Which interaction mode owns keyboard input.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -8,17 +8,17 @@ pub enum UiMode {
     /// Dual-pane browse: keys feed the keymap resolver.
     #[default]
     Normal,
-    /// Collect a name before `Execute` (mkdir / rename — task 2.3).
+    /// Bounded name dialog; App retains the captured args, target and local error.
     NamePrompt { command_id: String },
-    /// Resolve a parked Ask conflict (task 2.4).
+    /// Inspect a captured parked conflict; App retains facts and local state.
     Conflict { job: JobId },
     /// `file.delete_permanent` or `file.trash` was refused with
     /// `ConfirmationRequired`; `y` re-issues `command_id` with
-    /// `{"confirmed": true}` (finding F39, extended to `file.trash` by
+    /// the retained arguments/captured scope plus `confirmed:true` (finding F39, extended to `file.trash` by
     /// confirm-trash-delete task 4.1). `command_id` is the exact id that was
     /// refused — never a rewritten one — so `y` always re-dispatches the
     /// same command the keypress requested. `reason` is core's own
-    /// `ApiError::reason` text, carried through so the bottom-line prompt
+    /// `ApiError::reason` text, carried through so the scrollable dialog
     /// can distinguish an ordinary trash from one where core says a
     /// permanent-fallback subset would be involved (`confirm_trash_prompt`).
     ConfirmDelete {
@@ -87,45 +87,12 @@ pub fn name_prompt_label(command_id: &str) -> &'static str {
     }
 }
 
-/// Human-readable collision line for the conflict banner.
-pub fn format_conflict_body(collision: Option<&JobConflict>) -> String {
-    match collision {
-        None => "Destination already exists.".to_string(),
-        Some(c) => {
-            let kind = if c.existing_is_dir {
-                " (directory)"
-            } else {
-                ""
-            };
-            let dest = format!("destination {}{kind}", c.target.as_str());
-            if let Some(source) = &c.source {
-                format!(
-                    "Source {} collides with {dest} — {} bytes.",
-                    source.as_str(),
-                    c.existing_size
-                )
-            } else {
-                format!(
-                    "Destination {}{kind} already exists — {} bytes.",
-                    c.target.as_str(),
-                    c.existing_size
-                )
-            }
-        }
-    }
-}
-
-/// Conflict banner key hints (local keys, not keymap).
-pub fn conflict_key_hints() -> &'static str {
-    "[o/1] Overwrite  [s/2] Skip  [r/3] Rename  [f/4] Fail  [Esc] Dismiss"
-}
-
-/// Bottom-line prompt for a `ConfirmationRequired` permanent delete.
+/// Confirmation wording for a `ConfirmationRequired` permanent delete.
 pub fn confirm_delete_prompt(target: &str) -> String {
     format!("Permanently delete {target}? This cannot be undone.  [y] Delete  [n/Esc] Cancel")
 }
 
-/// Bottom-line prompt for a `ConfirmationRequired` refusal of `file.trash`
+/// Confirmation wording for a `ConfirmationRequired` refusal of `file.trash`
 /// (confirm-trash-delete task 4.1, os-trash spec).
 ///
 /// Trash is recoverable — targets land in the OS trash — so the default
@@ -138,8 +105,8 @@ pub fn confirm_delete_prompt(target: &str) -> String {
 /// branch). Detecting that case by re-deriving core's wording here would
 /// drift out of sync with it, so this checks for core's own marker phrase
 /// and, when present, surfaces `reason` verbatim instead of inventing a
-/// paraphrase that could end up contradicting it. The bottom line is one
-/// line, so there is no room to show both.
+/// paraphrase that could end up contradicting it. The scrollable dialog also
+/// preserves the full core target/reason with a separate fixed action footer.
 pub fn confirm_trash_prompt(target: &str, reason: &str) -> String {
     if reason.to_lowercase().contains("permanently deleted") {
         format!("{reason}  [y] Trash  [n/Esc] Cancel")

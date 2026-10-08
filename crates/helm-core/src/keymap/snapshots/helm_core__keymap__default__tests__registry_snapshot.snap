@@ -1173,8 +1173,137 @@ expression: rendered
     "id": "file.delete_permanent",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Confirmation flag for `file.delete_permanent` (Shift+Delete).\n\nDefaults to unconfirmed (`confirmed: false`) — the os-trash spec's \"Permanent delete requires explicit confirmation while configured\": the `[safety] confirm_permanent_delete` setting (on by default) refuses an unconfirmed call with a typed `ConfirmationRequired` error naming the target, and a frontend that gets that back re-issues the SAME command id with `{\"confirmed\": true}`.\n\nDeserializes from JSON `null` as well as `{}` (both -> unconfirmed) — same shape and same reason as [`FileEditArgs`]: the shipped `Shift+Delete` keymap chord carries no fixed args, so it dispatches `null`, and this type has to accept that or the binding breaks at keypress (and `Registry::validate_args` would refuse to let it be rebound at all — see that method's doc comment). Confirmation is not a keymap concept — no chord ever carries `{\"confirmed\": true}` — so `null`/`{}` always means unconfirmed; only an explicit wire-level re-dispatch can confirm.\n\nThe hand-written `Raw` shape denies unknown fields (unlike `FileEditArgs`'s): `file.delete_permanent` is probed by `helm-core/tests/file_commands.rs`'s generic bad-arguments check, which expects `{\"name\": 42}` refused as `InvalidArguments` for every probed `file.*` command, and an unknown field silently ignored would accept it instead.",
+      "definitions": {
+        "ChosenScope": {
+          "additionalProperties": false,
+          "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address one append-only stable hit.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "source": {
+              "$ref": "#/definitions/ChosenSource"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "source",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "ChosenSource": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "cursor_token": {
+                  "description": "Present only when the cursor, rather than marks, is chosen.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "epoch": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "generation": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "directory"
+                  ],
+                  "type": "string"
+                },
+                "selection_revision": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "source_id": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "epoch",
+                "generation",
+                "kind",
+                "selection_revision",
+                "source_id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "hit": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "find"
+                  ],
+                  "type": "string"
+                },
+                "source_id": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "hit",
+                "kind",
+                "source_id"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Confirmation flag for `file.delete_permanent` (Shift+Delete).\n\nDefaults to unconfirmed (`confirmed: false`) — the os-trash spec's \"Permanent delete requires explicit confirmation while configured\": the `[safety] confirm_permanent_delete` setting (on by default) refuses an unconfirmed call with a typed `ConfirmationRequired` error naming the target, and a frontend that gets that back re-issues the SAME command id with `{\"confirmed\": true}`.\n\nDeserializes from JSON `null` as well as `{}` (both -> unconfirmed) — same shape and same reason as [`FileEditArgs`]: the shipped `Shift+Delete` keymap chord carries no fixed args, so it dispatches `null`, and this type has to accept that or the binding breaks at keypress (and `Registry::validate_args` would refuse to let it be rebound at all — see that method's doc comment). Confirmation is not a keymap concept — no chord ever carries `{\"confirmed\": true}` — so `null`/`{}` always means unconfirmed; only an explicit wire-level re-dispatch can confirm.\n\nThe hand-written `Raw` shape denies unknown fields (unlike `FileEditArgs`'s): `file.delete_permanent` is probed by `helm-core/tests/file_commands.rs`'s generic bad-arguments check, which expects `{\"name\": 42}` refused as `InvalidArguments` for every probed `file.*` command, and an unknown field silently ignored would accept it instead.\n\nA supplied `capture` pins the chosen scope through confirmation. Its absence retains current-selection behavior; a null or malformed capture is refused. The bounded envelope never exports selected paths or IDs.",
       "properties": {
+        "capture": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ChosenScope"
+            }
+          ],
+          "description": "Optional pinned scope. Omission preserves legacy current-selection semantics."
+        },
         "confirmed": {
           "default": false,
           "description": "Explicit confirmation. Omitted / `false` -> unconfirmed.",
@@ -1561,6 +1690,106 @@ expression: rendered
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "definitions": {
+        "ChosenScope": {
+          "additionalProperties": false,
+          "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address one append-only stable hit.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "source": {
+              "$ref": "#/definitions/ChosenSource"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "source",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "ChosenSource": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "cursor_token": {
+                  "description": "Present only when the cursor, rather than marks, is chosen.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "epoch": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "generation": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "directory"
+                  ],
+                  "type": "string"
+                },
+                "selection_revision": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "source_id": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "epoch",
+                "generation",
+                "kind",
+                "selection_revision",
+                "source_id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "hit": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "find"
+                  ],
+                  "type": "string"
+                },
+                "source_id": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "hit",
+                "kind",
+                "source_id"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "PaneSide": {
           "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
           "oneOf": [
@@ -1588,6 +1817,14 @@ expression: rendered
             "string",
             "null"
           ]
+        },
+        "find_capture": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ChosenScope"
+            }
+          ],
+          "description": "Optional fed-Find ownership from Query::ChosenScope. Only its Find variant is valid here; rename addresses one hit, never directory marks."
         },
         "generation": {
           "format": "uint64",
@@ -1650,8 +1887,137 @@ expression: rendered
     "id": "file.trash",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ChosenScope": {
+          "additionalProperties": false,
+          "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address one append-only stable hit.",
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "source": {
+              "$ref": "#/definitions/ChosenSource"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "source",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "ChosenSource": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "cursor_token": {
+                  "description": "Present only when the cursor, rather than marks, is chosen.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "epoch": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "generation": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "directory"
+                  ],
+                  "type": "string"
+                },
+                "selection_revision": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "source_id": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "epoch",
+                "generation",
+                "kind",
+                "selection_revision",
+                "source_id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "hit": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "find"
+                  ],
+                  "type": "string"
+                },
+                "source_id": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "hit",
+                "kind",
+                "source_id"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
       "description": "Confirmation flag for `file.trash` (F8/Delete).\n\nMirrors [`DeletePermanentArgs`] exactly — same defaulting, same null/`{}` tolerance, same `deny_unknown_fields` — for the same reasons: os-trash spec's \"`file.trash` SHALL accept a confirmation argument defaulting to unconfirmed\", and the shipped F8/Delete keymap chords dispatch with no fixed args, so this type has to accept `null`/`{}` as unconfirmed or those bindings break at keypress. Confirmation is not a keymap concept — no chord ever carries `{\"confirmed\": true}` — so `null`/`{}` always means unconfirmed; only an explicit wire-level re-dispatch can confirm.\n\n`deny_unknown_fields` for the same reason as `DeletePermanentArgs`'s own: `helm-core/tests/file_commands.rs`'s generic bad-arguments probe dispatches every probeable `file.*` command with `{\"name\": 42}` and requires a typed `InvalidArguments` refusal.",
       "properties": {
+        "capture": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ChosenScope"
+            }
+          ],
+          "description": "Optional pinned scope; malformed supplied scopes are never legacy calls."
+        },
         "confirmed": {
           "default": false,
           "description": "Explicit confirmation. Omitted / `false` -> unconfirmed.",

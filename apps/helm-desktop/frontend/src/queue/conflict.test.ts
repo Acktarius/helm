@@ -141,4 +141,10 @@ describe("resolveConflictCommand", () => {
       ResolveConflict: { job: 9, decision: "Skip", apply_to_all: true },
     });
   });
+
+  it("carries the rendered generation without changing legacy commands", () => {
+    expect(resolveConflictCommand(9, "Overwrite", true, 37)).toEqual({
+      ResolveConflict: { job: 9, decision: "Overwrite", apply_to_all: true, expected_generation: 37 },
+    });
+  });
 });

@@ -150,6 +150,16 @@ describe("createQueueStore control dispatch", () => {
     expect(store.focusedConflictId()).toBeNull();
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  it("forwards the caller's displayed generation through the ordinary dispatcher", async () => {
+    const sent: Command[] = [];
+    const store = createQueueStore({
+      query: async () => ({ Jobs: [] }),
+      dispatch: async (c) => { sent.push(c); return null; },
+    });
+    await store.resolveConflict(8, "Overwrite", false, 37);
+    expect(sent).toEqual([{ ResolveConflict: { job: 8, decision: "Overwrite", apply_to_all: false, expected_generation: 37 } }]);
+  });
 });
 
 describe("createQueueStore startup show-and-wait", () => {

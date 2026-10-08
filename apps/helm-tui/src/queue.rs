@@ -30,6 +30,7 @@ pub(crate) fn conflict_job_command(job: &JobInfo, key: char) -> Option<Command> 
         job: job.id,
         decision,
         apply_to_all: false,
+        expected_generation: Some(job.generation),
     })
 }
 
@@ -374,6 +375,7 @@ mod tests {
                     job: waiting.id,
                     decision,
                     apply_to_all: false,
+                    expected_generation: Some(waiting.generation),
                 })
             );
         }

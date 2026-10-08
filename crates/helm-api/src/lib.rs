@@ -656,6 +656,11 @@ pub enum Command {
         decision: ConflictDecision,
         #[serde(default)]
         apply_to_all: bool,
+        /// Generation of the displayed parked job, checked atomically with
+        /// resolution. Omission retains legacy current-conflict semantics.
+        /// A live process observation fence, not a durable/restart CAS token.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_generation: Option<u64>,
     },
     /// Record that this session has seen `job`'s terminal issues as of
     /// `version` — the failure count the caller actually displayed
@@ -1049,9 +1054,39 @@ pub struct FileToolWindow {
     pub error: Option<String>,
 }
 
+/// Read-only ownership of a destructive chosen set. No selected paths or IDs
+/// cross the wire. Directory captures conservatively require an unchanged
+/// listing and selection; Find captures address one append-only stable hit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChosenScope {
+    pub pane: PaneSide,
+    pub tab: TabId,
+    pub source: ChosenSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChosenSource {
+    Directory {
+        source_id: u64,
+        generation: u64,
+        epoch: u64,
+        selection_revision: u64,
+        /// Present only when the cursor, rather than marks, is chosen.
+        cursor_token: Option<String>,
+    },
+    Find {
+        source_id: u64,
+        hit: u64,
+    },
+}
+
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// Capture the active chosen source without changing marks or cursor.
+    ChosenScope,
     FolderFavoriteDraft {
         source: CapturedFolderPane,
     },
@@ -1690,6 +1725,8 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    /// Answers [`Query::ChosenScope`].
+    ChosenScope(ChosenScope),
     FolderFavoriteDraft(FolderFavoriteDraft),
     FolderDestination(ResolvedFolderDestination),
     FolderOpen(FolderOpenResult),
@@ -8028,6 +8065,7 @@ mod tests {
             job: JobId::new(1),
             decision: ConflictDecision::Overwrite,
             apply_to_all: true,
+            expected_generation: Some(3),
         };
 
         // Both halves survive a round trip through text, which is the only
@@ -8057,6 +8095,7 @@ mod tests {
                 job: JobId::new(1),
                 decision: ConflictDecision::Skip,
                 apply_to_all: false,
+                expected_generation: None,
             },
             "an omitted apply_to_all must mean *this one*, never *all of them*"
         );

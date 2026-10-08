@@ -15,9 +15,37 @@ Commands that require a name SHALL open a bounded input dialog before dispatch. 
 - **WHEN** a user resizes while editing a name or inspecting a conflict
 - **THEN** the draft and addressed target remain unchanged, background keys do not execute, and Escape dismisses without resolving the job
 
+#### Scenario: Conflict facts and choices retain one addressed observation
+- **WHEN** a conflict dialog opens and another job arrives, queue order changes or the captured job advances or terminates
+- **THEN** source/target/existing-kind/size and job ID stay captured, missing facts are labelled unavailable, the old decision cannot resolve a different conflict, and refusal retains local inspection/apply-to-all state until explicit dismissal and review
+
+#### Scenario: Explicit review refreshes only the captured job
+- **WHEN** v Review is used after the captured job advances to a new parked conflict
+- **THEN** a bounded query for that same ID refreshes facts/generation and resets action/apply-to-all focus; terminal or missing jobs refuse without reopening work or retargeting another job
+
+#### Scenario: Conflict controls remain reachable in a short terminal
+- **WHEN** the dialog resizes through wide, narrow and 24x6 geometry
+- **THEN** its full escaped body remains scrollable, fixed overwrite/skip/rename/fail actions and apply-to-all stay reachable, Tab/Shift+Tab changes action focus, and initial Enter leaves the job parked
+
 #### Scenario: Destructive decision remains readable
 - **WHEN** a confirmation includes long targets or a permanent-delete subset
 - **THEN** its full reason is inspectable, actions remain reachable, the existing y/n behavior is retained, and Enter on initial focus cannot authorize destruction
+
+#### Scenario: Confirmation retains its captured action after refusal
+- **WHEN** cursor, marks, tab, listing source or a watch replacement changes after a destructive confirmation opens
+- **THEN** y/Y resubmits the original command and bounded capture, typed refusal retains its exact core target/reason and local error, no destructive job is queued, and n/N/Escape dismisses without restoring old marks or dispatching background actions
+
+#### Scenario: Cancel confirmation pins the original job
+- **WHEN** queue reorder, completion, selection change or resize occurs while cancel confirmation is open
+- **THEN** y/Y addresses the job ID captured on opening, current/terminal outcome remains authoritative, Enter cannot cancel and n/N/Escape leaves the job unchanged
+
+#### Scenario: Name dialog captures the displayed Find source
+- **WHEN** rename opens over fed Find results with unrelated underlying directory marks
+- **THEN** its target and capture identify the visible full-path hit; later cursor movement retains that original addressed hit, submission renames within its parent and underlying marks/bytes survive
+
+#### Scenario: Find rename refusal preserves the edit
+- **WHEN** the search session is cancelled/replaced, results close or the captured route changes while a name dialog is open
+- **THEN** Enter queues no job and retains the exact original arguments, target, draft and typed local error through resize; Escape dismisses to current browse focus
 
 ### Requirement: The TUI exposes aggregate queue progress
 The TUI SHALL render an always-visible activity strip derived from authoritative bounded queue queries, not event payload detail. One unfinished job SHALL have its own label, state and progress. Two SHALL have separate rows when terminal height permits; otherwise the priority job and remaining count SHALL be shown. Many SHALL show the priority job and an authoritative unfinished count with access to the full Jobs panel. Awaiting-decision and failed outcomes SHALL remain visible ahead of ordinary progress. Any aggregate progress SHALL include active jobs only, never terminal jobs. Unknown totals SHALL render as indeterminate, and a missing engine SHALL render writes-unavailable with its reason. Global Undo SHALL retain its authoritative availability and refusal behavior.

@@ -192,8 +192,11 @@ the frontend never reads the setting to decide whether to ask). The desktop also
 toggle now, in the Config UI's General section.
 
 In **`helm-tui`** the same conversation exists since F39 closed (2026-08-11): `Shift+Delete`
-at the shipped default parks behind a bottom-line prompt naming the target — `y` re-issues
-`file.delete_permanent` with `confirmed: true`, `n`/`Esc` cancels with nothing deleted. As on
+at the shipped default opens a bounded confirmation dialog with captured target ownership and
+scrollable full core text. Fixed `y`/`n` actions confirm or cancel; initial Enter leaves the action
+unconfirmed, and `Esc` cancels with nothing deleted. `y` re-issues `file.delete_permanent` with
+`confirmed: true` and the capture.
+Resize retains the target and local refusal; stale ownership queues nothing. As on
 the desktop, core owns the policy; the TUI never reads the setting to decide whether to ask.
 Setting `helm-cli settings set safety.confirm_permanent_delete false` still turns the refusal
 off everywhere at once, for users who prefer not to be asked.
@@ -206,7 +209,8 @@ silence trash prompts, and vice versa. On the desktop, `F8` / `Delete` raise
 the same confirm-delete prompt component `Shift+Delete` uses, worded for
 trash ("Delete to Trash?", never claiming permanence) and naming the target;
 accepting re-issues `file.trash` with `confirmed: true`. `helm-tui` has the
-same y/n bottom-line prompt for `F8`/`Delete`. Independently of the setting,
+same bounded confirmation dialog for `F8`/`Delete`, retaining the captured target and local
+refusal across resize. Independently of the setting,
 a target whose provider cannot resolve an OS path (an archive member, most
 remote paths) always asks before trashing, because ADR-0029 sends exactly
 those targets through a permanent `VfsProvider::delete` instead of the OS
@@ -576,6 +580,10 @@ Exports and imports accept at most 16,384 entries and an 8 MiB encoded UTF-8 pay
 File imports scan storage on the queue's bounded workers, so a stalled source does not hold the workspace lock. Accepted requests survive restart even if planning was unfinished. Queue journals now use format 3; opening a v1/v2 journal appends a durable version transition before new records. Older Helm binaries refuse upgraded queues instead of interpreting pending plans as completed empty jobs.
 For rendered-row handoffs, use `query-api` with `ExportFiles` and the pane/tab plus `source_id` and `generation` from `ListWindow`, optional `fallback_index`, and explicit `require_native`. The source identity distinguishes replaced listings/searches even when their generation numbers match; legacy windows with no identity cannot authorize exports. Find-result exports use the hit's full path. Imports refuse a changed destination tab/path and do not target search-result overlays.
 
+For held Trash/permanent-delete confirmations, `query-api "ChosenScope"` returns a bounded `ChosenScope` result. Send that scope unchanged as `capture` on the ordinary `exec file.trash` or `exec file.delete_permanent`, first unconfirmed to obtain core's exact target/reason, then with `confirmed:true`. Directory scopes bind pane/tab/source, listing generation/epoch and selection revision, with one cursor object token only when no marks are chosen. A fed-Find scope binds its search source and stable hit, never the underlying directory marks. Changed ownership returns a typed stale/generation refusal and queues nothing. Cancel and reopen to refresh; do not recreate old marks. Core still lists at most five confirmation paths and otherwise summarizes count/common folder. This captures request creation, not later physical filesystem path changes. Existing null/empty/confirmed-only callers that omit `capture` retain current-selection semantics; supplied null/malformed captures are refused. The terminal retains stale prompts locally and offers fixed y/n actions with scrollable full core text.
+
+For rename over fed Find results, send that query's Find scope as `find_capture` with the new `name` to ordinary `exec file.rename`. It pins the original hit even if the Find cursor moves within that same live session, and renames it in its own parent. Closing results, cancelling/replacing the search or changing its owner refuses with no job. Directory captures are invalid for this field; ordinary captured Directory rename keeps its existing row/generation/source/token fields and resolves the native source under the same lock. Omitted `find_capture` retains historical name-only behavior: Find supplies the current full-path source but the destination remains the active tab directory. The TUI name dialog supplies captured ownership and retains stale drafts locally.
+
 `query properties-route left` answers which Properties dialog the pane's chosen set would open, and why, without opening anything: `{"route":"System","reason":null,"paths":[…]}` when every entry has an OS path, the set fits the 32-item bound and the platform route answers, otherwise `{"route":"Fallback","reason":"System dialog unavailable for these files: …","paths":[]}`. The path list is all or nothing — a mixed set is never split, and no entry is dropped to make the system route apply. Asking has no side effect: it opens no window, reads no file contents and changes nothing on disk, so the same question answers the same way twice. The equivalent typed call is `query-api {"PropertiesRoute":{"source":SOURCE,"probe_support":true}}`. `probe_support` decides whether the answer includes a **native availability probe** (bounded at 5 s on Linux — two session-bus questions at 2 s each plus grace); `helm-cli` sets it because a scripted session holds no UI lock, and the desktop leaves it `false` because that query is answered under its one workspace lock. It defaults to `false` for any client that omits it. Product-loop coverage lives in `openspec/changes/**/system-file-properties/scripts/e2e-system-file-properties.mjs`; the system-route case needs a session bus with an `org.freedesktop.FileManager1` implementation, while every fallback case is deterministic.
 
 The desktop shell asks the same query, then hands the reported paths to its `show_system_properties` command, which calls the platform port on a blocking worker — off the workspace lock, so a file manager that takes seconds to answer cannot stall navigation. That handoff is fire-and-forget: success means the platform accepted the request, never that a window is on screen, and Helm neither owns, tracks nor closes it. It does carry an activation token minted from Helm's own window (an X11 startup-notification id stamped with the X server's clock, or a Wayland `xdg-activation-v1` token), which is what lets the desktop bring the dialog to the front instead of opening it behind Helm; whether it finally focuses it, and where it puts it, stay the desktop's call. A token that cannot be minted is simply absent and the handoff still happens. A rejected handoff carries the platform's own reason into Helm's bounded dialog, which is also how the desktop learns the route is missing at all.
@@ -595,6 +603,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `exec <command-id>` | Run a registry command with no arguments |
 | `exec <command-id> <json>` | Run a command with a JSON argument object |
 | `command <JSON Command>` | Dispatch a typed shared API command, print its result, and settle queued work |
+| `command-nowait <JSON Command>` | The same typed dispatch and errors, without settling background work; poll with `query-api` |
 | `query-api <JSON Query>` | Issue an addressed shared API query and print `result: <json>` |
 | `wait-file-tool <id>` | Poll a file-tool request for up to 30 seconds; print its first bounded page, and fail on a failed request or timeout |
 | `query export <pane>` | Print `export: <json>` containing the coherent chosen set, exact names/VPaths and available native paths |
@@ -2261,7 +2270,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `select.context_prepare` | — (pointer/menu) | Capture the marked batch, or the pointed row alone when unmarked; prints `context-scope: <json>` from `helm-cli workspace exec`. Pair with `select.context_validate`. `{"folder":true}` captures the current folder instead (no index, marks untouched; the scope carries `folder`), which stays valid until the tab, path or listing changes |
 | `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job. Optional `{"destination":{"pane":…,"tab":N,"path":"…","source_id":N?,"row":{"index":N,"generation":N,"entry_token":"…"?}?}}` is a captured drop target (the same shape as `ImportFiles.destination`): a real child directory row targets that child; no row, or a file or symlink row, targets that pane's folder; the `..` row, a changed tab/folder/listing, a replaced row or the active pane itself refuses with no job |
 | `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
-| `file.rename` | `Shift+F6` | `{"name":"…","index":N?,"generation":N?,"source_id":N?,"pane":…?,"tab":N?,"entry_token":"…"?}`; `index` / `generation` / `source_id` select the **captured** row (the desktop's inline editor always sends all three plus `entry_token`) and omitting all three keeps the cursor-entry meaning (`helm-cli` / TUI). `pane` / `tab` are scope checks only and never select a row by themselves. `entry_token` is core's opaque object token for the captured row, checked under the same lock hold that resolves it. Single rename is inline; `file.multi_rename.*` keeps its preview dialog |
+| `file.rename` | `Shift+F6` | `{"name":"…","index":N?,"generation":N?,"source_id":N?,"pane":…?,"tab":N?,"entry_token":"…"?,"find_capture":…?}`; Directory row identity selects the captured native row under one validation lock. Optional `find_capture` addresses a captured fed Find hit in its own parent even after cursor movement. Omitted identity keeps historical cursor-source/active-tab-destination behavior. Desktop uses inline Directory identity; TUI dialogs supply the displayed source capture. `file.multi_rename.*` keeps its preview dialog |
 | `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — registers the command `ARCHITECTURE.md` §7.2 promises exists, but does not close it: the handler resolves and discards the path, no frontend consumes `Query::CursorPath` to write it anywhere, and no chord is bound by default because binding one would be a keystroke to nothing |
 | `file.mkdir` | `F7` | `{"name":"…"}` |
 | `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
@@ -2345,8 +2354,8 @@ it does not launch an editor (`F4` / `file.edit` is the edit path).
 sends: `index`, `generation` and `source_id` select the captured row rather than the live cursor, and
 a capture whose listing moved on is refused with a typed error instead of renaming whatever now sits
 there. `pane` and `tab` are scope checks only — supplying them alone does **not** select a row.
-Omitting all three selecting fields keeps the historical cursor-entry meaning above, which is what
-`helm-cli` and the TUI use. **Single rename is inline in the desktop** (the row's filename cell);
+Omitting all three selecting fields and `find_capture` keeps the historical cursor-entry meaning above.
+The TUI's name dialog supplies captured Directory or Find ownership. **Single rename is inline in the desktop** (the row's filename cell);
 **batch rename keeps its preview dialog** — `file.multi_rename.preview` / `.apply` are unchanged,
 and marks never turn a single rename into a batch.
 
@@ -2356,8 +2365,9 @@ separates "the same row" from "a different object now sitting at the same index 
 — a freed listing slot is recycled by the next insert, so a position and a basename are not
 identity. Core checks the token under the same lock hold that resolves the row, so a slot recycled
 between the editor's own refresh check and the dispatch refuses with `ContextScopeStale` instead of
-renaming the replacement. A frontend never parses the token; `helm-cli` and the TUI omit it and keep
-the historical index/generation/source behaviour.
+renaming the replacement. A frontend never parses the token; CLI callers may omit it for historical
+index/generation/source behavior, while the TUI Directory dialog supplies it. Core copies the native
+basename in that same lock hold, so a lossy display alias cannot redirect captured rename.
 
 The new basename is validated the same way for every entry point, and two of those rules are
 cross-platform decisions rather than platform facts:
@@ -2764,10 +2774,20 @@ file, recorded only when `[find] record_recent_searches = true` in `settings.tom
   `Num +`/`Num −` are also bound to `+`/`-`; `Ctrl+Z` reaches the same global `file.undo` command)
 - `Tab` switches panes; `F5`/`F6`/`F7`/`F8` submit copy/move/mkdir/trash through the attached
   engine (`ConflictPolicy::Ask`)
-- `F7` and `Shift+F6` open an inline **name prompt** on the status line (Enter confirms, Esc
-  cancels)
-- Parked conflicts show a **conflict banner** (`o`/`s`/`r`/`f` or `1`–`4` to resolve, Esc to
+- `F7` and `Shift+F6` open a bounded **name dialog** with captured folder/rename ownership,
+  scrollable target and local errors, and fixed name input/actions. Enter submits the retained
+  draft; Esc cancels. Resize preserves the draft and target; stale ownership refuses locally
+  without retargeting the operation. Below 24×6, resize guidance and Esc remain available.
+- Parked conflicts show a bounded, scrollable decision dialog (`o`/`s`/`r`/`f` or `1`–`4` to resolve, Esc to
   dismiss without resolving)
+- The conflict dialog captures one exact job's source, destination, existing kind/size and
+  observed generation. Missing source facts/times are labelled unavailable. PgUp/PgDn inspect
+  the full text; Tab/Shift+Tab move between fixed actions, initial Enter keeps work parked,
+  and `a` toggles apply-to-all for later conflicts in this job only. Resize retains the
+  captured facts and choice. Background changes produce a local refusal instead of carrying
+  an old choice to a new collision; `v Review` explicitly reads the same job's current conflict
+  and resets action/apply-to-all focus. Missing or finished jobs refuse review. Escape
+  dismisses the dialog and leaves the job alone.
 - The queue strip is always visible and distinguishes unavailable, waiting, failed, active, and
   idle states without pretending unknown progress is zero percent. It also shows the bounded
   global undo query state; `Ctrl+Z` submits one reverse job only when Ready, while Empty, Busy,

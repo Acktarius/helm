@@ -1221,6 +1221,7 @@ Stdin grammar:
   query find-preview --session N --hit H   # one hit's bounded text context (F3 preview)
   query-api <JSON-encoded Query>   # any Query variant, e.g. RecoverySnapshot/RestoreSnapshot
   command <JSON-encoded Command>   # any Command variant, e.g. StopRecoveryAttempt
+  command-nowait <JSON-encoded Command>   # typed dispatch without settling background jobs
 
 Pane directives require the literal side `left` or `right`."
     )]
@@ -4280,6 +4281,7 @@ enum Directive {
     /// `command <JSON Command>`: submit a typed API command and settle jobs.
     Command {
         command: Command,
+        settle: bool,
     },
     /// `query-api <JSON Query>`: issue an exact addressed API query.
     QueryApi {
@@ -4913,8 +4915,8 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
     let rest = head.next().unwrap_or("").trim();
     match keyword {
         "wait-file-tool" => rest.parse().map(|request_id| Directive::WaitFileTool { request_id }).map_err(|_| CliError::Msg("wait-file-tool requires a numeric request id".into())),
-        "command" => serde_json::from_str(rest)
-            .map(|command| Directive::Command { command })
+        "command" | "command-nowait" => serde_json::from_str(rest)
+            .map(|command| Directive::Command { command, settle: keyword == "command" })
             .map_err(|error| CliError::Msg(format!("invalid JSON Command: {error}"))),
         "query-api" => serde_json::from_str(rest)
             .map(|query| Directive::QueryApi { query })
@@ -5113,7 +5115,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `command-nowait`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -6102,7 +6104,7 @@ pub fn run_workspace_with_queue(
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
             }
-            Directive::Command { command } => {
+            Directive::Command { command, settle } => {
                 let result = handle_command(&mut ws, &ctx.registry, command);
                 let pending = ws.take_pending_executable_launch();
                 let result = helm_core::merge_pending_executable_launch(result, pending)
@@ -6110,8 +6112,10 @@ pub fn run_workspace_with_queue(
                 if let Some(result) = result {
                     print!("{}", json_record("result", &result)?);
                 }
-                settle_workspace_queue(&mut ws, &ctx, &mut reported_through)?;
-                wait_workspace_ready(&mut ws, &ctx)?;
+                if settle {
+                    settle_workspace_queue(&mut ws, &ctx, &mut reported_through)?;
+                    wait_workspace_ready(&mut ws, &ctx)?;
+                }
             }
             Directive::QueryApi { query } => {
                 let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
@@ -9287,6 +9291,7 @@ impl QueueSession {
             job: id,
             decision,
             apply_to_all,
+            expected_generation: None,
         })?;
         self.show(id)
     }
@@ -10060,6 +10065,40 @@ mod tests {
         assert!(
             parse_directive("query discovered-locations left").is_err(),
             "the workspace-scoped query must not accept a pane"
+        );
+    }
+
+    #[test]
+    fn conflict_dialog_typed_directives_preserve_legacy_settling() {
+        for (keyword, settle) in [("command", true), ("command-nowait", false)] {
+            let command = Command::ResolveConflict {
+                job: JobId::new(7),
+                decision: ConflictDecision::Skip,
+                apply_to_all: false,
+                expected_generation: Some(9),
+            };
+            let line = format!(
+                "{keyword} {}",
+                serde_json::to_string(&command).expect("command JSON")
+            );
+            assert_eq!(
+                parse_directive(&line).expect("typed command"),
+                Directive::Command { command, settle }
+            );
+            assert!(parse_directive(&format!("{keyword} {{broken")).is_err());
+        }
+        assert_eq!(
+            parse_directive("command {\"ResolveConflict\":{\"job\":7,\"decision\":\"Skip\"}}")
+                .expect("old grammar"),
+            Directive::Command {
+                command: Command::ResolveConflict {
+                    job: JobId::new(7),
+                    decision: ConflictDecision::Skip,
+                    apply_to_all: false,
+                    expected_generation: None
+                },
+                settle: true,
+            }
         );
     }
 

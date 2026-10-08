@@ -20,9 +20,9 @@
 
 ## 4. Make prompts and decisions readable
 
-- [ ] 4.1 Replace status-line name prompts with bounded dialogs; preserve names, command args, validation, focus return and F7/rename domain effects.
-- [ ] 4.2 Render trash/permanent-delete/cancel confirmations with inspectable full targets and fixed actions; preserve y/n, core policy and non-destructive initial focus with regression tests that fail first.
-- [ ] 4.3 Render conflict facts and valid choices; preserve job ID, Escape-without-resolution, long safety text, resize drafts and input ownership under background updates.
+- [x] 4.1 Replace status-line name prompts with bounded dialogs; preserve names, command args, validation, focus return and F7/rename domain effects.
+- [x] 4.2 Render trash/permanent-delete/cancel confirmations with inspectable full targets and fixed actions; preserve y/n, core policy and non-destructive initial focus with regression tests that fail first.
+- [x] 4.3 Render conflict facts and valid choices; preserve job ID, Escape-without-resolution, long safety text, resize drafts and input ownership under background updates.
 
 ## 5. Redesign operations and recovery
 
