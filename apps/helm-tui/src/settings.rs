@@ -1,0 +1,936 @@
+//! Terminal Settings screen. The shared settings store owns the values.
+
+use std::path::Path;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use helm_api::{
+    Command, DensityChoice, IconSizeChoice, KeymapPreset, SettingsSnapshot, SortDirection, SortKey,
+    ThemeChoice, ViewerDefaultMode,
+};
+use ratatui::layout::Rect;
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+
+use crate::presentation;
+use crate::theme::TuiTheme;
+
+const SAMPLE_CURSOR: &str = "> Sample report.txt";
+const SAMPLE_SELECTED: &str = "* Sample notes.txt";
+const SAMPLE_PLAIN: &str = "  Sample plans";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Appearance,
+    Keymap,
+    Tools,
+    General,
+}
+
+const SECTIONS: [Section; 4] = [
+    Section::Appearance,
+    Section::Keymap,
+    Section::Tools,
+    Section::General,
+];
+
+impl Section {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Keymap => "Keymap",
+            Self::Tools => "Tools",
+            Self::General => "General",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Search,
+    Field(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Normal,
+    Selected,
+    Error,
+    SampleCursor,
+    SampleSelected,
+    SamplePlain,
+}
+
+struct Row {
+    text: String,
+    role: Role,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RebindRequest {
+    Rebind { chord: String, command: String },
+    Missing { id: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsAction {
+    Stay,
+    Close,
+    Save,
+    Retry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldId {
+    Theme,
+    Preset,
+    Editor,
+    Capture,
+    Command,
+    Display,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Edits {
+    theme: Option<ThemeChoice>,
+    preset: Option<KeymapPreset>,
+    editor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Capture {
+    Idle,
+    Armed,
+    Held,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SettingsScreen {
+    section: Section,
+    query: String,
+    focus: Focus,
+    loaded: Option<SettingsSnapshot>,
+    load_error: Option<String>,
+    settings_path: String,
+    keymap_note: Option<String>,
+    edits: Edits,
+    capture: Capture,
+    captured: Option<String>,
+    command_target: String,
+    save_error: Option<String>,
+    saved: bool,
+    io_failed: bool,
+}
+
+impl SettingsScreen {
+    pub(crate) fn open(
+        loaded: Result<SettingsSnapshot, String>,
+        settings_path: String,
+        keymap_note: Option<String>,
+    ) -> Self {
+        let (loaded, load_error) = match loaded {
+            Ok(snapshot) => (Some(snapshot), None),
+            Err(error) => (None, Some(error)),
+        };
+        Self {
+            section: Section::Appearance,
+            query: String::new(),
+            focus: Focus::Search,
+            loaded,
+            load_error,
+            settings_path,
+            keymap_note,
+            edits: Edits::default(),
+            capture: Capture::Idle,
+            captured: None,
+            command_target: String::new(),
+            save_error: None,
+            saved: false,
+            io_failed: false,
+        }
+    }
+
+    pub(crate) fn handle_key(&mut self, event: KeyEvent) -> SettingsAction {
+        if event.code == KeyCode::Esc && matches!(self.capture, Capture::Armed | Capture::Held) {
+            self.capture = Capture::Idle;
+            self.captured = None;
+            return SettingsAction::Stay;
+        }
+        if self.capture == Capture::Armed {
+            return self.take_capture(event);
+        }
+        if event.code == KeyCode::Esc {
+            return SettingsAction::Close;
+        }
+        if event.modifiers.contains(KeyModifiers::CONTROL) && event.code == KeyCode::Char('s') {
+            return SettingsAction::Save;
+        }
+        if event.modifiers.contains(KeyModifiers::CONTROL) && event.code == KeyCode::Char('r') {
+            return SettingsAction::Retry;
+        }
+        match event.code {
+            KeyCode::Left => self.cycle_section(-1),
+            KeyCode::Right => self.cycle_section(1),
+            KeyCode::Up => self.move_focus(-1),
+            KeyCode::Down => self.move_focus(1),
+            KeyCode::Enter => self.activate_field(),
+            KeyCode::Backspace => self.backspace(),
+            KeyCode::Char(ch) if event.modifiers.is_empty() => self.type_char(ch),
+            _ => {}
+        }
+        SettingsAction::Stay
+    }
+
+    fn cycle_section(&mut self, delta: isize) {
+        let index = SECTIONS
+            .iter()
+            .position(|section| *section == self.section)
+            .unwrap_or(0);
+        let len = SECTIONS.len() as isize;
+        let next = (index as isize + delta).rem_euclid(len) as usize;
+        self.section = SECTIONS[next];
+        self.clamp_focus();
+    }
+
+    fn move_focus(&mut self, delta: isize) {
+        let count = self.filtered_fields().len() as isize;
+        let current = match self.focus {
+            Focus::Search => -1,
+            Focus::Field(index) => index as isize,
+        };
+        let next = (current + delta).clamp(-1, count - 1);
+        self.focus = if next < 0 {
+            Focus::Search
+        } else {
+            Focus::Field(next as usize)
+        };
+    }
+
+    fn clamp_focus(&mut self) {
+        let count = self.filtered_fields().len();
+        if let Focus::Field(index) = self.focus {
+            if count == 0 {
+                self.focus = Focus::Search;
+            } else if index >= count {
+                self.focus = Focus::Field(count - 1);
+            }
+        }
+    }
+
+    fn filtered_fields(&self) -> Vec<Field> {
+        let Some(snapshot) = &self.loaded else {
+            return Vec::new();
+        };
+        self.fields(snapshot)
+            .into_iter()
+            .filter(|field| matches_query(field, &self.query))
+            .collect()
+    }
+
+    fn fields(&self, snapshot: &SettingsSnapshot) -> Vec<Field> {
+        match self.section {
+            Section::Appearance => appearance_fields(snapshot, self.edits.theme),
+            Section::Keymap => keymap_fields(
+                snapshot,
+                self.edits.preset,
+                self.capture,
+                self.captured.as_deref(),
+                &self.command_target,
+            ),
+            Section::Tools => tools_fields(snapshot, self.edits.editor.as_deref()),
+            Section::General => general_fields(snapshot),
+        }
+    }
+
+    fn focused_id(&self) -> Option<FieldId> {
+        let Focus::Field(index) = self.focus else {
+            return None;
+        };
+        self.filtered_fields().get(index).map(|field| field.id)
+    }
+
+    fn take_capture(&mut self, event: KeyEvent) -> SettingsAction {
+        if event.code == KeyCode::Esc {
+            self.capture = Capture::Idle;
+            self.captured = None;
+            return SettingsAction::Stay;
+        }
+        if let Some(chord) = crate::chord::chord_from_key(event) {
+            self.captured = Some(chord.to_string());
+            self.capture = Capture::Held;
+        }
+        SettingsAction::Stay
+    }
+
+    fn activate_field(&mut self) {
+        match self.focused_id() {
+            Some(FieldId::Theme) => self.cycle_theme(),
+            Some(FieldId::Preset) => self.cycle_preset(),
+            Some(FieldId::Capture) => {
+                self.capture = Capture::Armed;
+                self.saved = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn cycle_theme(&mut self) {
+        let current = self
+            .edits
+            .theme
+            .or_else(|| self.loaded.as_ref().map(|snapshot| snapshot.ui.theme));
+        let Some(current) = current else {
+            return;
+        };
+        self.edits.theme = Some(match current {
+            ThemeChoice::System => ThemeChoice::Dark,
+            ThemeChoice::Dark => ThemeChoice::Light,
+            ThemeChoice::Light => ThemeChoice::NightHelm,
+            ThemeChoice::NightHelm => ThemeChoice::System,
+        });
+        self.saved = false;
+        self.save_error = None;
+    }
+
+    fn cycle_preset(&mut self) {
+        let current = self
+            .edits
+            .preset
+            .or_else(|| self.loaded.as_ref().map(|snapshot| snapshot.keymap.preset));
+        let Some(current) = current else {
+            return;
+        };
+        self.edits.preset = Some(match current {
+            KeymapPreset::HelmDefault => KeymapPreset::VanillaTc,
+            KeymapPreset::VanillaTc => KeymapPreset::HelmDefault,
+        });
+        self.saved = false;
+        self.save_error = None;
+    }
+
+    fn backspace(&mut self) {
+        if self.focus == Focus::Search {
+            self.query.pop();
+            return;
+        }
+        if self.focused_id() == Some(FieldId::Command) {
+            self.command_target.pop();
+            return;
+        }
+        if self.focused_id() == Some(FieldId::Editor) {
+            self.edit_editor(|draft| {
+                draft.pop();
+            });
+        }
+    }
+
+    fn type_char(&mut self, ch: char) {
+        if self.focus == Focus::Search {
+            self.query.push(ch);
+            return;
+        }
+        if self.focused_id() == Some(FieldId::Command) {
+            self.command_target.push(ch);
+            return;
+        }
+        if self.focused_id() == Some(FieldId::Editor) {
+            self.edit_editor(|draft| draft.push(ch));
+        }
+    }
+
+    fn edit_editor(&mut self, change: impl FnOnce(&mut String)) {
+        let current = self
+            .loaded
+            .as_ref()
+            .map(|snapshot| snapshot.tools.editor.clone())
+            .unwrap_or_default();
+        change(self.edits.editor.get_or_insert(current));
+        self.saved = false;
+    }
+}
+
+struct Field {
+    id: FieldId,
+    label: &'static str,
+    value: String,
+    note: &'static str,
+}
+
+fn matches_query(field: &Field, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let haystack = format!("{} {} {}", field.label, field.value, field.note).to_lowercase();
+    haystack.contains(&query.to_lowercase())
+}
+
+fn appearance_fields(snapshot: &SettingsSnapshot, theme: Option<ThemeChoice>) -> Vec<Field> {
+    let ui = &snapshot.ui;
+    let theme = theme.unwrap_or(ui.theme);
+    vec![
+        Field {
+            id: FieldId::Theme,
+            label: "Theme",
+            value: format!("{} [{}]", theme_label(theme), theme_id(theme)),
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Density",
+            value: density_id(ui.density).to_string(),
+            note: "desktop-only",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Icon size",
+            value: icon_id(ui.icon_size).to_string(),
+            note: "desktop-only",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Pane split",
+            value: ui.pane_split_percent.to_string(),
+            note: "desktop-only",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Function bar",
+            value: if ui.fn_bar_hidden {
+                "hidden".to_string()
+            } else {
+                "shown".to_string()
+            },
+            note: "desktop-only",
+        },
+    ]
+}
+
+fn keymap_fields(
+    snapshot: &SettingsSnapshot,
+    preset: Option<KeymapPreset>,
+    capture: Capture,
+    captured: Option<&str>,
+    command_target: &str,
+) -> Vec<Field> {
+    let preset = preset.unwrap_or(snapshot.keymap.preset);
+    let capture_value = match capture {
+        Capture::Armed => "press a key".to_string(),
+        Capture::Held => captured.unwrap_or("").to_string(),
+        Capture::Idle => captured.unwrap_or("idle").to_string(),
+    };
+    vec![
+        Field {
+            id: FieldId::Preset,
+            label: "Preset",
+            value: preset_value(preset),
+            note: "",
+        },
+        Field {
+            id: FieldId::Capture,
+            label: "Capture binding",
+            value: capture_value,
+            note: "",
+        },
+        Field {
+            id: FieldId::Command,
+            label: "Command",
+            value: if command_target.is_empty() {
+                "(none)".to_string()
+            } else {
+                command_target.to_string()
+            },
+            note: "",
+        },
+    ]
+}
+
+fn tools_fields(snapshot: &SettingsSnapshot, editor: Option<&str>) -> Vec<Field> {
+    let editor = match editor {
+        Some(value) => value.to_string(),
+        None if snapshot.tools.editor.is_empty() => "(automatic)".to_string(),
+        None => snapshot.tools.editor.clone(),
+    };
+    vec![
+        Field {
+            id: FieldId::Editor,
+            label: "Editor",
+            value: editor,
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Viewer mode",
+            value: format!("[{}]", viewer_id(snapshot.viewer.default_mode)),
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "F3 wrap",
+            value: on_off(snapshot.viewer.wrap_f3),
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Quick View wrap",
+            value: on_off(snapshot.viewer.wrap_quick_view),
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Maximized F3",
+            value: on_off(snapshot.viewer.maximized_f3),
+            note: "desktop-only",
+        },
+    ]
+}
+
+fn general_fields(snapshot: &SettingsSnapshot) -> Vec<Field> {
+    vec![
+        Field {
+            id: FieldId::Display,
+            label: "Show hidden",
+            value: on_off(snapshot.panel.show_hidden),
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Sort key",
+            value: format!("[{}]", sort_key_id(snapshot.panel.sort_key)),
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Sort direction",
+            value: format!("[{}]", sort_direction_id(snapshot.panel.sort_direction)),
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Confirm permanent delete",
+            value: on_off(snapshot.safety.confirm_permanent_delete),
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Confirm trash",
+            value: on_off(snapshot.safety.confirm_trash),
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Record recent searches",
+            value: on_off(snapshot.find.record_recent_searches),
+            note: "",
+        },
+        Field {
+            id: FieldId::Display,
+            label: "Record recent folders",
+            value: on_off(snapshot.navigation.record_recent_folders),
+            note: "",
+        },
+    ]
+}
+
+fn on_off(value: bool) -> String {
+    if value {
+        "on".to_string()
+    } else {
+        "off".to_string()
+    }
+}
+
+fn theme_label(theme: ThemeChoice) -> &'static str {
+    match theme {
+        ThemeChoice::System => "System",
+        ThemeChoice::Dark => "Dark",
+        ThemeChoice::Light => "Daylight",
+        ThemeChoice::NightHelm => "Night Helm",
+    }
+}
+
+fn theme_id(theme: ThemeChoice) -> &'static str {
+    match theme {
+        ThemeChoice::System => "system",
+        ThemeChoice::Dark => "dark",
+        ThemeChoice::Light => "light",
+        ThemeChoice::NightHelm => "night-helm",
+    }
+}
+
+fn density_id(density: DensityChoice) -> &'static str {
+    match density {
+        DensityChoice::Compact => "compact",
+        DensityChoice::Default => "default",
+        DensityChoice::Comfortable => "comfortable",
+    }
+}
+
+fn icon_id(icon: IconSizeChoice) -> &'static str {
+    match icon {
+        IconSizeChoice::Small => "small",
+        IconSizeChoice::Medium => "medium",
+        IconSizeChoice::Large => "large",
+    }
+}
+
+fn preset_id(preset: KeymapPreset) -> &'static str {
+    match preset {
+        KeymapPreset::HelmDefault => "helm-default",
+        KeymapPreset::VanillaTc => "vanilla-tc",
+    }
+}
+
+fn temp_sibling(path: &str) -> String {
+    let path = Path::new(path);
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".tmp");
+    path.with_file_name(name).display().to_string()
+}
+
+fn preset_value(preset: KeymapPreset) -> String {
+    match preset {
+        KeymapPreset::HelmDefault => "Helm default [helm-default]".to_string(),
+        KeymapPreset::VanillaTc => "Total Commander [vanilla-tc]".to_string(),
+    }
+}
+
+fn viewer_id(mode: ViewerDefaultMode) -> &'static str {
+    match mode {
+        ViewerDefaultMode::Auto => "auto",
+        ViewerDefaultMode::Text => "text",
+        ViewerDefaultMode::Hex => "hex",
+    }
+}
+
+fn sort_key_id(key: SortKey) -> &'static str {
+    match key {
+        SortKey::Name => "name",
+        SortKey::Ext => "ext",
+        SortKey::Size => "size",
+        SortKey::Mtime => "mtime",
+    }
+}
+
+fn sort_direction_id(direction: SortDirection) -> &'static str {
+    match direction {
+        SortDirection::Asc => "asc",
+        SortDirection::Desc => "desc",
+    }
+}
+
+fn field_line(field: &Field, selected: bool) -> String {
+    let marker = if selected { '>' } else { ' ' };
+    let note = if field.note.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", field.note)
+    };
+    format!("{marker} {}  {}{note}", field.label, field.value)
+}
+
+impl SettingsScreen {
+    fn title(&self, width: u16) -> String {
+        let names = SECTIONS
+            .iter()
+            .map(|section| {
+                let name = section.label();
+                if *section == self.section {
+                    format!("[{name}]")
+                } else {
+                    name.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let full = format!("Settings {names}");
+        if presentation::width(&full) <= usize::from(width) {
+            full
+        } else {
+            format!("Settings [{}]", self.section.label())
+        }
+    }
+
+    fn body(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        if let Some(error) = &self.save_error {
+            rows.push(Row {
+                text: error.clone(),
+                role: Role::Error,
+            });
+        }
+        if self.io_failed {
+            rows.push(Row {
+                text: temp_sibling(&self.settings_path),
+                role: Role::Error,
+            });
+        }
+        if self.saved {
+            rows.push(Row {
+                text: "Saved".to_string(),
+                role: Role::Normal,
+            });
+        }
+        if let Some(error) = &self.load_error {
+            rows.push(Row {
+                text: error.clone(),
+                role: Role::Error,
+            });
+            rows.push(Row {
+                text: self.settings_path.clone(),
+                role: Role::Error,
+            });
+        }
+        if self.section == Section::Keymap {
+            if let Some(note) = &self.keymap_note {
+                for line in note.lines() {
+                    rows.push(Row {
+                        text: line.to_string(),
+                        role: Role::Error,
+                    });
+                }
+            }
+        }
+        let fields = self.filtered_fields();
+        if fields.is_empty() && !self.query.is_empty() {
+            rows.push(Row {
+                text: "No matching settings".to_string(),
+                role: Role::Normal,
+            });
+        }
+        for (index, field) in fields.iter().enumerate() {
+            let selected = self.focus == Focus::Field(index);
+            rows.push(Row {
+                text: field_line(field, selected),
+                role: if selected {
+                    Role::Selected
+                } else {
+                    Role::Normal
+                },
+            });
+        }
+        if self.section == Section::Appearance {
+            rows.push(Row {
+                text: SAMPLE_CURSOR.to_string(),
+                role: Role::SampleCursor,
+            });
+            rows.push(Row {
+                text: SAMPLE_SELECTED.to_string(),
+                role: Role::SampleSelected,
+            });
+            rows.push(Row {
+                text: SAMPLE_PLAIN.to_string(),
+                role: Role::SamplePlain,
+            });
+        }
+        rows
+    }
+
+    pub(crate) fn open_from_help(&mut self, command_id: Option<String>) {
+        self.section = Section::Keymap;
+        self.command_target = command_id.unwrap_or_default();
+        self.focus = Focus::Search;
+        self.capture = Capture::Idle;
+        self.captured = None;
+        self.saved = false;
+        self.save_error = None;
+    }
+
+    pub(crate) fn accept_rebind(&mut self) {
+        self.capture = Capture::Idle;
+        self.captured = None;
+        self.save_error = None;
+        self.io_failed = false;
+        self.saved = true;
+    }
+
+    pub(crate) fn rebind_request(&self) -> Option<RebindRequest> {
+        if self.capture != Capture::Held {
+            return None;
+        }
+        let chord = self.captured.clone().filter(|chord| !chord.is_empty())?;
+        let id = self.command_target.trim().to_string();
+        if id.is_empty() {
+            return Some(RebindRequest::Missing { id });
+        }
+        Some(RebindRequest::Rebind { chord, command: id })
+    }
+
+    pub(crate) fn rejection(&self) -> Option<String> {
+        let editor = self.edits.editor.as_deref()?;
+        if editor
+            .chars()
+            .any(|ch| matches!(ch, ';' | '|' | '&' | '<' | '>' | '`' | '$' | '\n' | '\r'))
+        {
+            Some("Editor must be one program path or name, not a shell command".to_string())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn patch(&self) -> Option<Command> {
+        if self.edits.theme.is_none() && self.edits.preset.is_none() && self.edits.editor.is_none()
+        {
+            return None;
+        }
+        Some(Command::UpdateSettings {
+            theme: self.edits.theme.map(|theme| theme_id(theme).to_string()),
+            first_run_seen: None,
+            pane_split_percent: None,
+            fn_bar_hidden: None,
+            preset: self
+                .edits
+                .preset
+                .map(|preset| preset_id(preset).to_string()),
+            editor: self.edits.editor.clone(),
+            default_mode: None,
+            wrap_f3: None,
+            wrap_quick_view: None,
+            maximized_f3: None,
+            show_hidden: None,
+            sort_key: None,
+            sort_direction: None,
+            confirm_permanent_delete: None,
+            confirm_trash: None,
+            density: None,
+            icon_size: None,
+            record_recent_searches: None,
+            record_recent_folders: None,
+        })
+    }
+
+    pub(crate) fn should_reload(&self) -> bool {
+        self.load_error.is_some() && !self.has_edits()
+    }
+
+    pub(crate) fn fail_validation(&mut self, message: String) {
+        self.save_error = Some(message);
+        self.saved = false;
+        self.io_failed = false;
+    }
+
+    pub(crate) fn fail_io(&mut self, message: String) {
+        self.save_error = Some(message);
+        self.saved = false;
+        self.io_failed = true;
+    }
+
+    pub(crate) fn confirm(&mut self, snapshot: SettingsSnapshot) {
+        if !self.edits_match(&snapshot) {
+            self.fail_io("Not saved: read-back does not match the edit".to_string());
+            return;
+        }
+        self.loaded = Some(snapshot);
+        self.edits = Edits::default();
+        self.save_error = None;
+        self.io_failed = false;
+        self.saved = true;
+        self.load_error = None;
+    }
+
+    pub(crate) fn apply_reload(&mut self, loaded: Result<SettingsSnapshot, String>) {
+        match loaded {
+            Ok(snapshot) => {
+                self.loaded = Some(snapshot);
+                self.load_error = None;
+                self.save_error = None;
+                self.io_failed = false;
+                self.saved = false;
+            }
+            Err(error) => {
+                self.loaded = None;
+                self.load_error = Some(error);
+            }
+        }
+    }
+
+    fn has_edits(&self) -> bool {
+        self.edits.theme.is_some() || self.edits.preset.is_some() || self.edits.editor.is_some()
+    }
+
+    fn edits_match(&self, snapshot: &SettingsSnapshot) -> bool {
+        if self
+            .edits
+            .theme
+            .is_some_and(|theme| snapshot.ui.theme != theme)
+        {
+            return false;
+        }
+        if self
+            .edits
+            .preset
+            .is_some_and(|preset| snapshot.keymap.preset != preset)
+        {
+            return false;
+        }
+        if self
+            .edits
+            .editor
+            .as_ref()
+            .is_some_and(|editor| &snapshot.tools.editor != editor)
+        {
+            return false;
+        }
+        true
+    }
+}
+
+pub(crate) fn draw_settings(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &TuiTheme,
+    screen: &SettingsScreen,
+) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    paint(frame, area, 0, &screen.title(area.width), theme.primary);
+    if area.height == 1 {
+        return;
+    }
+    paint(
+        frame,
+        area,
+        1,
+        &format!("Search: {}", screen.query),
+        theme.primary,
+    );
+    if area.height < 3 {
+        return;
+    }
+    let action_y = area.height - 1;
+    let body_rows = usize::from(area.height.saturating_sub(3));
+    for (offset, row) in screen.body().into_iter().take(body_rows).enumerate() {
+        paint(
+            frame,
+            area,
+            2 + u16::try_from(offset).unwrap_or(u16::MAX),
+            &row.text,
+            role_style(row.role, theme),
+        );
+    }
+    paint(frame, area, action_y, "Close Save Retry", theme.primary);
+}
+
+fn role_style(role: Role, theme: &TuiTheme) -> ratatui::style::Style {
+    match role {
+        Role::Normal => theme.primary,
+        Role::Selected | Role::SampleCursor => theme.cursor,
+        Role::SampleSelected => theme.selection,
+        Role::SamplePlain => theme.primary,
+        Role::Error => theme.failure,
+    }
+}
+
+fn paint(frame: &mut Frame, area: Rect, row: u16, text: &str, style: ratatui::style::Style) {
+    let y = area.y.saturating_add(row);
+    if y >= area.bottom() {
+        return;
+    }
+    let text = presentation::clip(text, usize::from(area.width), "");
+    frame.render_widget(
+        Paragraph::new(text).style(style),
+        Rect::new(area.x, y, area.width, 1),
+    );
+}

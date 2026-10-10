@@ -58,6 +58,10 @@ pub enum UiMode {
     FavoriteManager,
     /// Read-only, scrollable full pane identity and path presentation.
     PaneDetails,
+    /// Full-screen settings. The shared store owns the values.
+    Settings,
+    /// Full-screen keyboard help. The live command catalog owns the rows.
+    Help,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

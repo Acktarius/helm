@@ -46,11 +46,11 @@
 
 ## 7. Add Settings and Keyboard Help presentation
 
-- [ ] 7.1 Build Appearance/Keymap/Tools/General navigation, settings search and bounded terminal sample from shared typed state; preserve desktop-only values and theme IDs.
-- [ ] 7.2 Add editing, validation and load/save/retry feedback; test persisted read-back, unrelated-preference preservation and failed writes with isolated stores.
-- [ ] 7.3 Build category/search/unassigned Help from the live terminal catalog, details and Keymap round trip; prove rebound hints and restored search/position.
-- [ ] 7.4 Restyle Commands with consistent focus/empty/error states, live bindings and existing dispatch; document unsupported actions and any explicit new terminal binding data.
-- [ ] 7.5 Extend existing PTY acceptance for Settings save/reopen, failed save and Help/Keymap; assert stored values and resulting command behavior.
+- [x] 7.1 Build Appearance/Keymap/Tools/General navigation, settings search and bounded terminal sample from shared typed state; preserve desktop-only values and theme IDs.
+- [x] 7.2 Add editing, validation and load/save/retry feedback; test persisted read-back, unrelated-preference preservation and failed writes with isolated stores.
+- [x] 7.3 Build category/search/unassigned Help from the live terminal catalog, details and Keymap round trip; prove rebound hints and restored search/position.
+- [x] 7.4 Restyle Commands with consistent focus/empty/error states, live bindings and existing dispatch; document unsupported actions and any explicit new terminal binding data.
+- [x] 7.5 Extend existing PTY acceptance for Settings save/reopen, failed save and Help/Keymap; assert stored values and resulting command behavior.
 
 ## 8. Verify visual quality and finish
 

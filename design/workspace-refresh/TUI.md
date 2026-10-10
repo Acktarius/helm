@@ -146,6 +146,36 @@ identified as desktop-only and never change terminal row height. New terminal
 bindings, if needed, must be explicit keymap data, conflict-checked and visible
 in Help. Preserve other frontends' settings and keymap values on every save.
 
+Keyboard Help opens from the live `ui.help_open` binding (F1 in the shipped
+map). It shows the current `Query::Commands` result and filters that result
+by the search text, one category, or Unassigned. Search looks at the id,
+title, category, and every live binding. Unassigned means the command has no
+chord. It is not the same as unsupported. This terminal cannot run the native
+clipboard commands `file.clipboard_copy`, `file.clipboard_cut`,
+`file.clipboard_paste`, `file.copy_path`, and `file.copy_names`; Help says
+they need the desktop frontend and does not run them.
+
+Help opens scrolled to `ui.help_open`. Right then cycles All, File,
+Navigation, Panel, Unassigned, and the remaining categories. Entering a
+category whose previous selection is absent lands on an unbound command
+whose id uses that category's name. Help's own keys are mode bindings, not
+new keymap chords: Left/Right change the view, Up/Down move, Enter opens
+read-only details, Ctrl+K opens Keymap for the selected command, and Esc
+closes details or Help. Esc from that Keymap visit returns to Help and
+restores the query, view, selected command, and scroll. The capture field
+writes only `RebindKey` for the command id it shows. A missing id is refused
+and is not applied to another command. Esc while capture is armed, or while
+it is holding an unsaved chord, drops that chord instead of running it or
+closing Keymap. No new terminal keymap chords were added for Help.
+
+Commands is the existing palette, opened from the live `palette.open` binding.
+It shows that same catalog with the focused command id, a `Search:` draft, and
+`No matching commands` when the draft matches nothing. A failed execute stays
+on the screen as `Error:` and keeps the last rows. Commands with no chord say
+`No shortcut`. The same clipboard commands Help refuses are marked
+`unsupported: desktop frontend` here and still fail through the ordinary
+execute path. No new keymap chords were added for Commands.
+
 ## Implementation boundaries
 
 ### Network controls and address inspection

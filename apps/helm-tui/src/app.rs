@@ -29,6 +29,9 @@ use crate::layout::{
 };
 use crate::locations::LocationPickerState;
 
+#[cfg(test)]
+#[path = "commands_screen_tests.rs"]
+mod commands_screen_tests;
 #[path = "connection_dialogs.rs"]
 mod connection_dialogs;
 #[cfg(test)]
@@ -37,11 +40,18 @@ mod favorites_manager_tests;
 #[cfg(test)]
 #[path = "favorites_picker_tests.rs"]
 mod favorites_picker_tests;
+#[cfg(test)]
+#[path = "help_screen_tests.rs"]
+mod help_screen_tests;
 #[path = "network_routes.rs"]
 mod network_routes;
 #[cfg(test)]
 #[path = "network_routes_tests.rs"]
 mod network_routes_tests;
+#[cfg(test)]
+#[path = "settings_screen_tests.rs"]
+mod settings_screen_tests;
+use crate::help::{draw_help, HelpAction, HelpScreen};
 use crate::mode::{
     confirm_delete_prompt, confirm_trash_prompt, confirmed_name_args, name_prompt_label,
     requires_name_prompt, JobPanelView, UiMode,
@@ -56,6 +66,7 @@ use crate::search::{
     next_sort, project_search, sort_label, SearchDrafts, SearchFocus, SearchProjectionState,
     SearchSelection, SearchView,
 };
+use crate::settings::SettingsScreen;
 use crate::state::ShellState;
 use crate::theme::TuiTheme;
 use crate::viewer::{
@@ -398,6 +409,9 @@ pub struct App {
     search: Option<SearchState>,
     palette: Option<PaletteState>,
     palette_needs_initial_refresh: bool,
+    settings: Option<SettingsScreen>,
+    help: Option<HelpScreen>,
+    help_return: bool,
     connections: Option<ConnectionManagerState>,
     locations: Option<LocationPickerState>,
     favorites: Option<FavoritesPicker>,
@@ -536,6 +550,9 @@ impl App {
             search: None,
             palette: None,
             palette_needs_initial_refresh: false,
+            settings: None,
+            help: None,
+            help_return: false,
             connections: None,
             locations: None,
             favorites: None,
@@ -908,7 +925,9 @@ impl App {
             | UiMode::Locations
             | UiMode::Favorites
             | UiMode::FavoriteManager
-            | UiMode::PaneDetails => return FeedOutcome::Ignored,
+            | UiMode::PaneDetails
+            | UiMode::Settings
+            | UiMode::Help => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -996,6 +1015,22 @@ impl App {
                 Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
                 Err(err) => self.record_outcome(FeedOutcome::Failed {
                     message: format_typed_api_error(&err),
+                }),
+            };
+        }
+        if id == "ui.help_open" {
+            return match self.open_help() {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_actionable_api_error(&err),
+                }),
+            };
+        }
+        if id == "ui.settings_open" {
+            return match self.open_settings() {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_actionable_api_error(&err),
                 }),
             };
         }
@@ -1888,6 +1923,231 @@ impl App {
         Ok(())
     }
 
+    fn open_settings(&mut self) -> Result<(), ApiError> {
+        self.dispatch_execute("ui.settings_open", serde_json::Value::Null)?;
+        let path = self.shell.with_workspace(|ws, _, _| {
+            ws.settings_store()
+                .map(|store| store.path().display().to_string())
+                .unwrap_or_default()
+        });
+        let loaded = match self.query_settings() {
+            Ok(snapshot) => Ok(snapshot),
+            Err(err) => Err(format!("{} — {path}", format_typed_api_error(&err))),
+        };
+        let keymap_note = self.current_keymap_note();
+        self.settings = Some(SettingsScreen::open(loaded, path, keymap_note));
+        self.mode = UiMode::Settings;
+        Ok(())
+    }
+
+    fn open_help(&mut self) -> Result<(), ApiError> {
+        self.dispatch_execute("ui.help_open", serde_json::Value::Null)?;
+        let commands = self.query_commands(&Query::Commands { query: None })?;
+        let mut screen = HelpScreen::open(commands);
+        screen.focus("ui.help_open", self.help_body_rows());
+        self.help = Some(screen);
+        self.help_return = false;
+        self.mode = UiMode::Help;
+        Ok(())
+    }
+
+    fn help_body_rows(&self) -> usize {
+        usize::from(self.palette_size.get().1.saturating_sub(4))
+    }
+
+    fn handle_help_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        let rows = self.help_body_rows();
+        let action = self
+            .help
+            .as_mut()
+            .map(|screen| screen.handle_key(event, rows))
+            .unwrap_or(HelpAction::Close);
+        match action {
+            HelpAction::Stay => FeedOutcome::Ignored,
+            HelpAction::Close => {
+                self.help = None;
+                self.help_return = false;
+                self.mode = UiMode::Normal;
+                FeedOutcome::Ignored
+            }
+            HelpAction::OpenKeymap => self.open_keymap_from_help(),
+        }
+    }
+
+    fn open_keymap_from_help(&mut self) -> FeedOutcome {
+        let selected = self
+            .help
+            .as_ref()
+            .and_then(|screen| screen.selected_id().map(str::to_owned));
+        if let Err(err) = self.open_settings() {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: format_actionable_api_error(&err),
+            });
+        }
+        if let Some(screen) = self.settings.as_mut() {
+            screen.open_from_help(selected);
+        }
+        self.help_return = true;
+        FeedOutcome::Ignored
+    }
+
+    fn refresh_help_catalog(&mut self) {
+        let rows = self.help_body_rows();
+        match self.query_commands(&Query::Commands { query: None }) {
+            Ok(commands) => {
+                if let Some(screen) = self.help.as_mut() {
+                    screen.replace_commands(commands, rows);
+                }
+            }
+            Err(err) => self.last_error = Some(format_actionable_api_error(&err)),
+        }
+    }
+
+    fn handle_settings_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        let action = self
+            .settings
+            .as_mut()
+            .map(|screen| screen.handle_key(event))
+            .unwrap_or(crate::settings::SettingsAction::Close);
+        self.apply_settings_action(action);
+        FeedOutcome::Ignored
+    }
+
+    fn apply_settings_action(&mut self, action: crate::settings::SettingsAction) {
+        match action {
+            crate::settings::SettingsAction::Stay => {}
+            crate::settings::SettingsAction::Close => {
+                self.settings = None;
+                if self.help_return && self.help.is_some() {
+                    self.help_return = false;
+                    self.mode = UiMode::Help;
+                    self.refresh_help_catalog();
+                } else {
+                    self.help_return = false;
+                    self.mode = UiMode::Normal;
+                }
+            }
+            crate::settings::SettingsAction::Save => self.commit_settings(),
+            crate::settings::SettingsAction::Retry => self.retry_settings(),
+        }
+    }
+
+    fn commit_settings(&mut self) {
+        if let Some(message) = self.settings.as_ref().and_then(|screen| screen.rejection()) {
+            if let Some(screen) = self.settings.as_mut() {
+                screen.fail_validation(message);
+            }
+            return;
+        }
+        if !self.commit_rebind() {
+            return;
+        }
+        let Some(command) = self.settings.as_ref().and_then(|screen| screen.patch()) else {
+            return;
+        };
+        match self.shell.dispatch_command(command) {
+            Ok(_) => match self.query_settings() {
+                Ok(snapshot) => {
+                    if let Some(screen) = self.settings.as_mut() {
+                        screen.confirm(snapshot);
+                    }
+                }
+                Err(err) => {
+                    let message = format!(
+                        "Not saved: write was acknowledged but could not be read back: {}",
+                        format_actionable_api_error(&err)
+                    );
+                    if let Some(screen) = self.settings.as_mut() {
+                        screen.fail_io(message);
+                    }
+                }
+            },
+            Err(err) => {
+                let message = format!("Not saved: {}", format_actionable_api_error(&err));
+                if let Some(screen) = self.settings.as_mut() {
+                    screen.fail_io(message);
+                }
+            }
+        }
+    }
+
+    fn commit_rebind(&mut self) -> bool {
+        let Some(request) = self
+            .settings
+            .as_ref()
+            .and_then(|screen| screen.rebind_request())
+        else {
+            return true;
+        };
+        let crate::settings::RebindRequest::Rebind { chord, command } = request else {
+            if let Some(screen) = self.settings.as_mut() {
+                screen.fail_validation("Not saved: Missing command".to_string());
+            }
+            return false;
+        };
+        match self
+            .shell
+            .dispatch_command(Command::RebindKey { chord, command })
+        {
+            Ok(_) => {
+                if let Some(screen) = self.settings.as_mut() {
+                    screen.accept_rebind();
+                }
+                true
+            }
+            Err(err) => {
+                let message = format!("Not saved: {}", format_actionable_api_error(&err));
+                if let Some(screen) = self.settings.as_mut() {
+                    screen.fail_validation(message);
+                }
+                false
+            }
+        }
+    }
+
+    fn retry_settings(&mut self) {
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|screen| screen.should_reload())
+        {
+            let path = self.shell.with_workspace(|ws, _, _| {
+                ws.settings_store()
+                    .map(|store| store.path().display().to_string())
+                    .unwrap_or_default()
+            });
+            let loaded = match self.query_settings() {
+                Ok(snapshot) => Ok(snapshot),
+                Err(err) => Err(format!("{} — {path}", format_typed_api_error(&err))),
+            };
+            if let Some(screen) = self.settings.as_mut() {
+                screen.apply_reload(loaded);
+            }
+            return;
+        }
+        self.commit_settings();
+    }
+
+    fn current_keymap_note(&self) -> Option<String> {
+        self.shell.with_workspace(|ws, _, _| {
+            let store = ws.user_keymap_store()?;
+            let path = store.path().display().to_string();
+            match store.load(&helm_core::phase2a_commands()) {
+                Ok(_) => None,
+                Err(err) => Some(format!("{path}\n{err}")),
+            }
+        })
+    }
+
+    fn query_settings(&self) -> Result<helm_api::SettingsSnapshot, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Settings)? {
+                QueryResult::Settings(settings) => Ok(settings),
+                other => Err(api_internal(format!("expected Settings, got {other:?}"))),
+            }
+        })
+    }
+
     fn open_search_form(&mut self) -> Result<(), ApiError> {
         let snapshot = self.workspace_snapshot()?;
         let pane = pane_snapshot(&snapshot, snapshot.active_side);
@@ -2151,6 +2411,12 @@ impl App {
         if matches!(self.mode, UiMode::Palette) {
             return self.handle_palette_key(event);
         }
+        if matches!(self.mode, UiMode::Settings) {
+            return self.handle_settings_key(event);
+        }
+        if matches!(self.mode, UiMode::Help) {
+            return self.handle_help_key(event);
+        }
         if matches!(self.mode, UiMode::PaneDetails) {
             return self.handle_pane_details_key(event);
         }
@@ -2237,6 +2503,8 @@ impl App {
             UiMode::Favorites => return FeedOutcome::Ignored,
             UiMode::FavoriteManager => return FeedOutcome::Ignored,
             UiMode::PaneDetails => return FeedOutcome::Ignored,
+            UiMode::Settings => return FeedOutcome::Ignored,
+            UiMode::Help => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
 
@@ -6017,6 +6285,18 @@ impl App {
             self.draw_palette_shell(frame, area, &theme);
             return;
         }
+        if matches!(self.mode, UiMode::Settings) {
+            if let Some(screen) = &self.settings {
+                crate::settings::draw_settings(frame, area, &theme, screen);
+            }
+            return;
+        }
+        if matches!(self.mode, UiMode::Help) {
+            if let Some(screen) = &self.help {
+                draw_help(frame, area, &theme, screen);
+            }
+            return;
+        }
 
         if matches!(self.mode, UiMode::Connections) {
             if self.saved_details.is_some() {
@@ -7381,80 +7661,89 @@ impl App {
         let projection = project_palette(palette, layout);
         if projection.minimum_size {
             frame.render_widget(
-                Paragraph::new("Resize terminal (minimum 28×6) for Command Palette.")
-                    .style(theme.warning),
+                Paragraph::new("Resize terminal (minimum 28×6) for Commands.").style(theme.warning),
                 area,
             );
             return;
         }
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(theme.border)
-            .title(" Command Palette ");
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let filter_area = Rect::new(inner.x, inner.y, inner.width, inner.height.min(1));
-        let rows_area = Rect::new(
-            inner.x,
-            inner.y.saturating_add(1),
-            inner.width,
-            inner.height.saturating_sub(2),
+        Self::paint_palette_line(frame, area, 0, "Commands", theme.primary);
+        Self::paint_palette_line(
+            frame,
+            area,
+            1,
+            &format!("Search: {}", palette.filter()),
+            theme.primary,
         );
-        let hints_area = Rect::new(
-            inner.x,
-            inner.bottom().saturating_sub(1),
-            inner.width,
-            inner.height.min(1),
-        );
-        let state_marker = match (&projection.error, projection.rows.is_empty()) {
-            (Some(error), true) => format!("  [ERROR] {error}"),
-            (Some(error), false) => format!("  [STALE] {error}"),
-            (None, _) => String::new(),
+        let status = if let Some(error) = &projection.error {
+            format!("Error: {error}")
+        } else if let Some(id) = palette.selected_id() {
+            let title = projection
+                .rows
+                .iter()
+                .find(|row| row.selected)
+                .map(|row| row.title.as_str())
+                .unwrap_or("");
+            format!("Focus: {id}  {title}")
+        } else {
+            String::new()
         };
-        frame.render_widget(
-            Paragraph::new(format!("Filter: {}{state_marker}", palette.filter())).style(
-                if projection.stale {
-                    theme.warning
-                } else {
-                    theme.primary
-                },
-            ),
-            filter_area,
-        );
-        frame.render_widget(
-            List::new(
-                projection
-                    .rows
-                    .into_iter()
-                    .map(|row| {
-                        let marker = if row.selected { "> " } else { "  " };
-                        let binding = if row.binding.is_empty() {
-                            "[unbound]"
-                        } else {
-                            row.binding.as_str()
-                        };
-                        ListItem::new(Line::styled(
-                            format!(
-                                "{marker}{}  [{}]  {}  {binding}",
-                                row.title, row.category, row.id
-                            ),
-                            if row.selected {
-                                theme.cursor
-                            } else {
-                                theme.primary
-                            },
-                        ))
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            rows_area,
-        );
+        let status_style = if projection.error.is_some() {
+            theme.failure
+        } else {
+            theme.primary
+        };
+        Self::paint_palette_line(frame, area, 2, &status, status_style);
+        let action_y = area.height.saturating_sub(1);
+        if projection.rows.is_empty() && projection.error.is_none() {
+            Self::paint_palette_line(frame, area, 3, "No matching commands", theme.primary);
+        }
+        for (offset, row) in projection.rows.iter().enumerate() {
+            let style = if row.selected {
+                theme.cursor
+            } else {
+                theme.primary
+            };
+            Self::paint_palette_line(
+                frame,
+                area,
+                3 + u16::try_from(offset).unwrap_or(u16::MAX),
+                &Self::palette_row_text(row),
+                style,
+            );
+        }
         let hints = if area.width >= 80 {
             "[↑/↓] Move  [PgUp/PgDn] Page  [Home/End] First/Last  [Enter] Run  [Esc] Close"
         } else {
             "[↑↓] Move [Enter] Run [Esc] Close"
         };
-        frame.render_widget(Paragraph::new(hints).style(theme.muted), hints_area);
+        Self::paint_palette_line(frame, area, action_y, hints, theme.muted);
+    }
+
+    fn paint_palette_line(frame: &mut Frame, area: Rect, row: u16, text: &str, style: Style) {
+        let y = area.y.saturating_add(row);
+        if y >= area.bottom() || area.width == 0 {
+            return;
+        }
+        let text = presentation::clip(text, usize::from(area.width), "");
+        frame.render_widget(
+            Paragraph::new(text).style(style),
+            Rect::new(area.x, y, area.width, 1),
+        );
+    }
+
+    fn palette_row_text(row: &crate::palette::PaletteRow) -> String {
+        let marker = if row.selected { '>' } else { ' ' };
+        let binding = if row.binding.is_empty() {
+            "No shortcut"
+        } else {
+            row.binding.as_str()
+        };
+        let note = if crate::help::terminal_unsupported(&row.id).is_some() {
+            "  unsupported: desktop frontend"
+        } else {
+            ""
+        };
+        format!("{marker} {}  {}  {binding}{note}", row.id, row.category)
     }
 
     fn draw_connections_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
@@ -9385,12 +9674,14 @@ impl App {
                 .as_ref()
                 .map(|error| (format!("Search: {error}"), theme.failure))
                 .unwrap_or_else(|| ("Search".to_string(), theme.muted)),
-            UiMode::Palette => ("Command Palette".to_string(), theme.muted),
+            UiMode::Palette => ("Commands".to_string(), theme.muted),
             UiMode::Connections => ("Connections".to_string(), theme.muted),
             UiMode::Locations => ("Locations".to_string(), theme.muted),
             UiMode::Favorites => ("Favorites".to_string(), theme.muted),
             UiMode::FavoriteManager => ("Favorites manager".to_string(), theme.muted),
             UiMode::PaneDetails => ("Esc Close".into(), theme.muted),
+            UiMode::Settings => ("Settings".into(), theme.muted),
+            UiMode::Help => ("Help".into(), theme.muted),
         };
         let text = if text.is_empty() && matches!(self.mode, UiMode::Normal) {
             self.browse_shortcut_hints(usize::from(area.width))
@@ -14147,7 +14438,7 @@ id = "c{id:016x}"
         );
 
         let screen = buffer_text(&render_buffer(&mut app, 80, 14));
-        assert!(screen.contains("Command Palette"));
+        assert!(screen.contains("Commands"));
         let palette_open = app
             .palette
             .as_ref()
@@ -14400,8 +14691,8 @@ id = "c{id:016x}"
         let wide = buffer_text(&render_buffer(&mut app, 100, 12));
         let category = format!("{:?}", command.category);
         for expected in [
-            "Command Palette",
-            "Filter: nav.parent",
+            "Commands",
+            "Search: nav.parent",
             command.title.as_str(),
             command.id.as_str(),
             category.as_str(),
@@ -14418,8 +14709,8 @@ id = "c{id:016x}"
         }
 
         let narrow = buffer_text(&render_buffer(&mut app, 40, 8));
-        assert!(narrow.contains("Command Palette"));
-        assert!(narrow.contains("Filter: nav.parent"));
+        assert!(narrow.contains("Commands"));
+        assert!(narrow.contains("Search: nav.parent"));
         assert!(narrow.contains("[↑↓] Move [Enter] Run [Esc] Close"));
 
         app.palette
@@ -14427,7 +14718,7 @@ id = "c{id:016x}"
             .expect("palette")
             .apply_error("registry unavailable now".to_string());
         let stale = buffer_text(&render_buffer(&mut app, 100, 12));
-        assert!(stale.contains("[STALE]"));
+        assert!(stale.contains("Error:"));
         assert!(stale.contains("registry unavailable now"));
         assert!(
             stale.contains(command.id.as_str()),
@@ -14440,7 +14731,7 @@ id = "c{id:016x}"
         error_only.palette = Some(failed);
         error_only.mode = UiMode::Palette;
         let error = buffer_text(&render_buffer(&mut error_only, 80, 10));
-        assert!(error.contains("[ERROR]"));
+        assert!(error.contains("Error:"));
         assert!(error.contains("catalog failed before first result"));
 
         let minimum = buffer_text(&render_buffer(&mut app, 20, 3));

@@ -67,12 +67,12 @@
     },
     {
       "capability": "Typed persisted Settings, live Help and ordinary Commands",
-      "library": "apps/helm-tui/src/palette.rs; apps/helm-tui/src/app.rs and Settings/Help presentation",
+      "library": "apps/helm-tui/src/settings.rs; apps/helm-tui/src/palette.rs; apps/helm-tui/src/app.rs",
       "runtimeOwner": "helm-tui ui.settings_open/ui.help_open/palette.open routing and owned modes",
       "writes": "Shared UpdateSettings/RebindKey/UnbindKey/ResetKeymap and ordinary selected-command dispatch",
       "reads": "Settings, Commands and ResolveChord with live terminal bindings",
       "uiConsumer": "T07 Settings and T08 Help/Commands",
-      "evidence": "PENDING: planned task7.x executed receipts and current-source Settings/Help PTY persisted values, failed writes/Retry, context restoration and actual rebound behavior. Shared stores/live-map primitives exist; required Settings/Help presentation and acceptance remain unimplemented."
+      "evidence": "7.1 through 7.4 in-process receipts are green. 7.5 PTY with --build: skipped save left ui.theme=dark; restored journey exited 0. Fresh CLI read ui.theme=light with density comfortable, icon large, and pane split 61, then after blocked-save retry ui.theme=night-helm with those same unedited fields. Restarted keymap resolved F10 to file.edit. Capture settings-help-pty-7.5.json. Unassigned sits directly after Panel in the Help cycle."
     }
   ]
 }
