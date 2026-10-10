@@ -9,6 +9,8 @@ pub(crate) struct LocationRow {
     pub(crate) kind: &'static str,
     pub(crate) root: String,
     pub(crate) capacity: String,
+    pub(crate) group: &'static str,
+    pub(crate) connection_id: Option<String>,
 }
 
 impl From<LocationInfo> for LocationRow {
@@ -19,6 +21,12 @@ impl From<LocationInfo> for LocationRow {
             kind: kind_label(location.kind),
             root: location.root.as_str().to_string(),
             capacity: capacity_text(location.total_bytes, location.available_bytes),
+            group: if matches!(location.kind, LocationKind::System | LocationKind::Local) {
+                "This device"
+            } else {
+                "Other connected"
+            },
+            connection_id: None,
         }
     }
 }
@@ -28,6 +36,8 @@ pub(crate) struct LocationPickerState {
     target: PaneSide,
     rows: Vec<LocationRow>,
     selected: Option<usize>,
+    pub(crate) capture: Option<(helm_api::TabId, u64)>,
+    pub(crate) filter: String,
 }
 
 impl LocationPickerState {
@@ -38,6 +48,8 @@ impl LocationPickerState {
             target,
             rows,
             selected,
+            capture: None,
+            filter: String::new(),
         }
     }
 
@@ -60,14 +72,19 @@ impl LocationPickerState {
     }
 
     pub(crate) fn move_up(&mut self) {
-        if let Some(selected) = self.selected.as_mut() {
-            *selected = selected.saturating_sub(1);
+        if let Some(selected) = self.selected {
+            self.selected = (0..selected)
+                .rev()
+                .find(|index| self.matches(&self.rows[*index]))
+                .or(Some(selected));
         }
     }
 
     pub(crate) fn move_down(&mut self) {
-        if let Some(selected) = self.selected.as_mut() {
-            *selected = selected.saturating_add(1).min(self.rows.len() - 1);
+        if let Some(selected) = self.selected {
+            self.selected = (selected + 1..self.rows.len())
+                .find(|index| self.matches(&self.rows[*index]))
+                .or(Some(selected));
         }
     }
 
@@ -78,7 +95,67 @@ impl LocationPickerState {
         let start = self.selected.map_or(0, |selected| {
             selected.saturating_add(1).saturating_sub(limit)
         });
-        self.rows.iter().skip(start).take(limit).collect()
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.matches(row))
+            .filter(|(index, _)| *index >= start)
+            .map(|(_, row)| row)
+            .take(limit)
+            .collect()
+    }
+
+    fn matches(&self, row: &LocationRow) -> bool {
+        format!("{} {}", row.label, row.root)
+            .to_lowercase()
+            .contains(&self.filter.to_lowercase())
+    }
+
+    pub(crate) fn search(&mut self, filter: String) {
+        self.filter = filter;
+        if self
+            .selected
+            .is_none_or(|index| !self.matches(&self.rows[index]))
+        {
+            self.selected = self.rows.iter().position(|row| self.matches(row));
+        }
+    }
+
+    pub(crate) fn add_saved(&mut self, connections: Vec<helm_api::ConnectionInfo>) {
+        for connection in connections {
+            if self.rows.iter().any(|row| row.id == connection.location_id) {
+                continue;
+            }
+            self.rows.push(LocationRow {
+                id: format!("saved:{}", connection.id),
+                label: connection.nickname,
+                kind: match connection.kind {
+                    helm_api::ConnectionKind::Smb => "SMB",
+                    helm_api::ConnectionKind::Sftp => "SFTP",
+                },
+                root: match connection.kind {
+                    helm_api::ConnectionKind::Smb => format!(
+                        "smb://{}/{}",
+                        connection.host,
+                        connection.share.unwrap_or_default()
+                    ),
+                    helm_api::ConnectionKind::Sftp => format!(
+                        "sftp://{}@{}:{}",
+                        connection.username, connection.host, connection.port
+                    ),
+                },
+                capacity: if connection.connected {
+                    "Connected".into()
+                } else {
+                    "Saved; not mounted".into()
+                },
+                group: "Saved",
+                connection_id: Some(connection.id),
+            });
+        }
+        if self.selected.is_none() && !self.rows.is_empty() {
+            self.selected = Some(0);
+        }
     }
 }
 

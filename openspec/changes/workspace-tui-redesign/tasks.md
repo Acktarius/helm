@@ -34,15 +34,15 @@
 
 ## 6. Redesign find, viewer and network screens
 
-- [ ] 6.1 Restyle find fields/results/status/actions with narrow adaptation; consume 8a's close-results and stopped/query observations, preserve TUI Escape-to-cancel, bounds, errors, hide/resume, jump/feed and cleanup, then run its PTY loop including fed-pane close restoration.
-- [ ] 6.2 Restyle full viewer and quick view; expose shared search and line/offset navigation with validation/no-match states, bounded reads and exact pane restoration in PTY tests.
-- [ ] 6.3 Rebuild Locations, typed Network/server routes and saved list/detail against completed shared contracts; cover partial discovery, share errors and saved/discovered/mounted identity.
-- [ ] 6.4 Adapt connection editor, sign-in/trust, OS handoff and recovery to terminal dialogs; preserve secrets, changed-key refusal, stale actions, busy disconnect and local responsiveness.
-- [ ] 6.5 Extend the existing connection PTY/SFTP fixture through redesigned screens and recovery; assert stored records, exact remote content and trust refusal, recording platform limits.
+- [x] 6.1 Restyle find fields/results/status/actions with narrow adaptation; consume 8a's close-results and stopped/query observations, preserve TUI Escape-to-cancel, bounds, errors, hide/resume, jump/feed and cleanup, then run its PTY loop including fed-pane close restoration.
+- [x] 6.2 Restyle full viewer and quick view; expose shared search and line/offset navigation with validation/no-match states, bounded reads and exact pane restoration in PTY tests.
+- [x] 6.3 Rebuild Locations, typed Network/server routes and saved list/detail against completed shared contracts; cover partial discovery, share errors and saved/discovered/mounted identity.
+- [x] 6.4 Adapt connection editor, sign-in/trust, OS handoff and recovery to terminal dialogs; preserve secrets, changed-key refusal, stale actions, busy disconnect and local responsiveness.
+- [x] 6.5 Extend the existing connection PTY/SFTP fixture through redesigned screens and recovery; assert stored records, exact remote content and trust refusal, recording platform limits.
 
-- [ ] 6.6 Build the terminal Favorites & folders picker from 8b's bounded queries and captured intents: search-first Ctrl+D, source filters, local completion, full-path inspection, explicit pane/tab actions, fixed favorite quick keys and resize/focus retention; test terminal-safe binding alternatives and zero provider calls for warm search.
-- [ ] 6.7 Add separate favorites management with shared save/edit/group/reorder/remove/Undo and revision conflicts, explicit Save/Cancel and dirty-draft protection; cover duplicate labels, empty/no-match/limits, store failures and shared remote repair without a terminal-owned store.
-- [ ] 6.8 Extend existing PTY acceptance and cell/style snapshots for favorites add/restart/query/open, same-name targets, new/other-pane selection preservation, manager conflicts and remote reconnect; update TUI.md/preview state coverage and capture actual terminal evidence before final visual acceptance.
+- [x] 6.6 Build the terminal Favorites & folders picker from 8b's bounded queries and captured intents: search-first Ctrl+D, source filters, local completion, full-path inspection, explicit pane/tab actions, fixed favorite quick keys and resize/focus retention; test terminal-safe binding alternatives and zero provider calls for warm search.
+- [x] 6.7 Add separate favorites management with shared save/edit/group/reorder/remove/Undo and revision conflicts, explicit Save/Cancel and dirty-draft protection; cover duplicate labels, empty/no-match/limits, store failures and shared remote repair without a terminal-owned store.
+- [x] 6.8 Extend existing PTY acceptance and cell/style snapshots for favorites add/restart/query/open, same-name targets, new/other-pane selection preservation, manager conflicts and remote reconnect; update TUI.md/preview state coverage and capture actual terminal evidence before final visual acceptance.
 
 ## 7. Add Settings and Keyboard Help presentation
 
@@ -63,4 +63,4 @@
 
 ## Expanded Find handoff from order 8a
 
-- [ ] Reconcile T04 and shared command access with the September 9 Find criteria/preset/refinement contracts after 8a sync; extend terminal tests for new arguments, stable hit targets and skip/partial states while preserving TUI Escape cancellation. Update the terminal preview/acceptance matrix before claiming these controls delivered.
+- [x] Reconcile T04 and shared command access with the September 9 Find criteria/preset/refinement contracts after 8a sync; extend terminal tests for new arguments, stable hit targets and skip/partial states while preserving TUI Escape cancellation. Update the terminal preview/acceptance matrix before claiming these controls delivered.

@@ -73,6 +73,23 @@ pub(crate) fn clip(text: &str, cells: usize, suffix: &str) -> String {
     format!("{}...{suffix}", prefix(&text, cells - 3 - width(&suffix)))
 }
 
+/// Inspect by display cells, never starting inside a combining or wide grapheme.
+pub(crate) fn pan(text: &str, cells: usize) -> String {
+    let text = escape(text);
+    let line = Line::from(text.as_str());
+    let mut skipped = 0;
+    line.styled_graphemes(Style::default())
+        .filter_map(|grapheme| {
+            if skipped < cells {
+                skipped += width(grapheme.symbol);
+                None
+            } else {
+                Some(grapheme.symbol)
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn padded(text: &str, cells: usize, right: bool) -> String {
     let text = clip(text, cells, "");
     let padding = " ".repeat(cells.saturating_sub(width(&text)));

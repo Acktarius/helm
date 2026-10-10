@@ -312,6 +312,28 @@ fn share_controls_browse_disconnect_and_keep_sibling_contents() {
         ws.list_saved_connections().expect("saved after refusal"),
         saved_before
     );
+    // Re-arm real sessions after refusal; success must clean these up itself.
+    send(
+        &mut ws,
+        "locations.open",
+        json!({"id":storage_id,"pane":"left"}),
+    );
+    assert_eq!(pane_names(&mut ws, PaneSide::Left), vec!["storage-marker"]);
+    send(&mut ws, "cursor.first", serde_json::Value::Null);
+    send(&mut ws, "view.quick_toggle", serde_json::Value::Null);
+    send(
+        &mut ws,
+        "view.open",
+        json!({"path":VPath::from_os_path(&storage.join("storage-marker")).expect("path").display()}),
+    );
+    send(
+        &mut ws,
+        "find.start",
+        json!({"name":"marker","root":VPath::from_os_path(&storage).expect("root").display()}),
+    );
+    assert!(ws.viewer_session().is_some());
+    assert!(ws.quick_view_session().is_some());
+    assert!(ws.find_session().is_some());
     send(&mut ws, "locations.disconnect", json!({"id":storage_id}));
     assert_ne!(
         ws.mounted_provider()
@@ -327,6 +349,7 @@ fn share_controls_browse_disconnect_and_keep_sibling_contents() {
         helm_vfs::ProviderKind::Archive
     );
     assert!(ws.viewer_session().is_none());
+    assert!(ws.quick_view_session().is_none());
     assert!(
         ws.find_session().is_none(),
         "disconnect releases selected-mount find readers and stale results"
@@ -570,6 +593,426 @@ impl Drop for ReleaseGate {
     fn drop(&mut self) {
         self.0.release();
     }
+}
+
+fn native_refusal_retains_exact_destination(error: SmbNetworkError) {
+    let mut fixture = NetworkFixture::new();
+    let storage = fixture.location("Storage");
+    let public = fixture.location("Public");
+    let dir = tempfile::tempdir().expect("store directory");
+    fixture
+        .ws
+        .set_connection_store(helm_core::ConnectionStore::at(
+            dir.path().join("connections.toml"),
+        ));
+    send(
+        &mut fixture.ws,
+        "connections.save",
+        json!({"nickname":"Retained Storage","kind":"smb","host":"nas.example","share":"Storage","port":445,"username":"retained","remote_root":"/","auto_reconnect":true}),
+    );
+    send(
+        &mut fixture.ws,
+        "locations.open",
+        json!({"id":storage,"pane":"left"}),
+    );
+    send(
+        &mut fixture.ws,
+        "locations.open",
+        json!({"id":public,"pane":"right"}),
+    );
+    assert_eq!(pane_names(&mut fixture.ws, PaneSide::Left), vec!["marker"]);
+    assert_eq!(pane_names(&mut fixture.ws, PaneSide::Right), vec!["marker"]);
+    send(&mut fixture.ws, "cursor.first", serde_json::Value::Null);
+    send(
+        &mut fixture.ws,
+        "view.quick_toggle",
+        serde_json::Value::Null,
+    );
+    send(
+        &mut fixture.ws,
+        "view.open",
+        json!({"path":"/nas/Storage/marker"}),
+    );
+    send(
+        &mut fixture.ws,
+        "find.start",
+        json!({"name":"marker","root":"/nas/Storage"}),
+    );
+    assert!(fixture.ws.find_session().is_some());
+    assert!(fixture.ws.viewer_session().is_some());
+    assert!(fixture.ws.quick_view_session().is_some());
+    let before = serde_json::to_value(
+        helm_cli::query_workspace(&mut fixture.ws, Query::Workspace).expect("workspace"),
+    )
+    .expect("snapshot");
+    let saved = fixture.ws.list_saved_connections().expect("saved");
+    let saved_bytes = std::fs::read(dir.path().join("connections.toml")).expect("saved bytes");
+    let mounts = fixture.ws.list_locations(false);
+    let generation = fixture.ws.recovery_generation();
+    let owners: Vec<_> = [PaneSide::Left, PaneSide::Right]
+        .into_iter()
+        .map(|side| {
+            let tab = fixture.ws.column(side).active();
+            let file = tab.file().expect("live destination");
+            (
+                tab.id(),
+                tab.route_generation(),
+                tab.history().clone(),
+                file.cursor(),
+                file.selection().clone(),
+            )
+        })
+        .collect();
+    let jobs = Arc::new(helm_ops::Engine::new(fixture.ws.vfs_provider(), |_| {}));
+    fixture.ws.attach_engine(jobs.clone());
+    let jobs_before = serde_json::to_value(
+        helm_cli::query_workspace(&mut fixture.ws, Query::Jobs).expect("jobs"),
+    )
+    .expect("jobs snapshot");
+    let archive = VPath::parse("/nas/Storage/held.zip").expect("archive");
+    fixture.ws.mounted_provider().mount(
+        archive.clone(),
+        Arc::new(helm_vfs::ZipArchiveProvider::new(
+            fixture.vfs.clone(),
+            archive.clone(),
+        )),
+    );
+    fixture.service.push_disconnect(Err(error.clone()));
+    let refused = fixture.disconnect(&storage).expect_err("native refusal");
+    assert!(
+        refused.to_string().contains(&error.to_string()),
+        "{refused}"
+    );
+    assert_eq!(
+        fixture.ws.list_locations(false),
+        mounts,
+        "native snapshot retains both mounts"
+    );
+    assert_eq!(
+        serde_json::to_value(
+            helm_cli::query_workspace(&mut fixture.ws, Query::Workspace).expect("workspace")
+        )
+        .expect("snapshot"),
+        before,
+        "OS refusal must not convert a live destination to DeliberateDisconnect"
+    );
+    assert_eq!(fixture.ws.recovery_generation(), generation);
+    assert_eq!(
+        [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .map(|side| {
+                let tab = fixture.ws.column(side).active();
+                let file = tab.file().expect("retained live destination");
+                (
+                    tab.id(),
+                    tab.route_generation(),
+                    tab.history().clone(),
+                    file.cursor(),
+                    file.selection().clone(),
+                )
+            })
+            .collect::<Vec<_>>(),
+        owners,
+        "refusal retains route ownership, history and addressed entry state"
+    );
+    assert_eq!(fixture.ws.list_saved_connections().expect("saved"), saved);
+    assert_eq!(
+        std::fs::read(dir.path().join("connections.toml")).expect("saved bytes"),
+        saved_bytes
+    );
+    assert_eq!(
+        [
+            fixture.ws.find_session().is_none(),
+            fixture.ws.viewer_session().is_none(),
+            fixture.ws.quick_view_session().is_none()
+        ],
+        [true; 3],
+        "refused native disconnect honestly closes selected readers without resurrecting owners"
+    );
+    assert_eq!(
+        serde_json::to_value(
+            helm_cli::query_workspace(&mut fixture.ws, Query::Jobs).expect("jobs")
+        )
+        .expect("jobs snapshot"),
+        jobs_before
+    );
+    assert_eq!(
+        fixture
+            .ws
+            .mounted_provider()
+            .provider_kind_at(&archive)
+            .expect("archive provider"),
+        helm_vfs::ProviderKind::Archive,
+        "refusal retains archive routing"
+    );
+    assert_eq!(pane_names(&mut fixture.ws, PaneSide::Left), vec!["marker"]);
+    assert_eq!(pane_names(&mut fixture.ws, PaneSide::Right), vec!["marker"]);
+    use helm_vfs::VfsProvider;
+    assert_eq!(
+        fixture
+            .vfs
+            .read(&VPath::parse("/nas/Storage/marker").expect("storage"))
+            .expect("read")
+            .read_to_end()
+            .expect("bytes"),
+        b"storage"
+    );
+    assert_eq!(
+        fixture
+            .vfs
+            .read(&VPath::parse("/sibling/Public/marker").expect("public"))
+            .expect("read")
+            .read_to_end()
+            .expect("bytes"),
+        b"public"
+    );
+    assert_eq!(
+        fixture.service.disconnects(),
+        vec![helm_platform::smb_network::SmbMountTarget {
+            root: "/nas/Storage".into(),
+            identity: SmbIdentity::new("nas.example", "Storage").expect("identity")
+        }]
+    );
+}
+
+#[test]
+fn native_busy_refusal_retains_exact_destination() {
+    native_refusal_retains_exact_destination(SmbNetworkError::Busy);
+}
+
+#[test]
+fn native_denied_refusal_retains_exact_destination() {
+    native_refusal_retains_exact_destination(SmbNetworkError::PermissionDenied);
+}
+
+#[test]
+fn native_refusal_refreshes_actual_external_removal_without_claiming_success() {
+    let mut fixture = NetworkFixture::new();
+    let storage = fixture.location("Storage");
+    let public = fixture.location("Public");
+    send(
+        &mut fixture.ws,
+        "locations.open",
+        json!({"id":storage,"pane":"left"}),
+    );
+    let route = fixture.ws.column(PaneSide::Left).active().route();
+    let changed = fixture.snapshot.clone();
+    fixture.service.set_disconnect_handler(move |target| {
+        changed
+            .lock()
+            .expect("snapshot")
+            .entries
+            .retain(|entry| entry.root != target.root);
+        Err(SmbNetworkError::Busy)
+    });
+    let refusal = fixture
+        .disconnect(&storage)
+        .expect_err("external removal is not successful native disconnect");
+    assert!(refusal
+        .to_string()
+        .contains(&SmbNetworkError::Busy.to_string()));
+    assert!(
+        !fixture
+            .ws
+            .list_locations(false)
+            .iter()
+            .any(|entry| entry.id == storage),
+        "refresh reports external removal"
+    );
+    assert!(fixture
+        .ws
+        .list_locations(false)
+        .iter()
+        .any(|entry| entry.id == public));
+    assert_eq!(
+        fixture.ws.column(PaneSide::Left).active().route(),
+        route,
+        "native refusal does not invent deliberate success"
+    );
+}
+
+#[test]
+fn confirmed_disconnect_commits_exact_routes_and_rearmed_readers() {
+    let mut fixture = NetworkFixture::new();
+    let storage = fixture.location("Storage");
+    let public = fixture.location("Public");
+    send(
+        &mut fixture.ws,
+        "locations.open",
+        json!({"id":storage,"pane":"left"}),
+    );
+    send(
+        &mut fixture.ws,
+        "locations.open",
+        json!({"id":public,"pane":"right"}),
+    );
+    assert_eq!(pane_names(&mut fixture.ws, PaneSide::Left), vec!["marker"]);
+    assert_eq!(pane_names(&mut fixture.ws, PaneSide::Right), vec!["marker"]);
+    let sibling = fixture.ws.column(PaneSide::Right).active().route();
+    fixture.ws.new_tab(PaneSide::Right).expect("extra tab");
+    fixture
+        .ws
+        .navigate_route(
+            PaneSide::Right,
+            PaneRoute::Unavailable {
+                path: "/nas/Storage/missing/child".into(),
+                remote: Some(helm_api::RemoteRouteIdentity::Smb {
+                    host: "nas.example".into(),
+                    share: "Storage".into(),
+                    relative_path: "missing/child".into(),
+                }),
+                cause: UnavailableCause::MissingFolder,
+                has_cached_context: false,
+            },
+        )
+        .expect("retained destination");
+    fixture
+        .ws
+        .set_active_tab(PaneSide::Right, 0)
+        .expect("sibling active");
+    // The preceding refusal closed readers. These are new real owners.
+    fixture.service.push_disconnect(Err(SmbNetworkError::Busy));
+    fixture.disconnect(&storage).expect_err("refusal");
+    send(
+        &mut fixture.ws,
+        "locations.open",
+        json!({"id":storage,"pane":"left"}),
+    );
+    assert_eq!(pane_names(&mut fixture.ws, PaneSide::Left), vec!["marker"]);
+    send(&mut fixture.ws, "cursor.first", serde_json::Value::Null);
+    send(
+        &mut fixture.ws,
+        "view.quick_toggle",
+        serde_json::Value::Null,
+    );
+    send(
+        &mut fixture.ws,
+        "view.open",
+        json!({"path":"/nas/Storage/marker"}),
+    );
+    send(
+        &mut fixture.ws,
+        "find.start",
+        json!({"name":"marker","root":"/nas/Storage"}),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !fixture.ws.find_session().expect("find").is_complete()
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::yield_now();
+    }
+    assert!(fixture.ws.find_session().expect("find").is_complete());
+    send(
+        &mut fixture.ws,
+        "find.feed_to_listbox",
+        serde_json::Value::Null,
+    );
+    assert!(fixture.ws.viewer_session().is_some());
+    assert!(fixture.ws.quick_view_session().is_some());
+    let archive = VPath::parse("/nas/Storage/held.zip").expect("archive");
+    let sibling_archive = VPath::parse("/sibling/Public/sibling.zip").expect("sibling archive");
+    for path in [&archive, &sibling_archive] {
+        fixture.ws.mounted_provider().mount(
+            path.clone(),
+            Arc::new(helm_vfs::ZipArchiveProvider::new(
+                fixture.vfs.clone(),
+                path.clone(),
+            )),
+        );
+    }
+    let mounted = fixture.ws.mounted_provider().share();
+    let changed = fixture.snapshot.clone();
+    let staged_archive = archive.clone();
+    fixture.service.set_disconnect_handler(move |target| {
+        assert_eq!(
+            mounted
+                .provider_kind_at(&staged_archive)
+                .expect("staged archive"),
+            helm_vfs::ProviderKind::Archive,
+            "archive route registrations commit only after native confirmation"
+        );
+        changed
+            .lock()
+            .expect("snapshot")
+            .entries
+            .retain(|entry| entry.root != target.root);
+        Ok(())
+    });
+    let generation = fixture.ws.recovery_generation();
+    let events = fixture.ws.subscribe();
+    events.drain();
+    fixture
+        .disconnect(&storage)
+        .expect("confirmed native removal");
+    assert!(!fixture
+        .ws
+        .list_locations(false)
+        .iter()
+        .any(|entry| entry.id == storage));
+    assert!(fixture
+        .ws
+        .list_locations(false)
+        .iter()
+        .any(|entry| entry.id == public));
+    assert!(fixture.ws.find_session().is_none());
+    assert!(fixture.ws.viewer_session().is_none());
+    assert!(fixture.ws.quick_view_session().is_none());
+    assert_ne!(
+        fixture
+            .ws
+            .mounted_provider()
+            .provider_kind_at(&archive)
+            .expect("provider"),
+        helm_vfs::ProviderKind::Archive
+    );
+    assert_eq!(
+        fixture
+            .ws
+            .mounted_provider()
+            .provider_kind_at(&sibling_archive)
+            .expect("provider"),
+        helm_vfs::ProviderKind::Archive
+    );
+    assert_eq!(fixture.ws.column(PaneSide::Right).active().route(), sibling);
+    for (side, index, path, relative_path) in [
+        (PaneSide::Left, 0, "/nas/Storage", ""),
+        (
+            PaneSide::Right,
+            1,
+            "/nas/Storage/missing/child",
+            "missing/child",
+        ),
+    ] {
+        assert_eq!(
+            fixture
+                .ws
+                .column(side)
+                .tab(index)
+                .expect("target tab")
+                .route(),
+            PaneRoute::Unavailable {
+                path: path.into(),
+                remote: Some(helm_api::RemoteRouteIdentity::Smb {
+                    host: "nas.example".into(),
+                    share: "Storage".into(),
+                    relative_path: relative_path.into()
+                }),
+                cause: UnavailableCause::DeliberateDisconnect,
+                has_cached_context: false,
+            }
+        );
+    }
+    assert_eq!(fixture.ws.recovery_generation(), generation + 1);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if events.drain().iter().any(|event| matches!(event, helm_core::TaggedEvent::RecoveryChanged { generation: current } if *current == generation + 1)) { break; }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "confirmed conversion publishes invalidation"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(pane_names(&mut fixture.ws, PaneSide::Right), vec!["marker"]);
 }
 
 #[test]

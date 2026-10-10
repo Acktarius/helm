@@ -674,12 +674,43 @@ commands re-run only the failed step (`retry_save` does no network work).
 Credential storage requires explicit, unchecked-by-default consent and successful
 authentication.
 
+`retry_listing` admits only a failed folder half over its original successful
+connection. It returns admission, then exposes the same attempt ID and original
+generation as exclusive Pending `opening`; the old connection/open/save/keychain
+halves and live credential remain privately owned. One existing bounded worker
+probes metadata and listing through the captured provider and relative path.
+Completion validates the current Location, route identity and provider Arc before
+changing only folder access. It starts no new connection attempt or explicit
+re-authentication and performs no remount, navigation or persistence. Existing
+provider reconnect/backoff remains unchanged.
+Cancellation/deadline restores the separate halves with a folder refusal; late
+work only releases its resources. A cancelled worker stays charged against the
+shared 32-worker admission budget until its report is consumed and it is reaped.
+Pending retry owners cannot be evicted by terminal retention. Their credential
+pin remains in place through completion-batch reconciliation, including when an
+earlier connection completion prunes other retained credentials.
+
+In CLI scripts ordinary `exec` settles this work before the next directive;
+`exec-nowait` returns admission so `query connection-attempt` can observe Pending.
+Neither command acceptance nor a settled usable connection implies folder success:
+read the terminal folder outcome. Explicit `retry_open` remains separate, including
+after a recovered folder belongs to a retained Unavailable tab.
+
 Legacy `connections.connect` / `locations.connect` route through the same
 coordinator rather than a second lifecycle. Regression coverage lives in
 `crates/helm-core/tests/connection_attempt_wire.rs`,
 `network_connections_regressions.rs` and `legacy_connection_routing.rs`, with the
 product loop in `apps/helm-cli/tests/workspace_network_connections.rs`
 (`--opener` / `--credential` fixtures).
+
+Hosts can attach an ephemeral known-hosts default through
+`Workspace::set_folder_connection_options` and inspect it through
+`connection_known_hosts_path`. SFTP admission captures an explicit internal
+legacy path first, then that host default, then the provider default. Addressed
+Begin never accepts a machine path from wire arguments or inherits folder
+accept-new/insecure consent. Pending attempts share only the same effective
+trust-file context. CLI attaches its existing SFTP options; TUI attaches its
+resolved `HELM_SFTP_KNOWN_HOSTS` path before any Begin.
 
 Startup restore uses that same coordinator: local and catalogue tabs become
 usable without waiting for remotes, and a known remote that cannot open stays

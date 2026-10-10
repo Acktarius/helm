@@ -1136,9 +1136,15 @@ export function createAddNetworkLocationDialogController(
       await controller.observeAttempt();
     },
     retryAttemptListing: async () => {
-      if (attempts == null) return;
-      await attempts.retryListing();
-      await controller.observeAttempt();
+      if (attempts == null || saving || attempts.snapshot().pending) return;
+      saving = true;
+      formError = null;
+      try {
+        await attempts.retryListing();
+        await controller.observeAttempt();
+      } finally {
+        saving = false;
+      }
     },
     openAttempt: async () => {
       if (attempts == null) return;

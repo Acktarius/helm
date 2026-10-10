@@ -3,7 +3,7 @@ use std::num::NonZeroU16;
 
 use helm_api::{ConnectionInfo, ConnectionKind, LocationAvailability};
 
-const MIN_WIDTH: u16 = 30;
+const MIN_WIDTH: u16 = 24;
 const MIN_HEIGHT: u16 = 6;
 const CHROME_ROWS: u16 = 4;
 /// Frontend memory bound for the last-good saved-connections snapshot.
@@ -53,6 +53,8 @@ pub(crate) enum ConnectionField {
     Username,
     RemoteRoot,
     AutoReconnect,
+    Kind,
+    Share,
 }
 
 impl ConnectionField {
@@ -63,18 +65,22 @@ impl ConnectionField {
             Self::Port => Self::Username,
             Self::Username => Self::RemoteRoot,
             Self::RemoteRoot => Self::AutoReconnect,
-            Self::AutoReconnect => Self::Nickname,
+            Self::AutoReconnect => Self::Kind,
+            Self::Kind => Self::Share,
+            Self::Share => Self::Nickname,
         }
     }
 
     fn previous(self) -> Self {
         match self {
-            Self::Nickname => Self::AutoReconnect,
+            Self::Nickname => Self::Share,
             Self::Host => Self::Nickname,
             Self::Port => Self::Host,
             Self::Username => Self::Port,
             Self::RemoteRoot => Self::Username,
             Self::AutoReconnect => Self::RemoteRoot,
+            Self::Kind => Self::AutoReconnect,
+            Self::Share => Self::Kind,
         }
     }
 }
@@ -85,6 +91,10 @@ pub(crate) enum NestedPrompt {
     HostKeyUntrusted { host: String, port: u16 },
     HostKeyMismatch { host: String, port: u16 },
     Delete { nickname: String },
+    AttemptDetails,
+    KeychainConsent,
+    DiscardDraft,
+    Recovery,
 }
 
 impl NestedPrompt {
@@ -115,6 +125,10 @@ impl fmt::Debug for NestedPrompt {
                 .debug_struct("Delete")
                 .field("nickname", nickname)
                 .finish(),
+            Self::AttemptDetails => formatter.write_str("AttemptDetails"),
+            Self::KeychainConsent => formatter.write_str("KeychainConsent"),
+            Self::DiscardDraft => formatter.write_str("DiscardDraft"),
+            Self::Recovery => formatter.write_str("Recovery"),
         }
     }
 }
@@ -176,6 +190,32 @@ pub(crate) struct ConnectionManagerState {
     /// which carries no save/keychain outcome.
     attempt_notice: Option<String>,
     pub(crate) form: Option<ConnectionForm>,
+    pub(crate) form_record: Option<ConnectionInfo>,
+    pub(crate) forget_id: Option<String>,
+    pub(crate) form_kind: Option<ConnectionKind>,
+    pub(crate) form_share: Option<String>,
+    pub(crate) auth_record: Option<ConnectionInfo>,
+    pub(crate) remember_secret: bool,
+    pub(crate) save_on_connect: bool,
+    pub(crate) auth_origin_id: Option<String>,
+    pub(crate) attempt_id: Option<u64>,
+    pub(crate) attempt: Option<helm_api::ConnectionAttemptSnapshot>,
+    pub(crate) recovery: Option<helm_api::RecoveryTabSnapshot>,
+    pub(crate) recovery_stop: Option<helm_api::RecoveryStopResult>,
+    pub(crate) recovery_choice: bool,
+    pub(crate) inspect_focus: std::cell::Cell<Option<ConnectionField>>,
+    pub(crate) open_capture: std::cell::RefCell<
+        Option<(
+            helm_api::PaneSide,
+            helm_api::TabId,
+            u64,
+            helm_api::PaneRoute,
+        )>,
+    >,
+    pub(crate) presented_key: Option<helm_api::PresentedHostKey>,
+    pub(crate) inspect_scroll: std::cell::Cell<usize>,
+    pub(crate) inspect_rows: std::cell::Cell<usize>,
+    pub(crate) inspect_max: std::cell::Cell<usize>,
     form_focus: Option<ConnectionField>,
     form_is_new: bool,
     pub(crate) prompt: Option<NestedPrompt>,
@@ -207,7 +247,9 @@ impl fmt::Debug for ConnectionManagerState {
 impl ConnectionManagerState {
     pub(crate) fn apply_result(&mut self, connections: Vec<ConnectionInfo>) {
         let old_index = self.selected;
-        let selected_nickname = self.selected_nickname().map(str::to_owned);
+        let selected_id = self
+            .selected_connection()
+            .map(|connection| connection.id.clone());
         self.connections = connections
             .into_iter()
             .take(MAX_RETAINED_CONNECTIONS)
@@ -215,12 +257,12 @@ impl ConnectionManagerState {
         self.selected = if self.connections.is_empty() {
             None
         } else {
-            selected_nickname
+            selected_id
                 .as_deref()
-                .and_then(|nickname| {
+                .and_then(|id| {
                     self.connections
                         .iter()
-                        .position(|connection| connection.nickname == nickname)
+                        .position(|connection| connection.id == id)
                 })
                 .or_else(|| {
                     old_index.map(|index| index.min(self.connections.len().saturating_sub(1)))
@@ -263,7 +305,15 @@ impl ConnectionManagerState {
         self.selected.and_then(|index| self.connections.get(index))
     }
 
+    pub(crate) fn select_id(&mut self, id: &str) {
+        self.selected = self
+            .connections
+            .iter()
+            .position(|connection| connection.id == id);
+    }
+
     pub(crate) fn retain_keychain_connect(&mut self, connection: &ConnectionInfo) {
+        self.auth_record = Some(connection.clone());
         self.pending_connect = Some(PendingConnect::Keychain {
             nickname: connection.nickname.clone(),
             host: connection.host.clone(),
@@ -278,6 +328,7 @@ impl ConnectionManagerState {
         connection: &ConnectionInfo,
         password: String,
     ) {
+        self.auth_record = Some(connection.clone());
         self.pending_connect = Some(PendingConnect::Password {
             nickname: connection.nickname.clone(),
             host: connection.host.clone(),
@@ -317,6 +368,10 @@ impl ConnectionManagerState {
         self.form = Some(ConnectionForm::default());
         self.form_focus = Some(ConnectionField::Nickname);
         self.form_is_new = true;
+        self.form_record = None;
+        self.save_on_connect = false;
+        self.form_kind = Some(ConnectionKind::Sftp);
+        self.form_share = None;
     }
 
     pub(crate) fn begin_edit_selected(&mut self) {
@@ -327,8 +382,12 @@ impl ConnectionManagerState {
         if let Some(connection) = selected {
             self.action_error = None;
             self.form = Some(ConnectionForm::from_connection(&connection));
+            self.form_kind = Some(connection.kind);
+            self.form_share = connection.share.clone();
+            self.form_record = Some(connection);
             self.form_focus = Some(ConnectionField::Nickname);
             self.form_is_new = false;
+            self.save_on_connect = false;
         }
     }
 
@@ -336,10 +395,28 @@ impl ConnectionManagerState {
         self.form = None;
         self.form_focus = None;
         self.form_is_new = false;
+        self.form_record = None;
     }
 
     pub(crate) fn form_is_new(&self) -> bool {
         self.form_is_new
+    }
+
+    pub(crate) fn form_dirty(&self) -> bool {
+        self.form
+            .as_ref()
+            .is_some_and(|form| match &self.form_record {
+                Some(record) => {
+                    *form != ConnectionForm::from_connection(record)
+                        || self.form_kind != Some(record.kind)
+                        || self.form_share != record.share
+                }
+                None => {
+                    *form != ConnectionForm::default()
+                        || self.form_kind == Some(ConnectionKind::Smb)
+                        || self.form_share.is_some()
+                }
+            })
     }
 
     pub(crate) fn form_focus(&self) -> Option<ConnectionField> {
@@ -383,6 +460,18 @@ impl ConnectionManagerState {
             ConnectionField::AutoReconnect if character == ' ' => {
                 form.auto_reconnect = !form.auto_reconnect;
             }
+            ConnectionField::Kind if character == ' ' => {
+                self.form_kind = Some(if self.form_kind == Some(ConnectionKind::Smb) {
+                    ConnectionKind::Sftp
+                } else {
+                    ConnectionKind::Smb
+                });
+            }
+            ConnectionField::Share => self
+                .form_share
+                .get_or_insert_with(String::new)
+                .push(character),
+            ConnectionField::Kind => {}
             ConnectionField::Port | ConnectionField::AutoReconnect => {}
         }
     }
@@ -411,6 +500,15 @@ impl ConnectionManagerState {
                 }
             }
             ConnectionField::AutoReconnect => {}
+            ConnectionField::Kind => {}
+            ConnectionField::Share => {
+                if let Some(share) = &mut self.form_share {
+                    share.pop();
+                    if share.is_empty() {
+                        self.form_share = None;
+                    }
+                }
+            }
         }
     }
 
@@ -418,7 +516,8 @@ impl ConnectionManagerState {
         self.form.as_ref().map(|form| {
             serde_json::json!({
                 "nickname": form.nickname,
-                "kind": "sftp",
+                "kind": if self.form_kind == Some(ConnectionKind::Smb) { "smb" } else { "sftp" },
+                "share": self.form_share,
                 "host": form.host,
                 "port": form.port,
                 "username": form.username,
@@ -441,21 +540,51 @@ impl ConnectionManagerState {
             return Err("host is required".into());
         }
         let username = form.username.trim();
-        if username.is_empty() {
+        let smb = self.form_kind == Some(ConnectionKind::Smb);
+        if !smb && username.is_empty() {
             return Err("username is required".into());
         }
-        if form.port == 0 {
+        if !smb && form.port == 0 {
             return Err("port must be between 1 and 65535".into());
+        }
+        if smb
+            && self
+                .form_share
+                .as_deref()
+                .is_none_or(|share| share.trim().is_empty())
+        {
+            return Err("share is required".into());
         }
         Ok(Some(serde_json::json!({
             "nickname": nickname,
-            "kind": "sftp",
+            "kind": if smb { "smb" } else { "sftp" },
+            "share": self.form_share,
             "host": host,
             "port": form.port,
             "username": username,
             "remote_root": form.remote_root,
             "auto_reconnect": form.auto_reconnect,
         })))
+    }
+
+    pub(crate) fn form_command(
+        &self,
+        mut args: serde_json::Value,
+    ) -> (&'static str, serde_json::Value) {
+        let Some(original) = &self.form_record else {
+            return ("connections.create", args);
+        };
+        let old = serde_json::to_value(original).unwrap_or_default();
+        if let Some(fields) = args.as_object_mut() {
+            fields.retain(|key, value| old.get(key) != Some(value));
+            fields.insert("id".into(), serde_json::Value::String(original.id.clone()));
+            if fields.len() == 2 && fields.contains_key("nickname") {
+                let name = fields.remove("nickname").unwrap_or_default();
+                fields.insert("name".into(), name);
+                return ("connections.rename", args);
+            }
+        }
+        ("connections.update", args)
     }
 }
 

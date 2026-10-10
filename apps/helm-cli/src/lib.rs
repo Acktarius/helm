@@ -9761,9 +9761,11 @@ fn execute_workspace_command_inner(
     // off-lock OS mount settles it here, so the next line of the script sees
     // the location and the navigation it asked for — and its failure.
     let mut failure = None;
-    for finished in workspace.settle_pending_opens(OPEN_SETTLE) {
-        if let Err(err) = finished.result {
-            failure.get_or_insert_with(|| CliError::Msg(err.to_string()));
+    if wait_folders {
+        for finished in workspace.settle_pending_opens(OPEN_SETTLE) {
+            if let Err(err) = finished.result {
+                failure.get_or_insert_with(|| CliError::Msg(err.to_string()));
+            }
         }
     }
     match (outcome, failure) {

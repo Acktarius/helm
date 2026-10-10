@@ -391,7 +391,7 @@ impl Workspace {
             truncated,
         })
     }
-    /// Guard queue use, release selected mount readers, then unmount exactly one location.
+    /// Release selected readers, then commit disconnected routes after confirmed removal.
     pub(super) fn disconnect_network_or_remote(&mut self, id: &str) -> Result<()> {
         let location = self
             .list_locations(false)
@@ -492,63 +492,26 @@ impl Workspace {
                     })
                     .map(move |(i, _)| (side, i))
             })
+            // Capture live endpoint identity while the drive cache still knows
+            // this mount. Confirmation refresh removes that identity source.
+            .map(|(side, index)| {
+                let destination = self
+                    .column(side)
+                    .tab(index)
+                    .and_then(|tab| tab.file().ok())
+                    .map(|file| {
+                        let path = file.path().clone();
+                        let remote = self.remote_identity_at(&path);
+                        (path, remote)
+                    });
+                (side, index, destination)
+            })
             .collect();
-        let mut converted = false;
-        for (side, index) in affected {
-            // remote-recovery spec, "Deliberate disconnect": the tab
-            // retains destination intent with Connect and does not
-            // immediately reconnect — never navigated to a safe local root
-            // (design decision 1: only an explicit Home does that).
-            let already_unavailable = self
-                .column(side)
-                .tab(index)
-                .is_some_and(|tab| tab.unavailable_state().is_some());
-            if already_unavailable {
-                if let Some(tab) = self.column_mut(side).tab_mut(index) {
-                    tab.reclassify_unavailable(helm_api::UnavailableCause::DeliberateDisconnect);
-                }
-                // The cause just changed in place; without marking the
-                // session dirty a later flush (or a drop with nothing else
-                // dirty) can persist the cause this just replaced — see
-                // `Tab::reclassify_unavailable`'s doc comment.
-                self.mark_session_dirty();
-                converted = true;
-                continue;
-            }
-            let Some(path) = self
-                .column(side)
-                .tab(index)
-                .and_then(|tab| tab.file().ok())
-                .map(|file| file.path().clone())
-            else {
-                continue;
-            };
-            let remote = self.remote_identity_at(&path);
-            self.navigate_route_tab(
-                side,
-                index,
-                helm_api::PaneRoute::Unavailable {
-                    path: path.display().into(),
-                    remote,
-                    cause: helm_api::UnavailableCause::DeliberateDisconnect,
-                    has_cached_context: false,
-                },
-                HistoryMode::Push,
-            )?;
-            converted = true;
-        }
-        if converted {
-            // The desktop pane only re-queries Unavailable on RecoveryChanged
-            // (`main.tsx` `onRecoveryChanged` → workspace refetch). Query is
-            // already Unavailable here; without this event the listing stays
-            // on screen.
-            self.bump_recovery_generation();
-            self.publish_recovery_changed();
-        }
-        self.mounts.unmount_archives_under(&root);
-        if let Some(target) = target {
-            let outcome = self.smb_network.disconnect(&target, &SmbRequest::default());
-            // Even a failed OS request can race an external mount change.
+        if let Some(target) = target.as_ref() {
+            let outcome = self.smb_network.disconnect(target, &SmbRequest::default());
+            // Even a refused request can race an external mount change. Keep
+            // refreshed truth, but never turn that refusal into a deliberate
+            // disconnect. Closed readers are not resurrected on failure.
             let snapshot = self.drives.refresh();
             outcome.map_err(|e| CoreError::Ops(e.to_string()))?;
             let unconfirmed = snapshot.errors.iter().any(|error| match error {
@@ -575,7 +538,55 @@ impl Workspace {
                         .into(),
                 ));
             }
-        } else {
+        }
+        let mut converted = false;
+        for (side, index, destination) in affected {
+            // remote-recovery spec, "Deliberate disconnect": the tab
+            // retains destination intent with Connect and does not
+            // immediately reconnect — never navigated to a safe local root
+            // (design decision 1: only an explicit Home does that).
+            let already_unavailable = self
+                .column(side)
+                .tab(index)
+                .is_some_and(|tab| tab.unavailable_state().is_some());
+            if already_unavailable {
+                if let Some(tab) = self.column_mut(side).tab_mut(index) {
+                    tab.reclassify_unavailable(helm_api::UnavailableCause::DeliberateDisconnect);
+                }
+                // The cause just changed in place; without marking the
+                // session dirty a later flush (or a drop with nothing else
+                // dirty) can persist the cause this just replaced — see
+                // `Tab::reclassify_unavailable`'s doc comment.
+                self.mark_session_dirty();
+                converted = true;
+                continue;
+            }
+            let Some((path, remote)) = destination else {
+                continue;
+            };
+            self.navigate_route_tab(
+                side,
+                index,
+                helm_api::PaneRoute::Unavailable {
+                    path: path.display().into(),
+                    remote,
+                    cause: helm_api::UnavailableCause::DeliberateDisconnect,
+                    has_cached_context: false,
+                },
+                HistoryMode::Push,
+            )?;
+            converted = true;
+        }
+        if converted {
+            // The desktop pane only re-queries Unavailable on RecoveryChanged
+            // (`main.tsx` `onRecoveryChanged` → workspace refetch). Query is
+            // already Unavailable here; without this event the listing stays
+            // on screen.
+            self.bump_recovery_generation();
+            self.publish_recovery_changed();
+        }
+        self.mounts.unmount_archives_under(&root);
+        if target.is_none() {
             self.remote_locations.remove(id);
             self.remote_route_identities.remove(id);
             self.mounts.unmount(&root);
@@ -632,6 +643,121 @@ mod tests {
             text.contains("(left and right pane tab(s) would be disturbed)"),
             "the tabs the workspace named ride the refusal: {text}"
         );
+    }
+
+    #[test]
+    fn registered_disconnect_refusal_preserves_live_and_unavailable_routes() {
+        check_registered_disconnect_refusal(Err(SmbNetworkError::Busy));
+    }
+
+    #[test]
+    fn registered_disconnect_refusal_preserves_live_and_unavailable_routes_denied() {
+        check_registered_disconnect_refusal(Err(SmbNetworkError::PermissionDenied));
+    }
+
+    #[test]
+    fn registered_disconnect_refusal_preserves_live_and_unavailable_routes_unconfirmed() {
+        check_registered_disconnect_refusal(Ok(()));
+    }
+
+    fn check_registered_disconnect_refusal(outcome: std::result::Result<(), SmbNetworkError>) {
+        use helm_platform::drives::{
+            DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
+        };
+        use std::sync::Mutex;
+        struct Probe(Arc<Mutex<DriveSnapshot>>);
+        impl DriveProbe for Probe {
+            fn probe(&self) -> DriveSnapshot {
+                self.0.lock().expect("snapshot").clone()
+            }
+        }
+        {
+            let snapshot = Arc::new(Mutex::new(DriveSnapshot {
+                entries: vec![DriveEntry {
+                    root: "/nas/Storage".into(),
+                    label: "Storage".into(),
+                    kind: VolumeKind::Network,
+                    access: DriveAccess::Reachable,
+                    total_bytes: None,
+                    available_bytes: None,
+                    smb_identity: SmbIdentity::new("nas.example", "Storage"),
+                }],
+                errors: vec![],
+            }));
+            let mut mounts = helm_vfs::MountTable::new();
+            mounts.mount(
+                VPath::root(),
+                Arc::new(
+                    helm_testkit::FakeVfs::builder()
+                        .dir("/")
+                        .dir("/nas/Storage")
+                        .file_with_content("/nas/Storage/marker", b"retained".to_vec())
+                        .build(),
+                ),
+            );
+            let mut ws = Workspace::new_with_drives(
+                mounts,
+                VPath::parse("/nas/Storage").expect("path"),
+                VPath::root(),
+                DriveCache::new(Box::new(Probe(snapshot))),
+            )
+            .expect("workspace");
+            let location = ws
+                .list_locations(true)
+                .into_iter()
+                .find(|location| location.smb_identity.is_some())
+                .expect("mount");
+            ws.navigate_route(
+                PaneSide::Right,
+                helm_api::PaneRoute::Unavailable {
+                    path: "/nas/Storage/missing".into(),
+                    remote: Some(helm_api::RemoteRouteIdentity::Smb {
+                        host: "nas.example".into(),
+                        share: "Storage".into(),
+                        relative_path: "missing".into(),
+                    }),
+                    cause: helm_api::UnavailableCause::MissingFolder,
+                    has_cached_context: false,
+                },
+            )
+            .expect("unavailable route");
+            let service = Arc::new(FakeSmbNetwork::new());
+            service.push_disconnect(outcome.clone());
+            service.set_disconnect_handler(|_| Ok(()));
+            ws.set_smb_network(service.clone());
+            let routes = [
+                ws.column(PaneSide::Left).active().route(),
+                ws.column(PaneSide::Right).active().route(),
+            ];
+            let generation = ws.recovery_generation();
+            let registry = super::super::commands::build_registry().expect("registry");
+            let refusal = registry
+                .dispatch(
+                    &mut ws,
+                    "locations.disconnect",
+                    serde_json::json!({"id":location.id}),
+                )
+                .expect_err("native refusal or unconfirmed mount");
+            if let Err(error) = outcome {
+                assert!(refusal.to_string().contains(&error.to_string()));
+            } else {
+                assert!(refusal.to_string().contains("did not confirm removal"));
+            }
+            assert_eq!(
+                [
+                    ws.column(PaneSide::Left).active().route(),
+                    ws.column(PaneSide::Right).active().route()
+                ],
+                routes,
+                "refusal cannot reclassify either live or already unavailable destinations"
+            );
+            assert_eq!(ws.recovery_generation(), generation);
+            assert_eq!(service.disconnects().len(), 1);
+            assert!(ws
+                .list_locations(false)
+                .iter()
+                .any(|mounted| mounted.id == location.id));
+        }
     }
 
     #[test]

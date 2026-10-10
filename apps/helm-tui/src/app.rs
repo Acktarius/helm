@@ -18,12 +18,30 @@ use std::collections::HashSet;
 use crate::connections::{
     project_connections, ConnectionField, ConnectionLayout, ConnectionManagerState, NestedPrompt,
 };
+use crate::favorites::{
+    availability_label, favorites_query_len, FavoritesManager, FavoritesPicker,
+};
+use crate::find_controls::{CriteriaField, FindControls, FindPage, PreviewRequest};
 use crate::layout::{
     calculate_activity_layout, calculate_layout, calculate_pane_layout, calculate_search_layout,
     calculate_viewer_activity_layout, calculate_viewer_layout, job_detail_areas, ShellContent,
     ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
 };
 use crate::locations::LocationPickerState;
+
+#[path = "connection_dialogs.rs"]
+mod connection_dialogs;
+#[cfg(test)]
+#[path = "favorites_manager_tests.rs"]
+mod favorites_manager_tests;
+#[cfg(test)]
+#[path = "favorites_picker_tests.rs"]
+mod favorites_picker_tests;
+#[path = "network_routes.rs"]
+mod network_routes;
+#[cfg(test)]
+#[path = "network_routes_tests.rs"]
+mod network_routes_tests;
 use crate::mode::{
     confirm_delete_prompt, confirm_trash_prompt, confirmed_name_args, name_prompt_label,
     requires_name_prompt, JobPanelView, UiMode,
@@ -41,7 +59,8 @@ use crate::search::{
 use crate::state::ShellState;
 use crate::theme::TuiTheme;
 use crate::viewer::{
-    parse_goto_offset, project_view, GotoOffsetError, ProjectionState, ViewerOffsets,
+    parse_goto_offset, project_view, style_text_matches, GotoOffsetError, ProjectionState,
+    ViewerInput, ViewerInputKind, ViewerOffsets,
 };
 use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowRequest};
 
@@ -220,7 +239,10 @@ enum SearchAction {
 
 #[derive(Debug, Clone)]
 struct SearchState {
+    controls: FindControls,
     lifecycle: SearchLifecycle,
+    /// Successful Start owns a session even when geometry permits no rows.
+    session: Option<u64>,
     drafts: SearchDrafts,
     focus: SearchFocus,
     selection: SearchSelection,
@@ -283,6 +305,60 @@ fn hit_at(view: &SearchView, offset: u64, position: u64) -> Option<u64> {
     view.page.hits.get(row).map(|hit| hit.hit)
 }
 
+fn selected_find_request(search: &SearchState, generation: u64) -> Option<PreviewRequest> {
+    let view = search.last_good.as_ref()?;
+    let position = search.selection.highlighted()?;
+    let index = usize::try_from(position.checked_sub(search.last_good_offset)?).ok()?;
+    let hit = view.page.hits.get(index)?;
+    Some(PreviewRequest {
+        session: view.page.session,
+        hit: hit.hit,
+        path: hit.path.clone(),
+        generation,
+    })
+}
+
+fn apply_find_preview(
+    search: &mut SearchState,
+    request: &PreviewRequest,
+    preview: helm_api::FindPreview,
+) -> bool {
+    if search.controls.page != FindPage::Preview
+        || search.controls.preview_request.as_ref() != Some(request)
+        || selected_find_request(search, request.generation).as_ref() != Some(request)
+        || search
+            .session
+            .is_some_and(|session| session != request.session)
+        || (preview.session, preview.hit, preview.path.as_str())
+            != (request.session, request.hit, request.path.as_str())
+    {
+        return false;
+    }
+    search.controls.preview = Some(preview);
+    true
+}
+
+fn reveal_find_error(search: &mut SearchState, error: ApiError) {
+    search.controls.reveal_error(error.clone());
+    match &error.kind {
+        helm_api::ApiErrorKind::InvalidFindCriteria { field, .. }
+            if field == "name" || field == "content" =>
+        {
+            search.controls.page = FindPage::Basic;
+            search.focus = if field == "name" {
+                SearchFocus::Name
+            } else {
+                SearchFocus::Content
+            };
+        }
+        helm_api::ApiErrorKind::SavedSearchNameInvalid { .. } => {
+            search.controls.page = FindPage::Saved;
+            search.controls.preset_name_focus = true;
+        }
+        _ => {}
+    }
+}
+
 /// The TUI application shell: owns [`ShellState`], mode, and viewport scroll.
 pub struct App {
     shell: ShellState,
@@ -318,11 +394,22 @@ pub struct App {
     palette_size: std::cell::Cell<(u16, u16)>,
     viewer: Option<FullViewerState>,
     quick_view: Option<QuickViewerState>,
+    viewer_input: Option<ViewerInput>,
     search: Option<SearchState>,
     palette: Option<PaletteState>,
     palette_needs_initial_refresh: bool,
     connections: Option<ConnectionManagerState>,
     locations: Option<LocationPickerState>,
+    favorites: Option<FavoritesPicker>,
+    manager: Option<FavoritesManager>,
+    favorites_height: std::cell::Cell<u16>,
+    folder_intent: u64,
+    network_panes: std::cell::RefCell<[Option<network_routes::NetworkPane>; 2]>,
+    network_dialog: Option<network_routes::NetworkDialog>,
+    network_connection_entry: Option<network_routes::ConnectionEntrance>,
+    connection_next_attempt: u64,
+    connection_completed_attempt: Option<(u64, u64)>,
+    saved_details: Option<network_routes::SavedDetails>,
     pane_details: Option<PaneDetails>,
     pane_cursor_names: [Option<PaneCursorName>; 2],
     pub should_quit: bool,
@@ -367,6 +454,10 @@ pub struct App {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct QueryCounts {
+    network_catalogue: u32,
+    network_rows_requested: u32,
+    network_shares: u32,
+    discovery_status: u32,
     commands: u32,
     jobs: u32,
     queue_summary: u32,
@@ -389,6 +480,9 @@ struct QueryCounts {
     quick_view: u32,
     last_quick_view_len: Option<u32>,
     find: u32,
+    find_preview: u32,
+    find_skipped: u32,
+    last_skipped_len: Option<u32>,
     last_find_len: Option<u32>,
 }
 
@@ -438,11 +532,22 @@ impl App {
             palette_size: std::cell::Cell::new((80, 24)),
             viewer: None,
             quick_view: None,
+            viewer_input: None,
             search: None,
             palette: None,
             palette_needs_initial_refresh: false,
             connections: None,
             locations: None,
+            favorites: None,
+            manager: None,
+            favorites_height: std::cell::Cell::new(24),
+            folder_intent: 0,
+            network_panes: std::cell::RefCell::new([None, None]),
+            network_dialog: None,
+            network_connection_entry: None,
+            connection_next_attempt: 1,
+            connection_completed_attempt: None,
+            saved_details: None,
             pane_details: None,
             pane_cursor_names: [None, None],
             should_quit: false,
@@ -494,6 +599,19 @@ impl App {
     /// Apply terminal geometry immediately, before the next event refresh.
     pub fn handle_resize(&mut self, width: u16, height: u16) {
         self.palette_size.set((width, height));
+        self.favorites_height.set(height);
+        if matches!(self.mode, UiMode::Favorites) {
+            let len = favorites_query_len(height);
+            let changed = self
+                .favorites
+                .as_mut()
+                .is_some_and(|picker| picker.set_len(len));
+            if changed {
+                if let Err(err) = self.refresh_favorites_search() {
+                    self.last_error = Some(format_api_error(&err));
+                }
+            }
+        }
         if matches!(self.mode, UiMode::Palette)
             && self.palette_needs_initial_refresh
             && PaletteLayout::for_size(width, height)
@@ -561,8 +679,9 @@ impl App {
                     saw_listing = true;
                 }
                 ApiEvent::LocationsChanged { .. } => {
-                    // The TUI has no discovered-locations view. Keep this
-                    // global invalidation separate from listing redraws.
+                    // Invalidation only; visible routes read their shared
+                    // catalogue/discovery facts in the following draw.
+                    saw_listing = true;
                 }
                 ApiEvent::ConnectionAttemptsChanged { .. } => {
                     // Invalidation-only, exactly like `LocationsChanged`: the
@@ -573,6 +692,7 @@ impl App {
                     }
                 }
                 ApiEvent::RecoveryChanged { .. } => {
+                    saw_listing = true;
                     // Invalidation-only (task 4.1, `workspace-network-recovery`):
                     // an Unavailable tab appeared/reclassified/reopened, a
                     // retry was stopped, or the restore report gained an
@@ -588,6 +708,10 @@ impl App {
                 .is_none_or(|seen| *generation > *seen)
         });
         let search_changed = self.refresh_visible_search();
+        if self.connections.is_some() {
+            attempt_notice_changed |= self.observe_captured_attempt();
+            attempt_notice_changed |= self.observe_connection_recovery();
+        }
         if !saw_job || (jobs.is_empty() && !saw_offscreen_job) {
             return saw_listing || search_changed || attempt_notice_changed;
         }
@@ -643,8 +767,16 @@ impl App {
         if len == 0 {
             return false;
         }
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|search| search.controls.page != FindPage::Basic)
+        {
+            return self.refresh_find_status();
+        }
         let should_refresh = self.search.as_ref().is_some_and(|search| {
             search.lifecycle == SearchLifecycle::Live
+                && search.controls.page == FindPage::Basic
                 && search.last_good.as_ref().is_none_or(|result| {
                     matches!(
                         result.status.enumeration_phase,
@@ -774,6 +906,8 @@ impl App {
             | UiMode::Palette
             | UiMode::Connections
             | UiMode::Locations
+            | UiMode::Favorites
+            | UiMode::FavoriteManager
             | UiMode::PaneDetails => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
@@ -835,17 +969,27 @@ impl App {
             });
         }
 
-        if id == "hotlist.manage_open"
-            || (id == "hotlist.go"
-                && args.get("id").and_then(serde_json::Value::as_str).is_none()
-                && args
-                    .get("name")
-                    .and_then(serde_json::Value::as_str)
-                    .is_none())
+        if id == "hotlist.manage_open" {
+            return match self.open_favorites_manager() {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                }),
+            };
+        }
+        if id == "hotlist.go"
+            && args.get("id").and_then(serde_json::Value::as_str).is_none()
+            && args
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .is_none()
         {
-            return self.record_outcome(FeedOutcome::Failed {
-                message: "The Favorites picker is available in desktop. Terminal Favorites presentation is planned for order 9; use helm-cli for shared favorite management.".into(),
-            });
+            return match self.open_favorites_picker() {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                }),
+            };
         }
         if id == "panel.drive_menu" {
             return match self.open_locations_picker(args) {
@@ -872,6 +1016,9 @@ impl App {
             };
         }
         if id == "ui.quick_filter_open" {
+            if let Some(outcome) = self.open_network_filter() {
+                return outcome;
+            }
             return match self.open_quick_filter() {
                 Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
                 Err(err) => self.record_outcome(FeedOutcome::Failed {
@@ -885,7 +1032,7 @@ impl App {
                 Err(err) => {
                     return self.record_outcome(FeedOutcome::Failed {
                         message: format_typed_api_error(&err),
-                    })
+                    });
                 }
             };
             self.name_prompt_input = dialog
@@ -954,9 +1101,772 @@ impl App {
             .map_err(|error| api_internal(format!("invalid panel.drive_menu args: {error}")))?
             .pane;
         let locations = self.query_locations()?;
-        self.locations = Some(LocationPickerState::new(pane, locations));
+        let capture = self.shell.with_workspace(|ws, _, _| {
+            let tab = ws.column(pane).active();
+            (helm_api::TabId::new(tab.id().get()), tab.route_generation())
+        });
+        let mut picker = LocationPickerState::new(pane, locations);
+        picker.capture = Some(capture);
+        picker.add_saved(self.query_connections()?);
+        self.locations = Some(picker);
         self.mode = UiMode::Locations;
         Ok(())
+    }
+
+    fn open_favorites_picker(&mut self) -> Result<(), ApiError> {
+        let context = self.query_folder_context()?;
+        let len = favorites_query_len(self.favorites_height.get());
+        let mut picker = FavoritesPicker::new(context, len);
+        if len > 0 {
+            let window = self.query_folder_search(picker.search_args())?;
+            picker.apply_search(window);
+        }
+        self.favorites = Some(picker);
+        self.mode = UiMode::Favorites;
+        self.refresh_favorites_completion_request()?;
+        Ok(())
+    }
+
+    fn refresh_favorites_search(&mut self) -> Result<(), ApiError> {
+        let Some(args) = self.favorites.as_ref().map(FavoritesPicker::search_args) else {
+            return Ok(());
+        };
+        if args.len == 0 {
+            return Ok(());
+        }
+        let window = self.query_folder_search(args)?;
+        if let Some(picker) = self.favorites.as_mut() {
+            picker.apply_search(window);
+            picker.clear_plain_completion();
+        }
+        self.refresh_favorites_completion_request()
+    }
+
+    fn refresh_favorites_completion_request(&mut self) -> Result<(), ApiError> {
+        let Some((generation, text)) = self
+            .favorites
+            .as_ref()
+            .and_then(FavoritesPicker::completion_request)
+        else {
+            return Ok(());
+        };
+        let Some(context) = self
+            .favorites
+            .as_ref()
+            .map(|picker| picker.context().clone())
+        else {
+            return Ok(());
+        };
+        let len = self
+            .favorites
+            .as_ref()
+            .map(FavoritesPicker::requested_len)
+            .unwrap_or(1)
+            .clamp(1, 200);
+        if let Some(picker) = self.favorites.as_mut() {
+            picker.note_completion_request(generation, text.clone());
+        }
+        let args = helm_api::FolderCompletionArgs {
+            intent: "tui-folder-complete".into(),
+            generation,
+            text,
+            context,
+            len,
+        };
+        let value = serde_json::to_value(args)
+            .map_err(|err| api_internal(format!("folder completion args: {err}")))?;
+        self.dispatch_execute("folders.complete", value)?;
+        Ok(())
+    }
+
+    fn poll_favorites_completion(&mut self) {
+        let Some((generation, _)) = self
+            .favorites
+            .as_ref()
+            .and_then(FavoritesPicker::completion_poll)
+        else {
+            return;
+        };
+        let window = self.shell.with_workspace_mut(|ws, _| {
+            ws.folder_completion_window("tui-folder-complete", generation)
+                .map_err(ApiError::from)
+        });
+        let Ok(window) = window else {
+            return;
+        };
+        if matches!(
+            window.status,
+            helm_api::FolderWorkStatus::Complete
+                | helm_api::FolderWorkStatus::Failed
+                | helm_api::FolderWorkStatus::Cancelled
+        ) {
+            if let Some(picker) = self.favorites.as_mut() {
+                picker.apply_completion(window);
+            }
+        }
+    }
+
+    fn query_folder_context(&self) -> Result<helm_api::FolderOpenContext, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::FolderContext { pane: None })? {
+                QueryResult::FolderContext(context) => Ok(context),
+                other => Err(api_internal(format!(
+                    "expected FolderContext, got {other:?}"
+                ))),
+            }
+        })
+    }
+
+    fn query_folder_search(
+        &self,
+        query: helm_api::FolderSearchArgs,
+    ) -> Result<helm_api::FolderSearchWindow, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::FolderSearch { query })? {
+                QueryResult::FolderSearch(window) => Ok(window),
+                other => Err(api_internal(format!(
+                    "expected FolderSearch, got {other:?}"
+                ))),
+            }
+        })
+    }
+
+    fn handle_favorites_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        use helm_api::FolderOpenMode;
+
+        if event.code == KeyCode::Esc {
+            self.favorites = None;
+            self.mode = UiMode::Normal;
+            return FeedOutcome::Ignored;
+        }
+        if event.modifiers.contains(KeyModifiers::CONTROL) {
+            if let KeyCode::Char(ch) = event.code {
+                if let Some(slot) = ch.to_digit(10).filter(|slot| (1..10).contains(slot)) {
+                    return self.activate_favorite_quick(slot as u8);
+                }
+                return match ch.to_ascii_lowercase() {
+                    'n' => self.activate_favorite_selection(FolderOpenMode::NewTab),
+                    'o' => self.activate_favorite_selection(FolderOpenMode::Other),
+                    'e' => self.activate_favorite_selection(FolderOpenMode::SwitchTab),
+                    'i' => self.retarget_favorites(FavoritesPicker::request_completion),
+                    _ => FeedOutcome::Ignored,
+                };
+            }
+            if event.code == KeyCode::Enter {
+                return self.activate_favorite_selection(FolderOpenMode::NewTab);
+            }
+        }
+        if event.modifiers.contains(KeyModifiers::ALT) {
+            if let KeyCode::Char(ch) = event.code {
+                if let Some(slot) = ch.to_digit(10).filter(|slot| (1..10).contains(slot)) {
+                    return self.activate_favorite_quick(slot as u8);
+                }
+            }
+            if event.code == KeyCode::Enter {
+                return self.activate_favorite_selection(FolderOpenMode::Other);
+            }
+        }
+        match event.code {
+            KeyCode::Up => {
+                if let Some(picker) = self.favorites.as_mut() {
+                    picker.move_selection(-1);
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Down => {
+                if let Some(picker) = self.favorites.as_mut() {
+                    picker.move_selection(1);
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::F(2) => self.retarget_favorites(|picker| picker.cycle_source()),
+            KeyCode::Backspace => self.retarget_favorites(|picker| picker.pop_char()),
+            KeyCode::Enter => self.activate_favorite_selection(FolderOpenMode::Current),
+            KeyCode::Char(ch)
+                if matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+            {
+                self.retarget_favorites(|picker| picker.push_char(ch))
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn retarget_favorites(&mut self, change: impl FnOnce(&mut FavoritesPicker)) -> FeedOutcome {
+        if let Some(picker) = self.favorites.as_mut() {
+            change(picker);
+        }
+        match self.refresh_favorites_search() {
+            Ok(()) => FeedOutcome::Ignored,
+            Err(err) => self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&err),
+            }),
+        }
+    }
+
+    fn activate_favorite_selection(&mut self, mode: helm_api::FolderOpenMode) -> FeedOutcome {
+        let Some(activation) = self
+            .favorites
+            .as_ref()
+            .and_then(|picker| picker.selected_activation(mode))
+        else {
+            return FeedOutcome::Ignored;
+        };
+        self.activate_favorite(activation)
+    }
+
+    fn activate_favorite_quick(&mut self, slot: u8) -> FeedOutcome {
+        let Some(activation) = self
+            .favorites
+            .as_ref()
+            .and_then(|picker| picker.quick_activation(slot))
+        else {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: format!("Quick key {slot} is not assigned"),
+            });
+        };
+        self.activate_favorite(activation)
+    }
+
+    fn activate_favorite(&mut self, activation: crate::favorites::FolderActivation) -> FeedOutcome {
+        let Some(context) = self
+            .favorites
+            .as_ref()
+            .map(|picker| picker.context().clone())
+        else {
+            return FeedOutcome::Ignored;
+        };
+        let Some(destination) = self
+            .favorites
+            .as_ref()
+            .map(|picker| picker.to_resolve(&activation))
+        else {
+            return FeedOutcome::Ignored;
+        };
+        self.folder_intent = self.folder_intent.saturating_add(1);
+        let intent = format!("tui-open-{}", self.folder_intent);
+        let args = helm_api::FolderOpenArgs {
+            destination,
+            context,
+            mode: activation.mode,
+            existing_tab: activation.existing_tab,
+            intent: intent.clone(),
+        };
+        let value = match serde_json::to_value(args) {
+            Ok(value) => value,
+            Err(err) => {
+                return self.record_outcome(FeedOutcome::Failed {
+                    message: err.to_string(),
+                })
+            }
+        };
+        if let Err(err) = self.dispatch_execute("folders.open", value) {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&err),
+            });
+        }
+        match self.settle_folder_open(&intent) {
+            Ok(_) => {
+                self.favorites = None;
+                self.mode = UiMode::Normal;
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "folders.open".into(),
+                })
+            }
+            Err(err) => self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&err),
+            }),
+        }
+    }
+
+    fn settle_folder_open(&mut self, intent: &str) -> Result<helm_api::FolderOpenResult, ApiError> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let result = self.shell.with_workspace_mut(|ws, _| {
+                ws.folder_open_result(intent).map_err(ApiError::from)
+            })?;
+            match result.status {
+                helm_api::FolderWorkStatus::Pending if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                helm_api::FolderWorkStatus::Pending => {
+                    return Err(api_internal("Folder open did not finish".into()));
+                }
+                helm_api::FolderWorkStatus::Opened
+                | helm_api::FolderWorkStatus::Unchanged
+                | helm_api::FolderWorkStatus::Switched => return Ok(result),
+                _ => {
+                    return Err(result.error.unwrap_or_else(|| {
+                        api_internal(format!("Folder open finished as {:?}", result.status))
+                    }));
+                }
+            }
+        }
+    }
+
+    fn draw_favorites(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let len = favorites_query_len(area.height);
+        let changed = self
+            .favorites
+            .as_mut()
+            .is_some_and(|picker| picker.set_len(len));
+        if changed {
+            if let Err(err) = self.refresh_favorites_search() {
+                self.last_error = Some(format_api_error(&err));
+            }
+        }
+        self.poll_favorites_completion();
+        let (selected, mut lines) = {
+            let Some(picker) = &self.favorites else {
+                return;
+            };
+            (
+                picker.selected_id().map(str::to_string),
+                picker.lines(area.height),
+            )
+        };
+        if let Some(error) = &self.last_error {
+            if let Some(slot) = lines.iter_mut().find(|line| line.is_empty()) {
+                *slot = format!("Error: {error}");
+            }
+        }
+        for (index, line) in lines.into_iter().enumerate() {
+            let y = area
+                .y
+                .saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
+            if y >= area.bottom() {
+                break;
+            }
+            let style = if selected
+                .as_ref()
+                .is_some_and(|id| line.starts_with(&format!("Id:{id} ")))
+            {
+                theme.cursor
+            } else if line.starts_with("Ctrl+") || line.starts_with("Rows:") {
+                theme.muted
+            } else {
+                theme.primary
+            };
+            frame.render_widget(
+                Paragraph::new(line).style(style),
+                Rect::new(area.x, y, area.width, 1),
+            );
+        }
+    }
+
+    fn open_favorites_manager(&mut self) -> Result<(), ApiError> {
+        let _ = self.query_connections();
+        let mut manager = FavoritesManager::new();
+        let window = self.query_hotlist("")?;
+        let availability = self.favorite_availability()?;
+        manager.apply_window(window, false);
+        manager.set_availability(availability);
+        self.manager = Some(manager);
+        self.favorites = None;
+        self.mode = UiMode::FavoriteManager;
+        Ok(())
+    }
+
+    fn reload_manager(&mut self, preserve_draft: bool) -> Result<(), ApiError> {
+        let _ = self.query_connections();
+        let filter = self
+            .manager
+            .as_ref()
+            .map(|manager| manager.filter().to_string())
+            .unwrap_or_default();
+        let window = self.query_hotlist(&filter)?;
+        let availability = self.favorite_availability()?;
+        if let Some(manager) = self.manager.as_mut() {
+            manager.apply_window(window, preserve_draft);
+            manager.set_availability(availability);
+        }
+        Ok(())
+    }
+
+    fn query_hotlist(&self, filter: &str) -> Result<helm_api::HotlistWindow, ApiError> {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::Hotlist {
+                    offset: 0,
+                    len: 200,
+                    expected_revision: None,
+                    filter: (!filter.is_empty()).then(|| filter.to_string()),
+                },
+            )? {
+                QueryResult::Hotlist(window) => Ok(window),
+                other => Err(api_internal(format!("expected Hotlist, got {other:?}"))),
+            }
+        })
+    }
+
+    fn favorite_availability(&self) -> Result<std::collections::HashMap<String, String>, ApiError> {
+        let window = self.query_folder_search(helm_api::FolderSearchArgs {
+            text: String::new(),
+            source: helm_api::FolderSearchSource::Favorites,
+            offset: 0,
+            len: 200,
+            expected_revision: None,
+        })?;
+        let mut availability = std::collections::HashMap::new();
+        for row in window.rows {
+            if let Some(id) = row.favorite_id {
+                availability.insert(id, availability_label(&row.availability));
+            }
+        }
+        Ok(availability)
+    }
+
+    fn manager_mutate(
+        &mut self,
+        command: &str,
+        mutation: helm_api::FavoriteMutation,
+    ) -> Result<helm_api::FavoriteMutationResult, ApiError> {
+        let revision = self
+            .manager
+            .as_ref()
+            .map(|manager| manager.revision().to_string())
+            .unwrap_or_default();
+        let args = helm_api::FavoriteMutationArgs {
+            expected_revision: revision,
+            mutation,
+        };
+        let value = serde_json::to_value(args)
+            .map_err(|err| api_internal(format!("favorite mutation args: {err}")))?;
+        self.shell.with_workspace_mut(|ws, reg| {
+            match handle_command(
+                ws,
+                reg,
+                Command::Execute {
+                    id: command.to_string(),
+                    args: value,
+                },
+            )? {
+                Some(QueryResult::FavoriteMutation(result)) => Ok(result),
+                other => Err(api_internal(format!(
+                    "expected FavoriteMutation, got {other:?}"
+                ))),
+            }
+        })
+    }
+
+    fn note_manager_mutation(&mut self, result: helm_api::FavoriteMutationResult) {
+        if let Some(manager) = self.manager.as_mut() {
+            manager.note_mutation(result.revision, result.undo_token);
+        }
+    }
+
+    fn manager_failed(&mut self, err: &ApiError) -> FeedOutcome {
+        let message = format_api_error(err);
+        if let Some(manager) = self.manager.as_mut() {
+            manager.fail(message.clone());
+        }
+        self.record_outcome(FeedOutcome::Failed { message })
+    }
+
+    fn reload_manager_outcome(&mut self, preserve_draft: bool) -> FeedOutcome {
+        match self.reload_manager(preserve_draft) {
+            Ok(()) => FeedOutcome::Ignored,
+            Err(err) => self.manager_failed(&err),
+        }
+    }
+
+    fn save_manager_edit(&mut self) -> FeedOutcome {
+        let Some(record) = self
+            .manager
+            .as_ref()
+            .and_then(FavoritesManager::selected_record)
+        else {
+            return FeedOutcome::Ignored;
+        };
+        match self.manager_mutate("hotlist.edit", helm_api::FavoriteMutation::Edit { record }) {
+            Ok(result) => {
+                self.note_manager_mutation(result);
+                self.reload_manager_outcome(false)
+            }
+            Err(err) => self.manager_failed(&err),
+        }
+    }
+
+    fn save_manager_group(&mut self) -> FeedOutcome {
+        let Some(name) = self
+            .manager
+            .as_ref()
+            .map(|manager| manager.group_name().to_string())
+        else {
+            return FeedOutcome::Ignored;
+        };
+        if name.is_empty() {
+            return FeedOutcome::Ignored;
+        }
+        let saved = self.manager_mutate(
+            "hotlist.group_save",
+            helm_api::FavoriteMutation::SaveGroup {
+                group: helm_api::FavoriteGroup {
+                    id: String::new(),
+                    name: name.clone(),
+                },
+            },
+        );
+        let result = match saved {
+            Ok(result) => result,
+            Err(err) => return self.manager_failed(&err),
+        };
+        self.note_manager_mutation(result);
+        if let Err(err) = self.reload_manager(false) {
+            return self.manager_failed(&err);
+        }
+        let group_id = self
+            .manager
+            .as_ref()
+            .and_then(|manager| manager.group_id_named(&name));
+        let Some(mut record) = self
+            .manager
+            .as_ref()
+            .and_then(FavoritesManager::selected_record)
+        else {
+            return FeedOutcome::Ignored;
+        };
+        record.group_id = group_id;
+        match self.manager_mutate("hotlist.edit", helm_api::FavoriteMutation::Edit { record }) {
+            Ok(result) => {
+                self.note_manager_mutation(result);
+                self.reload_manager_outcome(false)
+            }
+            Err(err) => self.manager_failed(&err),
+        }
+    }
+
+    fn remove_selected_favorite(&mut self) -> FeedOutcome {
+        let Some(id) = self
+            .manager
+            .as_ref()
+            .and_then(|manager| manager.selected_id().map(str::to_string))
+        else {
+            return FeedOutcome::Ignored;
+        };
+        match self.manager_mutate("hotlist.remove", helm_api::FavoriteMutation::Remove { id }) {
+            Ok(result) => {
+                self.note_manager_mutation(result);
+                self.reload_manager_outcome(false)
+            }
+            Err(err) => self.manager_failed(&err),
+        }
+    }
+
+    fn undo_favorite_change(&mut self) -> FeedOutcome {
+        let Some(token) = self
+            .manager
+            .as_ref()
+            .and_then(|manager| manager.undo_token().map(str::to_string))
+        else {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: "No favorite change to undo".into(),
+            });
+        };
+        match self.manager_mutate("hotlist.undo", helm_api::FavoriteMutation::Undo { token }) {
+            Ok(result) => {
+                self.note_manager_mutation(result);
+                self.reload_manager_outcome(false)
+            }
+            Err(err) => self.manager_failed(&err),
+        }
+    }
+
+    fn reorder_selected_favorite_to_end(&mut self) -> FeedOutcome {
+        let Some(id) = self
+            .manager
+            .as_ref()
+            .and_then(|manager| manager.selected_id().map(str::to_string))
+        else {
+            return FeedOutcome::Ignored;
+        };
+        match self.manager_mutate(
+            "hotlist.reorder",
+            helm_api::FavoriteMutation::Reorder { id, before: None },
+        ) {
+            Ok(result) => {
+                self.note_manager_mutation(result);
+                self.reload_manager_outcome(false)
+            }
+            Err(err) => self.manager_failed(&err),
+        }
+    }
+
+    fn add_current_favorite(&mut self) -> FeedOutcome {
+        match self.dispatch_execute("hotlist.add", serde_json::Value::Null) {
+            Ok(()) => self.reload_manager_outcome(false),
+            Err(err) => self.manager_failed(&err),
+        }
+    }
+
+    fn refresh_manager(&mut self) -> FeedOutcome {
+        let preserve = self.manager.as_ref().is_some_and(FavoritesManager::dirty);
+        let refreshed = self.dispatch_execute("hotlist.refresh", serde_json::Value::Null);
+        let outcome = self.reload_manager_outcome(preserve);
+        if let Err(err) = refreshed {
+            return self.manager_failed(&err);
+        }
+        outcome
+    }
+
+    fn handle_manager_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        if self
+            .manager
+            .as_ref()
+            .is_some_and(FavoritesManager::confirm_discard)
+        {
+            return match event.code {
+                KeyCode::Char('y' | 'Y') => {
+                    self.manager = None;
+                    self.mode = UiMode::Normal;
+                    FeedOutcome::Ignored
+                }
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    if let Some(manager) = self.manager.as_mut() {
+                        manager.keep_draft();
+                    }
+                    FeedOutcome::Ignored
+                }
+                _ => FeedOutcome::Ignored,
+            };
+        }
+        if event.modifiers.contains(KeyModifiers::CONTROL) {
+            return match event.code {
+                KeyCode::Char('s' | 'S') => {
+                    if self
+                        .manager
+                        .as_ref()
+                        .is_some_and(FavoritesManager::naming_group)
+                    {
+                        self.save_manager_group()
+                    } else {
+                        self.save_manager_edit()
+                    }
+                }
+                KeyCode::Char('z' | 'Z') => self.undo_favorite_change(),
+                KeyCode::Char('r' | 'R') => self.refresh_manager(),
+                KeyCode::Char('g' | 'G') => {
+                    if let Some(manager) = self.manager.as_mut() {
+                        manager.begin_group();
+                    }
+                    FeedOutcome::Ignored
+                }
+                KeyCode::Char('a' | 'A') => self.add_current_favorite(),
+                KeyCode::Char('f' | 'F') => {
+                    if let Some(manager) = self.manager.as_mut() {
+                        manager.begin_filter();
+                    }
+                    self.reload_manager_outcome(true)
+                }
+                KeyCode::Down => self.reorder_selected_favorite_to_end(),
+                _ => FeedOutcome::Ignored,
+            };
+        }
+        match event.code {
+            KeyCode::Esc => {
+                let filtering = self
+                    .manager
+                    .as_ref()
+                    .is_some_and(|manager| !manager.filter().is_empty());
+                let dirty = self.manager.as_ref().is_some_and(FavoritesManager::dirty);
+                if filtering && !dirty {
+                    if let Some(manager) = self.manager.as_mut() {
+                        manager.clear_filter();
+                    }
+                    return self.reload_manager_outcome(true);
+                }
+                if self
+                    .manager
+                    .as_mut()
+                    .is_some_and(|manager| manager.request_discard())
+                {
+                    return FeedOutcome::Ignored;
+                }
+                self.manager = None;
+                self.mode = UiMode::Normal;
+                FeedOutcome::Ignored
+            }
+            KeyCode::Up => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.move_selection(-1);
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Down => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.move_selection(1);
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Delete => self.remove_selected_favorite(),
+            KeyCode::Backspace => {
+                let filtering = self
+                    .manager
+                    .as_ref()
+                    .is_some_and(|manager| !manager.filter().is_empty());
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.pop_char();
+                }
+                if filtering {
+                    self.reload_manager_outcome(true)
+                } else {
+                    FeedOutcome::Ignored
+                }
+            }
+            KeyCode::Char(ch)
+                if matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+            {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.push_char(ch);
+                }
+                if self
+                    .manager
+                    .as_ref()
+                    .is_some_and(|manager| !manager.dirty() && !manager.naming_group())
+                {
+                    self.reload_manager_outcome(true)
+                } else {
+                    FeedOutcome::Ignored
+                }
+            }
+            _ => FeedOutcome::Ignored,
+        }
+    }
+
+    fn draw_favorites_manager(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let Some(manager) = &self.manager else {
+            return;
+        };
+        let selected = manager.selected_id().map(str::to_string);
+        for (index, line) in manager.lines(area.height).into_iter().enumerate() {
+            let y = area
+                .y
+                .saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
+            if y >= area.bottom() {
+                break;
+            }
+            let style = if selected
+                .as_ref()
+                .is_some_and(|id| line.starts_with(&format!("Id:{id} ")))
+            {
+                theme.cursor
+            } else if line.starts_with("Error:") || line.starts_with("Store:") {
+                theme.warning
+            } else if line.starts_with("Ctrl+") {
+                theme.muted
+            } else {
+                theme.primary
+            };
+            frame.render_widget(
+                Paragraph::new(line).style(style),
+                Rect::new(area.x, y, area.width, 1),
+            );
+        }
     }
 
     fn open_palette(&mut self) -> Result<(), ApiError> {
@@ -983,10 +1893,25 @@ impl App {
         let pane = pane_snapshot(&snapshot, snapshot.active_side);
         let tab = find_tab(&pane.tabs, pane.active_tab)
             .ok_or_else(|| api_internal("active search tab missing from snapshot".to_string()))?;
+        let root = display_path(tab.path.as_ref().ok_or_else(not_file_route)?);
+        let mut controls = FindControls {
+            initial_root: root.clone(),
+            ..FindControls::default()
+        };
+        let remote = match &tab.route {
+            helm_api::PaneRoute::File { remote, .. } => remote.clone(),
+            _ => None,
+        };
+        controls.criteria.roots.push(helm_api::FindRoot {
+            path: root.clone(),
+            remote,
+        });
         self.search = Some(SearchState {
+            controls,
             lifecycle: SearchLifecycle::Draft,
+            session: None,
             drafts: SearchDrafts {
-                root: display_path(tab.path.as_ref().ok_or_else(not_file_route)?),
+                root,
                 ..SearchDrafts::default()
             },
             focus: SearchFocus::Name,
@@ -1033,6 +1958,7 @@ impl App {
             }
             Err(error) if error.kind == helm_api::ApiErrorKind::NoFindSession => {
                 search.lifecycle = SearchLifecycle::Draft;
+                search.session = None;
                 search.focus = SearchFocus::Name;
                 search.drafts.filter.clear();
                 search.selection = SearchSelection::default();
@@ -1100,12 +2026,19 @@ impl App {
                     self.enter_full_view();
                 }
                 if id == "view.quick_toggle" {
+                    self.viewer_input = None;
                     self.sync_quick_view(ViewerOffsets::default());
-                } else if self.quick_view.is_some() {
+                } else if self.quick_view.is_some() && id != "view.open" {
                     if changes_active_tab_or_pane(id) {
                         self.shell.with_workspace_mut(|ws, _| ws.sync_quick_view());
                     }
                     self.sync_quick_view(ViewerOffsets::default());
+                }
+                if id == "view.quick_search_open" {
+                    self.viewer_input = Some(ViewerInput::new(
+                        helm_api::ViewTarget::QuickView,
+                        ViewerInputKind::Search,
+                    ));
                 }
                 if id == "queue.panel_open" {
                     if let Err(err) = self.open_jobs_panel() {
@@ -1115,6 +2048,8 @@ impl App {
                     }
                 }
                 if id == "connections.manager_open" {
+                    self.close_connection_manager();
+                    self.network_connection_entry = Some(self.capture_connection_entrance());
                     let mut connections = ConnectionManagerState::default();
                     match self.query_connections() {
                         Ok(rows) => connections.apply_result(rows),
@@ -1210,11 +2145,20 @@ impl App {
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
+        if self.viewer_input.is_some() {
+            return self.handle_viewer_input_key(event);
+        }
         if matches!(self.mode, UiMode::Palette) {
             return self.handle_palette_key(event);
         }
         if matches!(self.mode, UiMode::PaneDetails) {
             return self.handle_pane_details_key(event);
+        }
+        if self.network_dialog.is_some() {
+            return self.handle_network_dialog_key(event);
+        }
+        if self.saved_details.is_some() {
+            return self.handle_saved_details_key(event);
         }
         if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
             self.clear_pending_connect();
@@ -1223,6 +2167,12 @@ impl App {
         }
         if matches!(self.mode, UiMode::Locations) {
             return self.handle_locations_key(event);
+        }
+        if matches!(self.mode, UiMode::Favorites) {
+            return self.handle_favorites_key(event);
+        }
+        if matches!(self.mode, UiMode::FavoriteManager) {
+            return self.handle_manager_key(event);
         }
         if matches!(self.mode, UiMode::Viewer | UiMode::ViewerGoto) {
             return self.handle_viewer_key(event);
@@ -1235,6 +2185,11 @@ impl App {
         }
         if matches!(self.mode, UiMode::QuickFilter { .. }) {
             return self.handle_quick_filter_key(event);
+        }
+        if matches!(self.mode, UiMode::Normal) {
+            if let Some(outcome) = self.handle_network_key(event) {
+                return outcome;
+            }
         }
         if matches!(self.mode, UiMode::Jobs { .. }) {
             if event.code == KeyCode::Char('q')
@@ -1279,6 +2234,8 @@ impl App {
             UiMode::Palette => return FeedOutcome::Ignored,
             UiMode::Connections => return FeedOutcome::Ignored,
             UiMode::Locations => return FeedOutcome::Ignored,
+            UiMode::Favorites => return FeedOutcome::Ignored,
+            UiMode::FavoriteManager => return FeedOutcome::Ignored,
             UiMode::PaneDetails => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
@@ -1343,7 +2300,13 @@ impl App {
     }
 
     fn handle_locations_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
-        use crossterm::event::KeyCode;
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        if event.modifiers == KeyModifiers::ALT {
+            if let KeyCode::Char('b' | 'c' | 'm') = event.code {
+                return self.locations_pinned_action(event.code);
+            }
+        }
 
         match event.code {
             KeyCode::Up => {
@@ -1359,6 +2322,24 @@ impl App {
                 FeedOutcome::Ignored
             }
             KeyCode::Enter => self.open_selected_location(),
+            KeyCode::Char(character)
+                if matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+            {
+                if let Some(picker) = self.locations.as_mut() {
+                    let mut filter = picker.filter.clone();
+                    filter.push(character);
+                    picker.search(filter);
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Backspace => {
+                if let Some(picker) = self.locations.as_mut() {
+                    let mut filter = picker.filter.clone();
+                    filter.pop();
+                    picker.search(filter);
+                }
+                FeedOutcome::Ignored
+            }
             KeyCode::Esc => {
                 self.locations = None;
                 self.mode = UiMode::Normal;
@@ -1369,6 +2350,14 @@ impl App {
     }
 
     fn open_selected_location(&mut self) -> FeedOutcome {
+        if self
+            .locations
+            .as_ref()
+            .and_then(LocationPickerState::selected)
+            .is_some_and(|row| row.connection_id.is_some())
+        {
+            return self.locations_pinned_action(crossterm::event::KeyCode::Char('m'));
+        }
         let Some((id, pane)) = self.locations.as_ref().and_then(|locations| {
             locations
                 .selected()
@@ -1376,10 +2365,27 @@ impl App {
         }) else {
             return FeedOutcome::Ignored;
         };
-        match self.dispatch_execute(
-            "locations.open",
-            serde_json::json!({ "id": id, "pane": pane }),
-        ) {
+        let capture = self.locations.as_ref().and_then(|picker| picker.capture);
+        let result = self.shell.with_workspace_mut(|ws, reg| {
+            if let Some((id, generation)) = capture {
+                let tab = ws.column(pane).active();
+                if tab.id().get() != id.get() || tab.route_generation() != generation {
+                    return Err(api_internal(
+                        "Locations target changed; close and reopen the picker.".into(),
+                    ));
+                }
+            }
+            handle_command(
+                ws,
+                reg,
+                Command::Execute {
+                    id: "locations.open".into(),
+                    args: serde_json::json!({ "id": id, "pane": pane }),
+                },
+            )
+            .map(|_| ())
+        });
+        match result {
             Ok(()) => {
                 self.locations = None;
                 self.mode = UiMode::Normal;
@@ -1396,14 +2402,36 @@ impl App {
     fn handle_connections_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
+        if matches!(event.code, KeyCode::PageUp | KeyCode::PageDown) && event.modifiers.is_empty() {
+            if let Some(manager) = self.connections.as_mut() {
+                let step = manager.inspect_rows.get().max(1);
+                let scroll = manager.inspect_scroll.get();
+                manager
+                    .inspect_scroll
+                    .set(if event.code == KeyCode::PageUp {
+                        scroll.saturating_sub(step)
+                    } else {
+                        scroll.saturating_add(step).min(manager.inspect_max.get())
+                    });
+            }
+            return FeedOutcome::Ignored;
+        }
+        if let Some(outcome) = self.handle_captured_attempt_key(event) {
+            return outcome;
+        }
+
         let password_prompt = self.connections.as_ref().is_some_and(|connections| {
             matches!(
                 connections.prompt.as_ref(),
                 Some(crate::connections::NestedPrompt::Password { .. })
             )
         });
-        let allowed_character_modifiers =
-            password_prompt && matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
+        let allowed_character_modifiers = (password_prompt
+            || self
+                .connections
+                .as_ref()
+                .is_some_and(|manager| manager.form.is_some()))
+            && matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
         if matches!(event.code, KeyCode::Char(_))
             && event.modifiers != KeyModifiers::NONE
             && !allowed_character_modifiers
@@ -1442,6 +2470,12 @@ impl App {
                     }
                     FeedOutcome::Ignored
                 }
+                KeyCode::Tab => {
+                    if let Some(manager) = self.connections.as_mut() {
+                        manager.remember_secret = !manager.remember_secret;
+                    }
+                    FeedOutcome::Ignored
+                }
                 KeyCode::Char(character) => {
                     if let Some(crate::connections::NestedPrompt::Password { input, .. }) = self
                         .connections
@@ -1462,6 +2496,19 @@ impl App {
             .and_then(|connections| connections.prompt.clone())
         {
             return match (prompt, event.code) {
+                (NestedPrompt::DiscardDraft, KeyCode::Char('y')) => {
+                    if let Some(manager) = self.connections.as_mut() {
+                        manager.prompt = None;
+                        manager.cancel_form();
+                    }
+                    FeedOutcome::Ignored
+                }
+                (NestedPrompt::DiscardDraft, KeyCode::Esc | KeyCode::Char('n')) => {
+                    if let Some(manager) = self.connections.as_mut() {
+                        manager.prompt = None;
+                    }
+                    FeedOutcome::Ignored
+                }
                 (crate::connections::NestedPrompt::Delete { nickname }, KeyCode::Char('y')) => {
                     if let Some(connections) = self.connections.as_mut() {
                         connections.prompt = None;
@@ -1508,10 +2555,18 @@ impl App {
             };
             match event.code {
                 KeyCode::Enter => return self.save_connection_form(),
+                KeyCode::F(9) => return self.connect_form_draft(),
+                KeyCode::F(4) => connections.save_on_connect = !connections.save_on_connect,
                 KeyCode::Tab => connections.focus_next(),
                 KeyCode::BackTab => connections.focus_previous(),
                 KeyCode::Backspace => connections.backspace(),
-                KeyCode::Esc => connections.cancel_form(),
+                KeyCode::Esc => {
+                    if connections.form_dirty() {
+                        connections.prompt = Some(NestedPrompt::DiscardDraft);
+                    } else {
+                        connections.cancel_form();
+                    }
+                }
                 KeyCode::Char(character) => connections.type_character(character),
                 _ => {}
             }
@@ -1548,6 +2603,7 @@ impl App {
                 FeedOutcome::Ignored
             }
             KeyCode::Char('r') => self.refresh_connections(),
+            KeyCode::Char('a') => self.open_saved_details(),
             KeyCode::Char('c') => self.connect_selected_connection(),
             KeyCode::Char('x') => self.disconnect_selected_connection(),
             KeyCode::Char('o') => self.open_selected_connection(),
@@ -1558,6 +2614,8 @@ impl App {
                     .and_then(ConnectionManagerState::selected_nickname)
                     .map(str::to_owned);
                 if let (Some(connections), Some(nickname)) = (self.connections.as_mut(), nickname) {
+                    connections.forget_id =
+                        connections.selected_connection().map(|row| row.id.clone());
                     connections.prompt =
                         Some(crate::connections::NestedPrompt::Delete { nickname });
                 }
@@ -1606,23 +2664,37 @@ impl App {
                 return self.record_outcome(FeedOutcome::Failed { message });
             }
         };
-        if let Err(error) = self.dispatch_execute("connections.save", args) {
+        let (id, args) = self
+            .connections
+            .as_ref()
+            .map_or(("connections.create", args.clone()), |manager| {
+                manager.form_command(args)
+            });
+        if let Err(error) = self.dispatch_execute(id, args) {
             return self.record_connection_failure(error);
         }
         if let Some(connections) = self.connections.as_mut() {
             connections.cancel_form();
         }
-        self.refresh_connections_after_mutation("connections.save")
+        self.refresh_connections_after_mutation(id)
     }
 
-    fn delete_connection(&mut self, nickname: String) -> FeedOutcome {
-        if let Err(error) = self.dispatch_execute(
-            "connections.delete",
-            serde_json::json!({ "nickname": nickname }),
-        ) {
+    fn delete_connection(&mut self, _nickname: String) -> FeedOutcome {
+        let Some(id) = self
+            .connections
+            .as_mut()
+            .and_then(|manager| manager.forget_id.take())
+        else {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: "Forget has no captured record. Review the saved location.".into(),
+            });
+        };
+        if let Err(error) =
+            self.dispatch_execute("connections.forget", serde_json::json!({ "id": id }))
+        {
             return self.record_connection_failure(error);
         }
-        self.refresh_connections_after_mutation("connections.delete")
+        self.refresh_connections_after_mutation("connections.forget")
     }
 
     fn disconnect_selected_connection(&mut self) -> FeedOutcome {
@@ -1644,49 +2716,18 @@ impl App {
     }
 
     fn connect_selected_connection(&mut self) -> FeedOutcome {
-        self.clear_pending_connect();
-        let Some(connection) = self
-            .connections
-            .as_ref()
-            .and_then(ConnectionManagerState::selected_connection)
-            .cloned()
-        else {
-            return FeedOutcome::Ignored;
-        };
-        if crate::connections::connect_needs_password(&connection) {
-            if let Some(connections) = self.connections.as_mut() {
-                connections.prompt = Some(crate::connections::NestedPrompt::password(
-                    connection.nickname,
-                    String::new(),
-                ));
-            }
-            return FeedOutcome::Ignored;
-        }
-        let known_hosts_path = self
-            .shell
-            .known_hosts_path()
-            .map(|path| path.display().to_string());
-        if let Some(connections) = self.connections.as_mut() {
-            connections.retain_keychain_connect(&connection);
-        }
-        self.retry_pending_connection_with_path(false, known_hosts_path)
+        self.start_captured_connection()
     }
 
     fn connect_selected_with_password(
         &mut self,
-        nickname: String,
+        _nickname: String,
         password: String,
     ) -> FeedOutcome {
         let Some(connection) = self
             .connections
             .as_ref()
-            .and_then(|connections| {
-                connections
-                    .connections()
-                    .iter()
-                    .find(|connection| connection.nickname == nickname)
-            })
-            .cloned()
+            .and_then(|manager| manager.auth_record.clone())
         else {
             return FeedOutcome::Ignored;
         };
@@ -1707,45 +2748,22 @@ impl App {
     fn retry_pending_connection_with_path(
         &mut self,
         accept_new_host_key: bool,
-        known_hosts_path: Option<String>,
+        _known_hosts_path: Option<String>,
     ) -> FeedOutcome {
-        let command = self.pending_connection_command(accept_new_host_key, known_hosts_path);
-        let Some((id, args, location_id)) = command else {
+        if self
+            .connections
+            .as_ref()
+            .and_then(|manager| manager.pending_connect())
+            .is_none()
+        {
             return self.record_outcome(FeedOutcome::Failed {
                 message: "no pending connection to retry".into(),
             });
-        };
-        if let Err(error) = self.dispatch_execute(id, args) {
-            match self.query_connections() {
-                Ok(rows) => {
-                    if let Some(connections) = self.connections.as_mut() {
-                        connections.apply_result(rows);
-                    }
-                }
-                Err(query_error) => {
-                    let message = format_typed_api_error(&query_error);
-                    if let Some(connections) = self.connections.as_mut() {
-                        connections.apply_error(message);
-                    }
-                }
-            }
-            return self.record_connection_failure(error);
         }
-        match self.refresh_connections_after_mutation(id) {
-            FeedOutcome::Executed { .. } => {
-                let location_id = self
-                    .connections
-                    .as_ref()
-                    .and_then(ConnectionManagerState::selected_connection)
-                    .filter(|connection| connection.kind == helm_api::ConnectionKind::Smb)
-                    .map(|connection| connection.location_id.clone())
-                    .unwrap_or(location_id);
-                self.open_connection_location(location_id)
-            }
-            failed => failed,
-        }
+        self.begin_captured_attempt(accept_new_host_key)
     }
 
+    #[cfg(test)]
     fn pending_connection_command(
         &self,
         accept_new_host_key: bool,
@@ -1896,72 +2914,16 @@ impl App {
     /// and surfaces the failure as a status line instead of looking identical
     /// to a fully saved record. Returns whether the status changed.
     fn refresh_attempt_notice(&mut self) -> bool {
-        let Some(connection) = self
+        if self
             .connections
             .as_ref()
-            .and_then(ConnectionManagerState::selected_connection)
-            .cloned()
-        else {
-            return false;
-        };
-        let notice = self.connection_attempt_notice(&connection);
-        self.connections
-            .as_mut()
-            .is_some_and(|manager| manager.apply_attempt_notice(notice))
-    }
-
-    /// The status line the selected record's terminal attempt implies, if any.
-    ///
-    /// Only a *connected* attempt whose save or keychain half failed is worth
-    /// saying out loud: that is the "usable mount, unsaved record" state the
-    /// row would otherwise misreport as fully saved. The terminal half's
-    /// display strings are already sanitized on the way out of core, so the
-    /// manager can render them.
-    fn connection_attempt_notice(
-        &mut self,
-        connection: &helm_api::ConnectionInfo,
-    ) -> Option<String> {
-        let result = self
-            .shell
-            .with_workspace(|ws, registry, keymap| {
-                handle_query(
-                    Some(ws),
-                    registry,
-                    keymap,
-                    Query::ConnectionAttempts {
-                        query: helm_api::ConnectionAttemptWindow::default(),
-                    },
-                )
-            })
-            .ok()?;
-        let QueryResult::ConnectionAttempts(helm_api::ConnectionAttemptsResult::Window(window)) =
-            result
-        else {
-            return None;
-        };
-        // Newest first: the record's latest attempt is the one that describes
-        // its current state.
-        let terminal = window.terminal.into_iter().rev().find_map(|attempt| {
-            let terminal = attempt.terminal?;
-            match &terminal.connection {
-                helm_api::ConnectionOutcome::Connected { location }
-                    if *location == connection.location_id =>
-                {
-                    Some(terminal)
-                }
-                _ => None,
-            }
-        })?;
-        let (state, reason) = match (&terminal.keychain, &terminal.save) {
-            (Some(helm_api::KeychainOutcome::Failed { reason }), _) => {
-                ("password not saved", reason.clone())
-            }
-            (_, Some(helm_api::SaveOutcome::Failed { reason })) => {
-                ("record not saved", reason.clone())
-            }
-            _ => return None,
-        };
-        Some(format!("Connected — {state}: {reason}"))
+            .and_then(|manager| manager.attempt_id)
+            .is_some()
+        {
+            self.observe_captured_attempt()
+        } else {
+            self.observe_prior_connection_notice()
+        }
     }
 
     fn record_connection_failure(&mut self, error: ApiError) -> FeedOutcome {
@@ -2022,12 +2984,37 @@ impl App {
     fn clear_pending_connect(&mut self) {
         if let Some(connections) = self.connections.as_mut() {
             connections.clear_pending_connect();
+            connections.remember_secret = false;
         }
     }
 
     fn close_connection_manager(&mut self) {
+        if let Some(attempt) = self
+            .connections
+            .as_ref()
+            .and_then(|manager| manager.attempt_id)
+        {
+            let result = self.shell.with_workspace_mut(|ws, reg| {
+                if ws.connection_attempts().pending_attempt(attempt).is_none() {
+                    return Ok(None);
+                }
+                handle_command(
+                    ws,
+                    reg,
+                    Command::Execute {
+                        id: "connections.attempt.cancel".into(),
+                        args: serde_json::json!({"attempt":attempt}),
+                    },
+                )
+            });
+            if let Err(error) = result {
+                self.last_error = Some(format_typed_api_error(&error));
+            }
+        }
         self.clear_pending_connect();
         self.connections = None;
+        self.network_connection_entry = None;
+        self.saved_details = None;
     }
 
     fn execute_palette_selection(&mut self) -> FeedOutcome {
@@ -2080,7 +3067,11 @@ impl App {
     fn handle_search_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        if event.code == KeyCode::F(7) && event.modifiers.contains(KeyModifiers::ALT) {
+        if matches!(event.code, KeyCode::F(_))
+            || event
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
             let Some(chord) = crate::chord::chord_from_key(event) else {
                 return FeedOutcome::Ignored;
             };
@@ -2089,6 +3080,97 @@ impl App {
                     self.mode = UiMode::Normal;
                     self.record_outcome(FeedOutcome::Executed { id })
                 }
+                Ok(_)
+                    if event.code == KeyCode::Enter && event.modifiers == KeyModifiers::CONTROL =>
+                {
+                    if let Some(search) = self.search.as_mut() {
+                        search.controls.page = FindPage::Basic;
+                        search.focus = SearchFocus::Name;
+                    }
+                    self.handle_search_key(crossterm::event::KeyEvent::from(KeyCode::Enter))
+                }
+                Ok(_)
+                    if event.code == KeyCode::Char('t')
+                        && event.modifiers == KeyModifiers::CONTROL =>
+                {
+                    let session = self
+                        .search
+                        .as_ref()
+                        .and_then(|search| search.session)
+                        .filter(|_| {
+                            self.search
+                                .as_ref()
+                                .and_then(|search| {
+                                    search.controls.observed_status.as_ref().or_else(|| {
+                                        search.last_good.as_ref().map(|view| &view.status)
+                                    })
+                                })
+                                .is_some_and(|status| {
+                                    status.outcome == helm_api::FindOutcome::Running
+                                })
+                        });
+                    let Some(session) = session else {
+                        return FeedOutcome::Ignored;
+                    };
+                    if let Err(error) = self.dispatch_search_session("find.stop", session) {
+                        return self.search_refused(error);
+                    }
+                    self.refresh_find_status();
+                    self.record_outcome(FeedOutcome::Executed {
+                        id: "find.stop".into(),
+                    })
+                }
+                Ok(_) if event.modifiers == KeyModifiers::ALT => {
+                    if matches!(event.code, KeyCode::Left | KeyCode::Right) {
+                        let pages = [
+                            FindPage::Basic,
+                            FindPage::Advanced,
+                            FindPage::Saved,
+                            FindPage::Recent,
+                            FindPage::Preview,
+                            FindPage::Skips,
+                        ];
+                        let current = self
+                            .search
+                            .as_ref()
+                            .map_or(FindPage::Basic, |search| search.controls.page);
+                        let index = pages.iter().position(|page| *page == current).unwrap_or(0);
+                        return self.open_find_page(
+                            pages[(index
+                                + if event.code == KeyCode::Right {
+                                    1
+                                } else {
+                                    pages.len() - 1
+                                })
+                                % pages.len()],
+                        );
+                    }
+                    if event.code == KeyCode::Char('0') {
+                        if let Some(search) = self.search.as_mut() {
+                            let root = search.controls.initial_root.clone();
+                            let groups = search.controls.groups.take();
+                            search.controls = FindControls {
+                                initial_root: root.clone(),
+                                groups,
+                                ..FindControls::default()
+                            };
+                            search.drafts.name.clear();
+                            search.drafts.content.clear();
+                            search.drafts.root = root;
+                        }
+                        return FeedOutcome::Ignored;
+                    }
+                    let page = match event.code {
+                        KeyCode::Char('b') => Some(FindPage::Basic),
+                        KeyCode::Char('a') => Some(FindPage::Advanced),
+                        KeyCode::Char('v') => Some(FindPage::Saved),
+                        KeyCode::Char('r') => Some(FindPage::Recent),
+                        KeyCode::Char('p') => Some(FindPage::Preview),
+                        KeyCode::Char('k') => Some(FindPage::Skips),
+                        _ => None,
+                    };
+                    page.map_or(FeedOutcome::Ignored, |page| self.open_find_page(page))
+                }
                 Ok(_) => FeedOutcome::Ignored,
                 Err(error) => self.record_outcome(FeedOutcome::Failed {
                     message: format_typed_api_error(&error),
@@ -2096,7 +3178,16 @@ impl App {
             };
         }
         if event.code == KeyCode::Esc && event.modifiers.is_empty() {
-            return match self.dispatch_execute("find.cancel", serde_json::Value::Null) {
+            let session = self.search.as_ref().and_then(|search| {
+                search
+                    .session
+                    .or_else(|| search.last_good.as_ref().map(|view| view.status.session))
+            });
+            let cancelled = match session {
+                Some(session) => self.dispatch_search_session("find.cancel", session),
+                None => self.dispatch_execute("find.cancel", serde_json::Value::Null),
+            };
+            return match cancelled {
                 Ok(()) => {
                     self.search = None;
                     self.mode = UiMode::Normal;
@@ -2115,6 +3206,9 @@ impl App {
             };
         }
 
+        if let Some(outcome) = self.handle_find_page_key(event) {
+            return outcome;
+        }
         let Some(search) = self.search.as_mut() else {
             return FeedOutcome::Ignored;
         };
@@ -2146,6 +3240,25 @@ impl App {
                 if event.modifiers.is_empty() && search.focus == SearchFocus::Results =>
             {
                 return self.execute_search_action(SearchAction::FeedToListbox);
+            }
+            KeyCode::Char('t')
+                if event.modifiers.is_empty() && search.focus == SearchFocus::Results =>
+            {
+                let Some(session) = search
+                    .last_good
+                    .as_ref()
+                    .filter(|view| view.status.outcome == helm_api::FindOutcome::Running)
+                    .map(|view| view.status.session)
+                else {
+                    return FeedOutcome::Ignored;
+                };
+                if let Err(error) = self.dispatch_search_session("find.stop", session) {
+                    return self.search_refused(error);
+                }
+                self.reload_search_view();
+                return self.record_outcome(FeedOutcome::Executed {
+                    id: "find.stop".into(),
+                });
             }
             KeyCode::Char('s')
                 if event.modifiers.is_empty() && search.focus == SearchFocus::Results =>
@@ -2182,12 +3295,18 @@ impl App {
                 return FeedOutcome::Ignored;
             }
             KeyCode::Backspace if event.modifiers.is_empty() => {
+                if search.focus == SearchFocus::Root {
+                    search.controls.criteria.scope = helm_api::FindScope::Custom;
+                }
                 search.drafts.backspace(search.focus);
                 return FeedOutcome::Ignored;
             }
             KeyCode::Char(character)
                 if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
             {
+                if search.focus == SearchFocus::Root {
+                    search.controls.criteria.scope = helm_api::FindScope::Custom;
+                }
                 search.drafts.push(search.focus, character);
                 return FeedOutcome::Ignored;
             }
@@ -2196,15 +3315,43 @@ impl App {
             _ => return FeedOutcome::Ignored,
         }
 
-        let args = serde_json::json!({
-            "name": search.drafts.name,
-            "content": non_empty(&search.drafts.content),
-            "root": non_empty(&search.drafts.root),
+        let criteria = match search.controls.submitted(&search.drafts) {
+            Ok(criteria) => criteria,
+            Err(error) => {
+                search.controls.reveal_error(error.clone());
+                return self.search_refused(error);
+            }
+        };
+        let args = match serde_json::to_value(criteria) {
+            Ok(args) => args,
+            Err(error) => return self.search_refused(api_internal(error.to_string())),
+        };
+        let started = self.shell.with_workspace_mut(|ws, registry| {
+            handle_command(
+                ws,
+                registry,
+                Command::Execute {
+                    id: "find.start".into(),
+                    args,
+                },
+            )?;
+            ws.find_session()
+                .map(|session| session.source_id())
+                .ok_or_else(|| api_internal("successful Find start has no session".into()))
         });
-        match self.dispatch_execute("find.start", args) {
-            Ok(()) => {
+        match started {
+            Ok(session) => {
                 if let Some(search) = self.search.as_mut() {
+                    search.controls.page = FindPage::Basic;
+                    search.controls.error = None;
+                    search.controls.preview = None;
+                    search.controls.preview_request = None;
+                    search.controls.observed_status = None;
+                    search.controls.skipped = None;
+                    search.controls.skipped_offset = 0;
+                    search.controls.detail_scroll = 0;
                     search.lifecycle = SearchLifecycle::Live;
+                    search.session = Some(session);
                     // A new session's view starts unrefined.
                     search.drafts.filter.clear();
                     search.selection = SearchSelection::default();
@@ -2233,6 +3380,7 @@ impl App {
             }
             Err(err) => {
                 if let Some(search) = self.search.as_mut() {
+                    reveal_find_error(search, err.clone());
                     search.stale_error = Some(err.clone());
                 }
                 self.record_outcome(FeedOutcome::Failed {
@@ -2240,6 +3388,544 @@ impl App {
                 })
             }
         }
+    }
+
+    fn open_find_page(&mut self, page: FindPage) -> FeedOutcome {
+        self.refresh_find_status();
+        if matches!(page, FindPage::Preview | FindPage::Skips) {
+            if let Some(search) = self.search.as_mut() {
+                search.controls.page = page;
+                search.controls.detail_scroll = 0;
+            }
+            return self.refresh_find_details();
+        }
+        if matches!(
+            page,
+            FindPage::Basic | FindPage::Advanced | FindPage::Saved | FindPage::Recent
+        ) {
+            if let Some(search) = self.search.as_mut() {
+                search.controls.page = page;
+            }
+        }
+        if matches!(page, FindPage::Saved | FindPage::Recent) {
+            return match self.refresh_find_presets(page) {
+                Ok(()) => FeedOutcome::Ignored,
+                Err(error) => self.find_control_refused(error),
+            };
+        }
+        if page == FindPage::Advanced {
+            let answer = self.shell.with_workspace(|ws, reg, km| {
+                handle_query(Some(ws), reg, km, Query::FindExtensionGroups)
+            });
+            match answer {
+                Ok(QueryResult::FindExtensionGroups(groups)) => {
+                    if let Some(search) = self.search.as_mut() {
+                        search.controls.groups = Some(groups);
+                    }
+                }
+                Err(error) => return self.search_refused(error),
+                _ => {
+                    return self
+                        .search_refused(api_internal("unexpected extension-group answer".into()));
+                }
+            }
+        }
+        if matches!(page, FindPage::Basic | FindPage::Advanced) {
+            if let Some(search) = self.search.as_mut() {
+                search.controls.page = page;
+            }
+        }
+        FeedOutcome::Ignored
+    }
+
+    fn query_find_control(&self, query: Query) -> Result<QueryResult, ApiError> {
+        #[cfg(test)]
+        match &query {
+            Query::FindPreview { .. } => self.bump_query_count(|counts| counts.find_preview += 1),
+            Query::FindSkipped { len, .. } => self.bump_query_count(|counts| {
+                counts.find_skipped += 1;
+                counts.last_skipped_len = Some(*len);
+            }),
+            _ => {}
+        }
+        self.shell
+            .with_workspace(|ws, reg, km| handle_query(Some(ws), reg, km, query))
+    }
+
+    fn refresh_find_details(&mut self) -> FeedOutcome {
+        let Some(search) = self.search.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        let rows = search.controls.detail_rows;
+        if self.mode != UiMode::Search || rows == 0 {
+            return FeedOutcome::Ignored;
+        }
+        let page = search.controls.page;
+        if page == FindPage::Preview {
+            search.controls.preview_generation =
+                search.controls.preview_generation.saturating_add(1);
+            let Some(request) = selected_find_request(search, search.controls.preview_generation)
+            else {
+                return FeedOutcome::Ignored;
+            };
+            search.controls.preview_request = Some(request.clone());
+            search.controls.preview = None;
+            let answer = self.query_find_control(Query::FindPreview {
+                session: request.session,
+                hit: request.hit,
+            });
+            match answer {
+                Ok(QueryResult::FindPreview(preview)) => {
+                    if let Some(search) = self.search.as_mut() {
+                        if apply_find_preview(search, &request, preview) {
+                            search.controls.error = None;
+                        }
+                    }
+                }
+                Err(error) => return self.find_control_refused(error),
+                _ => {
+                    return self
+                        .find_control_refused(api_internal("unexpected Find preview".into()));
+                }
+            }
+        } else if page == FindPage::Skips {
+            let Some(session) = search
+                .session
+                .or_else(|| search.last_good.as_ref().map(|view| view.status.session))
+            else {
+                return FeedOutcome::Ignored;
+            };
+            let offset = search.controls.skipped_offset;
+            let len = rows.saturating_sub(1).min(helm_api::FIND_SKIPPED_PAGE_MAX);
+            if len == 0 {
+                return FeedOutcome::Ignored;
+            }
+            let answer = self.query_find_control(Query::FindSkipped {
+                session: Some(session),
+                offset,
+                len,
+            });
+            match answer {
+                Ok(QueryResult::FindSkipped(skips)) if skips.session == session => {
+                    if let Some(search) = self.search.as_mut() {
+                        search.controls.skipped = Some(skips);
+                        search.controls.error = None;
+                    }
+                }
+                Err(error) => return self.find_control_refused(error),
+                _ => {
+                    return self.find_control_refused(api_internal("unexpected Find skips".into()));
+                }
+            }
+        }
+        FeedOutcome::Ignored
+    }
+
+    fn handle_find_detail_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+        let Some(search) = self.search.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        let controls = &mut search.controls;
+        if event.code == KeyCode::Char('b') {
+            return self.open_find_page(FindPage::Basic);
+        }
+        if event.code == KeyCode::Char('r') {
+            return self.refresh_find_details();
+        }
+        if controls.page == FindPage::Skips {
+            let retained = controls.skipped.as_ref().map_or(0, |page| page.retained);
+            let len = u64::from(controls.detail_rows.saturating_sub(1));
+            controls.skipped_offset = match event.code {
+                KeyCode::Down => controls.skipped_offset.saturating_add(1),
+                KeyCode::Up => controls.skipped_offset.saturating_sub(1),
+                KeyCode::PageDown => controls.skipped_offset.saturating_add(len),
+                KeyCode::PageUp => controls.skipped_offset.saturating_sub(len),
+                KeyCode::Home => 0,
+                KeyCode::End => retained.saturating_sub(len),
+                KeyCode::Left => {
+                    controls.horizontal = controls.horizontal.saturating_sub(8);
+                    return FeedOutcome::Ignored;
+                }
+                KeyCode::Right => {
+                    controls.horizontal = controls.horizontal.saturating_add(8);
+                    return FeedOutcome::Ignored;
+                }
+                _ => return FeedOutcome::Ignored,
+            }
+            .min(retained.saturating_sub(len));
+            self.refresh_find_details()
+        } else {
+            match event.code {
+                KeyCode::Down => controls.detail_scroll = controls.detail_scroll.saturating_add(1),
+                KeyCode::Up => controls.detail_scroll = controls.detail_scroll.saturating_sub(1),
+                KeyCode::PageDown => {
+                    controls.detail_scroll = controls
+                        .detail_scroll
+                        .saturating_add(controls.detail_rows as usize)
+                }
+                KeyCode::PageUp => {
+                    controls.detail_scroll = controls
+                        .detail_scroll
+                        .saturating_sub(controls.detail_rows as usize)
+                }
+                KeyCode::Home => controls.detail_scroll = 0,
+                KeyCode::Left => controls.horizontal = controls.horizontal.saturating_sub(8),
+                KeyCode::Right => controls.horizontal = controls.horizontal.saturating_add(8),
+                _ => {}
+            }
+            FeedOutcome::Ignored
+        }
+    }
+
+    fn find_control_refused(&mut self, error: ApiError) -> FeedOutcome {
+        if let Some(search) = self.search.as_mut() {
+            reveal_find_error(search, error.clone());
+        }
+        self.record_outcome(FeedOutcome::Failed {
+            message: format_typed_api_error(&error),
+        })
+    }
+
+    /// Independent row-free progress, while criteria pages hide result rows.
+    fn refresh_find_status(&mut self) -> bool {
+        if self.mode != UiMode::Search {
+            return false;
+        }
+        let Some(session) = self.search.as_ref().and_then(|search| search.session) else {
+            return false;
+        };
+        match self.query_find_control(Query::FindStatus {
+            session: Some(session),
+        }) {
+            Ok(QueryResult::FindStatus(status)) => {
+                let Some(search) = self.search.as_mut() else {
+                    return false;
+                };
+                let changed = search.controls.observed_status.as_ref() != Some(&status);
+                search.controls.observed_status = Some(status);
+                changed
+            }
+            Err(error) => {
+                if let Some(search) = self.search.as_mut() {
+                    search.controls.error = Some(error);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn refresh_find_presets(&mut self, page: FindPage) -> Result<(), ApiError> {
+        let answer = self.query_find_control(if page == FindPage::Saved {
+            Query::SavedSearches
+        } else {
+            Query::RecentSearches
+        })?;
+        if let Some(search) = self.search.as_mut() {
+            match answer {
+                QueryResult::SavedSearches(saved) => search.controls.saved = saved,
+                QueryResult::RecentSearches(recent) => search.controls.recent = Some(recent),
+                _ => return Err(api_internal("unexpected criteria-list answer".into())),
+            }
+            search.controls.error = None;
+        }
+        Ok(())
+    }
+
+    fn handle_find_preset_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+        let Some(search) = self.search.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        let controls = &mut search.controls;
+        if event.code == KeyCode::Tab || event.code == KeyCode::BackTab {
+            controls.preset_name_focus = !controls.preset_name_focus;
+            return FeedOutcome::Ignored;
+        }
+        if controls.preset_name_focus {
+            match event.code {
+                KeyCode::Backspace => {
+                    controls.saved_name.pop();
+                    return FeedOutcome::Ignored;
+                }
+                KeyCode::Char(c) => {
+                    controls.saved_name.push(c);
+                    return FeedOutcome::Ignored;
+                }
+                KeyCode::Enter => {}
+                _ => return FeedOutcome::Ignored,
+            }
+        } else {
+            let count = controls.saved.len();
+            match event.code {
+                KeyCode::Down => {
+                    controls.preset_row = (controls.preset_row + 1).min(count.saturating_sub(1))
+                }
+                KeyCode::Up => controls.preset_row = controls.preset_row.saturating_sub(1),
+                KeyCode::Home => controls.preset_row = 0,
+                KeyCode::End => controls.preset_row = count.saturating_sub(1),
+                KeyCode::Left => controls.horizontal = controls.horizontal.saturating_sub(8),
+                KeyCode::Right => controls.horizontal = controls.horizontal.saturating_add(8),
+                KeyCode::Enter | KeyCode::Char('s' | 'o' | 'r' | 'd') => {}
+                _ => return FeedOutcome::Ignored,
+            }
+            if !matches!(
+                event.code,
+                KeyCode::Enter | KeyCode::Char('s' | 'o' | 'r' | 'd')
+            ) {
+                return FeedOutcome::Ignored;
+            }
+        }
+        let selected = controls
+            .saved
+            .get(controls.preset_row)
+            .map(|entry| entry.name.clone());
+        if event.code == KeyCode::Enter && !controls.preset_name_focus {
+            let Some(name) = selected else {
+                return FeedOutcome::Ignored;
+            };
+            return match self.query_find_control(Query::SavedSearch { name }) {
+                Ok(QueryResult::SavedSearch(draft)) => {
+                    if let Some(search) = self.search.as_mut() {
+                        search.controls.saved_name = draft.name;
+                        search
+                            .controls
+                            .load(draft.criteria, draft.roots, &mut search.drafts);
+                    }
+                    FeedOutcome::Ignored
+                }
+                Err(error) => self.find_control_refused(error),
+                _ => {
+                    self.find_control_refused(api_internal("unexpected saved draft answer".into()))
+                }
+            };
+        }
+        let name = controls.saved_name.clone();
+        let (id, args) = match event.code {
+            KeyCode::Char('r') => {
+                let Some(selected) = selected else {
+                    return FeedOutcome::Ignored;
+                };
+                (
+                    "find.saved.rename",
+                    serde_json::json!({"name":selected,"new_name":name}),
+                )
+            }
+            KeyCode::Char('d') => {
+                let Some(selected) = selected else {
+                    return FeedOutcome::Ignored;
+                };
+                ("find.saved.delete", serde_json::json!({"name":selected}))
+            }
+            _ => {
+                let criteria = match controls.submitted(&search.drafts) {
+                    Ok(criteria) => criteria,
+                    Err(error) => return self.find_control_refused(error),
+                };
+                (
+                    "find.saved.save",
+                    serde_json::json!({"name":name,"criteria":criteria,"overwrite":event.code == KeyCode::Char('o')}),
+                )
+            }
+        };
+        if let Err(error) = self.dispatch_execute(id, args) {
+            return self.find_control_refused(error);
+        }
+        if let Err(error) = self.refresh_find_presets(FindPage::Saved) {
+            return self.find_control_refused(error);
+        }
+        if let Some(search) = self.search.as_mut() {
+            search.controls.notice = format!("{id} persisted");
+        }
+        self.record_outcome(FeedOutcome::Executed { id: id.into() })
+    }
+
+    fn handle_find_recent_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::KeyCode;
+        let Some(controls) = self.search.as_mut().map(|search| &mut search.controls) else {
+            return FeedOutcome::Ignored;
+        };
+        let count = controls
+            .recent
+            .as_ref()
+            .map_or(0, |recent| recent.entries.len());
+        match event.code {
+            KeyCode::Down => {
+                controls.preset_row = (controls.preset_row + 1).min(count.saturating_sub(1))
+            }
+            KeyCode::Up => controls.preset_row = controls.preset_row.saturating_sub(1),
+            KeyCode::Home => controls.preset_row = 0,
+            KeyCode::End => controls.preset_row = count.saturating_sub(1),
+            KeyCode::Left => controls.horizontal = controls.horizontal.saturating_sub(8),
+            KeyCode::Right => controls.horizontal = controls.horizontal.saturating_add(8),
+            KeyCode::Enter if count > 0 => {
+                let index = controls.preset_row.min(count - 1) as u32;
+                return match self.query_find_control(Query::RecentSearch { index }) {
+                    Ok(QueryResult::RecentSearch(draft)) => {
+                        if let Some(search) = self.search.as_mut() {
+                            search
+                                .controls
+                                .load(draft.criteria, draft.roots, &mut search.drafts);
+                        }
+                        FeedOutcome::Ignored
+                    }
+                    Err(error) => self.find_control_refused(error),
+                    _ => self.find_control_refused(api_internal("unexpected recent draft".into())),
+                };
+            }
+            KeyCode::Char('r' | 'c') => {
+                let id = if event.code == KeyCode::Char('c') {
+                    "find.recent.clear"
+                } else {
+                    "settings.update"
+                };
+                let result = if event.code == KeyCode::Char('c') {
+                    self.dispatch_execute(id, serde_json::Value::Null)
+                } else {
+                    let recording = controls
+                        .recent
+                        .as_ref()
+                        .is_some_and(|recent| recent.recording);
+                    let command: Command = match serde_json::from_value(
+                        serde_json::json!({"UpdateSettings":{"record_recent_searches":!recording}}),
+                    ) {
+                        Ok(command) => command,
+                        Err(error) => {
+                            return self.find_control_refused(api_internal(error.to_string()));
+                        }
+                    };
+                    self.shell
+                        .with_workspace_mut(|ws, reg| handle_command(ws, reg, command).map(|_| ()))
+                };
+                if let Err(error) = result {
+                    return self.find_control_refused(error);
+                }
+                if let Err(error) = self.refresh_find_presets(FindPage::Recent) {
+                    return self.find_control_refused(error);
+                }
+                return self.record_outcome(FeedOutcome::Executed { id: id.into() });
+            }
+            _ => {}
+        }
+        FeedOutcome::Ignored
+    }
+
+    /// Pages own their input; Enter in Advanced goes through the ordinary Start below.
+    fn handle_find_page_key(&mut self, event: crossterm::event::KeyEvent) -> Option<FeedOutcome> {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let search = self.search.as_mut()?;
+        if search.controls.page != FindPage::Basic
+            && event.modifiers == KeyModifiers::SHIFT
+            && matches!(event.code, KeyCode::Left | KeyCode::Right)
+        {
+            search.controls.horizontal = if event.code == KeyCode::Right {
+                search.controls.horizontal.saturating_add(8)
+            } else {
+                search.controls.horizontal.saturating_sub(8)
+            };
+            return Some(FeedOutcome::Ignored);
+        }
+        if search.controls.page == FindPage::Saved {
+            return Some(self.handle_find_preset_key(event));
+        }
+        if search.controls.page == FindPage::Recent {
+            return Some(self.handle_find_recent_key(event));
+        }
+        if matches!(search.controls.page, FindPage::Preview | FindPage::Skips) {
+            return Some(self.handle_find_detail_key(event));
+        }
+        if search.controls.page != FindPage::Advanced {
+            return None;
+        }
+        let controls = &mut search.controls;
+        let count = controls.fields().len();
+        let field = controls.selected_field();
+        if matches!(field, CriteriaField::Root(_))
+            && matches!(event.code, KeyCode::Char(_) | KeyCode::Backspace)
+        {
+            controls.criteria.scope = helm_api::FindScope::Custom;
+        }
+        match event.code {
+            KeyCode::Down | KeyCode::Tab => controls.field = (controls.field + 1) % count,
+            KeyCode::Up | KeyCode::BackTab => controls.field = (controls.field + count - 1) % count,
+            KeyCode::Home => controls.field = 0,
+            KeyCode::End => controls.field = count - 1,
+            KeyCode::PageDown => {
+                controls.field = (controls.field + controls.detail_rows as usize).min(count - 1)
+            }
+            KeyCode::PageUp => {
+                controls.field = controls.field.saturating_sub(controls.detail_rows as usize)
+            }
+            KeyCode::Right | KeyCode::Left => {
+                if controls.text_mut(field).is_some() {
+                    if event.code == KeyCode::Right {
+                        controls.horizontal = controls.horizontal.saturating_add(8);
+                    } else {
+                        controls.horizontal = controls.horizontal.saturating_sub(8);
+                    }
+                } else {
+                    controls.cycle(field, event.code == KeyCode::Left);
+                }
+            }
+            KeyCode::Char(' ') if controls.text_mut(field).is_none() => {
+                controls.cycle(field, false)
+            }
+            KeyCode::Backspace => {
+                if let Some(text) = controls.text_mut(field) {
+                    text.pop();
+                }
+            }
+            KeyCode::Char(c)
+                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
+            {
+                if let Some(text) = controls.text_mut(field) {
+                    text.push(c);
+                }
+            }
+            KeyCode::Insert if controls.criteria.roots.len() < helm_api::FIND_MAX_ROOTS => {
+                controls.criteria.scope = helm_api::FindScope::Custom;
+                if controls.criteria.roots.is_empty() {
+                    controls.criteria.roots.push(helm_api::FindRoot {
+                        path: search.drafts.root.clone(),
+                        remote: None,
+                    });
+                }
+                if controls.criteria.roots.len() < helm_api::FIND_MAX_ROOTS {
+                    controls.criteria.roots.push(helm_api::FindRoot {
+                        path: String::new(),
+                        remote: None,
+                    });
+                }
+                controls.field = controls.fields().len() - 1;
+            }
+            KeyCode::Delete => {
+                if let CriteriaField::Root(i) = field {
+                    controls.criteria.roots.remove(i);
+                    if i < controls.root_states.len() {
+                        controls.root_states.remove(i);
+                    }
+                    controls.field = controls.field.min(controls.fields().len() - 1);
+                    search.drafts.root = controls
+                        .criteria
+                        .roots
+                        .first()
+                        .map(|r| r.path.clone())
+                        .unwrap_or_default();
+                }
+            }
+            KeyCode::Enter => {
+                search.focus = SearchFocus::Name;
+                return None;
+            }
+            _ => {}
+        }
+        if let CriteriaField::Root(0) = field {
+            if let Some(root) = controls.criteria.roots.first() {
+                search.drafts.root.clone_from(&root.path);
+            }
+        }
+        Some(FeedOutcome::Ignored)
     }
 
     fn move_search_result(&mut self, movement: SearchMove) -> FeedOutcome {
@@ -2253,83 +3939,143 @@ impl App {
         if search.lifecycle != SearchLifecycle::Live || search.focus != SearchFocus::Results {
             return FeedOutcome::Ignored;
         }
-        let Some(total) = search.last_good.as_ref().map(|result| result.page.filtered) else {
+        let Some(cached) = search.last_good.clone() else {
             return FeedOutcome::Ignored;
         };
-        let Some(page_rows) = std::num::NonZeroU16::new(u16::try_from(len).unwrap_or(u16::MAX))
-        else {
-            return FeedOutcome::Ignored;
-        };
-        let mut proposed_selection = search.selection;
-        match movement {
-            SearchMove::RowUp => proposed_selection.row_up(total),
-            SearchMove::RowDown => proposed_selection.row_down(total),
-            SearchMove::PageUp => proposed_selection.page_up(page_rows, total),
-            SearchMove::PageDown => proposed_selection.page_down(page_rows, total),
-            SearchMove::Home => proposed_selection.home(total),
-            SearchMove::End => proposed_selection.end(total),
-        }
-        let Some(highlighted) = proposed_selection.highlighted() else {
-            return FeedOutcome::Ignored;
-        };
-        let query_len = len;
-        let len = u64::from(query_len);
-        let next_offset = if highlighted < search.last_good_offset {
-            highlighted
-        } else if highlighted >= search.last_good_offset.saturating_add(len) {
-            highlighted.saturating_add(1).saturating_sub(len)
-        } else {
-            search.last_good_offset
-        }
-        .min(total.saturating_sub(len));
-        if next_offset == search.last_good_offset && query_len == search.last_good_len {
-            // The row is loaded: its hit becomes core's result cursor.
-            let Some((session, hit)) = search.last_good.as_ref().and_then(|view| {
-                hit_at(view, search.last_good_offset, highlighted)
-                    .map(|hit| (view.page.session, hit))
-            }) else {
-                return FeedOutcome::Ignored;
-            };
-            if let Err(error) = self.set_search_cursor(session, hit) {
-                return self.search_refused(error);
-            }
-            if let Some(search) = self.search.as_mut() {
-                search.selection = proposed_selection;
-                if let Some(view) = search.last_good.as_mut() {
-                    view.page.cursor = Some(helm_api::FindResultCursor {
-                        hit,
-                        position: Some(highlighted),
-                    });
-                }
-            }
-            return FeedOutcome::Ignored;
-        }
+        let previous_selection = search.selection;
+        let previous_offset = search.last_good_offset;
+        let previous_len = search.last_good_len;
+        let session = search.session.unwrap_or(cached.status.session);
         search.next_generation = search.next_generation.saturating_add(1);
         let generation = search.next_generation;
-
-        let answer = self.query_find(next_offset, query_len);
-        match answer {
-            Ok(mut result) => {
-                // Only a move onto a row that loaded, and whose hit core
-                // accepted as the result cursor, is committed.
-                let Some(hit) = hit_at(&result, next_offset, highlighted) else {
-                    return FeedOutcome::Ignored;
+        // Observe the live cursor/view without rows, then resolve the proposed
+        // position in that pinned view and set its stable hit under ONE borrow.
+        // A worker may append hits, but pinned paging never absorbs a different
+        // ordering between movement and hit resolution.
+        let answer = self.shell.with_workspace_mut(
+            |ws, registry| -> Result<Option<(SearchView, SearchSelection, u64)>, ApiError> {
+                let keymap = helm_core::Keymap::default();
+                let QueryResult::FindStatus(status) = handle_query(
+                    Some(ws),
+                    registry,
+                    &keymap,
+                    Query::FindStatus {
+                        session: Some(session),
+                    },
+                )?
+                else {
+                    return Err(api_internal("expected FindStatus".into()));
                 };
-                if let Err(error) = self.set_search_cursor(result.page.session, hit) {
-                    return self.search_refused(error);
+                let QueryResult::FindResults(meta) = handle_query(
+                    Some(ws),
+                    registry,
+                    &keymap,
+                    Query::FindResults {
+                        session: Some(session),
+                        view: None,
+                        offset: 0,
+                        len: Some(0),
+                    },
+                )?
+                else {
+                    return Err(api_internal("expected FindResults metadata".into()));
+                };
+                let mut proposed = if meta.view_generation == cached.page.view_generation
+                    && meta.cursor.is_none()
+                {
+                    previous_selection
+                } else {
+                    SearchSelection::new(meta.filtered)
+                };
+                if let Some(position) = meta.cursor.and_then(|cursor| cursor.position) {
+                    proposed.place(position);
                 }
-                result.page.cursor = Some(helm_api::FindResultCursor {
+                let page_rows = std::num::NonZeroU16::new(u16::try_from(len).unwrap_or(u16::MAX))
+                    .ok_or_else(|| api_internal("missing search rows".into()))?;
+                match movement {
+                    SearchMove::RowUp => proposed.row_up(meta.filtered),
+                    SearchMove::RowDown => proposed.row_down(meta.filtered),
+                    SearchMove::PageUp => proposed.page_up(page_rows, meta.filtered),
+                    SearchMove::PageDown => proposed.page_down(page_rows, meta.filtered),
+                    SearchMove::Home => proposed.home(meta.filtered),
+                    SearchMove::End => proposed.end(meta.filtered),
+                }
+                let Some(position) = proposed.highlighted() else {
+                    return Ok(Some((
+                        SearchView { status, page: meta },
+                        SearchSelection::default(),
+                        0,
+                    )));
+                };
+                let rows = u64::from(len);
+                let offset = if position < previous_offset {
+                    position
+                } else if position >= previous_offset.saturating_add(rows) {
+                    position.saturating_add(1).saturating_sub(rows)
+                } else {
+                    previous_offset
+                }
+                .min(meta.filtered.saturating_sub(rows));
+                let mut page = if meta.view_generation == cached.page.view_generation
+                    && previous_len == len
+                    && offset == previous_offset
+                {
+                    cached.page.clone()
+                } else {
+                    #[cfg(test)]
+                    self.bump_query_count(|counts| {
+                        counts.find += 1;
+                        counts.last_find_len = Some(len);
+                    });
+                    let QueryResult::FindResults(page) = handle_query(
+                        Some(ws),
+                        registry,
+                        &keymap,
+                        Query::FindResults {
+                            session: Some(session),
+                            view: Some(meta.view_generation),
+                            offset,
+                            len: Some(len),
+                        },
+                    )?
+                    else {
+                        return Err(api_internal("expected pinned FindResults".into()));
+                    };
+                    page
+                };
+                let row = usize::try_from(position.saturating_sub(page.offset))
+                    .map_err(|error| api_internal(error.to_string()))?;
+                let hit = page.hits.get(row).map(|hit| hit.hit).ok_or_else(|| {
+                    api_internal(
+                        "selected Find row is no longer present in the addressed view".into(),
+                    )
+                })?;
+                handle_command(
+                    ws,
+                    registry,
+                    Command::Execute {
+                        id: "find.set_cursor".into(),
+                        args: serde_json::json!({"session":session,"hit":hit}),
+                    },
+                )?;
+                page.cursor = Some(helm_api::FindResultCursor {
                     hit,
-                    position: Some(highlighted),
+                    position: Some(position),
                 });
+                Ok(Some((SearchView { status, page }, proposed, offset)))
+            },
+        );
+        match answer {
+            Ok(Some((result, proposed, offset))) => {
                 if let Some(search) = self.search.as_mut() {
-                    search.selection = proposed_selection;
-                    apply_search_answer(search, generation, next_offset, query_len, Ok(result));
+                    search.selection = proposed;
+                    apply_search_answer(search, generation, offset, len, Ok(result));
                 }
             }
+            Ok(None) => {}
             Err(error) => {
                 if let Some(search) = self.search.as_mut() {
-                    apply_search_answer(search, generation, next_offset, query_len, Err(error));
+                    apply_search_answer(search, generation, previous_offset, len, Err(error));
                 }
             }
         }
@@ -2343,6 +4089,30 @@ impl App {
             "find.set_cursor",
             serde_json::json!({ "session": session, "hit": hit }),
         )
+    }
+
+    /// Address a legacy no-args action under the same lock that owns the
+    /// shared session. Another consumer cannot replace it between query and action.
+    fn dispatch_search_session(&mut self, id: &str, session: u64) -> Result<(), ApiError> {
+        self.shell.with_workspace_mut(|ws, registry| {
+            handle_query(
+                Some(ws),
+                registry,
+                &helm_core::Keymap::default(),
+                Query::FindStatus {
+                    session: Some(session),
+                },
+            )?;
+            handle_command(
+                ws,
+                registry,
+                Command::Execute {
+                    id: id.into(),
+                    args: serde_json::Value::Null,
+                },
+            )
+            .map(|_| ())
+        })
     }
 
     /// Keep a refused search command visible on the results (stale) and in
@@ -2514,7 +4284,15 @@ impl App {
             }
             SearchAction::FeedToListbox => ("find.feed_to_listbox", serde_json::Value::Null),
         };
-        match self.dispatch_execute(id, args) {
+        let result = if matches!(action, SearchAction::FeedToListbox) {
+            let Some(session) = search.last_good.as_ref().map(|view| view.status.session) else {
+                return FeedOutcome::Ignored;
+            };
+            self.dispatch_search_session(id, session)
+        } else {
+            self.dispatch_execute(id, args)
+        };
+        match result {
             Ok(()) => {
                 self.search = None;
                 self.mode = UiMode::Normal;
@@ -2573,11 +4351,37 @@ impl App {
             return self.handle_viewer_goto_key(event);
         }
 
-        if !event.modifiers.is_empty() {
+        if !event.modifiers.is_empty() && event.modifiers != crossterm::event::KeyModifiers::SHIFT {
             return FeedOutcome::Ignored;
         }
         if event.code == KeyCode::Esc {
             return self.close_full_view();
+        }
+        match event.code {
+            KeyCode::Char('/') | KeyCode::Char('l') => {
+                self.viewer_input = Some(ViewerInput::new(
+                    helm_api::ViewTarget::View,
+                    if event.code == KeyCode::Char('/') {
+                        ViewerInputKind::Search
+                    } else {
+                        ViewerInputKind::Line
+                    },
+                ));
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Char('n') => {
+                return self
+                    .run_viewer_search_action(helm_api::ViewTarget::View, "view.search_next")
+            }
+            KeyCode::Char('N') => {
+                return self
+                    .run_viewer_search_action(helm_api::ViewTarget::View, "view.search_previous")
+            }
+            KeyCode::Char('c') => {
+                return self
+                    .run_viewer_search_action(helm_api::ViewTarget::View, "view.search_clear")
+            }
+            _ => {}
         }
         if event.code == KeyCode::F(3) {
             return crate::chord::chord_from_key(event)
@@ -2628,13 +4432,225 @@ impl App {
         self.refresh_full_view(proposed)
     }
 
+    fn viewer_result(&self, target: helm_api::ViewTarget) -> Option<&ViewResult> {
+        match target {
+            helm_api::ViewTarget::View => self.viewer.as_ref()?.last_good.as_ref(),
+            helm_api::ViewTarget::QuickView => match &self.quick_view.as_ref()?.content {
+                QuickViewContent::Preview(result) => Some(result),
+                _ => None,
+            },
+        }
+    }
+
+    fn refresh_viewer_target(&mut self, target: helm_api::ViewTarget) {
+        if self.viewer_rows.get() == 0 {
+            return;
+        }
+        let (mut offsets, prior) = match target {
+            helm_api::ViewTarget::View => {
+                let Some(v) = &self.viewer else {
+                    return;
+                };
+                (
+                    v.offsets,
+                    v.last_good.as_ref().map(|r| (r.path.clone(), r.navigation)),
+                )
+            }
+            helm_api::ViewTarget::QuickView => {
+                let Some(v) = &self.quick_view else {
+                    return;
+                };
+                (
+                    v.offsets,
+                    self.viewer_result(target)
+                        .map(|r| (r.path.clone(), r.navigation)),
+                )
+            }
+        };
+        let query = |app: &Self, offset| match target {
+            helm_api::ViewTarget::View => app.query_view(offset),
+            helm_api::ViewTarget::QuickView => app.query_quick_view(offset),
+        };
+        let answer = query(self, offsets.domain).and_then(|result| {
+            if prior.as_ref().is_some_and(|(path, _)| path != &result.path) {
+                offsets.reset();
+                return query(self, 0);
+            }
+            if let Some(nav) = result.navigation {
+                if prior.as_ref().is_none_or(|(_, old)| *old != Some(nav))
+                    && offsets.domain != nav.target_line
+                {
+                    offsets.domain = nav.target_line;
+                    return query(self, offsets.domain);
+                }
+            }
+            Ok(result)
+        });
+        match (target, answer) {
+            (helm_api::ViewTarget::View, Ok(result)) => {
+                if let Some(v) = &mut self.viewer {
+                    v.offsets = offsets;
+                    v.last_good = Some(result);
+                    v.stale_error = None;
+                }
+            }
+            (helm_api::ViewTarget::QuickView, Ok(result)) => {
+                self.quick_view = Some(QuickViewerState {
+                    offsets,
+                    content: QuickViewContent::Preview(Box::new(result)),
+                });
+            }
+            (helm_api::ViewTarget::View, Err(error)) => {
+                self.record_viewer_failure(error);
+            }
+            (helm_api::ViewTarget::QuickView, Err(error)) => {
+                if let Some(input) = &mut self.viewer_input {
+                    input.error = Some(format_typed_api_error(&error));
+                }
+                self.sync_quick_view(offsets);
+            }
+        }
+    }
+
+    fn run_viewer_search_action(&mut self, target: helm_api::ViewTarget, id: &str) -> FeedOutcome {
+        let args = if id == "view.search_clear" {
+            serde_json::json!({"target": target})
+        } else {
+            serde_json::json!({"target": target, "wrap": true})
+        };
+        match self.dispatch_execute(id, args) {
+            Ok(()) => {
+                self.refresh_viewer_target(target);
+                self.record_outcome(FeedOutcome::Executed { id: id.into() })
+            }
+            Err(error) => {
+                let message = format_typed_api_error(&error);
+                if let Some(input) = &mut self.viewer_input {
+                    input.error = Some(message.clone());
+                }
+                self.record_outcome(FeedOutcome::Failed { message })
+            }
+        }
+    }
+
+    fn handle_viewer_input_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let anchor = self
+            .viewer_input
+            .as_ref()
+            .and_then(|input| self.viewer_result(input.target))
+            .and_then(|r| match &r.payload {
+                helm_api::ViewPayload::Text(w) => w.lines.first().map(|l| l.line_index),
+                _ => None,
+            });
+        let Some(input) = &mut self.viewer_input else {
+            return FeedOutcome::Ignored;
+        };
+        if event.code == KeyCode::Esc {
+            self.viewer_input = None;
+            self.last_error = None;
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Tab {
+            input.editing = !input.editing;
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Char('c') && event.modifiers == KeyModifiers::ALT {
+            input.match_case = !input.match_case;
+            return FeedOutcome::Ignored;
+        }
+        if !input.editing {
+            let target = input.target;
+            match event.code {
+                KeyCode::Char('n') => {
+                    return self.run_viewer_search_action(target, "view.search_next")
+                }
+                KeyCode::Char('p') => {
+                    return self.run_viewer_search_action(target, "view.search_previous")
+                }
+                KeyCode::Char('c') => {
+                    return self.run_viewer_search_action(target, "view.search_clear")
+                }
+                KeyCode::Char('l') | KeyCode::Char('/') => {
+                    input.kind = if event.code == KeyCode::Char('l') {
+                        ViewerInputKind::Line
+                    } else {
+                        ViewerInputKind::Search
+                    };
+                    input.draft.clear();
+                    input.error = None;
+                    input.editing = true;
+                }
+                _ => {}
+            }
+            return FeedOutcome::Ignored;
+        }
+        match event.code {
+            KeyCode::Backspace => {
+                input.draft.pop();
+                input.error = None;
+            }
+            KeyCode::Char(ch)
+                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
+            {
+                input.draft.push(ch);
+                input.error = None;
+            }
+            KeyCode::Enter => {
+                let target = input.target;
+                let (id, args) = match input.kind {
+                    ViewerInputKind::Search => (
+                        "view.search",
+                        serde_json::json!({"target": target, "needle": input.draft, "match_case": input.match_case,
+                        "anchor_line": anchor}),
+                    ),
+                    ViewerInputKind::Line => {
+                        let line = match parse_goto_offset(&input.draft) {
+                            Ok(line) => line,
+                            Err(error) => {
+                                input.error = Some(goto_error_text(error).into());
+                                return FeedOutcome::Ignored;
+                            }
+                        };
+                        (
+                            "view.goto_line",
+                            serde_json::json!({"target": target, "line": line}),
+                        )
+                    }
+                };
+                match self.dispatch_execute(id, args) {
+                    Ok(()) => {
+                        self.refresh_viewer_target(target);
+                        if target == helm_api::ViewTarget::View {
+                            self.viewer_input = None;
+                        } else if let Some(input) = &mut self.viewer_input {
+                            input.editing = false;
+                            input.error = None;
+                        }
+                        return self.record_outcome(FeedOutcome::Executed { id: id.into() });
+                    }
+                    Err(error) => {
+                        let message = format_typed_api_error(&error);
+                        if let Some(input) = &mut self.viewer_input {
+                            input.error = Some(message.clone());
+                        }
+                        return self.record_outcome(FeedOutcome::Failed { message });
+                    }
+                }
+            }
+            _ => {}
+        }
+        FeedOutcome::Ignored
+    }
+
     fn close_full_view(&mut self) -> FeedOutcome {
         match self.dispatch_execute("view.close", serde_json::Value::Null) {
             Ok(()) => {
                 self.viewer = None;
+                self.viewer_input = None;
                 self.mode = UiMode::Normal;
-                if self.quick_view.is_some() {
-                    self.sync_quick_view(ViewerOffsets::default());
+                if let Some(quick) = &self.quick_view {
+                    self.sync_quick_view(quick.offsets);
                 }
                 self.record_outcome(FeedOutcome::Executed {
                     id: "view.close".to_string(),
@@ -3342,12 +5358,12 @@ impl App {
                 Ok(None) => {
                     return self.record_outcome(FeedOutcome::Failed {
                         message: format!("Job #{id} is unavailable (unknown ID)"),
-                    })
+                    });
                 }
                 Err(error) => {
                     return self.record_outcome(FeedOutcome::Failed {
                         message: format_api_error(&error),
-                    })
+                    });
                 }
             };
             if job_errors_eligible(&info) {
@@ -3409,12 +5425,12 @@ impl App {
                 Ok(None) => {
                     return self.record_outcome(FeedOutcome::Failed {
                         message: format!("Job #{id} is unavailable (unknown ID)"),
-                    })
+                    });
                 }
                 Err(error) => {
                     return self.record_outcome(FeedOutcome::Failed {
                         message: format_api_error(&error),
-                    })
+                    });
                 }
             };
             return command.map_or(FeedOutcome::Ignored, |command| {
@@ -3945,10 +5961,25 @@ impl App {
             // file payload. Page movement and Query::View must use the rows
             // that can actually show payload, or each page skips one line.
             .map(|view| u32::from(view.height.saturating_sub(3)).max(1))
-            .unwrap_or(1);
-        self.viewer_rows.set(viewer_rows);
+            .unwrap_or(0);
+        let viewer_geometry_changed = self.viewer_rows.get() != viewer_rows;
+        if self.quick_view.is_none() || matches!(self.mode, UiMode::Viewer | UiMode::ViewerGoto) {
+            self.viewer_rows.set(viewer_rows);
+        }
 
         if matches!(self.mode, UiMode::Viewer | UiMode::ViewerGoto) {
+            let searching = self
+                .viewer_result(helm_api::ViewTarget::View)
+                .and_then(|v| v.search.as_ref())
+                .is_some_and(|s| s.phase == helm_api::ViewSearchPhase::Searching);
+            if viewer_rows > 0
+                && (viewer_geometry_changed || searching)
+                && self
+                    .shell
+                    .with_workspace(|ws, _, _| ws.viewer_session().is_some())
+            {
+                self.refresh_viewer_target(helm_api::ViewTarget::View);
+            }
             self.draw_viewer_shell(frame, area, &theme, settings_error.as_deref());
             return;
         }
@@ -3961,6 +5992,23 @@ impl App {
                     .map(|results| u32::from(results.height.saturating_sub(2)))
                     .unwrap_or(0),
             );
+            let detail_rows = if search_layout.result_area().is_some() {
+                u32::from(area.height.saturating_sub(7)).min(200)
+            } else {
+                0
+            };
+            let refresh_details = if let Some(search) = self.search.as_mut() {
+                let changed = search.controls.detail_rows != detail_rows;
+                search.controls.detail_rows = detail_rows;
+                changed
+                    && detail_rows > 0
+                    && matches!(search.controls.page, FindPage::Preview | FindPage::Skips)
+            } else {
+                false
+            };
+            if refresh_details {
+                self.refresh_find_details();
+            }
             self.draw_search_shell(frame, area, &theme);
             return;
         }
@@ -3971,6 +6019,10 @@ impl App {
         }
 
         if matches!(self.mode, UiMode::Connections) {
+            if self.saved_details.is_some() {
+                self.draw_saved_details(frame, area, &theme);
+                return;
+            }
             self.draw_connections_shell(frame, area, &theme);
             return;
         }
@@ -3979,8 +6031,21 @@ impl App {
             self.draw_locations_shell(frame, area, &theme);
             return;
         }
+        if matches!(self.mode, UiMode::Favorites) {
+            self.favorites_height.set(area.height);
+            self.draw_favorites(frame, area, &theme);
+            return;
+        }
+        if matches!(self.mode, UiMode::FavoriteManager) {
+            self.draw_favorites_manager(frame, area, &theme);
+            return;
+        }
         if matches!(self.mode, UiMode::PaneDetails) {
             self.draw_pane_details(frame, area, &theme);
+            return;
+        }
+        if self.network_dialog.is_some() {
+            self.draw_network_dialog(frame, area, &theme);
             return;
         }
 
@@ -4440,11 +6505,28 @@ impl App {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(theme.border)
-            .title(" Viewer ");
+            .title(self.viewer_result(helm_api::ViewTarget::View).map_or_else(
+                || " Viewer ".into(),
+                |r| {
+                    format!(
+                        " Viewer {:?} | {} ",
+                        r.mode,
+                        presentation::escape(
+                            r.path
+                                .as_str()
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or(r.path.as_str())
+                        )
+                    )
+                },
+            ));
         let inner = block.inner(view);
+        let compact = inner.height == 1;
+        let projected_rows = inner.height + u16::from(compact);
         frame.render_widget(block, view);
 
-        let lines = match self.viewer.as_ref() {
+        let mut lines: Vec<Line<'static>> = match self.viewer.as_ref() {
             Some(state) => match (&state.last_good, &state.stale_error) {
                 (Some(result), Some(error)) => project_view(
                     ProjectionState::Stale {
@@ -4453,7 +6535,7 @@ impl App {
                     },
                     state.offsets.horizontal,
                     inner.width,
-                    inner.height,
+                    projected_rows,
                 )
                 .into_iter()
                 .enumerate()
@@ -4472,7 +6554,7 @@ impl App {
                     ProjectionState::Fresh(result),
                     state.offsets.horizontal,
                     inner.width,
-                    inner.height,
+                    projected_rows,
                 )
                 .into_iter()
                 .map(|line| Line::styled(line, theme.primary))
@@ -4487,8 +6569,190 @@ impl App {
             },
             None => Vec::new(),
         };
+        if let Some(state) = &self.viewer {
+            if let Some(result) = &state.last_good {
+                style_text_matches(
+                    &mut lines,
+                    result,
+                    state.offsets.horizontal,
+                    inner.width,
+                    state.stale_error.is_some(),
+                    theme,
+                );
+                if compact {
+                    let header = usize::from(state.stale_error.is_some());
+                    if lines.len() > header {
+                        lines.remove(header);
+                    }
+                    lines.truncate(usize::from(inner.height));
+                }
+            }
+        }
         frame.render_widget(Paragraph::new(lines), inner);
-        self.draw_status(frame, layout.status, theme, settings_error);
+        self.draw_viewer_controls(
+            frame,
+            layout.quick_filter,
+            layout.progress,
+            layout.status,
+            theme,
+            helm_api::ViewTarget::View,
+        );
+        if self.viewer_input.is_none() && matches!(self.mode, UiMode::ViewerGoto) {
+            self.draw_status(frame, layout.status, theme, settings_error);
+        }
+    }
+
+    fn draw_viewer_controls(
+        &self,
+        frame: &mut Frame,
+        input_area: Rect,
+        position: Rect,
+        actions: Rect,
+        theme: &TuiTheme,
+        target: helm_api::ViewTarget,
+    ) {
+        let input = self.viewer_input.as_ref().filter(|i| i.target == target);
+        if let Some(input) = input {
+            let label = match input.kind {
+                ViewerInputKind::Search => {
+                    if input.match_case {
+                        "Find exact"
+                    } else {
+                        "Find"
+                    }
+                }
+                ViewerInputKind::Line => "Line (1-based)",
+            };
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "{label}: {}",
+                    presentation::clip(
+                        &input.draft,
+                        usize::from(input_area.width).saturating_sub(label.len() + 2),
+                        "_"
+                    )
+                ))
+                .style(theme.cursor),
+                input_area,
+            );
+        }
+        let error = input.and_then(|i| i.error.as_deref());
+        let feedback = error.map(str::to_owned).unwrap_or_else(|| {
+            self.viewer_result(target).map_or_else(
+                || "No preview".into(),
+                |r| {
+                    if let Some(search) = &r.search {
+                        match search.phase {
+                            helm_api::ViewSearchPhase::Searching => format!(
+                                "Searching {}/{} bytes",
+                                search.bytes_scanned, search.total_bytes
+                            ),
+                            helm_api::ViewSearchPhase::Found => {
+                                search.active_match.as_ref().map_or_else(
+                                    || "Found".into(),
+                                    |m| {
+                                        format!(
+                                            "Found line {}{} | gen {}",
+                                            m.line + 1,
+                                            if search.wrapped { " (wrapped)" } else { "" },
+                                            search.generation
+                                        )
+                                    },
+                                )
+                            }
+                            helm_api::ViewSearchPhase::NotFound => "No match".into(),
+                            helm_api::ViewSearchPhase::Failed => search
+                                .failure
+                                .as_ref()
+                                .map_or_else(|| "Search failed".into(), format_typed_api_error),
+                        }
+                    } else {
+                        match &r.payload {
+                            helm_api::ViewPayload::Text(w) => w.lines.first().map_or_else(
+                                || "Empty text".into(),
+                                |l| {
+                                    format!(
+                                        "Line {} | byte {}/{}",
+                                        l.line_index + 1,
+                                        l.byte_offset,
+                                        r.file_size
+                                    )
+                                },
+                            ),
+                            helm_api::ViewPayload::Hex(w) => w.rows.first().map_or_else(
+                                || "Empty hex".into(),
+                                |row| {
+                                    format!(
+                                        "Byte {}/{} | row {}",
+                                        row.offset,
+                                        r.file_size,
+                                        row.offset / 16
+                                    )
+                                },
+                            ),
+                            helm_api::ViewPayload::Image(_) => "Image metadata".into(),
+                        }
+                    }
+                },
+            )
+        });
+        frame.render_widget(
+            Paragraph::new(feedback).style(if error.is_some() {
+                theme.failure
+            } else {
+                theme.muted
+            }),
+            position,
+        );
+        let hints = match input {
+            Some(i) if i.editing => {
+                if actions.width < 60 {
+                    "Enter Go Tab Keys Esc"
+                } else {
+                    "Enter Go | Tab Actions | Alt+C Exact case | Esc Cancel"
+                }
+            }
+            Some(_) => {
+                if actions.width < 60 {
+                    "nNext pPrev cClear lLine"
+                } else {
+                    "n Next | p Previous | c Clear | l Line | / Find | Tab Edit | Esc Close"
+                }
+            }
+            None if target == helm_api::ViewTarget::View => {
+                if actions.width < 60 {
+                    "/Find lLine gOffset Esc"
+                } else {
+                    "Viewer: Esc/F3 close | / Find l Line g Offset | n Next N Prev c Clear | t/h/i/a Mode"
+                }
+            }
+            None => "Commands: Quick view",
+        };
+        let hints = if input.is_none() && target == helm_api::ViewTarget::QuickView {
+            let commands = self.query_commands(&Query::Commands { query: None }).ok();
+            let binding = |id: &str| {
+                commands
+                    .as_ref()
+                    .and_then(|commands| commands.iter().find(|command| command.id == id))
+                    .and_then(|command| command.bindings.first())
+            };
+            let search = binding("view.quick_search_open").map_or_else(
+                || "Commands: Quick search".into(),
+                |key| format!("{key} Find"),
+            );
+            let close = binding("view.quick_toggle").map_or_else(
+                || "Commands: Quick view".into(),
+                |key| format!("{key} Close"),
+            );
+            if actions.width < 60 {
+                search
+            } else {
+                format!("Quick View: ↑/↓ select | {search} | PgUp/PgDn Home ←/→ | {close}")
+            }
+        } else {
+            hints.into()
+        };
+        frame.render_widget(Paragraph::new(hints).style(theme.muted), actions);
     }
 
     fn draw_search_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
@@ -4501,12 +6765,23 @@ impl App {
             self.draw_search_minimum_size(frame, area, theme);
             return;
         };
+        if search.controls.page != FindPage::Basic {
+            self.draw_find_controls(frame, area, theme);
+            return;
+        }
 
         let form_line = |focus, label: &str, value: &str| {
             let focused = search.focus == focus;
             let marker = if focused { "[>] " } else { "[ ] " };
             Line::styled(
-                format!("{marker}{label}: {value}"),
+                format!(
+                    "{marker}{label}: {}",
+                    presentation::clip(
+                        value,
+                        usize::from(form.width).saturating_sub(marker.len() + label.len() + 2),
+                        value.rsplit('/').next().unwrap_or(value),
+                    )
+                ),
                 if focused {
                     theme.active_border
                 } else {
@@ -4517,7 +6792,16 @@ impl App {
         let form_lines = vec![
             form_line(SearchFocus::Name, "Name", &search.drafts.name),
             form_line(SearchFocus::Content, "Content", &search.drafts.content),
-            form_line(SearchFocus::Root, "Root", &search.drafts.root),
+            form_line(
+                SearchFocus::Root,
+                "Root",
+                &format!(
+                    "[{:?}; draft options {}] {}",
+                    search.controls.criteria.scope,
+                    search.controls.draft_option_count(),
+                    search.drafts.root
+                ),
+            ),
         ];
         frame.render_widget(Paragraph::new(form_lines), form);
 
@@ -4535,18 +6819,49 @@ impl App {
             .as_ref()
             .map(|view| format!(" · {}", sort_label(view.page.sort, view.page.descending)))
             .unwrap_or_default();
+        let submitted = search
+            .last_good
+            .as_ref()
+            .and_then(|view| view.status.query.as_ref())
+            .map(|query| {
+                format!(
+                    " · for {}{} [{:?}]",
+                    presentation::escape(&query.name.text),
+                    if query.name.truncated {
+                        " [truncated]"
+                    } else {
+                        ""
+                    },
+                    query.scope
+                )
+            })
+            .unwrap_or_default();
         let result_block = Block::default()
             .borders(Borders::ALL)
             .border_style(theme.border)
-            .title(format!(" {} Results{sort} ", marker(SearchFocus::Results)))
+            .title(format!(
+                " {} Results{submitted}{sort} ",
+                marker(SearchFocus::Results)
+            ))
             .title_bottom(format!(
                 " {} Filter: {} ",
                 marker(SearchFocus::Filter),
-                search.drafts.filter
+                presentation::escape(&search.drafts.filter)
             ));
         let result_inner = result_block.inner(results);
         frame.render_widget(result_block, results);
-        let progress_style = match (search.lifecycle, &search.last_good, &search.stale_error) {
+        let active_error = search
+            .controls
+            .error
+            .as_ref()
+            .filter(|error| {
+                matches!(
+                    error.kind,
+                    helm_api::ApiErrorKind::InvalidFindCriteria { .. }
+                )
+            })
+            .or(search.stale_error.as_ref());
+        let progress_style = match (search.lifecycle, &search.last_good, active_error) {
             (SearchLifecycle::Draft, _, Some(_)) => theme.failure,
             (SearchLifecycle::Draft, _, None) => theme.muted,
             (_, Some(_), Some(_)) => theme.warning,
@@ -4560,16 +6875,22 @@ impl App {
             // How the walk ended is core's typed outcome: a stop also settles
             // on the Complete phase but is partial, not a success.
             (_, Some(result), None)
-                if result.status.outcome == helm_api::FindOutcome::Exhausted =>
+                if result.status.outcome == helm_api::FindOutcome::Exhausted
+                    && result.status.coverage.complete =>
             {
                 theme.success
             }
             (_, Some(result), None) if result.status.outcome == helm_api::FindOutcome::Stopped => {
                 theme.warning
             }
+            (_, Some(result), None)
+                if result.status.outcome == helm_api::FindOutcome::Exhausted =>
+            {
+                theme.warning
+            }
             _ => theme.progress,
         };
-        let state = match (search.lifecycle, &search.last_good, &search.stale_error) {
+        let state = match (search.lifecycle, &search.last_good, active_error) {
             (SearchLifecycle::Draft, _, Some(error)) => SearchProjectionState::Error(error),
             (SearchLifecycle::Draft, _, None) => SearchProjectionState::Ready,
             (_, Some(last_good), Some(error)) => SearchProjectionState::Stale { last_good, error },
@@ -4611,13 +6932,443 @@ impl App {
             Paragraph::new(Line::styled(projection.status, progress_style)),
             layout.progress,
         );
+        let running = search
+            .last_good
+            .as_ref()
+            .is_some_and(|view| view.status.outcome == helm_api::FindOutcome::Running);
+        let stop = if running && search.focus == SearchFocus::Results {
+            "  t Stop"
+        } else {
+            ""
+        };
+        let action = if search.focus == SearchFocus::Results {
+            "Enter Jump  f Feed  s Sort  S Reverse"
+        } else {
+            "Enter Start"
+        };
+        let hide = self.search_hide_hint();
+        let actions = if area.width >= 60 {
+            vec![
+                format!("{action}{stop}  Alt+Left/Right pages"),
+                format!("Tab fields/results/filter  {hide}  Esc cancel"),
+            ]
+        } else {
+            vec![
+                "Alt+Left/Right pages".into(),
+                if search.focus == SearchFocus::Results {
+                    "Enter Jump  f Feed".into()
+                } else {
+                    action.into()
+                },
+                format!("s Sort S Reverse{stop}"),
+                format!("{hide}  Esc cancel"),
+            ]
+        };
         frame.render_widget(
-            Paragraph::new(Line::styled(
-                "Tab fields/results/filter  Enter start/jump  s sort  S reverse  f feed  \
-                 Alt+F7 hide  Esc cancel",
-                theme.muted,
-            )),
+            Paragraph::new(
+                actions
+                    .into_iter()
+                    .map(|line| Line::styled(line, theme.muted))
+                    .collect::<Vec<_>>(),
+            ),
             layout.status,
+        );
+    }
+
+    fn draw_find_controls(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let Some(search) = self.search.as_ref() else {
+            return;
+        };
+        let controls = &search.controls;
+        let title = match controls.page {
+            FindPage::Saved => "Saved searches",
+            FindPage::Recent => "Recent searches",
+            FindPage::Preview => "Preview",
+            FindPage::Skips => "Skipped coverage",
+            _ => "Advanced",
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(theme.border)
+            .title(format!(" Find | {title} "));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let rows = usize::try_from(controls.detail_rows).unwrap_or(0);
+        let offset = controls.field.saturating_sub(rows.saturating_sub(1));
+        let lines = if controls.page == FindPage::Preview {
+            let mut text = Vec::new();
+            if let Some(preview) = &controls.preview {
+                text.push(presentation::escape(&preview.path));
+                text.push(
+                    if preview.changed {
+                        "Changed since search; current file"
+                    } else {
+                        "Observed file context"
+                    }
+                    .into(),
+                );
+                match &preview.content {
+                    helm_api::FindPreviewContent::Text {
+                        lines,
+                        scanned_bytes,
+                        scan_complete,
+                        ..
+                    } => {
+                        text.push(format!(
+                            "Scanned {scanned_bytes} bytes | {}",
+                            if *scan_complete {
+                                "complete scan"
+                            } else {
+                                "incomplete scan"
+                            }
+                        ));
+                        text.extend(lines.iter().map(|line| {
+                            format!(
+                                "{} line {} byte {}: {}{}{}",
+                                if line.matches.is_empty() { " " } else { "*" },
+                                line.line + 1,
+                                line.byte_offset,
+                                if line.clipped_start { "..." } else { "" },
+                                presentation::escape(&line.text),
+                                if line.clipped_end { "..." } else { "" }
+                            )
+                        }));
+                    }
+                    helm_api::FindPreviewContent::Unsupported { reason } => {
+                        text.push(format!("Unsupported text preview: {reason:?}"))
+                    }
+                    helm_api::FindPreviewContent::Unreadable { failure } => text.push(format!(
+                        "Unreadable: {}",
+                        presentation::escape(&format_typed_api_error(failure))
+                    )),
+                }
+            } else {
+                text.push("Select a result in Basic, then Alt+P Preview".into());
+            }
+            text.into_iter()
+                .flat_map(|text| {
+                    presentation::wrap(
+                        &presentation::pan(&text, controls.horizontal),
+                        usize::from(inner.width),
+                    )
+                })
+                .skip(controls.detail_scroll)
+                .take(rows)
+                .map(|line| Line::styled(line, theme.primary))
+                .collect()
+        } else if controls.page == FindPage::Skips {
+            let mut lines = Vec::new();
+            if let Some(skips) = &controls.skipped {
+                let roots = controls
+                    .observed_status
+                    .as_ref()
+                    .or_else(|| search.last_good.as_ref().map(|view| &view.status))
+                    .map(|status| {
+                        status
+                            .coverage
+                            .roots
+                            .iter()
+                            .enumerate()
+                            .map(|(i, root)| {
+                                let path = status
+                                    .query
+                                    .as_ref()
+                                    .and_then(|query| query.roots.get(i))
+                                    .map(|root| {
+                                        format!(
+                                            "{}{}",
+                                            root.path.text,
+                                            if root.path.truncated {
+                                                " [truncated]"
+                                            } else {
+                                                ""
+                                            }
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                format!(
+                                    "root {} {:?}: {path} {:?}",
+                                    i + 1,
+                                    root.state,
+                                    root.failure
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
+                    .unwrap_or_default();
+                let header = format!(
+                    "Skipped {} | retained {} | more not retained {} | offset {} | {roots}",
+                    skips.total, skips.retained, skips.more_not_retained, skips.offset
+                );
+                lines.push(Line::styled(
+                    presentation::pan(&header, controls.horizontal),
+                    theme.warning,
+                ));
+                lines.extend(
+                    skips
+                        .entries
+                        .iter()
+                        .take(rows.saturating_sub(1))
+                        .map(|entry| {
+                            let text = presentation::escape(&format!(
+                                "{:?} | {}{}{}",
+                                entry.reason,
+                                entry.path.text,
+                                if entry.path.truncated {
+                                    " [path truncated]"
+                                } else {
+                                    ""
+                                },
+                                entry
+                                    .failure
+                                    .as_ref()
+                                    .map(|failure| format!(
+                                        " | {}",
+                                        format_typed_api_error(failure)
+                                    ))
+                                    .unwrap_or_default()
+                            ));
+                            let text = if controls.horizontal == 0 {
+                                presentation::clip(
+                                    &text,
+                                    usize::from(inner.width),
+                                    entry
+                                        .path
+                                        .text
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or(&entry.path.text),
+                                )
+                            } else {
+                                presentation::pan(&text, controls.horizontal)
+                            };
+                            Line::styled(text, theme.primary)
+                        }),
+                );
+                if skips.total == 0 {
+                    lines.push(Line::styled("No retained skipped entries", theme.muted));
+                }
+            }
+            lines
+        } else if controls.page == FindPage::Recent {
+            let mut lines = vec![Line::styled(
+                format!(
+                    "Recording: {} (r toggles; disabling clears)",
+                    controls
+                        .recent
+                        .as_ref()
+                        .is_some_and(|recent| recent.recording)
+                ),
+                theme.primary,
+            )];
+            if let Some(recent) = &controls.recent {
+                if let Some(error) = &recent.record_error {
+                    lines.push(Line::styled(presentation::escape(error), theme.warning));
+                }
+                let start = controls.preset_row.saturating_sub(rows.saturating_sub(3));
+                lines.extend(
+                    recent
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .skip(start)
+                        .take(rows.saturating_sub(2))
+                        .map(|(i, criteria)| {
+                            let text = format!("{} | {}", i + 1, criteria_summary(criteria));
+                            Line::styled(
+                                format!(
+                                    "{} {}",
+                                    if i == controls.preset_row { ">" } else { " " },
+                                    presentation::pan(&text, controls.horizontal)
+                                ),
+                                if i == controls.preset_row {
+                                    theme.cursor
+                                } else {
+                                    theme.primary
+                                },
+                            )
+                        }),
+                );
+                if recent.entries.is_empty() {
+                    lines.push(Line::styled("No recent submissions", theme.muted));
+                }
+            }
+            lines
+        } else if controls.page == FindPage::Saved {
+            let mut lines = vec![Line::styled(
+                format!(
+                    "{} {}",
+                    if controls.preset_name_focus { ">" } else { " " },
+                    presentation::pan(
+                        &format!("Save/new name: {}", controls.saved_name),
+                        controls.horizontal
+                    )
+                ),
+                if controls.preset_name_focus {
+                    theme.cursor
+                } else {
+                    theme.primary
+                },
+            )];
+            let start = controls.preset_row.saturating_sub(rows.saturating_sub(2));
+            lines.extend(
+                controls
+                    .saved
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(rows.saturating_sub(1))
+                    .map(|(i, saved)| {
+                        let summary = format!(
+                            "{} | {}",
+                            saved.name,
+                            saved
+                                .criteria
+                                .as_ref()
+                                .map(criteria_summary)
+                                .unwrap_or_else(|| "Load for criteria".into())
+                        );
+                        Line::styled(
+                            format!(
+                                "{} {}",
+                                if i == controls.preset_row { ">" } else { " " },
+                                presentation::pan(&summary, controls.horizontal)
+                            ),
+                            if i == controls.preset_row && !controls.preset_name_focus {
+                                theme.cursor
+                            } else {
+                                theme.primary
+                            },
+                        )
+                    }),
+            );
+            if controls.saved.is_empty() {
+                lines.push(Line::styled(
+                    "No saved criteria; type a name, Enter saves draft",
+                    theme.muted,
+                ));
+            }
+            lines
+        } else {
+            controls
+                .fields()
+                .into_iter()
+                .enumerate()
+                .skip(offset)
+                .take(rows)
+                .map(|(i, field)| {
+                    let text = presentation::escape(&controls.field_line(field));
+                    let visible = presentation::pan(&text, controls.horizontal);
+                    Line::styled(
+                        format!("{} {visible}", if i == controls.field { ">" } else { " " }),
+                        if i == controls.field {
+                            theme.cursor
+                        } else {
+                            theme.primary
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        frame.render_widget(
+            Paragraph::new(lines),
+            Rect::new(inner.x, inner.y, inner.width, controls.detail_rows as u16),
+        );
+        let progress = controls
+            .observed_status
+            .as_ref()
+            .or_else(|| search.last_good.as_ref().map(|view| &view.status))
+            .map(|status| {
+                format!(
+                    "{:?}: {} collected, {} scanned, coverage {}",
+                    status.outcome,
+                    status.total,
+                    status.scanned,
+                    if status.coverage.complete {
+                        "complete"
+                    } else {
+                        "partial/unknown"
+                    }
+                )
+            })
+            .unwrap_or_else(|| "Ready".into());
+        let error = controls
+            .error
+            .as_ref()
+            .map(format_typed_api_error)
+            .unwrap_or_else(|| format!("{} | {progress}", controls.notice));
+        let running = controls
+            .observed_status
+            .as_ref()
+            .or_else(|| search.last_good.as_ref().map(|view| &view.status))
+            .is_some_and(|status| status.outcome == helm_api::FindOutcome::Running);
+        let local = if matches!(controls.page, FindPage::Preview | FindPage::Skips) {
+            "Arrows/PgUp/PgDn inspect  r Refresh  b Back to results"
+        } else if controls.page == FindPage::Recent {
+            "Arrows select/inspect  Enter Load draft  r Recording  c Clear"
+        } else if controls.page == FindPage::Saved {
+            "Tab name/list  Enter Save/Load  s Save  o Overwrite  r Rename  d Delete"
+        } else {
+            "Arrows/Tab fields  Left/Right choice or inspect  Enter Start"
+        };
+        let footer = if area.width < 60 {
+            vec![
+                Line::styled(
+                    presentation::pan(&error, controls.horizontal),
+                    theme.warning,
+                ),
+                Line::styled(
+                    match controls.page {
+                        FindPage::Saved => {
+                            "Tab name/list Enter Save/Load s Save o Overwrite r Rename d Delete"
+                        }
+                        FindPage::Recent => "Enter Load r Record c Clear",
+                        FindPage::Preview | FindPage::Skips => "b Back r Refresh PgUp/PgDn",
+                        _ => "Enter Start Tab/Arrows fields Insert/Delete root",
+                    },
+                    theme.muted,
+                ),
+                Line::styled("Alt+Left/Right pages", theme.muted),
+                Line::styled(
+                    format!("{} Esc cancel", self.search_hide_hint()),
+                    theme.muted,
+                ),
+            ]
+        } else {
+            vec![
+                Line::styled(
+                    presentation::pan(&error, controls.horizontal),
+                    theme.warning,
+                ),
+                Line::styled(local, theme.muted),
+                Line::styled(
+                    "Insert root  Delete root  Alt+B Basic  Alt+V Saved  Alt+R Recent",
+                    theme.muted,
+                ),
+                Line::styled(
+                    format!(
+                        "{}  {}Alt+0 Reset  Alt+P Preview  Alt+K Skips  {}  Esc cancel",
+                        self.search_local_hint("Ctrl+Enter", "Start"),
+                        if running {
+                            format!("{}  ", self.search_local_hint("Ctrl+T", "Stop"))
+                        } else {
+                            String::new()
+                        },
+                        self.search_hide_hint()
+                    ),
+                    theme.muted,
+                ),
+            ]
+        };
+        frame.render_widget(
+            Paragraph::new(footer),
+            Rect::new(
+                inner.x,
+                inner.bottom().saturating_sub(4),
+                inner.width,
+                4.min(inner.height),
+            ),
         );
     }
 
@@ -4720,6 +7471,19 @@ impl App {
             return;
         }
 
+        let area = if connections.form.is_some() || connections.prompt.is_some() {
+            let width = area.width.min(72);
+            let height = area.height.min(18);
+            Rect::new(
+                area.x + (area.width - width) / 2,
+                area.y + (area.height - height) / 2,
+                width,
+                height,
+            )
+        } else {
+            area
+        };
+
         let title = if connections.form_is_new() {
             " New Connection "
         } else if connections.form.is_some() {
@@ -4734,54 +7498,171 @@ impl App {
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
+        let hint_rows = if connections.form.is_some()
+            || (area.width < 48
+                && matches!(
+                    connections.prompt,
+                    Some(
+                        NestedPrompt::Password { .. }
+                            | NestedPrompt::AttemptDetails
+                            | NestedPrompt::KeychainConsent
+                    )
+                )) {
+            2
+        } else {
+            1
+        };
         let hints_area = Rect::new(
             inner.x,
-            inner.bottom().saturating_sub(1),
+            inner.bottom().saturating_sub(hint_rows),
             inner.width,
-            inner.height.min(1),
+            inner.height.min(hint_rows),
         );
         let body = Rect::new(
             inner.x,
             inner.y,
             inner.width,
-            inner.height.saturating_sub(1),
+            inner.height.saturating_sub(hint_rows),
         );
 
         if let Some(prompt) = connections.prompt.as_ref() {
             let (body_text, hints, style) = match prompt {
                 NestedPrompt::Password { nickname, input } => (
                     format!(
-                        "Password for {nickname}: {}",
-                        "•".repeat(input.chars().count())
+                        "Password for {}: {}\n[{}] Remember password (Tab changes consent)",
+                        presentation::escape(nickname),
+                        "*".repeat(input.chars().count()),
+                        if connections.remember_secret {"x"} else {" "}
                     ),
-                    "Enter Connect  Esc Cancel",
+                    if area.width<48 {"Enter Connect\nEsc Cancel"}else {"Enter Connect | Esc Cancel"}.to_owned(),
                     theme.warning,
                 ),
                 NestedPrompt::HostKeyUntrusted { host, port } => (
-                    format!("First-seen host key for {host}:{port}"),
-                    "Y Accept and retry  Esc Cancel",
+                    format!("First-seen host key for {}:{port}",presentation::escape(host)),
+                    "y Trust  Esc Cancel".to_owned(),
                     theme.warning,
                 ),
                 NestedPrompt::HostKeyMismatch { host, port } => (
-                    format!("Host key mismatch for {host}:{port}"),
-                    "No accept action  Esc Cancel",
+                    format!("Host key mismatch for {}:{port}",presentation::escape(host)),
+                    "Esc Cancel (no accept)".to_owned(),
                     theme.failure,
                 ),
                 NestedPrompt::Delete { nickname } => (
-                    format!("Delete {nickname}?"),
-                    "Y Delete  Esc Cancel",
+                    format!("Forget {}?\nRecord: {}\nOnly this shortcut and startup preference are removed. Live connections, files and credentials stay unchanged.",presentation::escape(nickname),presentation::escape(connections.forget_id.as_deref().unwrap_or("unaddressed"))),
+                    "y Forget  Esc Keep".to_owned(),
+                    theme.warning,
+                ),
+                NestedPrompt::AttemptDetails => (
+                    connections.attempt.as_ref().map(connection_dialogs::attempt_facts).unwrap_or_else(||"Addressed attempt unavailable".into()),
+                    connections.attempt.as_ref().map_or_else(||"Esc Back".into(),connection_dialogs::attempt_hints),
+                    theme.primary,
+                ),
+                NestedPrompt::KeychainConsent => (
+                    "Remember the password authenticated by this exact attempt?\nStorage is off until you explicitly confirm. No reconnect will be started.".into(),
+                    "Esc Keep | y Remember".to_owned(),
+                    theme.warning,
+                ),
+                NestedPrompt::DiscardDraft => (
+                    "Discard these unsaved connection edits?\nThe saved record and live connections stay unchanged.".into(),
+                    "Esc/n Keep | y Discard".to_owned(),
+                    theme.warning,
+                ),
+                NestedPrompt::Recovery => (
+                    connection_dialogs::recovery_facts(connections),
+                    connection_dialogs::recovery_hints(connections).to_owned(),
                     theme.warning,
                 ),
             };
             let error = projection
                 .error
                 .as_deref()
-                .map(|error| format!("\n{error}"))
+                .map(|error| format!("\n{}", presentation::escape(error)))
                 .unwrap_or_default();
+            let mut facts = body_text;
+            if matches!(prompt, NestedPrompt::AttemptDetails)
+                && connections
+                    .attempt
+                    .as_ref()
+                    .and_then(|attempt| attempt.terminal.as_ref())
+                    .is_some_and(|terminal| {
+                        matches!(
+                            terminal.connection,
+                            helm_api::ConnectionOutcome::Connected { .. }
+                        )
+                    })
+            {
+                let capture = self.capture_connection_entrance();
+                facts.push_str(&format!(
+                    "\nOpen target: {:?} tab {}\nRoute: {}",
+                    capture.pane,
+                    capture.tab.get(),
+                    presentation::escape(&format!("{:?}", capture.source_route))
+                ));
+                *connections.open_capture.borrow_mut() = Some((
+                    capture.pane,
+                    capture.tab,
+                    capture.route_generation,
+                    capture.source_route,
+                ));
+            }
+            if let Some(record) = &connections.auth_record {
+                facts.push_str(&format!(
+                    "\nEndpoint: {}@{}:{}\nFolder: {}\nShare: {}",
+                    presentation::escape(&record.username),
+                    presentation::escape(&record.host),
+                    record.port,
+                    presentation::escape(record.remote_root.as_deref().unwrap_or("/")),
+                    presentation::escape(record.share.as_deref().unwrap_or(""))
+                ));
+            }
+            if let Some(key) = &connections.presented_key {
+                facts.push_str(&format!(
+                    "\nHost: {}\nPort: {}\nAlgorithm: {}\nFingerprint: {}",
+                    presentation::escape(&key.host),
+                    key.port,
+                    presentation::escape(&key.algorithm),
+                    presentation::escape(&key.fingerprint)
+                ));
+            }
+            facts.push_str(&error);
+            let lines = facts
+                .lines()
+                .flat_map(|line| presentation::wrap(line, usize::from(body.width)))
+                .collect::<Vec<_>>();
+            let page = usize::from(body.height);
+            connections.inspect_rows.set(page);
+            connections
+                .inspect_max
+                .set(lines.len().saturating_sub(page));
+            let scroll = connections
+                .inspect_scroll
+                .get()
+                .min(connections.inspect_max.get());
+            connections.inspect_scroll.set(scroll);
             frame.render_widget(
-                Paragraph::new(format!("{body_text}{error}")).style(style),
+                Paragraph::new(
+                    lines
+                        .into_iter()
+                        .skip(scroll)
+                        .take(page)
+                        .map(|line| Line::styled(line, style))
+                        .collect::<Vec<_>>(),
+                ),
                 body,
             );
+            let hints = if area.width < 48 {
+                hints
+                    .replace(" | ", " ")
+                    .replace("Listing", "List")
+                    .replace("Remember", "Store")
+            } else {
+                hints
+            };
+            let hints = hints
+                .lines()
+                .flat_map(|line| presentation::wrap(line, usize::from(hints_area.width)))
+                .collect::<Vec<_>>()
+                .join("\n");
             frame.render_widget(Paragraph::new(hints).style(theme.muted), hints_area);
             return;
         }
@@ -4790,14 +7671,24 @@ impl App {
             let focus = connections.form_focus();
             let field = |which, label: &str, value: String| {
                 let selected = focus == Some(which);
-                Line::styled(
-                    format!("{} {label}: {value}", if selected { "[>]" } else { "[ ]" }),
-                    if selected {
-                        theme.active_border
-                    } else {
-                        theme.primary
-                    },
-                )
+                let text = format!(
+                    "{} {label}: {}",
+                    if selected { "[>]" } else { "[ ]" },
+                    presentation::escape(&value)
+                );
+                presentation::wrap(&text, usize::from(body.width))
+                    .into_iter()
+                    .map(|line| {
+                        Line::styled(
+                            line,
+                            if selected {
+                                theme.active_border.add_modifier(Modifier::BOLD)
+                            } else {
+                                theme.primary
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>()
             };
             let lines = vec![
                 field(ConnectionField::Nickname, "Nickname", form.nickname.clone()),
@@ -4814,18 +7705,37 @@ impl App {
                     "Auto reconnect",
                     if form.auto_reconnect { "yes" } else { "no" }.into(),
                 ),
+                field(
+                    ConnectionField::Kind,
+                    "Protocol (Space)",
+                    if connections.form_kind == Some(helm_api::ConnectionKind::Smb) {
+                        "SMB"
+                    } else {
+                        "SFTP"
+                    }
+                    .into(),
+                ),
+                field(
+                    ConnectionField::Share,
+                    "Share",
+                    connections.form_share.clone().unwrap_or_default(),
+                ),
             ];
             let error_height = if projection.error.is_some() {
-                body.height.min(2)
+                body.height.saturating_sub(1).min(2)
             } else {
                 0
             };
-            if let Some(error) = projection.error.as_deref() {
-                frame.render_widget(
-                    Paragraph::new(format!("[ERROR] {error}")).style(theme.failure),
-                    Rect::new(body.x, body.y, body.width, error_height),
-                );
-            }
+            let error_lines = projection
+                .error
+                .as_deref()
+                .map(|error| {
+                    presentation::wrap(
+                        &presentation::escape(error),
+                        usize::from(body.width.saturating_sub(8)).max(1),
+                    )
+                })
+                .unwrap_or_default();
             let fields_area = Rect::new(
                 body.x,
                 body.y.saturating_add(error_height),
@@ -4839,23 +7749,53 @@ impl App {
                 ConnectionField::Username => 3,
                 ConnectionField::RemoteRoot => 4,
                 ConnectionField::AutoReconnect => 5,
+                ConnectionField::Kind => 6,
+                ConnectionField::Share => 7,
             };
             let visible = usize::from(fields_area.height);
-            let start = focus_index
-                .saturating_sub(visible.saturating_sub(1))
-                .min(lines.len().saturating_sub(visible));
+            let focus_start = lines.iter().take(focus_index).map(Vec::len).sum::<usize>();
+            let lines = lines.into_iter().flatten().collect::<Vec<_>>();
+            let field_max = lines.len().saturating_sub(visible);
+            connections.inspect_rows.set(visible);
+            connections
+                .inspect_max
+                .set(field_max.max(error_lines.len().saturating_sub(usize::from(error_height))));
+            if connections.inspect_focus.get() != focus {
+                connections.inspect_focus.set(focus);
+                connections.inspect_scroll.set(focus_start);
+            }
+            let start = connections
+                .inspect_scroll
+                .get()
+                .min(connections.inspect_max.get());
+            connections.inspect_scroll.set(start);
+            if !error_lines.is_empty() {
+                let error_start =
+                    start.min(error_lines.len().saturating_sub(usize::from(error_height)));
+                frame.render_widget(
+                    Paragraph::new(
+                        error_lines
+                            .into_iter()
+                            .skip(error_start)
+                            .take(usize::from(error_height))
+                            .map(|line| Line::styled(format!("[ERROR] {line}"), theme.failure))
+                            .collect::<Vec<_>>(),
+                    ),
+                    Rect::new(body.x, body.y, body.width, error_height),
+                );
+            }
             frame.render_widget(
                 Paragraph::new(
                     lines
                         .into_iter()
-                        .skip(start)
+                        .skip(start.min(field_max))
                         .take(visible)
                         .collect::<Vec<_>>(),
                 ),
                 fields_area,
             );
             frame.render_widget(
-                Paragraph::new("Tab/Shift+Tab Fields  Enter Save  Esc Cancel").style(theme.muted),
+                Paragraph::new(if area.width<48 {format!("Enter Save F9 Connect\nF4 Save [{}] Esc Cancel",if connections.save_on_connect {"x"}else {" "})} else {format!("Tab Fields | Enter Save only | F9 Connect\nF4 Save after connect [{}] | Esc Cancel",if connections.save_on_connect {"x"} else {" "})}).style(theme.muted),
                 hints_area,
             );
             return;
@@ -4945,98 +7885,97 @@ impl App {
 
     fn draw_connections_minimum_size(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
         frame.render_widget(
-            Paragraph::new("Terminal too small\nConnections\nresize to at least 30×6")
+            Paragraph::new("Terminal too small\nConnections\nresize to at least 24×6\nEsc Close")
                 .style(theme.warning),
             area,
         );
     }
 
     fn draw_locations_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
-        const ROW_HEIGHT: u16 = 3;
-
-        if area.width < 30 || area.height < 7 {
+        if area.width < 24 || area.height < 6 {
             frame.render_widget(
-                Paragraph::new("Terminal too small\nLocations\nresize to at least 30×7")
-                    .style(theme.warning),
+                Paragraph::new("Locations: resize to 24x6; Esc close").style(theme.warning),
                 area,
             );
             return;
         }
-
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(theme.border)
-            .title(" Locations ");
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-
-        let hints_area = Rect::new(
-            inner.x,
-            inner.bottom().saturating_sub(1),
-            inner.width,
-            inner.height.min(1),
-        );
-        let content_area = Rect::new(
-            inner.x,
-            inner.y,
-            inner.width,
-            inner.height.saturating_sub(1),
-        );
-        let error_height = u16::from(self.last_error.is_some()).min(content_area.height);
-        if let Some(error) = self.last_error.as_deref() {
-            frame.render_widget(
-                Paragraph::new(format!("[ERROR] {error}")).style(theme.failure),
-                Rect::new(
-                    content_area.x,
-                    content_area.y,
-                    content_area.width,
-                    error_height,
-                ),
-            );
-        }
-        let rows_area = Rect::new(
-            content_area.x,
-            content_area.y.saturating_add(error_height),
-            content_area.width,
-            content_area.height.saturating_sub(error_height),
-        );
-        let Some(locations) = self.locations.as_ref() else {
-            frame.render_widget(
-                Paragraph::new("Locations unavailable").style(theme.failure),
-                rows_area,
-            );
+        let Some(picker) = &self.locations else {
             return;
         };
-        let selected = locations.selected().map(|row| row.id.as_str());
-        let rows = locations.visible_rows(usize::from(rows_area.height / ROW_HEIGHT));
-        if rows.is_empty() {
-            frame.render_widget(
-                Paragraph::new("No locations available.").style(theme.muted),
-                rows_area,
-            );
+        frame.render_widget(
+            Paragraph::new(format!("Locations [{:?} pane]", picker.target()))
+                .style(theme.active_border),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(format!("Search: {}_", presentation::escape(&picker.filter)))
+                .style(theme.cursor),
+            Rect::new(area.x, area.y + 1, area.width, 1),
+        );
+        let detail_rows = if area.height >= 7 { 2 } else { 1 };
+        let list_height = area.height.saturating_sub(3 + detail_rows);
+        let rows_area = Rect::new(area.x, area.y + 2, area.width, list_height);
+        let limit = if area.height < 10 {
+            1
         } else {
-            frame.render_widget(
-                List::new(rows.into_iter().map(|row| {
-                    let is_selected = selected == Some(row.id.as_str());
-                    let marker = if is_selected { ">" } else { " " };
-                    let style = if is_selected {
-                        theme.cursor
+            usize::from(list_height.saturating_sub(3)).max(1)
+        };
+        let selected = picker.selected().map(|row| row.id.as_str());
+        let mut rows = Vec::new();
+        let mut group = None;
+        for row in picker.visible_rows(limit) {
+            if area.height >= 10 && group != Some(row.group) {
+                rows.push(ListItem::new(row.group).style(theme.muted));
+                group = Some(row.group);
+            }
+            rows.push(ListItem::new(Line::styled(
+                format!(
+                    "{} {} [{}]",
+                    if selected == Some(row.id.as_str()) {
+                        ">"
                     } else {
-                        theme.primary
-                    };
-                    ListItem::new(vec![
-                        Line::styled(format!("{marker} {} [{}]", row.label, row.kind), style),
-                        Line::styled(format!("  {}", row.root), style),
-                        Line::styled(format!("  {}", row.capacity), style),
-                    ])
-                })),
+                        " "
+                    },
+                    presentation::escape(&row.label),
+                    row.kind
+                ),
+                if selected == Some(row.id.as_str()) {
+                    theme.cursor
+                } else {
+                    theme.primary
+                },
+            )));
+        }
+        frame.render_widget(List::new(rows), rows_area);
+        if let Some(row) = picker.selected() {
+            let detail_y = area.bottom() - 1 - detail_rows;
+            frame.render_widget(
+                Paragraph::new(presentation::escape(&row.root)).style(theme.primary),
+                Rect::new(area.x, detail_y, area.width, 1),
+            );
+            if detail_rows > 1 {
+                frame.render_widget(
+                    Paragraph::new(&*row.capacity).style(theme.muted),
+                    Rect::new(area.x, detail_y + 1, area.width, 1),
+                );
+            }
+        }
+        let hints = if area.width >= 60 {
+            "Alt+B Browse network | Alt+C Connect | Alt+M Manage | Enter Open | Esc Close"
+        } else {
+            "Alt+B Browse Alt+C Connect"
+        };
+        frame.render_widget(
+            Paragraph::new(hints).style(theme.muted),
+            Rect::new(area.x, area.bottom() - 1, area.width, 1),
+        );
+        if let Some(error) = &self.last_error {
+            frame.render_widget(
+                Paragraph::new(format!("[ERROR] {}", presentation::escape(error)))
+                    .style(theme.failure),
                 rows_area,
             );
         }
-        frame.render_widget(
-            Paragraph::new("[↑/↓] Move  [Enter] Open  [Esc] Close").style(theme.muted),
-            hints_area,
-        );
     }
 
     fn draw_quick_view_shell(
@@ -5056,8 +7995,20 @@ impl App {
             self.draw_minimum_size(frame, area, theme);
             return;
         };
-        self.viewer_rows
-            .set(u32::from(view_area.height.saturating_sub(3)).max(1));
+        let rows = u32::from(view_area.height.saturating_sub(3)).max(1);
+        let geometry_changed = self.viewer_rows.get() != rows;
+        self.viewer_rows.set(rows);
+        let searching = self
+            .viewer_result(helm_api::ViewTarget::QuickView)
+            .and_then(|v| v.search.as_ref())
+            .is_some_and(|s| s.phase == helm_api::ViewSearchPhase::Searching);
+        if (geometry_changed || searching)
+            && self
+                .shell
+                .with_workspace(|ws, _, _| ws.quick_view_enabled())
+        {
+            self.refresh_viewer_target(helm_api::ViewTarget::QuickView);
+        }
 
         if let ViewerContent::QuickWide { active_list, .. } = layout.content {
             let pane = match self.fetch_active_pane(
@@ -5090,16 +8041,54 @@ impl App {
         self.draw_quick_preview(frame, view_area, theme);
         self.draw_activity(frame, layout.progress, theme);
         self.draw_status(frame, layout.status, theme, settings_error);
+        if self.viewer_input.is_some() {
+            self.draw_viewer_controls(
+                frame,
+                layout.quick_filter,
+                layout.progress,
+                layout.status,
+                theme,
+                helm_api::ViewTarget::QuickView,
+            );
+        } else {
+            self.draw_viewer_controls(
+                frame,
+                Rect::default(),
+                layout.quick_filter,
+                layout.status,
+                theme,
+                helm_api::ViewTarget::QuickView,
+            );
+        }
     }
 
     fn draw_quick_preview(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(theme.border)
-            .title(" Quick View ");
+            .title(
+                self.viewer_result(helm_api::ViewTarget::QuickView)
+                    .map_or_else(
+                        || " Quick View ".into(),
+                        |r| {
+                            format!(
+                                " Quick View {:?} | {} ",
+                                r.mode,
+                                presentation::escape(
+                                    r.path
+                                        .as_str()
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or(r.path.as_str())
+                                )
+                            )
+                        },
+                    ),
+            );
         let inner = block.inner(area);
+        let compact = inner.height == 1;
         frame.render_widget(block, area);
-        let lines = match self.quick_view.as_ref() {
+        let mut lines: Vec<Line<'static>> = match self.quick_view.as_ref() {
             Some(QuickViewerState {
                 offsets,
                 content: QuickViewContent::Preview(result),
@@ -5107,7 +8096,7 @@ impl App {
                 ProjectionState::Fresh(result),
                 offsets.horizontal,
                 inner.width,
-                inner.height,
+                inner.height + u16::from(compact),
             )
             .into_iter()
             .map(|line| Line::styled(line, theme.primary))
@@ -5128,6 +8117,24 @@ impl App {
                 .collect(),
             None => Vec::new(),
         };
+        if let Some(QuickViewerState {
+            offsets,
+            content: QuickViewContent::Preview(result),
+        }) = &self.quick_view
+        {
+            style_text_matches(
+                &mut lines,
+                result,
+                offsets.horizontal,
+                inner.width,
+                false,
+                theme,
+            );
+            if compact && !lines.is_empty() {
+                lines.remove(0);
+                lines.truncate(usize::from(inner.height));
+            }
+        }
         frame.render_widget(Paragraph::new(lines), inner);
     }
 
@@ -5275,6 +8282,9 @@ impl App {
             self.page_rows.set(visible_rows);
         }
         if !matches!(tab.route, helm_api::PaneRoute::File { .. }) {
+            if body_height > 0 {
+                self.fetch_network_pane(ws, reg, km, tab, body_height)?;
+            }
             let path = match &tab.route {
                 helm_api::PaneRoute::Network { .. } => "Network".into(),
                 helm_api::PaneRoute::Server { host, .. } => format!("Server: {host}"),
@@ -5358,7 +8368,8 @@ impl App {
             #[cfg(test)]
             eprintln!(
                 "DBG bp active={active} cur={cursor} prev={:?} top={scroll_top} derived={derived:?} use={travel:?} h={visible_rows} total={} adj_hint",
-                scroll.cursor, tab.total.ok_or_else(not_file_route)?,
+                scroll.cursor,
+                tab.total.ok_or_else(not_file_route)?,
             );
             let adjusted = scroll_to_show_cursor(
                 cursor,
@@ -5402,7 +8413,7 @@ impl App {
                 other => {
                     return Err(api_internal(format!(
                         "expected SelectionSummary, got {other:?}"
-                    )))
+                    )));
                 }
             };
         Ok(PaneRender {
@@ -5445,6 +8456,9 @@ impl App {
             matches!(self.mode, UiMode::QuickFilter { side: owner, .. } if owner == side);
         let layout = calculate_pane_layout(area, editing_filter);
         debug_assert_eq!(layout.body.height, pane.body_height);
+        if self.draw_network_pane(frame, side, pane, layout, theme) {
+            return;
+        }
         let destination = if frame.area().width < 80 && self.quick_view.is_none() {
             match side {
                 PaneSide::Left => " | dest R",
@@ -6357,7 +9371,14 @@ impl App {
                     .map(|viewer| (viewer.goto_input.as_str(), viewer.goto_error.as_deref()))
                     .unwrap_or_default();
                 let suffix = error.map(|error| format!(" — {error}")).unwrap_or_default();
-                (format!("Goto offset: {input}█{suffix}"), theme.warning)
+                let label = match self
+                    .viewer_result(helm_api::ViewTarget::View)
+                    .map(|v| v.mode)
+                {
+                    Some(helm_api::ResolvedViewerMode::Hex) => "Hex row (0-based)",
+                    _ => "Line offset (0-based)",
+                };
+                (format!("{label}: {input}█{suffix}"), theme.warning)
             }
             UiMode::Search => self
                 .last_error
@@ -6367,6 +9388,8 @@ impl App {
             UiMode::Palette => ("Command Palette".to_string(), theme.muted),
             UiMode::Connections => ("Connections".to_string(), theme.muted),
             UiMode::Locations => ("Locations".to_string(), theme.muted),
+            UiMode::Favorites => ("Favorites".to_string(), theme.muted),
+            UiMode::FavoriteManager => ("Favorites manager".to_string(), theme.muted),
             UiMode::PaneDetails => ("Esc Close".into(), theme.muted),
         };
         let text = if text.is_empty() && matches!(self.mode, UiMode::Normal) {
@@ -6428,9 +9451,43 @@ impl App {
 
     fn draw_search_minimum_size(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
         frame.render_widget(
-            Paragraph::new("Terminal too small — resize to at least 24×8.").style(theme.warning),
+            Paragraph::new(format!(
+                "Terminal too small\nResize: 24×11\nEsc cancel\n{}",
+                self.search_hide_hint()
+            ))
+            .style(theme.warning),
             area,
         );
+    }
+
+    fn search_hide_hint(&self) -> String {
+        self.query_commands(&Query::Commands {
+            query: Some("find.start".into()),
+        })
+        .ok()
+        .and_then(|commands| {
+            commands
+                .into_iter()
+                .find(|command| command.id == "find.start")
+        })
+        .and_then(|command| command.bindings.into_iter().next())
+        .map_or_else(
+            || "Find unbound".into(),
+            |binding| format!("{binding} hide"),
+        )
+    }
+
+    fn search_local_hint(&self, chord: &str, label: &str) -> String {
+        if matches!(self.resolve_sequence(&[chord.into()]),Ok(ChordResolution::Command {id,..}) if id=="find.start")
+        {
+            if label == "Start" {
+                "Enter Start on Basic/Advanced".into()
+            } else {
+                String::new()
+            }
+        } else {
+            format!("{chord} {label}")
+        }
     }
 
     fn sync_conflict_mode(&mut self) {
@@ -6438,11 +9495,22 @@ impl App {
             let current = self.query_job(job);
             if let Some(dialog) = &mut self.conflict_dialog {
                 let error = match current {
-                    Ok(Some(info)) if info.state == JobState::AwaitingDecision
-                        && info.generation == dialog.generation
-                        && info.parked_on.as_ref() == Some(&dialog.facts) => None,
-                    Ok(Some(info)) => Some(format!("Job #{} is {:?} or its conflict changed. v Review the current conflict; Esc keeps it parked.", job.get(), info.state)),
-                    Ok(None) => Some(format!("Job #{} is no longer available. Esc to dismiss.", job.get())),
+                    Ok(Some(info))
+                        if info.state == JobState::AwaitingDecision
+                            && info.generation == dialog.generation
+                            && info.parked_on.as_ref() == Some(&dialog.facts) =>
+                    {
+                        None
+                    }
+                    Ok(Some(info)) => Some(format!(
+                        "Job #{} is {:?} or its conflict changed. v Review the current conflict; Esc keeps it parked.",
+                        job.get(),
+                        info.state
+                    )),
+                    Ok(None) => Some(format!(
+                        "Job #{} is no longer available. Esc to dismiss.",
+                        job.get()
+                    )),
                     Err(error) => Some(format_typed_api_error(&error)),
                 };
                 if let Some(error) = error {
@@ -7066,6 +10134,9 @@ impl App {
     }
 
     fn query_view(&self, offset: u64) -> Result<ViewResult, ApiError> {
+        if self.viewer_rows.get() == 0 {
+            return Err(api_internal("Resize to show viewer content".into()));
+        }
         #[cfg(test)]
         self.bump_query_count(|counts| counts.view += 1);
         let len = self.viewer_rows.get().max(1);
@@ -7078,6 +10149,9 @@ impl App {
     }
 
     fn query_quick_view(&self, offset: u64) -> Result<ViewResult, ApiError> {
+        if self.viewer_rows.get() == 0 {
+            return Err(api_internal("Resize to show quick-view content".into()));
+        }
         let len = self.viewer_rows.get().max(1);
         #[cfg(test)]
         self.bump_query_count(|counts| {
@@ -7105,9 +10179,13 @@ impl App {
             counts.find += 1;
             counts.last_find_len = Some(len);
         });
+        let session = self.search.as_ref().and_then(|search| {
+            search
+                .session
+                .or_else(|| search.last_good.as_ref().map(|view| view.status.session))
+        });
         self.shell.with_workspace(|ws, reg, km| {
-            let status = match handle_query(Some(ws), reg, km, Query::FindStatus { session: None })?
-            {
+            let status = match handle_query(Some(ws), reg, km, Query::FindStatus { session })? {
                 QueryResult::FindStatus(status) => status,
                 other => return Err(api_internal(format!("expected FindStatus, got {other:?}"))),
             };
@@ -7227,6 +10305,22 @@ impl App {
         }
         outcome
     }
+}
+
+fn criteria_summary(criteria: &helm_api::FindCriteriaDraft) -> String {
+    let scope = match criteria.scope {
+        helm_api::FindScope::CurrentPane => "current pane",
+        helm_api::FindScope::BothPanes => "both panes",
+        helm_api::FindScope::SelectedFolders => "selected folders",
+        helm_api::FindScope::Custom => "custom",
+    };
+    format!(
+        "{} | {scope}, {} roots | content {} | {:?}",
+        criteria.name,
+        criteria.roots.len(),
+        criteria.content.as_deref().unwrap_or("none"),
+        criteria.target
+    )
 }
 
 fn cursor_name_from_pane(pane: &PaneRender) -> Option<PaneCursorName> {
@@ -7436,10 +10530,6 @@ fn display_path(path: &helm_api::VPathRepr) -> String {
     path.as_str().to_string()
 }
 
-fn non_empty(value: &str) -> Option<&str> {
-    (!value.is_empty()).then_some(value)
-}
-
 fn pane_tab_strip(pane: &PaneRender, cells: usize) -> String {
     let labels = pane
         .tabs
@@ -7493,9 +10583,19 @@ fn pane_tab_strip(pane: &PaneRender, cells: usize) -> String {
 }
 
 fn pane_path(pane: &PaneRender, cells: usize) -> String {
+    let badge = if pane
+        .chrome
+        .as_ref()
+        .is_some_and(|chrome| chrome.listing_kind == helm_api::ListingKind::FindResults)
+    {
+        "Find results | "
+    } else {
+        ""
+    };
+    let cells = cells.saturating_sub(presentation::width(badge));
     let path = presentation::escape(&pane.path);
     if presentation::width(&path) <= cells {
-        return path;
+        return format!("{badge}{path}");
     }
     let root = pane
         .chrome
@@ -7510,7 +10610,7 @@ fn pane_path(pane: &PaneRender, cells: usize) -> String {
     let root = presentation::clip(root, cells / 3, "");
     let prefix = format!("{}/.../", root.trim_end_matches('/'));
     format!(
-        "{prefix}{}",
+        "{badge}{prefix}{}",
         presentation::clip(
             folder,
             cells.saturating_sub(presentation::width(&prefix)),
@@ -7834,6 +10934,9 @@ fn format_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod connection_dialog_tests {
+        include!("connection_dialog_tests.rs");
+    }
     use ratatui::backend::TestBackend;
     use ratatui::style::Color;
     use ratatui::Terminal;
@@ -8432,6 +11535,11 @@ mod tests {
             Some(ConnectionField::RemoteRoot)
         );
         app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert!(
+            app.connections.as_ref().expect("manager").form.is_some(),
+            "dirty Escape keeps draft until explicit Discard"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('y')));
         assert!(app.connections.as_ref().expect("manager").form.is_none());
         assert_eq!(app.mode(), &UiMode::Connections);
 
@@ -8510,6 +11618,14 @@ mod tests {
             Some("bravo")
         );
 
+        let captured_id = app
+            .connections
+            .as_ref()
+            .expect("manager")
+            .selected_connection()
+            .expect("selected ID")
+            .id
+            .clone();
         app.handle_key(KeyEvent::from(KeyCode::Char('e')));
         app.connections.as_mut().expect("manager").form = Some(ConnectionForm {
             nickname: "bravo".into(),
@@ -8522,15 +11638,20 @@ mod tests {
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Enter)),
             FeedOutcome::Executed {
-                id: "connections.save".into()
+                id: "connections.update".into()
             }
         );
         let saved = app.query_connections().expect("query saved connections");
-        assert_eq!(saved.len(), 2, "save must upsert the selected nickname");
+        assert_eq!(
+            saved.len(),
+            2,
+            "update preserves the selected stable record"
+        );
         let updated = saved
             .iter()
             .find(|connection| connection.nickname == "bravo")
             .expect("updated connection");
+        assert_eq!(updated.id, captured_id);
         assert_eq!(updated.host, "updated.example");
         assert_eq!(updated.remote_root.as_deref(), Some("/updated"));
         assert_eq!(
@@ -8538,7 +11659,7 @@ mod tests {
                 .as_ref()
                 .and_then(ConnectionManagerState::selected_nickname),
             Some("bravo"),
-            "refresh must reconcile selection by nickname"
+            "the same stable-ID selection displays its nickname"
         );
 
         app.handle_key(KeyEvent::from(KeyCode::Char('d')));
@@ -8559,7 +11680,7 @@ mod tests {
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
             FeedOutcome::Executed {
-                id: "connections.delete".into()
+                id: "connections.forget".into()
             }
         );
         let after_delete = app.query_connections().expect("query after delete");
@@ -8903,21 +12024,23 @@ mod tests {
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
             FeedOutcome::Executed {
-                id: "locations.open".into()
+                id: "connections.attempt.begin".into()
             }
         );
 
-        assert_eq!(app.mode(), &UiMode::Normal);
+        settle_task_6_4_connection_ui(&mut app);
+        assert_eq!(app.mode(), &UiMode::Connections);
         let refreshed = app
             .query_connections()
             .expect("fresh query after auto-open");
         let refreshed = &refreshed[0];
         assert!(refreshed.connected);
         assert!(refreshed.credential_present);
-        assert!(app.shell.with_workspace(|ws, _, _| ws
-            .list_locations(false)
-            .iter()
-            .any(|location| location.id == refreshed.location_id)));
+        assert!(app.shell.with_workspace(|ws, _, _| {
+            ws.list_locations(false)
+                .iter()
+                .any(|location| location.id == refreshed.location_id)
+        }));
         let saved = std::fs::read_to_string(connections_path(&app)).expect("saved connections");
         assert!(!saved.contains(FIXTURE_PASS));
         assert!(!saved.to_ascii_lowercase().contains("password"));
@@ -9011,12 +12134,16 @@ mod tests {
         assert_eq!(listed[0].location_id, winner.id);
 
         let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        settle_task_6_4_connection_ui(&mut app);
 
         assert!(
             app.connections
                 .as_ref()
                 .and_then(|manager| manager.prompt.as_ref())
-                .is_none(),
+                .is_none_or(|prompt| !matches!(
+                    prompt,
+                    crate::connections::NestedPrompt::Password { .. }
+                )),
             "SMB Connect must not open a password prompt, prompt={:?}",
             app.connections
                 .as_ref()
@@ -9132,17 +12259,20 @@ mod tests {
             .has(SFTP_SERVICE, &account)
             .expect("prompt must not dispatch"));
 
+        app.handle_key(KeyEvent::from(KeyCode::Tab)); // Explicit default-off Remember consent.
+        assert!(app.connections.as_ref().expect("manager").remember_secret);
         for character in FIXTURE_PASS.chars() {
             app.handle_key(KeyEvent::from(KeyCode::Char(character)));
         }
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Enter)),
             FeedOutcome::Executed {
-                id: "locations.open".into()
+                id: "connections.attempt.begin".into()
             }
         );
 
-        assert_eq!(app.mode(), &UiMode::Normal);
+        settle_task_6_4_connection_ui(&mut app);
+        assert_eq!(app.mode(), &UiMode::Connections);
         let refreshed = app
             .query_connections()
             .expect("fresh query after auto-open");
@@ -9283,11 +12413,14 @@ mod tests {
         });
         app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
         app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        app.handle_key(KeyEvent::from(KeyCode::Tab)); // Explicit default-off Remember consent.
+        assert!(app.connections.as_ref().expect("manager").remember_secret);
         for character in FIXTURE_PASS.chars() {
             app.handle_key(KeyEvent::from(KeyCode::Char(character)));
         }
 
         let failed = app.handle_key(KeyEvent::from(KeyCode::Enter));
+        settle_task_6_4_connection_ui(&mut app);
 
         // The parameterized connect now runs as a coordinator attempt: the
         // mount and its `locations.open` succeed on their own, and the keychain
@@ -9297,7 +12430,7 @@ mod tests {
         // error (frontend-api spec: "all frontends can distinguish usable
         // mount from unsaved record").
         assert!(
-            matches!(failed, FeedOutcome::Executed { ref id } if id == "locations.open"),
+            matches!(failed, FeedOutcome::Executed { ref id } if id == "connections.attempt.begin"),
             "a keychain store failure must leave the refreshed live mount usable, got {failed:?}"
         );
 
@@ -9317,7 +12450,7 @@ mod tests {
             .notice
             .expect("the unsaved-record status must be visible in the manager");
         assert!(
-            notice.contains("Connected — password not saved"),
+            notice.contains("Connected") && notice.contains("password not saved"),
             "the manager must say the mount is usable but the password was not saved, got {notice:?}"
         );
         assert!(
@@ -9332,10 +12465,11 @@ mod tests {
         assert!(refreshed.connected, "the live mount stays usable");
         assert!(refreshed.credential_present);
         let location_id = refreshed.location_id.clone();
-        assert!(app.shell.with_workspace(|ws, _, _| ws
-            .list_locations(false)
-            .iter()
-            .any(|location| location.id == location_id)));
+        assert!(app.shell.with_workspace(|ws, _, _| {
+            ws.list_locations(false)
+                .iter()
+                .any(|location| location.id == location_id)
+        }));
     }
 
     fn retain_task_4_2_password_retry(app: &mut App, secret: &str) {
@@ -9378,13 +12512,17 @@ mod tests {
             submitted.handle_key(KeyEvent::from(KeyCode::Char(character)));
         }
         let failed = submitted.handle_key(KeyEvent::from(KeyCode::Enter));
+        settle_task_6_4_connection_ui(&mut submitted);
         let manager = submitted
             .connections
             .as_ref()
             .expect("manager remains open");
         assert!(
-            manager.prompt.is_none(),
-            "visible password clears before dispatch"
+            !matches!(
+                manager.prompt,
+                Some(crate::connections::NestedPrompt::Password { .. })
+            ),
+            "visible password becomes non-secret addressed details"
         );
         assert!(manager.pending_connect().is_none());
         assert!(!format!("{failed:?}").contains(secret));
@@ -9527,6 +12665,22 @@ mod tests {
         assert!(!format!("{manager:?}").contains(secret));
     }
 
+    fn settle_task_6_4_connection_ui(app: &mut App) {
+        app.shell.with_workspace_mut(|ws, _| {
+            ws.settle_pending_attempts(std::time::Duration::from_secs(10))
+        });
+        app.refresh_attempt_notice();
+        let snapshot = app
+            .connections
+            .as_ref()
+            .and_then(|manager| manager.attempt.as_ref())
+            .expect("actual addressed observation");
+        assert!(
+            snapshot.pending.is_none() && snapshot.terminal.is_some(),
+            "actual addressed attempt must settle before terminal assertions"
+        );
+    }
+
     fn save_task_4_3_sftp(app: &mut App, nickname: &str, host: &str, port: u16, username: &str) {
         app.execute_command(
             "connections.save",
@@ -9553,7 +12707,11 @@ mod tests {
         for character in password.chars() {
             app.handle_key(KeyEvent::from(KeyCode::Char(character)));
         }
-        app.handle_key(KeyEvent::from(KeyCode::Enter))
+        let admission = app.handle_key(KeyEvent::from(KeyCode::Enter));
+        if matches!(admission,FeedOutcome::Executed {ref id} if id=="connections.attempt.begin") {
+            settle_task_6_4_connection_ui(app);
+        }
+        admission
     }
 
     fn write_foreign_task_4_3_key(
@@ -9665,13 +12823,16 @@ id = "c{id:016x}"
             app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
             FeedOutcome::Ignored
         );
+        app.handle_key(KeyEvent::from(KeyCode::Tab)); // Explicit default-off Remember consent.
+        assert!(app.connections.as_ref().expect("manager").remember_secret);
         for character in FIXTURE_PASS.chars() {
             app.handle_key(KeyEvent::from(KeyCode::Char(character)));
         }
         assert!(matches!(
             app.handle_key(KeyEvent::from(KeyCode::Enter)),
-            FeedOutcome::Failed { .. }
+            FeedOutcome::Executed {ref id} if id=="connections.attempt.begin"
         ));
+        settle_task_6_4_connection_ui(&mut app);
         assert!(format!(
             "{:?}",
             app.connections
@@ -9682,10 +12843,11 @@ id = "c{id:016x}"
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
             FeedOutcome::Executed {
-                id: "locations.open".into()
+                id: "connections.attempt.begin".into()
             }
         );
-        assert_eq!(app.mode(), &UiMode::Normal);
+        settle_task_6_4_connection_ui(&mut app);
+        assert_eq!(app.mode(), &UiMode::Connections);
 
         let connected = app.query_connections().expect("fresh connected query");
         let connected = connected.first().expect("saved connection after connect");
@@ -9748,16 +12910,17 @@ id = "c{id:016x}"
         );
         let disconnected = app.query_connections().expect("fresh disconnected query");
         assert!(!disconnected[0].connected);
-        assert!(app.shell.with_workspace(|ws, _, _| ws
-            .list_locations(false)
-            .iter()
-            .all(|location| location.id != location_id)));
+        assert!(app.shell.with_workspace(|ws, _, _| {
+            ws.list_locations(false)
+                .iter()
+                .all(|location| location.id != location_id)
+        }));
 
         app.handle_key(KeyEvent::from(KeyCode::Char('d')));
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
             FeedOutcome::Executed {
-                id: "connections.delete".into()
+                id: "connections.forget".into()
             }
         );
         assert!(app
@@ -9803,10 +12966,11 @@ id = "c{id:016x}"
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
             FeedOutcome::Executed {
-                id: "locations.open".into()
+                id: "connections.attempt.begin".into()
             }
         );
-        assert_eq!(app.mode(), &UiMode::Normal);
+        settle_task_6_4_connection_ui(&mut app);
+        assert_eq!(app.mode(), &UiMode::Connections);
 
         let queried = app.query_connections().expect("fresh query after connect");
         assert!(queried[0].connected);
@@ -9850,11 +13014,16 @@ id = "c{id:016x}"
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
             FeedOutcome::Executed {
-                id: "locations.open".into()
+                id: "connections.attempt.begin".into()
             }
         );
-        assert_eq!(app.mode(), &UiMode::Normal);
-        assert!(app.connections.is_none());
+        settle_task_6_4_connection_ui(&mut app);
+        assert_eq!(app.mode(), &UiMode::Connections);
+        assert!(
+            app.connections.is_some(),
+            "failed folder preserves connected attempt details"
+        );
+        assert!(app.connections.as_ref().expect("manager").connections()[0].connected);
         let snapshot = app.workspace_snapshot().expect("workspace after auto-open");
         let pane = pane_snapshot(&snapshot, snapshot.active_side);
 
@@ -9904,6 +13073,9 @@ id = "c{id:016x}"
         // Failed-phase window — and reaches this change's own fix (task 4.2)
         // for an Unavailable pane's body: it must not claim to be a network
         // catalogue.
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.mode(), &UiMode::Normal);
         let rendered = buffer_text(&render_buffer(&mut app, 100, 16));
         assert!(
             rendered.contains("Unavailable"),
@@ -10004,10 +13176,11 @@ id = "c{id:016x}"
             FeedOutcome::Ignored,
             "mismatch must offer no acceptance route"
         );
-        assert!(!app.shell.with_workspace(|ws, _, _| ws
-            .list_locations(false)
-            .iter()
-            .any(|location| location.id.starts_with("loc:sftp:"))));
+        assert!(!app.shell.with_workspace(|ws, _, _| {
+            ws.list_locations(false)
+                .iter()
+                .any(|location| location.id.starts_with("loc:sftp:"))
+        }));
         let account = sftp_account(FIXTURE_USER, &host, port);
         assert!(!app
             .shell
@@ -10099,7 +13272,7 @@ id = "c{id:016x}"
             "Username: alice",
             "Remote root: /srv/files",
             "Auto reconnect: yes",
-            "Tab/Shift+Tab",
+            "Tab Fields",
             "Enter Save",
             "Esc Cancel",
         ] {
@@ -10190,7 +13363,7 @@ id = "c{id:016x}"
                     port: 2222,
                 },
                 "First-seen host key for new.example:2222",
-                Some("Y Accept and retry"),
+                Some("y Trust"),
             ),
             (
                 NestedPrompt::HostKeyMismatch {
@@ -10204,8 +13377,8 @@ id = "c{id:016x}"
                 NestedPrompt::Delete {
                     nickname: "production".into(),
                 },
-                "Delete production?",
-                Some("Y Delete"),
+                "Forget production?",
+                Some("y Forget"),
             ),
         ];
         for (prompt, expected, accept_hint) in prompt_cases {
@@ -10223,12 +13396,16 @@ id = "c{id:016x}"
             );
             let rendered = buffer_text(&render_buffer(&mut app, 80, 12));
             assert!(rendered.contains(expected), "missing {expected:?}");
-            assert!(rendered.contains("Esc Cancel"));
+            assert!(
+                rendered.contains("Esc Cancel")
+                    || matches!(expected_prompt, NestedPrompt::Delete { .. })
+                        && rendered.contains("Esc Keep")
+            );
             if let Some(accept_hint) = accept_hint {
                 assert!(rendered.contains(accept_hint));
             } else {
                 assert!(!rendered.contains("Accept"));
-                assert!(rendered.contains("No accept action"));
+                assert!(rendered.contains("no accept"));
             }
         }
     }
@@ -10257,7 +13434,7 @@ id = "c{id:016x}"
 
         let minimum = buffer_text(&render_buffer(&mut app, 29, 5));
         assert!(minimum.contains("Terminal too small"));
-        assert!(minimum.contains("resize to at least 30×6"));
+        assert!(minimum.contains("resize to at least 24×6"));
         assert!(minimum.contains("Connections"));
     }
 
@@ -10322,6 +13499,53 @@ id = "c{id:016x}"
             );
             app.handle_key(KeyEvent::from(KeyCode::Tab));
         }
+
+        app.connections.as_mut().expect("manager").begin_new();
+        let before = app.workspace_snapshot().expect("before invalid Connect");
+        let store_before = std::fs::read(connections_path(&app)).ok();
+        let error = match app.handle_key(KeyEvent::from(KeyCode::F(9))) {
+            FeedOutcome::Failed { message } => message,
+            other => panic!("actual invalid editor must refuse before Begin: {other:?}"),
+        };
+        assert!(
+            matches!(
+                app.handle_key(KeyEvent::from(KeyCode::Enter)),
+                FeedOutcome::Failed { .. }
+            ),
+            "Save only validation must also refuse without Begin"
+        );
+        let small = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(
+            small.contains("[>] Nickname:"),
+            "validation must not consume the focused field at24x6: {small}"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('q')));
+        let repaired = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(
+            repaired.contains("[>] Nickname: q"),
+            "typing must remain visible and owned: {repaired}"
+        );
+        let draft = app.connections.as_ref().expect("manager").form.clone();
+        let mut pages = String::new();
+        for _ in 0..24 {
+            pages.push_str(&buffer_text(&render_buffer(&mut app, 24, 6)));
+            app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        }
+        for chunk in presentation::wrap(&error, 14) {
+            assert!(
+                pages.contains(&chunk),
+                "full actual validation chunk must remain inspectable: {chunk}; pages:{pages}"
+            );
+        }
+        assert_eq!(app.connections.as_ref().expect("manager").form, draft);
+        assert_eq!(app.workspace_snapshot().expect("no navigation"), before);
+        assert_eq!(std::fs::read(connections_path(&app)).ok(), store_before);
+        assert!(
+            app.shell
+                .with_workspace(|ws, _, _| ws.connection_attempts().pending().is_empty()
+                    && ws.connection_attempts().terminal().is_empty()),
+            "invalid editor never begins authentication"
+        );
     }
 
     #[test]
@@ -10396,7 +13620,7 @@ id = "c{id:016x}"
 
         let first = submit_task_4_3_password(&mut app, FIXTURE_PASS);
 
-        assert!(matches!(first, FeedOutcome::Failed { .. }));
+        assert!(matches!(first,FeedOutcome::Executed {ref id} if id=="connections.attempt.begin"));
         let manager = app.connections.as_ref().expect("manager remains open");
         let prompt = format!("{:?}", manager.prompt.as_ref().expect("TOFU prompt"));
         assert!(prompt.contains("HostKeyUntrusted"));
@@ -10424,14 +13648,16 @@ id = "c{id:016x}"
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
             FeedOutcome::Executed {
-                id: "locations.open".into()
+                id: "connections.attempt.begin".into()
             }
         );
 
+        settle_task_6_4_connection_ui(&mut app);
         let learned = std::fs::read_to_string(&known_hosts).expect("learned known-hosts");
         assert!(!learned.is_empty());
         assert!(learned.contains(&host));
-        assert_eq!(app.mode(), &UiMode::Normal);
+        settle_task_6_4_connection_ui(&mut app);
+        assert_eq!(app.mode(), &UiMode::Connections);
         let connected = app
             .query_connections()
             .expect("fresh query after auto-open")
@@ -10439,10 +13665,11 @@ id = "c{id:016x}"
             .find(|connection| connection.nickname == "tofu-password")
             .expect("refreshed connection");
         assert!(connected.connected);
-        assert!(app.shell.with_workspace(|ws, _, _| ws
-            .list_locations(false)
-            .iter()
-            .any(|location| location.id == connected.location_id)));
+        assert!(app.shell.with_workspace(|ws, _, _| {
+            ws.list_locations(false)
+                .iter()
+                .any(|location| location.id == connected.location_id)
+        }));
     }
 
     #[test]
@@ -10468,7 +13695,7 @@ id = "c{id:016x}"
 
         let failed = submit_task_4_3_password(&mut app, FIXTURE_PASS);
 
-        assert!(matches!(failed, FeedOutcome::Failed { .. }));
+        assert!(matches!(failed,FeedOutcome::Executed {ref id} if id=="connections.attempt.begin"));
         let manager = app.connections.as_ref().expect("manager remains open");
         let prompt = format!("{:?}", manager.prompt.as_ref().expect("mismatch refusal"));
         assert!(prompt.contains("HostKeyMismatch"));
@@ -10484,10 +13711,11 @@ id = "c{id:016x}"
             std::fs::read_to_string(&known_hosts).expect("known-hosts after refused input"),
             before
         );
-        assert!(!app.shell.with_workspace(|ws, _, _| ws
-            .list_locations(false)
-            .iter()
-            .any(|location| location.id.starts_with("loc:sftp:"))));
+        assert!(!app.shell.with_workspace(|ws, _, _| {
+            ws.list_locations(false)
+                .iter()
+                .any(|location| location.id.starts_with("loc:sftp:"))
+        }));
         assert!(app.connections.as_ref().expect("manager").prompt.is_some());
         app.handle_key(KeyEvent::from(KeyCode::Esc));
         assert!(app.connections.as_ref().expect("manager").prompt.is_none());
@@ -10517,8 +13745,9 @@ id = "c{id:016x}"
         app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
 
         let first = app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        settle_task_6_4_connection_ui(&mut app);
 
-        assert!(matches!(first, FeedOutcome::Failed { .. }));
+        assert!(matches!(first,FeedOutcome::Executed {ref id} if id=="connections.attempt.begin"));
         let manager = app.connections.as_ref().expect("manager");
         assert!(matches!(
             manager.pending_connect(),
@@ -10538,10 +13767,11 @@ id = "c{id:016x}"
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Char('y'))),
             FeedOutcome::Executed {
-                id: "locations.open".into()
+                id: "connections.attempt.begin".into()
             }
         );
-        assert_eq!(app.mode(), &UiMode::Normal);
+        settle_task_6_4_connection_ui(&mut app);
+        assert_eq!(app.mode(), &UiMode::Connections);
         assert!(app.query_connections().expect("fresh query")[0].connected);
     }
 
@@ -10587,7 +13817,27 @@ id = "c{id:016x}"
         app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
         assert!(matches!(
             app.handle_key(KeyEvent::from(KeyCode::Char('c'))),
-            FeedOutcome::Failed { .. }
+            FeedOutcome::Executed {ref id} if id=="connections.attempt.begin"
+        ));
+        app.shell.with_workspace_mut(|ws, _| {
+            ws.settle_pending_attempts(std::time::Duration::from_secs(10))
+        });
+        app.refresh_attempt_notice();
+        assert!(matches!(
+            app.connections
+                .as_ref()
+                .expect("manager")
+                .attempt
+                .as_ref()
+                .expect("captured actual attempt")
+                .terminal
+                .as_ref()
+                .expect("settled unknown key")
+                .connection,
+            helm_api::ConnectionOutcome::Failed {
+                failure: helm_api::ConnectionAttemptFailureKind::HostKeyUntrusted,
+                ..
+            }
         ));
         let prompt = format!(
             "{:?}",
@@ -10635,14 +13885,24 @@ id = "c{id:016x}"
             helm_core::sftp_location_id(FIXTURE_USER, &prompted_host, prompted_port, "/")
         );
 
+        let saved_b_bytes =
+            std::fs::read(connections_path(&app)).expect("actual saved B bytes before Trust");
+        let trust_before = std::fs::read(&known_hosts).expect("actual trust bytes before Trust");
+        let expected_a_trust = fixture.path().join("expected-a-known-hosts");
+        prompted_server.write_known_hosts(&expected_a_trust);
+
         let accepted = app.handle_key(KeyEvent::from(KeyCode::Char('y')));
 
         assert_eq!(
             accepted,
             FeedOutcome::Executed {
-                id: "locations.open".into()
+                id: "connections.attempt.begin".into()
             }
         );
+        app.shell.with_workspace_mut(|ws, _| {
+            ws.settle_pending_attempts(std::time::Duration::from_secs(10))
+        });
+        app.refresh_attempt_notice();
         let endpoint_a =
             helm_core::sftp_location_id(FIXTURE_USER, &prompted_host, prompted_port, "/");
         let endpoint_b =
@@ -10652,7 +13912,23 @@ id = "c{id:016x}"
             locations.iter().any(|location| location.id == endpoint_a)
                 && locations.iter().all(|location| location.id != endpoint_b)
         }));
-        assert_eq!(app.mode(), &UiMode::Normal);
+        // russh learn_known_hosts_path appends a separator LF even when an
+        // existing owned file is empty. Preserve those exact bytes, not trim.
+        let expected_trust = [
+            trust_before,
+            b"\n".to_vec(),
+            std::fs::read(expected_a_trust).expect("fixture A key bytes"),
+        ]
+        .concat();
+        assert_eq!(
+            std::fs::read(&known_hosts).expect("actual learned A trust"),
+            expected_trust
+        );
+        assert_eq!(
+            std::fs::read(connections_path(&app)).expect("saved B stays byte-identical"),
+            saved_b_bytes
+        );
+        assert_eq!(app.mode(), &UiMode::Connections);
         let saved_b = app.query_connections().expect("mutated saved record");
         assert_eq!(saved_b[0].host, changed_host);
         assert_eq!(saved_b[0].port, changed_port);
@@ -10727,7 +14003,7 @@ id = "c{id:016x}"
         let first = app.retry_pending_connection(false);
 
         assert!(
-            matches!(first, FeedOutcome::Failed { ref message } if message.contains("endpoint changed") && message.contains("reconnect")),
+            matches!(first, FeedOutcome::Failed { ref message } if message.contains("endpoint changed") && message.contains("Reopen sign-in")),
             "unexpected endpoint-drift outcome: {first:?}"
         );
         let manager = app.connections.as_ref().expect("manager remains open");
@@ -10815,8 +14091,9 @@ id = "c{id:016x}"
 
         write_foreign_task_4_3_key(&server, &foreign, &known_hosts);
         let retry = app.handle_key(KeyEvent::from(KeyCode::Char('y')));
+        settle_task_6_4_connection_ui(&mut app);
 
-        assert!(matches!(retry, FeedOutcome::Failed { .. }));
+        assert!(matches!(retry,FeedOutcome::Executed {ref id} if id=="connections.attempt.begin"));
         let manager = app.connections.as_ref().expect("manager");
         assert!(manager.pending_connect().is_none());
         assert!(
@@ -11187,6 +14464,28 @@ id = "c{id:016x}"
         panic!("find fixture did not complete within deterministic work steps");
     }
 
+    // Only terminal-outcome assertions opt in; gated/streaming count callers
+    // keep the existing page-completion helper and its original semantics.
+    fn wait_for_search_terminal(app: &mut App, total: u64, outcome: helm_api::FindOutcome) {
+        wait_for_search_total(app, total);
+        for _work_step in 0..50_000 {
+            app.handle_events(std::iter::empty());
+            let len = app.search_rows.get();
+            let current = app.query_find(0, len).expect("same owned terminal status");
+            if current.page.complete
+                && current.page.filtered == total
+                && current.status.outcome == outcome
+            {
+                let search = app.search.as_mut().expect("owned search");
+                search.next_generation += 1;
+                apply_search_answer(search, search.next_generation, 0, len, Ok(current));
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("expected typed terminal outcome never landed: {outcome:?}");
+    }
+
     #[test]
     fn search_alt_f7_opens_form_without_starting_core_session() {
         let fixture = fixture();
@@ -11251,7 +14550,1880 @@ id = "c{id:016x}"
             "a rejected start must not change pane state"
         );
         let error_text = buffer_text(&render_buffer(&mut app, 100, 24));
-        assert!(error_text.contains("InvalidPath"));
+        assert!(
+            error_text.contains("InvalidFindCriteria") && error_text.contains("roots[0].path"),
+            "{error_text}"
+        );
+    }
+
+    #[test]
+    fn search_lifecycle_partial_coverage_comes_from_the_real_content_producer() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        std::fs::write(fixture.path().join("binary.bin"), b"\0needle")
+            .expect("binary content candidate");
+        let mut app = crate::test_support::open_isolated_app_with_settings(
+            fixture.path(),
+            "version = 1\n[ui]\ntheme = \"dark\"\n",
+        );
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Find"));
+        render_buffer(&mut app, 120, 36);
+        app.search.as_mut().expect("draft").drafts.content = "needle".into();
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Enter)),
+            FeedOutcome::Executed { .. }
+        ));
+        wait_for_search_total(&mut app, 0);
+        let view = app.search.as_ref().unwrap().last_good.as_ref().unwrap();
+        assert_eq!(view.status.outcome, helm_api::FindOutcome::Exhausted);
+        assert!(!view.status.coverage.complete);
+        assert_eq!(view.status.coverage.skipped_binary, 1);
+        assert_eq!(view.status.coverage.content_reads, 1);
+        assert!(view.page.hits.is_empty());
+        let buffer = render_buffer(&mut app, 120, 36);
+        let text = buffer_text(&buffer);
+        assert!(text.contains("Partial"), "{text}");
+        assert!(text.contains("binary 1"), "{text}");
+        assert!(!text.contains("Complete"), "{text}");
+        assert!(!text.contains("No matches"), "{text}");
+        assert_cell_style(
+            cell_at_text(&buffer, "Partial"),
+            TuiTheme::from_choice(ThemeChoice::Dark).warning,
+            "exhausted content coverage is incomplete",
+        );
+    }
+
+    #[test]
+    fn search_lifecycle_stop_uses_the_shared_worker_and_keeps_exact_hits() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::VPath;
+        use std::sync::Arc;
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let mut app = open_app(fixture.path());
+        let fake = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/find")
+                .dir("/find/deep")
+                .file_with_content("/find/kept.rs", b"retained".to_vec())
+                .file_with_content("/find/deep/unvisited.rs", b"unvisited".to_vec())
+                .build(),
+        );
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(VPath::parse("/").unwrap(), fake.clone());
+        let ws = helm_core::Workspace::new(
+            mounts,
+            VPath::parse("/find").unwrap(),
+            VPath::parse("/find").unwrap(),
+        )
+        .expect("fake workspace");
+        app.shell.with_workspace_mut(|live, _| *live = ws);
+        let (rule, gate) = FaultRule::hang(OpKind::List);
+        fake.schedule(rule.on_path(&VPath::parse("/find/deep").unwrap()));
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 60, 20);
+        app.search.as_mut().unwrap().drafts.name = "*.rs".into();
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(gate.wait_until_entered(std::time::Duration::from_secs(5)));
+        app.handle_events(std::iter::empty());
+        for _ in 0..3 {
+            app.handle_key(KeyEvent::from(KeyCode::Tab));
+        }
+        let before = app
+            .search
+            .as_ref()
+            .unwrap()
+            .last_good
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(before.status.outcome, helm_api::FindOutcome::Running);
+        assert_eq!(
+            before
+                .page
+                .hits
+                .iter()
+                .map(|hit| hit.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/find/kept.rs"]
+        );
+        let screen = buffer_text(&render_buffer(&mut app, 60, 20));
+        let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('t')));
+        gate.release();
+        assert_eq!(
+            outcome,
+            FeedOutcome::Executed {
+                id: "find.stop".into()
+            }
+        );
+        assert!(screen.contains("t Stop"), "{screen}");
+        wait_for_search_terminal(
+            &mut app,
+            before.page.collected,
+            helm_api::FindOutcome::Stopped,
+        );
+        let after = app.search.as_ref().unwrap().last_good.as_ref().unwrap();
+        assert_eq!(after.page.session, before.page.session);
+        assert_eq!(after.page.hits, before.page.hits);
+        assert_eq!(after.status.outcome, helm_api::FindOutcome::Stopped);
+        assert!(!after.status.coverage.complete);
+        assert!(buffer_text(&render_buffer(&mut app, 60, 20)).contains("Stopped"));
+        assert_eq!(
+            app.handle_key(KeyEvent::from(KeyCode::Char('t'))),
+            FeedOutcome::Ignored
+        );
+        assert!(matches!(
+            app.handle_key(KeyEvent::from(KeyCode::Esc)),
+            FeedOutcome::Executed { .. }
+        ));
+        assert_eq!(
+            app.query_find(0, 1).unwrap_err().kind,
+            helm_api::ApiErrorKind::NoFindSession
+        );
+    }
+
+    #[test]
+    fn search_lifecycle_narrow_controls_and_fields_are_readable_and_safe() {
+        for choice in [
+            ThemeChoice::System,
+            ThemeChoice::Dark,
+            ThemeChoice::Light,
+            ThemeChoice::NightHelm,
+        ] {
+            let fixture = fixture();
+            let mut app = crate::test_support::open_isolated_app_with_settings(
+                fixture.path(),
+                &format!(
+                    "version = 1\n[ui]\ntheme = {:?}\n",
+                    match choice {
+                        ThemeChoice::System => "system",
+                        ThemeChoice::Dark => "dark",
+                        ThemeChoice::Light => "light",
+                        ThemeChoice::NightHelm => "night-helm",
+                    }
+                ),
+            );
+            app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+            app.search.as_mut().unwrap().drafts.name = "q\n\u{1b}[31m界.rs".into();
+            for (width, height) in [(120, 36), (80, 24), (60, 20)] {
+                let buffer = render_buffer(&mut app, width, height);
+                let text = buffer_text(&buffer);
+                for label in [
+                    "Name:",
+                    "Content:",
+                    "Root:",
+                    "Tab",
+                    "Enter",
+                    "Esc cancel",
+                    "hide",
+                ] {
+                    assert!(
+                        text.contains(label),
+                        "{width}x{height} omitted {label}: {text}"
+                    );
+                }
+                assert!(text.contains("q\\n\\u{1b}[31m"), "{text}");
+                assert!(!text.contains('\u{1b}'), "raw terminal control");
+                let layout = calculate_search_layout(Rect::new(0, 0, width, height));
+                assert_eq!(
+                    app.search_rows.get(),
+                    u32::from(layout.result_area().unwrap().height - 2)
+                );
+            }
+            app.reset_query_counts();
+            let minimum = buffer_text(&render_buffer(&mut app, 24, 6));
+            assert!(minimum.contains("Esc cancel"), "{minimum}");
+            assert_eq!(app.query_counts().find, 0);
+            assert_eq!(app.query_counts().list_window, 0);
+        }
+    }
+
+    fn assert_replaced_find_refused(action: Option<crossterm::event::KeyCode>) {
+        use crossterm::event::KeyEvent;
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 2);
+        let before = app
+            .search
+            .as_ref()
+            .unwrap()
+            .last_good
+            .as_ref()
+            .unwrap()
+            .clone();
+        let panes = app.workspace_snapshot().unwrap();
+        let drafts = app.search.as_ref().unwrap().drafts.clone();
+        app.execute_command("find.start", serde_json::json!({"name":"beta.txt"}))
+            .unwrap();
+        let replacement = find_7_5_core_page(&app).session;
+        assert_ne!(replacement, before.page.session);
+        match action {
+            None => {
+                let error = app
+                    .query_find(0, 1)
+                    .expect_err("old observation must refuse replacement");
+                assert_eq!(
+                    error.kind,
+                    helm_api::ApiErrorKind::StaleFindSession {
+                        expected: before.page.session,
+                        actual: replacement,
+                    }
+                );
+            }
+            Some(code) => {
+                assert!(matches!(
+                    app.handle_key(KeyEvent::from(code)),
+                    FeedOutcome::Failed { .. }
+                ));
+                assert_eq!(app.mode(), &UiMode::Search);
+                assert_eq!(app.search.as_ref().unwrap().drafts, drafts);
+                assert_eq!(
+                    app.search.as_ref().unwrap().last_good.as_ref().unwrap(),
+                    &before
+                );
+                assert_eq!(app.workspace_snapshot().unwrap(), panes);
+            }
+        }
+        assert_eq!(find_7_5_core_page(&app).session, replacement);
+    }
+
+    #[test]
+    fn search_lifecycle_replaced_session_read_refuses() {
+        assert_replaced_find_refused(None);
+    }
+
+    #[test]
+    fn search_lifecycle_replaced_session_feed_refuses() {
+        assert_replaced_find_refused(Some(crossterm::event::KeyCode::Char('f')));
+    }
+
+    #[test]
+    fn search_lifecycle_replaced_session_cancel_refuses() {
+        assert_replaced_find_refused(Some(crossterm::event::KeyCode::Esc));
+    }
+
+    #[test]
+    fn search_lifecycle_replaced_running_stop_cannot_stop_the_new_walk() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::VPath;
+        use std::sync::Arc;
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        let fake = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/old")
+                .dir("/old/deep")
+                .dir("/new")
+                .dir("/new/deep")
+                .file("/old/kept.rs", 1)
+                .file("/old/deep/unvisited.rs", 2)
+                .file("/new/current.rs", 3)
+                .file("/new/deep/must-survive.rs", 4)
+                .build(),
+        );
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(VPath::parse("/").unwrap(), fake.clone());
+        let ws = helm_core::Workspace::new(
+            mounts,
+            VPath::parse("/old").unwrap(),
+            VPath::parse("/old").unwrap(),
+        )
+        .unwrap();
+        app.shell.with_workspace_mut(|live, _| *live = ws);
+        let (old_rule, old_gate) = FaultRule::hang(OpKind::List);
+        let (new_rule, new_gate) = FaultRule::hang(OpKind::List);
+        fake.schedule(old_rule.on_path(&VPath::parse("/old/deep").unwrap()));
+        fake.schedule(new_rule.on_path(&VPath::parse("/new/deep").unwrap()));
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 120, 36);
+        app.search.as_mut().unwrap().drafts.name = "*.rs".into();
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(old_gate.wait_until_entered(std::time::Duration::from_secs(5)));
+        app.handle_events(std::iter::empty());
+        app.search.as_mut().unwrap().focus = SearchFocus::Results;
+        let before = app.search.as_ref().unwrap().last_good.clone();
+        app.execute_command(
+            "find.start",
+            serde_json::json!({"root":"/new", "name":"*.rs"}),
+        )
+        .unwrap();
+        assert!(new_gate.wait_until_entered(std::time::Duration::from_secs(5)));
+        old_gate.release();
+        let current = find_7_5_core_page(&app).session;
+        let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('t')));
+        new_gate.release();
+        let mut page = find_7_5_core_page(&app);
+        for _ in 0..50_000 {
+            page = find_7_5_core_page(&app);
+            if page.complete {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(page.outcome, helm_api::FindOutcome::Exhausted);
+        assert_eq!(
+            page.hits
+                .iter()
+                .map(|hit| hit.path.as_str())
+                .collect::<Vec<_>>(),
+            ["/new/current.rs", "/new/deep/must-survive.rs"]
+        );
+        assert_eq!(page.session, current);
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }));
+        assert_eq!(app.search.as_ref().unwrap().last_good, before);
+        assert!(
+            matches!(app.search.as_ref().unwrap().stale_error.as_ref().map(|error| &error.kind),
+            Some(helm_api::ApiErrorKind::StaleFindSession { actual, .. }) if *actual == current)
+        );
+    }
+
+    #[test]
+    fn search_lifecycle_minimum_start_keeps_ownership_without_querying_rows() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 24, 6);
+        app.reset_query_counts();
+        app.search.as_mut().unwrap().drafts.name = "*.txt".into();
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.query_counts().find, 0);
+        assert!(app.search.as_ref().unwrap().last_good.is_none());
+        let old = find_7_5_core_page(&app).session;
+        app.execute_command("find.start", serde_json::json!({"name":"beta.txt"}))
+            .unwrap();
+        let replacement = find_7_5_core_page(&app).session;
+        assert_ne!(old, replacement);
+        let outcome = app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(
+            find_7_5_core_page(&app).session,
+            replacement,
+            "minimum Escape must preserve replacement session"
+        );
+        assert!(matches!(outcome, FeedOutcome::Failed { .. }));
+        assert_eq!(app.mode(), &UiMode::Search);
+        assert_eq!(app.query_counts().find, 0);
+    }
+
+    #[test]
+    fn search_lifecycle_hide_uses_the_live_binding_and_fields_keep_q() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let fixture = fixture();
+        let mut app = crate::test_support::open_isolated_app_with_keymap(
+            fixture.path(),
+            "[[binding]]\nchord = \"F10\"\ncommand = \"find.start\"\n[[unbind]]\nchord = \"Alt+F7\"\n",
+        );
+        app.handle_key(KeyEvent::from(KeyCode::F(10)));
+        app.handle_key(KeyEvent::from(KeyCode::Char('q')));
+        assert_eq!(app.search.as_ref().unwrap().drafts.name, "q");
+        app.search.as_mut().unwrap().drafts.name = "*.txt".into();
+        render_buffer(&mut app, 60, 20);
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        wait_for_search_total(&mut app, 2);
+        let session = find_7_5_core_page(&app).session;
+        let minimum = buffer_text(&render_buffer(&mut app, 24, 6));
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::from(KeyCode::F(10)));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert!(minimum.contains("F10 hide"), "{minimum}");
+        assert!(!minimum.contains("Alt+F7"), "{minimum}");
+        app.handle_events(std::iter::empty());
+        assert_eq!(app.query_counts().find, 0);
+        assert_eq!(find_7_5_core_page(&app).session, session);
+        render_buffer(&mut app, 60, 20);
+        app.handle_key(KeyEvent::from(KeyCode::F(10)));
+        assert_eq!(app.mode(), &UiMode::Search);
+        assert_eq!(find_7_5_core_page(&app).session, session);
+        let text = buffer_text(&render_buffer(&mut app, 60, 20));
+        assert!(text.contains("F10 hide"), "{text}");
+    }
+
+    #[test]
+    fn search_lifecycle_root_failures_and_exclusions_are_distinct_shared_facts() {
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::{VPath, VfsError};
+        use std::sync::Arc;
+        for excluded in [false, true] {
+            let fixture = fixture();
+            let mut app = open_app(fixture.path());
+            let fake = Arc::new(
+                FakeVfs::builder()
+                    .dir("/")
+                    .dir("/a")
+                    .dir("/a/deep")
+                    .file_with_content("/a/hit.txt", b"visible".to_vec())
+                    .file_with_content("/a/deep/unlisted.txt", b"inaccessible".to_vec())
+                    .build(),
+            );
+            let mut mounts = helm_vfs::MountTable::new();
+            mounts.mount(VPath::parse("/").unwrap(), fake.clone());
+            let ws = helm_core::Workspace::new(
+                mounts,
+                VPath::parse("/a").unwrap(),
+                VPath::parse("/a").unwrap(),
+            )
+            .unwrap();
+            app.shell.with_workspace_mut(|live, _| *live = ws);
+            fake.schedule(
+                FaultRule::fail(
+                    OpKind::List,
+                    VfsError::Io {
+                        message: "nested listing refused".into(),
+                    },
+                )
+                .on_path(&VPath::parse("/a/deep").unwrap()),
+            );
+            app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+            render_buffer(&mut app, 120, 36);
+            let args = if excluded {
+                serde_json::json!({"roots":[{"path":"/a"}],"name":"*.txt",
+                "exclude_files":["hit.txt"],"exclude_folders":["deep"]})
+            } else {
+                serde_json::json!({"roots":[{"path":"/a"},{"path":"/missing"}],"name":"*.txt"})
+            };
+            app.execute_command("find.start", args).unwrap();
+            app.search.as_mut().unwrap().lifecycle = SearchLifecycle::Live;
+            app.reload_search_view();
+            wait_for_search_terminal(
+                &mut app,
+                if excluded { 0 } else { 1 },
+                helm_api::FindOutcome::Exhausted,
+            );
+            let view = app
+                .search
+                .as_ref()
+                .unwrap()
+                .last_good
+                .as_ref()
+                .unwrap()
+                .clone();
+            assert_eq!(view.status.outcome, helm_api::FindOutcome::Exhausted);
+            assert_eq!(view.status.coverage.complete, excluded);
+            assert_eq!(view.status.coverage.content_reads, 0);
+            let text = buffer_text(&render_buffer(&mut app, 120, 36));
+            if excluded {
+                assert!(text.contains("Complete"), "{text}");
+                assert!(text.contains("excluded 1 files/1 folders"), "{text}");
+                assert!(!text.contains("Partial"), "{text}");
+            } else {
+                for label in ["Partial", "failed roots 1", "partial roots 1", "listing 1"] {
+                    assert!(text.contains(label), "missing {label}: {text}");
+                }
+                assert_eq!(
+                    view.status
+                        .coverage
+                        .roots
+                        .iter()
+                        .map(|root| root.state)
+                        .collect::<Vec<_>>(),
+                    [
+                        helm_api::FindRootState::Partial,
+                        helm_api::FindRootState::Failed
+                    ]
+                );
+                assert_eq!(view.page.hits[0].path, "/a/hit.txt");
+                app.search.as_mut().unwrap().focus = SearchFocus::Results;
+                app.refine_search(
+                    "no-visible-hits".into(),
+                    helm_api::FindResultSort::Discovery,
+                    false,
+                );
+                let text = buffer_text(&render_buffer(&mut app, 120, 36));
+                assert!(text.contains("0 of 1 hits"), "{text}");
+                assert!(!text.contains("No matches"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn expanded_find_advanced_keyboard_controls_reach_shared_criteria() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(fixture.path().join("Exact.txt"), b"WORD\n").unwrap();
+        std::fs::write(fixture.path().join("exact.txt"), b"WORD\n").unwrap();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 100, 24);
+        for c in "Exact.txt".chars() {
+            find_7_5_key(&mut app, KeyCode::Char(c));
+        }
+        find_7_5_key(&mut app, KeyCode::Tab);
+        for c in "WORD".chars() {
+            find_7_5_key(&mut app, KeyCode::Char(c));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        let text = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(
+            text.contains("Advanced"),
+            "keyboard Advanced page missing: {text}"
+        );
+        // Scope, name mode, name target, name case, content mode, content case,
+        // whole word, kind, sizes, modified mode/amount/unit/days/zone, hidden,
+        // depth and the two separate exclusion fields are individual controls.
+        find_7_5_key(&mut app, KeyCode::Down); // name mode
+        find_7_5_key(&mut app, KeyCode::Right); // wildcard
+        find_7_5_key(&mut app, KeyCode::Right); // exact
+        find_7_5_key(&mut app, KeyCode::Down); // target
+        find_7_5_key(&mut app, KeyCode::Down); // name case
+        find_7_5_key(&mut app, KeyCode::Right);
+        find_7_5_key(&mut app, KeyCode::Down); // content mode
+        find_7_5_key(&mut app, KeyCode::Down); // content case
+        find_7_5_key(&mut app, KeyCode::Right);
+        find_7_5_key(&mut app, KeyCode::Down); // whole word
+        find_7_5_key(&mut app, KeyCode::Right);
+        find_7_5_key(&mut app, KeyCode::Enter);
+        wait_for_search_total(&mut app, 1);
+        let view = app.search.as_ref().unwrap().last_good.as_ref().unwrap();
+        let query = view.status.query.as_ref().unwrap();
+        assert_eq!(query.name_mode, helm_api::FindNameMode::Exact);
+        assert!(query.name_match_case && query.content_match_case && query.content_whole_word);
+        assert_eq!(
+            view.page.hits[0].path,
+            helm_vfs::VPath::from_os_path(&fixture.path().join("Exact.txt"))
+                .unwrap()
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn expanded_find_saved_load_preserves_live_view_and_persists_mutations() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        find_7_5_key(&mut app, KeyCode::Down);
+        find_7_5_key(&mut app, KeyCode::Char('s'));
+        let before = app.search.as_ref().unwrap().clone();
+        let core_before = find_7_5_core_page(&app);
+        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
+        let text = buffer_text(&render_buffer(&mut app, 100, 24));
+        assert!(
+            text.contains("Saved searches"),
+            "missing Saved page: {text}"
+        );
+        for c in "Kept".chars() {
+            find_7_5_key(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(
+            find_7_5_key(&mut app, KeyCode::Enter),
+            FeedOutcome::Executed {
+                id: "find.saved.save".into()
+            }
+        );
+        let store = app
+            .shell
+            .with_workspace(|ws, _, _| ws.saved_search_store().unwrap().path().to_path_buf());
+        let bytes = std::fs::read(&store).unwrap();
+        let saved = app.shell.with_workspace(|ws, reg, km| {
+            handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::SavedSearch {
+                    name: "Kept".into(),
+                },
+            )
+            .unwrap()
+        });
+        let QueryResult::SavedSearch(saved) = saved else {
+            panic!("typed saved answer");
+        };
+        assert_eq!(saved.criteria.name, "*.txt");
+        app.search.as_mut().unwrap().drafts.name = "missing*.txt".into();
+        find_7_5_key(&mut app, KeyCode::Tab); // list owns keys
+        find_7_5_key(&mut app, KeyCode::Enter); // load draft, no Start
+        let after = app.search.as_ref().unwrap();
+        assert_eq!(after.drafts.name, saved.criteria.name);
+        assert_eq!(after.lifecycle, before.lifecycle);
+        assert_eq!(after.session, before.session);
+        assert_eq!(after.last_good, before.last_good);
+        assert_eq!(after.selection, before.selection);
+        assert_eq!(after.window_offset, before.window_offset);
+        assert_eq!(after.drafts.filter, before.drafts.filter);
+        assert_eq!(find_7_5_core_page(&app), core_before);
+        assert_eq!(std::fs::read(&store).unwrap(), bytes);
+        // Rename uses the inspected saved row and independently edited name.
+        find_7_5_key(&mut app, KeyCode::Tab);
+        for _ in 0.."Kept".len() {
+            find_7_5_key(&mut app, KeyCode::Backspace);
+        }
+        for c in "Renamed".chars() {
+            find_7_5_key(&mut app, KeyCode::Char(c));
+        }
+        find_7_5_key(&mut app, KeyCode::Tab);
+        find_7_5_key(&mut app, KeyCode::Char('r'));
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        assert_eq!(json["searches"][0]["name"], "Renamed");
+        find_7_5_key(&mut app, KeyCode::Char('d'));
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        assert_eq!(json["searches"], serde_json::json!([]));
+        assert_eq!(find_7_5_core_page(&app), core_before);
+    }
+
+    #[test]
+    fn expanded_find_recent_record_load_clear_and_disable_use_shared_store() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::ALT));
+        let text = buffer_text(&render_buffer(&mut app, 100, 20));
+        assert!(
+            text.contains("Recent searches"),
+            "Recent page missing: {text}"
+        );
+        find_7_5_key(&mut app, KeyCode::Char('r')); // opt in
+        let read = app.query_find_control(Query::RecentSearches).unwrap();
+        let QueryResult::RecentSearches(read) = read else {
+            panic!("recent");
+        };
+        assert!(read.recording && read.entries.is_empty());
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        app.search.as_mut().unwrap().focus = SearchFocus::Name;
+        find_7_5_key(&mut app, KeyCode::Enter);
+        wait_for_search_total(&mut app, 4);
+        let before = find_7_5_core_page(&app);
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::ALT));
+        app.search.as_mut().unwrap().drafts.name = "different".into();
+        find_7_5_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.search.as_ref().unwrap().drafts.name, "*.txt");
+        assert_eq!(find_7_5_core_page(&app), before);
+        find_7_5_key(&mut app, KeyCode::Char('c'));
+        let QueryResult::RecentSearches(read) =
+            app.query_find_control(Query::RecentSearches).unwrap()
+        else {
+            panic!("recent");
+        };
+        assert!(read.recording && read.entries.is_empty());
+        find_7_5_key(&mut app, KeyCode::Char('r'));
+        let QueryResult::RecentSearches(read) =
+            app.query_find_control(Query::RecentSearches).unwrap()
+        else {
+            panic!("recent");
+        };
+        assert!(!read.recording && read.entries.is_empty());
+        assert_eq!(find_7_5_core_page(&app), before);
+    }
+
+    #[test]
+    fn expanded_find_preview_uses_current_hit_and_reports_changed_bytes() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        let before = app.search.as_ref().unwrap().clone();
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
+        let preview = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .preview
+            .as_ref()
+            .expect("actual addressed preview is missing")
+            .clone();
+        let page = find_7_5_core_page(&app);
+        assert_eq!(
+            (preview.session, preview.hit, &preview.path),
+            (page.session, page.hits[0].hit, &page.hits[0].path)
+        );
+        assert_eq!(app.search.as_ref().unwrap().selection, before.selection);
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        find_7_5_key(&mut app, KeyCode::Down);
+        let next = find_7_5_core_page(&app).hits[1].clone();
+        let root = helm_vfs::VPath::from_os_path(fixture.path())
+            .unwrap()
+            .to_string();
+        let native = fixture.path().join(
+            next.path
+                .strip_prefix(&root)
+                .unwrap()
+                .trim_start_matches('/'),
+        );
+        std::fs::write(native, b"changed exact preview text\n").unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
+        let preview = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .preview
+            .as_ref()
+            .unwrap();
+        assert_eq!((preview.hit, &preview.path), (next.hit, &next.path));
+        assert!(preview.changed);
+        let text = buffer_text(&render_buffer(&mut app, 100, 20));
+        assert!(
+            text.contains("changed exact preview text"),
+            "actual current file bytes: {text}"
+        );
+        assert!(
+            text.contains("Changed since search"),
+            "changed disclosure: {text}"
+        );
+    }
+
+    #[test]
+    fn expanded_find_skips_reads_real_binary_coverage_and_bounded_reasons() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(fixture.path().join("binary.txt"), b"needle\0binary").unwrap();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 60, 20);
+        app.search.as_mut().unwrap().drafts.name = "*.txt".into();
+        app.search.as_mut().unwrap().drafts.content = "needle".into();
+        find_7_5_key(&mut app, KeyCode::Enter);
+        wait_for_search_total(&mut app, 0);
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT));
+        let skips = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .skipped
+            .as_ref()
+            .expect("actual skipped page is missing");
+        assert_eq!(skips.total, 1);
+        assert_eq!(skips.entries[0].reason, helm_api::FindSkipReason::Binary);
+        assert!(skips.entries.len() <= app.search.as_ref().unwrap().controls.detail_rows as usize);
+        let text = buffer_text(&render_buffer(&mut app, 60, 20));
+        assert!(
+            text.contains("Binary") && text.contains("binary.txt"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("No matches"),
+            "incomplete eligible coverage: {text}"
+        );
+    }
+
+    #[test]
+    fn expanded_find_skips_query_len_matches_final_body_and_minimum_reads_none() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = tempfile::tempdir().unwrap();
+        for i in 0..30 {
+            std::fs::write(
+                fixture.path().join(format!("binary-{i}.txt")),
+                b"needle\0binary",
+            )
+            .unwrap();
+        }
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 60, 20);
+        app.search.as_mut().unwrap().drafts.name = "*.txt".into();
+        app.search.as_mut().unwrap().drafts.content = "needle".into();
+        find_7_5_key(&mut app, KeyCode::Enter);
+        wait_for_search_total(&mut app, 0);
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT));
+        let rows = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .detail_rows
+            .saturating_sub(1);
+        assert_eq!(
+            app.query_counts().last_skipped_len,
+            Some(rows),
+            "header is not an entry row"
+        );
+        render_buffer(&mut app, 24, 6);
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT));
+        app.handle_events(std::iter::empty());
+        assert_eq!(
+            (
+                app.query_counts().find_preview,
+                app.query_counts().find_skipped,
+                app.query_counts().find
+            ),
+            (0, 0, 0)
+        );
+        render_buffer(&mut app, 60, 20);
+        app.handle_events(std::iter::empty());
+        let skips = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .skipped
+            .as_ref()
+            .unwrap();
+        let old_offset = skips.offset;
+        find_7_5_key(&mut app, KeyCode::PageDown);
+        let skips = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .skipped
+            .as_ref()
+            .unwrap();
+        assert!(skips.offset > old_offset);
+        assert_eq!(skips.entries.len(), rows as usize);
+    }
+
+    fn expanded_field_key(app: &mut App, field: CriteriaField, code: crossterm::event::KeyCode) {
+        use crossterm::event::KeyCode;
+        let index = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .fields()
+            .iter()
+            .position(|f| *f == field)
+            .unwrap();
+        find_7_5_key(app, KeyCode::Home);
+        for _ in 0..index {
+            find_7_5_key(app, KeyCode::Down);
+        }
+        find_7_5_key(app, code);
+    }
+
+    fn expanded_field_text(app: &mut App, field: CriteriaField, text: &str) {
+        use crossterm::event::KeyCode;
+        expanded_field_key(app, field, KeyCode::Backspace);
+        // Existing values (root/zone/age) are edited through the same input owner.
+        let length = app
+            .search
+            .as_mut()
+            .unwrap()
+            .controls
+            .text_mut(field)
+            .unwrap()
+            .chars()
+            .count();
+        for _ in 0..length {
+            find_7_5_key(app, KeyCode::Backspace);
+        }
+        for c in text.chars() {
+            find_7_5_key(app, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn expanded_find_complete_controls_submit_exact_nested_paths_and_typed_error() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("nested/Exact.txt", "WORD\n"),
+            ("nested/exact.txt", "WORD\n"),
+            ("nested/skip.txt", "WORD\n"),
+            ("blocked/Exact.txt", "WORD\n"),
+            ("nested/deeper/Exact.txt", "WORD\n"),
+            ("nested/Exact.bak", "WORD\n"),
+            ("nested/other.txt", "word\n"),
+        ] {
+            let path = fixture.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 100, 24);
+        for c in "^nested/Exact\\.txt$".chars() {
+            find_7_5_key(&mut app, KeyCode::Char(c));
+        }
+        find_7_5_key(&mut app, KeyCode::Tab);
+        for c in "WORD".chars() {
+            find_7_5_key(&mut app, KeyCode::Char(c));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        for _ in 0..3 {
+            expanded_field_key(&mut app, CriteriaField::NameMode, KeyCode::Right);
+        }
+        for field in [
+            CriteriaField::NameTarget,
+            CriteriaField::NameCase,
+            CriteriaField::ContentCase,
+            CriteriaField::WholeWord,
+            CriteriaField::Kind,
+            CriteriaField::Hidden,
+        ] {
+            expanded_field_key(&mut app, field, KeyCode::Right);
+        }
+        for _ in 0..2 {
+            expanded_field_key(&mut app, CriteriaField::ContentMode, KeyCode::Right);
+        }
+        for (field, text) in [
+            (CriteriaField::SizeMin, "5"),
+            (CriteriaField::SizeMax, "5"),
+            (CriteriaField::Depth, "1"),
+            (CriteriaField::ExcludeFiles, "skip.txt;*.bak"),
+            (CriteriaField::ExcludeFolders, "blocked"),
+            (CriteriaField::From, "2026-01-01"),
+            (CriteriaField::To, "2026-12-31"),
+            (CriteriaField::Timezone, "local"),
+        ] {
+            expanded_field_text(&mut app, field, text);
+        }
+        for _ in 0..3 {
+            expanded_field_key(&mut app, CriteriaField::ModifiedMode, KeyCode::Right);
+        }
+        let group = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .groups
+            .as_ref()
+            .unwrap()
+            .groups
+            .iter()
+            .position(|group| group.id == "documents")
+            .unwrap();
+        expanded_field_key(&mut app, CriteriaField::Extension(group), KeyCode::Right);
+        find_7_5_key(&mut app, KeyCode::Enter);
+        wait_for_search_total(&mut app, 1);
+        let before = app.search.as_ref().unwrap().clone();
+        let q = before
+            .last_good
+            .as_ref()
+            .unwrap()
+            .status
+            .query
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (
+                q.name_mode,
+                q.name_target,
+                q.content_mode,
+                q.hidden,
+                q.target
+            ),
+            (
+                helm_api::FindNameMode::Regex,
+                helm_api::FindNameTarget::RelativePath,
+                helm_api::FindContentMode::Regex,
+                helm_api::FindHidden::Exclude,
+                helm_api::FindQueryTarget::Files
+            )
+        );
+        assert_eq!(
+            (q.size_min, q.size_max, q.max_depth),
+            (Some(5), Some(5), Some(1))
+        );
+        assert_eq!(q.extension_groups, ["documents"]);
+        assert_eq!(q.exclude_files, ["skip.txt", "*.bak"]);
+        assert_eq!(q.exclude_folders, ["blocked"]);
+        assert_eq!(before.controls.timezone, "local");
+        assert!(
+            matches!(&q.modified, Some(helm_api::FindModified::Range {from,to,timezone}) if from.as_deref()==Some("2026-01-01") && to.as_deref()==Some("2026-12-31") && !timezone.is_empty() && timezone!="local"),
+            "core resolves the machine zone at submission: {:?}",
+            q.modified
+        );
+        assert_eq!(
+            before.last_good.as_ref().unwrap().page.hits[0].path,
+            helm_vfs::VPath::from_os_path(&fixture.path().join("nested/Exact.txt"))
+                .unwrap()
+                .to_string()
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        expanded_field_text(&mut app, CriteriaField::SizeMin, "5q");
+        assert!(matches!(
+            find_7_5_key(&mut app, KeyCode::Enter),
+            FeedOutcome::Failed { .. }
+        ));
+        let after = app.search.as_ref().unwrap();
+        assert_eq!(after.controls.size_min, "5q");
+        assert_eq!(after.controls.selected_field(), CriteriaField::SizeMin);
+        assert_eq!(after.session, before.session);
+        assert_eq!(after.last_good, before.last_good);
+    }
+
+    #[test]
+    fn expanded_find_incoming_reorder_and_actual_late_preview_keep_hit_identity() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::VPath;
+        use std::sync::Arc;
+        let fixture = tempfile::tempdir().unwrap();
+        let mut app = open_app(fixture.path());
+        let initial_names = (0..30)
+            .map(|i| format!("/find/z{i:02}.txt"))
+            .collect::<Vec<_>>();
+        let mut builder = FakeVfs::builder().dir("/").dir("/find").dir("/find/late");
+        for path in &initial_names {
+            builder = builder.file_with_content(path, path.as_bytes().to_vec());
+        }
+        let late_path = "/find/late/a-first.txt";
+        let fake = Arc::new(
+            builder
+                .file_with_content(late_path, b"distinct incoming file".to_vec())
+                .build(),
+        );
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(VPath::parse("/").unwrap(), fake.clone());
+        let ws = helm_core::Workspace::new(
+            mounts,
+            VPath::parse("/find").unwrap(),
+            VPath::parse("/find").unwrap(),
+        )
+        .unwrap();
+        app.shell.with_workspace_mut(|live, _| *live = ws);
+        fake.schedule(FaultRule::delay(OpKind::List, std::time::Duration::ZERO));
+        let (rule, gate) = FaultRule::hang(OpKind::List);
+        fake.schedule(rule.on_path(&VPath::parse("/find/late").unwrap()));
+        struct Release(helm_testkit::HangGate);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.release();
+            }
+        }
+        let _release = Release(gate.clone());
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 60, 20);
+        app.search.as_mut().unwrap().drafts.name = "*.txt".into();
+        find_7_5_key(&mut app, KeyCode::Enter);
+        assert!(gate.wait_until_entered(std::time::Duration::from_secs(5)));
+        app.handle_events(std::iter::empty());
+        app.search.as_mut().unwrap().focus = SearchFocus::Results;
+        find_7_5_key(&mut app, KeyCode::Char('s'));
+        find_7_5_key(&mut app, KeyCode::End);
+        let before = app
+            .search
+            .as_ref()
+            .unwrap()
+            .last_good
+            .as_ref()
+            .unwrap()
+            .page
+            .clone();
+        let selected = before.cursor.unwrap();
+        assert!(selected.position.unwrap() >= u64::from(app.search_rows.get()));
+        let target = before
+            .hits
+            .iter()
+            .find(|hit| hit.hit == selected.hit)
+            .unwrap()
+            .clone();
+        gate.release();
+        wait_for_search_total(&mut app, initial_names.len() as u64 + 1);
+        let after = app
+            .search
+            .as_ref()
+            .unwrap()
+            .last_good
+            .as_ref()
+            .unwrap()
+            .page
+            .clone();
+        assert_eq!(after.cursor.unwrap().hit, target.hit);
+        assert_eq!(
+            after.cursor.unwrap().position,
+            Some(selected.position.unwrap() + 1)
+        );
+        // Absorption moves the desired offset; the documented next App event
+        // fetches that bounded page rather than expanding the old page.
+        app.handle_events(std::iter::empty());
+        let after = app
+            .search
+            .as_ref()
+            .unwrap()
+            .last_good
+            .as_ref()
+            .unwrap()
+            .page
+            .clone();
+        assert!(after
+            .hits
+            .iter()
+            .any(|hit| hit.hit == target.hit && hit.path == target.path));
+        let lists = fake.fault_reports()[0].calls_seen;
+        app.refine_search("z29".into(), helm_api::FindResultSort::Name, true);
+        let refined = app
+            .search
+            .as_ref()
+            .unwrap()
+            .last_good
+            .as_ref()
+            .unwrap()
+            .page
+            .clone();
+        assert_eq!(refined.filtered, 1);
+        assert_eq!(refined.hits[0].hit, target.hit);
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
+        let old_request = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .preview_request
+            .clone()
+            .unwrap();
+        let old_preview = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .preview
+            .clone()
+            .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        app.refine_search(String::new(), helm_api::FindResultSort::Name, false);
+        find_7_5_key(&mut app, KeyCode::Home);
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
+        let current = app
+            .search
+            .as_ref()
+            .unwrap()
+            .controls
+            .preview
+            .clone()
+            .unwrap();
+        assert_ne!(current.hit, old_preview.hit);
+        assert_eq!(current.path, late_path);
+        assert!(
+            !apply_find_preview(app.search.as_mut().unwrap(), &old_request, old_preview),
+            "actual old producer response must refuse publication"
+        );
+        assert_eq!(
+            app.search.as_ref().unwrap().controls.preview.as_ref(),
+            Some(&current)
+        );
+        assert_eq!(
+            fake.fault_reports()[0].calls_seen,
+            lists,
+            "refine and preview do not walk again"
+        );
+    }
+
+    #[test]
+    fn expanded_find_page_navigation_and_start_are_reachable_in_all_themes() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        for theme in ["system", "dark", "light", "night-helm"] {
+            let fixture = fixture();
+            let mut app = crate::test_support::open_isolated_app_with_settings(
+                fixture.path(),
+                &format!("version = 1\n[ui]\ntheme = \"{theme}\"\n"),
+            );
+            app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+            render_buffer(&mut app, 24, 11);
+            app.search.as_mut().unwrap().drafts.name = "*.txt".into();
+            assert_eq!(
+                app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+                FeedOutcome::Executed {
+                    id: "find.start".into()
+                },
+                "explicit Start at minimum useful geometry"
+            );
+            wait_for_search_total(&mut app, 2);
+            for page in [
+                FindPage::Advanced,
+                FindPage::Saved,
+                FindPage::Recent,
+                FindPage::Preview,
+                FindPage::Skips,
+                FindPage::Basic,
+            ] {
+                app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT));
+                assert_eq!(app.search.as_ref().unwrap().controls.page, page);
+                let text = buffer_text(&render_buffer(&mut app, 24, 11));
+                assert!(text.contains("Esc cancel"), "{theme} {page:?}: {text}");
+                assert!(
+                    text.contains("Alt+Left/Right pages"),
+                    "{theme} {page:?}: {text}"
+                );
+            }
+            app.handle_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT));
+            assert_eq!(app.search.as_ref().unwrap().drafts.name, "");
+            assert!(
+                app.search.as_ref().unwrap().last_good.is_some(),
+                "Reset edits criteria, preserving results"
+            );
+        }
+    }
+
+    #[test]
+    fn expanded_find_full_canonical_remote_preset_and_write_errors_preserve_data() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        let before = app.search.as_ref().unwrap().clone();
+        let input = serde_json::json!({"scope":"custom","roots":[{"path":"/@sftp/example/deep","remote":{"protocol":"sftp","host":"example","port":2222,"username":"tester","root":"/","relative_path":"deep"}},{"path":"/local"}],
+            "name":"Exact.txt;*.md","name_mode":"wildcard","name_target":"relative_path","name_match_case":true,
+            "content":"private text","content_mode":"not_contains","content_match_case":true,"content_whole_word":true,
+            "target":"files","extension_groups":["documents"],"size_min":2,"size_max":40,
+            "modified":{"kind":"older_than","amount":3,"unit":"months"},"hidden":"exclude","max_depth":5,
+            "exclude_files":["*.bak","tmp*"],"exclude_folders":["node_modules","target"]});
+        let args: helm_core::FindStartArgs = serde_json::from_value(input.clone()).unwrap();
+        let expected = args.saved_criteria().unwrap().draft();
+        app.execute_command(
+            "find.saved.save",
+            serde_json::json!({"name":"Remote","criteria":input}),
+        )
+        .unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
+        find_7_5_key(&mut app, KeyCode::Tab);
+        find_7_5_key(&mut app, KeyCode::Enter);
+        let search = app.search.as_ref().unwrap();
+        assert_eq!(search.controls.submitted(&search.drafts).unwrap(), expected);
+        assert_eq!(
+            search.controls.root_states,
+            [
+                helm_api::SavedSearchRootState::Unavailable,
+                helm_api::SavedSearchRootState::Available
+            ]
+        );
+        assert_eq!(search.session, before.session);
+        assert_eq!(search.last_good, before.last_good);
+        let store = app
+            .shell
+            .with_workspace(|ws, _, _| ws.saved_search_store().unwrap().path().to_path_buf());
+        let bytes = std::fs::read(&store).unwrap();
+        find_7_5_key(&mut app, KeyCode::Char('s'));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .unwrap()
+                .controls
+                .error
+                .as_ref()
+                .unwrap()
+                .kind,
+            helm_api::ApiErrorKind::SavedSearchNameTaken
+        );
+        assert_eq!(std::fs::read(&store).unwrap(), bytes);
+        find_7_5_key(&mut app, KeyCode::Char('o')); // explicit same-name overwrite
+        assert!(app.search.as_ref().unwrap().controls.error.is_none());
+        assert_eq!(std::fs::read(&store).unwrap(), bytes);
+        let lock = store.with_file_name("saved-searches.json.lock");
+        std::fs::create_dir(&lock).unwrap();
+        find_7_5_key(&mut app, KeyCode::Char('o'));
+        assert_eq!(
+            app.search
+                .as_ref()
+                .unwrap()
+                .controls
+                .error
+                .as_ref()
+                .unwrap()
+                .kind,
+            helm_api::ApiErrorKind::SavedSearchIo
+        );
+        assert_eq!(std::fs::read(&store).unwrap(), bytes);
+        assert_eq!(
+            app.search
+                .as_ref()
+                .unwrap()
+                .controls
+                .submitted(&app.search.as_ref().unwrap().drafts)
+                .unwrap(),
+            expected
+        );
+        std::fs::remove_dir(&lock).unwrap();
+        let future = b"{\"version\":999,\"future\":\"preserved\"}";
+        std::fs::write(&store, future).unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
+        assert!(matches!(
+            app.search
+                .as_ref()
+                .unwrap()
+                .controls
+                .error
+                .as_ref()
+                .unwrap()
+                .kind,
+            helm_api::ApiErrorKind::SavedSearchUnsupportedVersion { .. }
+        ));
+        assert_eq!(std::fs::read(&store).unwrap(), future);
+        assert_eq!(app.search.as_ref().unwrap().last_good, before.last_good);
+    }
+
+    #[test]
+    fn expanded_find_custom_roots_have_independent_edit_remove_and_sixteen_cap() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 100, 24);
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        for _ in 0..20 {
+            find_7_5_key(&mut app, KeyCode::Insert);
+        }
+        assert_eq!(
+            app.search.as_ref().unwrap().controls.criteria.roots.len(),
+            helm_api::FIND_MAX_ROOTS
+        );
+        expanded_field_text(&mut app, CriteriaField::Root(1), "/independent");
+        assert_eq!(
+            app.search.as_ref().unwrap().controls.criteria.roots[1].path,
+            "/independent"
+        );
+        let original = app.search.as_ref().unwrap().controls.criteria.roots[0]
+            .path
+            .clone();
+        expanded_field_key(&mut app, CriteriaField::Root(1), KeyCode::Delete);
+        assert_eq!(
+            app.search.as_ref().unwrap().controls.criteria.roots.len(),
+            helm_api::FIND_MAX_ROOTS - 1
+        );
+        assert_eq!(
+            app.search.as_ref().unwrap().controls.criteria.roots[0].path,
+            original
+        );
+    }
+
+    #[test]
+    fn expanded_find_other_pages_preserve_result_window_without_polling() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        let before = app.search.as_ref().unwrap().last_good.clone();
+        for key in ['a', 'v', 'r', 'p', 'k'] {
+            render_buffer(&mut app, 100, 20);
+            app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::ALT));
+            render_buffer(&mut app, 24, 11);
+            app.reset_query_counts();
+            app.handle_events(std::iter::empty());
+            assert_eq!(
+                app.query_counts().find,
+                0,
+                "off-page result reads for {key}"
+            );
+            assert_eq!(app.search.as_ref().unwrap().last_good, before);
+        }
+    }
+
+    #[test]
+    fn expanded_find_current_both_and_selected_scopes_resolve_actual_folders() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = tempfile::tempdir().unwrap();
+        let left = fixture.path().join("left");
+        let right = fixture.path().join("right");
+        let selected = left.join("selected");
+        std::fs::create_dir_all(&selected).unwrap();
+        std::fs::create_dir(&right).unwrap();
+        for path in [
+            left.join("left.txt"),
+            right.join("right.txt"),
+            selected.join("nested.txt"),
+        ] {
+            std::fs::write(path, b"scope").unwrap();
+        }
+        let mut app = open_app(&left);
+        app.shell.with_workspace_mut(|ws, _| {
+            ws.navigate(
+                PaneSide::Right,
+                helm_vfs::VPath::from_os_path(&right).unwrap(),
+            )
+            .unwrap()
+        });
+        for _ in 0..50_000 {
+            if app.shell.with_workspace(|ws, _, _| {
+                ws.column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .unwrap()
+                    .session()
+                    .is_complete()
+            }) {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        app.execute_command("cursor.first", serde_json::Value::Null)
+            .unwrap();
+        app.execute_command("select.toggle", serde_json::Value::Null)
+            .unwrap();
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 100, 24);
+        app.search.as_mut().unwrap().drafts.name = "*.txt".into();
+        for (scope, count) in [
+            (helm_api::FindScope::CurrentPane, 2),
+            (helm_api::FindScope::BothPanes, 3),
+            (helm_api::FindScope::SelectedFolders, 1),
+        ] {
+            if scope != helm_api::FindScope::CurrentPane {
+                app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+                expanded_field_key(&mut app, CriteriaField::Scope, KeyCode::Right);
+            }
+            app.search.as_mut().unwrap().focus = SearchFocus::Name;
+            find_7_5_key(&mut app, KeyCode::Enter);
+            wait_for_search_total(&mut app, count);
+            let q = app
+                .search
+                .as_ref()
+                .unwrap()
+                .last_good
+                .as_ref()
+                .unwrap()
+                .status
+                .query
+                .as_ref()
+                .unwrap();
+            assert_eq!(q.scope, scope);
+            if scope == helm_api::FindScope::SelectedFolders {
+                assert_eq!(
+                    q.roots[0].path.text,
+                    helm_vfs::VPath::from_os_path(&selected)
+                        .unwrap()
+                        .to_string()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn expanded_find_page_move_uses_live_stable_cursor_after_another_consumer_refines() {
+        use crossterm::event::KeyCode;
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        find_7_5_key(&mut app, KeyCode::Char('s'));
+        find_7_5_key(&mut app, KeyCode::End);
+        let cached = app
+            .search
+            .as_ref()
+            .unwrap()
+            .last_good
+            .as_ref()
+            .unwrap()
+            .page
+            .clone();
+        let old_hit = cached.cursor.unwrap().hit;
+        app.execute_command("find.refine",serde_json::json!({"session":cached.session,"filter":"","sort":"name","descending":true})).unwrap();
+        let QueryResult::FindResults(meta) = app
+            .query_find_control(Query::FindResults {
+                session: Some(cached.session),
+                view: None,
+                offset: 0,
+                len: Some(0),
+            })
+            .unwrap()
+        else {
+            panic!("metadata");
+        };
+        assert!(
+            meta.hits.is_empty(),
+            "existing public producer supports a row-free view observation"
+        );
+        assert_eq!(meta.cursor.unwrap().hit, old_hit);
+        assert_eq!(meta.cursor.unwrap().position, Some(0));
+        let target_position = u64::from(app.search_rows.get()).min(meta.filtered - 1);
+        let QueryResult::FindResults(target) = app
+            .query_find_control(Query::FindResults {
+                session: Some(meta.session),
+                view: Some(meta.view_generation),
+                offset: target_position,
+                len: Some(1),
+            })
+            .unwrap()
+        else {
+            panic!("target");
+        };
+        let expected = target.hits[0].clone();
+        assert_ne!(
+            expected.hit, old_hit,
+            "fixture discriminates the old cached endpoint"
+        );
+        find_7_5_key(&mut app, KeyCode::PageDown);
+        assert_eq!(
+            find_7_5_core_page(&app).cursor.unwrap().hit,
+            expected.hit,
+            "movement starts from the actual selected hit's current view position"
+        );
+        assert!(app
+            .search
+            .as_ref()
+            .unwrap()
+            .last_good
+            .as_ref()
+            .unwrap()
+            .page
+            .hits
+            .iter()
+            .any(|hit| hit.hit == expected.hit && hit.path == expected.path));
+    }
+
+    #[test]
+    fn expanded_find_empty_live_view_reanchors_and_new_session_clears_details() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        let session = app.search.as_ref().unwrap().session.unwrap();
+        app.execute_command("find.refine",serde_json::json!({"session":session,"filter":"definitely-absent","sort":"name","descending":false})).unwrap();
+        find_7_5_key(&mut app, KeyCode::PageDown);
+        let search = app.search.as_ref().unwrap();
+        assert!(
+            search.last_good.as_ref().unwrap().page.hits.is_empty(),
+            "no cached hit remains actionable after the current view becomes empty"
+        );
+        assert_eq!(search.selection.highlighted(), None);
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT));
+        assert!(app.search.as_ref().unwrap().controls.skipped.is_some());
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+        let search = app.search.as_ref().unwrap();
+        assert_ne!(search.session, Some(session));
+        assert!(
+            search.controls.skipped.is_none(),
+            "a new session cannot display the old session's skips"
+        );
+        assert_eq!(search.controls.skipped_offset, 0);
+        assert_eq!(search.controls.detail_scroll, 0);
+    }
+
+    #[test]
+    fn expanded_find_details_opened_at_minimum_resume_at_final_body_bound() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        render_buffer(&mut app, 24, 6);
+        app.reset_query_counts();
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT));
+        assert!(app.search.as_ref().unwrap().controls.skipped.is_none());
+        assert_eq!(app.query_counts().find_skipped, 0);
+        render_buffer(&mut app, 60, 20);
+        assert!(app.search.as_ref().unwrap().controls.skipped.is_some());
+        assert_eq!(app.query_counts().last_skipped_len, Some(12));
+        render_buffer(&mut app, 60, 20);
+        assert_eq!(
+            app.query_counts().find_skipped,
+            1,
+            "unchanged geometry does not requery"
+        );
+    }
+
+    #[test]
+    fn expanded_find_stop_from_advanced_uses_the_real_owned_worker() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use helm_testkit::{FakeVfs, FaultRule, OpKind};
+        use helm_vfs::VPath;
+        use std::sync::Arc;
+        let fixture = tempfile::tempdir().unwrap();
+        let mut app = open_app(fixture.path());
+        let fake = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .dir("/find")
+                .dir("/find/deep")
+                .file_with_content("/find/kept.txt", b"kept".to_vec())
+                .file_with_content("/find/deep/unvisited.txt", b"must not visit".to_vec())
+                .build(),
+        );
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(VPath::parse("/").unwrap(), fake.clone());
+        let ws = helm_core::Workspace::new(
+            mounts,
+            VPath::parse("/find").unwrap(),
+            VPath::parse("/find").unwrap(),
+        )
+        .unwrap();
+        app.shell.with_workspace_mut(|live, _| *live = ws);
+        let (rule, gate) = FaultRule::hang(OpKind::List);
+        fake.schedule(rule.on_path(&VPath::parse("/find/deep").unwrap()));
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 60, 20);
+        app.search.as_mut().unwrap().drafts.name = "*.txt".into();
+        find_7_5_key(&mut app, KeyCode::Enter);
+        assert!(gate.wait_until_entered(std::time::Duration::from_secs(5)));
+        app.handle_events(std::iter::empty());
+        let owner = app.search.as_ref().unwrap().session;
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        expanded_field_text(&mut app, CriteriaField::ExcludeFiles, "tq");
+        let outcome = app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
+        gate.release();
+        assert_eq!(
+            outcome,
+            FeedOutcome::Executed {
+                id: "find.stop".into()
+            }
+        );
+        assert_eq!(app.search.as_ref().unwrap().controls.exclude_files, "tq");
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        wait_for_search_terminal(&mut app, 1, helm_api::FindOutcome::Stopped);
+        let view = app.search.as_ref().unwrap().last_good.as_ref().unwrap();
+        assert_eq!(Some(view.status.session), owner);
+        assert_eq!(view.status.outcome, helm_api::FindOutcome::Stopped);
+        assert_eq!(view.page.hits[0].path, "/find/kept.txt");
+    }
+
+    #[test]
+    fn expanded_find_validation_reveals_the_actual_name_field_and_preserves_owner() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        let before = app.search.as_ref().unwrap().clone();
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        for _ in 0..3 {
+            expanded_field_key(&mut app, CriteriaField::NameMode, KeyCode::Right);
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        app.search.as_mut().unwrap().focus = SearchFocus::Name;
+        for _ in 0.."*.txt".len() {
+            find_7_5_key(&mut app, KeyCode::Backspace);
+        }
+        find_7_5_key(&mut app, KeyCode::Char('('));
+        assert!(matches!(
+            find_7_5_key(&mut app, KeyCode::Enter),
+            FeedOutcome::Failed { .. }
+        ));
+        let after = app.search.as_ref().unwrap();
+        assert_eq!(
+            after.controls.page,
+            FindPage::Basic,
+            "the owning pattern input, not the mode selector"
+        );
+        assert_eq!(after.focus, SearchFocus::Name);
+        assert_eq!(after.drafts.name, "(");
+        assert_eq!(after.session, before.session);
+        assert_eq!(after.last_good, before.last_good);
+    }
+
+    #[test]
+    fn expanded_find_inspection_pans_metadata_and_keeps_combining_graphemes_whole() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = tempfile::tempdir().unwrap();
+        for i in 0..30 {
+            std::fs::write(
+                fixture.path().join(format!("binary-{i}.txt")),
+                b"needle\0binary",
+            )
+            .unwrap();
+        }
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").unwrap());
+        render_buffer(&mut app, 60, 20);
+        app.search.as_mut().unwrap().drafts.name = "*.txt".into();
+        app.search.as_mut().unwrap().drafts.content = "needle".into();
+        find_7_5_key(&mut app, KeyCode::Enter);
+        wait_for_search_total(&mut app, 0);
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::ALT));
+        render_buffer(&mut app, 24, 11);
+        for _ in 0..3 {
+            find_7_5_key(&mut app, KeyCode::Right);
+        }
+        let text = buffer_text(&render_buffer(&mut app, 24, 11));
+        assert!(
+            text.contains("more not retained"),
+            "metadata must share horizontal inspection: {text}"
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        expanded_field_text(&mut app, CriteriaField::Root(0), "/aaaaaae\u{301}/b");
+        app.search.as_mut().unwrap().controls.horizontal = 0;
+        for _ in 0..2 {
+            find_7_5_key(&mut app, KeyCode::Right);
+        }
+        let text = buffer_text(&render_buffer(&mut app, 24, 11));
+        assert!(
+            text.contains("> /b"),
+            "panning inside e+accent must skip the whole grapheme: {text}"
+        );
+    }
+
+    #[test]
+    fn expanded_find_feedback_saved_pattern_error_and_submitted_summary_are_visible() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        let before = app.search.as_ref().unwrap().last_good.clone();
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        for _ in 0..3 {
+            expanded_field_key(&mut app, CriteriaField::NameMode, KeyCode::Right);
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        app.search.as_mut().unwrap().focus = SearchFocus::Name;
+        for _ in 0.."*.txt".len() {
+            find_7_5_key(&mut app, KeyCode::Backspace);
+        }
+        find_7_5_key(&mut app, KeyCode::Char('('));
+        app.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
+        for c in "Bad draft".chars() {
+            find_7_5_key(&mut app, KeyCode::Char(c));
+        }
+        assert!(matches!(
+            find_7_5_key(&mut app, KeyCode::Enter),
+            FeedOutcome::Failed { .. }
+        ));
+        let text = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            text.contains("InvalidFindCriteria"),
+            "revealed input must display the actual save validation: {text}"
+        );
+        assert!(
+            text.contains("for *.txt"),
+            "retained results label their submitted pattern: {text}"
+        );
+        assert!(
+            text.contains("draft options 1"),
+            "Basic exposes hidden draft controls: {text}"
+        );
+        assert_eq!(app.search.as_ref().unwrap().last_good, before);
+    }
+
+    #[test]
+    fn expanded_find_feedback_live_find_binding_displaces_local_start_hint() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = fixture();
+        let mut app = crate::test_support::open_isolated_app_with_keymap(
+            fixture.path(),
+            "[[binding]]\nchord = \"Ctrl+Enter\"\ncommand = \"find.start\"\n",
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        let text = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            !text.contains("Ctrl+Enter Start"),
+            "named Find hide binding owns this slot: {text}"
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+            FeedOutcome::Executed {
+                id: "find.start".into()
+            }
+        );
+        assert_eq!(app.mode(), &UiMode::Normal);
+    }
+
+    #[test]
+    fn expanded_find_actual_preview_variants_and_theme_cells_are_safe() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = tempfile::tempdir().unwrap();
+        let name = "unicode-界-e\u{301}.txt";
+        std::fs::write(fixture.path().join(name), b"safe\t\x1b[31m words\n").unwrap();
+        std::fs::write(fixture.path().join("binary.bin"), b"binary\0data").unwrap();
+        std::fs::write(
+            fixture.path().join("large.txt"),
+            vec![b'x'; helm_api::FIND_PREVIEW_SCAN_MAX_BYTES as usize + 17],
+        )
+        .unwrap();
+        std::fs::create_dir(fixture.path().join("folder")).unwrap();
+        for (theme, choice) in [
+            ("system", ThemeChoice::System),
+            ("dark", ThemeChoice::Dark),
+            ("light", ThemeChoice::Light),
+            ("night-helm", ThemeChoice::NightHelm),
+        ] {
+            let mut app = crate::test_support::open_isolated_app_with_settings(
+                fixture.path(),
+                &format!("version = 1\n[ui]\ntheme = \"{theme}\"\n"),
+            );
+            find_7_5_start(&mut app, name, 1);
+            app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
+            let preview = app
+                .search
+                .as_ref()
+                .unwrap()
+                .controls
+                .preview
+                .as_ref()
+                .unwrap();
+            assert!(
+                matches!(&preview.content,helm_api::FindPreviewContent::Text{lines,..} if lines[0].text.contains('\u{1b}')),
+                "real viewer seam: {:?}",
+                preview.content
+            );
+            let buffer = render_buffer(&mut app, 120, 36);
+            let text = buffer_text(&buffer);
+            assert!(text.contains("safe\\t\\u{1b}[31m words"), "{text}");
+            assert!(!text.contains('\u{1b}'));
+            app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+            let buffer = render_buffer(&mut app, 120, 36);
+            assert_cell_style(
+                cell_at_text(&buffer, "Scope:"),
+                TuiTheme::from_choice(choice).cursor,
+                "Advanced focus",
+            );
+        }
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*", 4);
+        for (filter, label) in [
+            ("binary.bin", "Binary"),
+            ("folder", "Folder"),
+            ("large.txt", "incomplete scan"),
+        ] {
+            app.refine_search(filter.into(), helm_api::FindResultSort::Discovery, false);
+            app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
+            let text = buffer_text(&render_buffer(&mut app, 120, 36));
+            assert!(text.contains(label), "{text}");
+            if filter == "large.txt" {
+                let content = &app
+                    .search
+                    .as_ref()
+                    .unwrap()
+                    .controls
+                    .preview
+                    .as_ref()
+                    .unwrap()
+                    .content;
+                assert!(
+                    matches!(content,helm_api::FindPreviewContent::Text{scanned_bytes,scan_complete,lines,..} if *scanned_bytes==helm_api::FIND_PREVIEW_SCAN_MAX_BYTES && !scan_complete && lines.len()<=helm_api::FIND_PREVIEW_LEADING_LINES as usize && lines.iter().all(|line|line.text.len()<=helm_api::FIND_PREVIEW_LINE_MAX_BYTES as usize && line.matches.len()<=helm_api::FIND_PREVIEW_LINE_SPANS_MAX as usize))
+                );
+            }
+            app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        }
+        app.refine_search(name.into(), helm_api::FindResultSort::Discovery, false);
+        std::fs::remove_file(fixture.path().join(name)).unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT));
+        assert!(matches!(
+            app.search
+                .as_ref()
+                .unwrap()
+                .controls
+                .preview
+                .as_ref()
+                .unwrap()
+                .content,
+            helm_api::FindPreviewContent::Unreadable { .. }
+        ));
+        assert!(buffer_text(&render_buffer(&mut app, 120, 36)).contains("Unreadable"));
+    }
+
+    fn assert_empty_content_option_refusal(field: CriteriaField) {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let fixture = find_7_5_sort_fixture();
+        let mut app = open_app(fixture.path());
+        find_7_5_start(&mut app, "*.txt", 4);
+        let before = app.search.as_ref().unwrap().clone();
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        expanded_field_key(&mut app, field, KeyCode::Right);
+        let chosen = app.search.as_ref().unwrap().controls.criteria.clone();
+        let outcome = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+        assert!(matches!(outcome,FeedOutcome::Failed{..}),"empty content with an explicit Advanced option must reach Core validation, not silently submit defaults: {outcome:?}");
+        let search = app.search.as_ref().unwrap();
+        assert_eq!(search.session, before.session);
+        assert_eq!(search.last_good, before.last_good);
+        assert_eq!(search.drafts.content, "");
+        assert_eq!(search.controls.criteria, chosen);
+        assert_eq!(search.controls.page, FindPage::Basic);
+        assert_eq!(search.focus, SearchFocus::Content);
+        assert!(
+            matches!(&search.controls.error.as_ref().unwrap().kind,helm_api::ApiErrorKind::InvalidFindCriteria{field,..} if field=="content")
+        );
+        let text = buffer_text(&render_buffer(&mut app, 100, 28));
+        assert!(
+            text.contains("Missing") && text.contains("[>] Content:"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn expanded_find_empty_content_not_contains_is_refused() {
+        assert_empty_content_option_refusal(CriteriaField::ContentMode);
+    }
+
+    #[test]
+    fn expanded_find_empty_content_whole_word_is_refused() {
+        assert_empty_content_option_refusal(CriteriaField::WholeWord);
     }
 
     #[test]
@@ -12010,6 +17182,21 @@ theme = \"dark\"
     fn find_redesign_2_4_palette_close_find_results_returns_a_fed_tab_to_its_folder() {
         use crossterm::event::{KeyCode, KeyEvent};
 
+        let underlying = |app: &App| {
+            app.shell.with_workspace(|ws, _, _| {
+                let persisted = ws.session_snapshot();
+                let tab = ws.column(PaneSide::Left).active();
+                let file = tab.file().expect("living directory");
+                (
+                    persisted,
+                    file.cursor(),
+                    file.selection().clone(),
+                    file.session().query_window(0, 64),
+                    tab.history().clone(),
+                )
+            })
+        };
+
         fn active_listing(app: &App) -> (TabSnapshot, Vec<String>) {
             let snapshot = app.workspace_snapshot().expect("workspace snapshot");
             let pane = pane_snapshot(&snapshot, snapshot.active_side);
@@ -12038,7 +17225,27 @@ theme = \"dark\"
                     .is_some_and(|ext| ext == "txt")
             })
             .count();
+        std::fs::create_dir(fixture.path().join("history")).unwrap();
         let mut app = open_app(fixture.path());
+        app.execute_command("nav.refresh", serde_json::Value::Null)
+            .unwrap();
+        move_active_cursor_to_name(&mut app, "history");
+        app.execute_command("nav.enter", serde_json::Value::Null)
+            .unwrap();
+        app.execute_command("nav.parent", serde_json::Value::Null)
+            .unwrap();
+        move_active_cursor_to_name(&mut app, "alpha.txt");
+        app.execute_command("select.pattern", serde_json::json!({"pattern":"alpha.txt"}))
+            .unwrap();
+        app.execute_command(
+            "view.sort",
+            serde_json::json!({"key":"Name", "direction":"Desc"}),
+        )
+        .unwrap();
+        app.execute_command("nav.quick_filter", serde_json::json!({"pattern":"*.txt"}))
+            .unwrap();
+        move_active_cursor_to_name(&mut app, "beta.txt");
+        let directory_before = underlying(&app);
         let (folder_tab, folder_rows) = active_listing(&app);
 
         app.execute_command("find.start", serde_json::json!({ "name": "*.txt" }))
@@ -12061,6 +17268,33 @@ theme = \"dark\"
         );
         assert_eq!(fed_rows.len(), txt_files, "fed tab lists every hit");
         assert_ne!(fed_rows, folder_rows);
+        assert!(buffer_text(&render_buffer(&mut app, 100, 20)).contains("Find results"));
+        for (id, args) in [
+            ("select.all", serde_json::Value::Null),
+            (
+                "view.sort",
+                serde_json::json!({"key":"Size", "direction":"Asc"}),
+            ),
+            (
+                "nav.quick_filter",
+                serde_json::json!({"pattern":"cannot-match"}),
+            ),
+        ] {
+            app.execute_command(id, args).unwrap();
+        }
+        assert_eq!(
+            underlying(&app),
+            directory_before,
+            "overlay commands preserve exact living directory"
+        );
+        let session = find_7_5_core_page(&app).session;
+        app.execute_command("panel.switch", serde_json::Value::Null)
+            .unwrap();
+        app.execute_command("find.feed_to_listbox", serde_json::Value::Null)
+            .unwrap();
+        let (other_fed, other_rows) = active_listing(&app);
+        app.execute_command("panel.switch", serde_json::Value::Null)
+            .unwrap();
 
         app.handle_resize(100, 20);
         app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
@@ -12102,6 +17336,51 @@ theme = \"dark\"
             Some(helm_api::ListingKind::Directory)
         );
         assert_eq!(closed_rows, folder_rows);
+        assert_eq!(
+            underlying(&app),
+            directory_before,
+            "close retains cursor, marks, sort, filter, source and history"
+        );
+        let snapshot = app.workspace_snapshot().unwrap();
+        let other = find_tab(
+            &pane_snapshot(&snapshot, PaneSide::Right).tabs,
+            other_fed.tab,
+        )
+        .unwrap();
+        assert_eq!(other.listing_kind, Some(helm_api::ListingKind::FindResults));
+        assert_eq!(find_7_5_core_page(&app).session, session);
+        assert!(other_rows
+            .iter()
+            .all(|path| path.ends_with(".txt") && path.contains('/')));
+        assert_eq!(
+            app.route_resolved_command(
+                "find.close_results".into(),
+                serde_json::json!({"tab":other_fed.tab})
+            ),
+            FeedOutcome::Executed {
+                id: "find.close_results".into()
+            }
+        );
+        assert_eq!(underlying(&app), directory_before);
+        let restored = app.workspace_snapshot().unwrap();
+        assert_eq!(restored.active_side, PaneSide::Left);
+        assert_eq!(
+            find_tab(
+                &pane_snapshot(&restored, PaneSide::Right).tabs,
+                other_fed.tab
+            )
+            .unwrap()
+            .listing_kind,
+            Some(helm_api::ListingKind::Directory)
+        );
+        assert!(matches!(
+            app.route_resolved_command(
+                "find.close_results".into(),
+                serde_json::json!({"tab":u64::MAX})
+            ),
+            FeedOutcome::Failed { .. }
+        ));
+        assert_eq!(app.workspace_snapshot().unwrap(), restored);
         let find = app
             .shell
             .with_workspace(|ws, reg, km| {
@@ -12648,7 +17927,10 @@ theme = \"dark\"
                 failure,
                 current_dir: None,
                 query: None,
-                coverage: Default::default(),
+                coverage: helm_api::FindCoverage {
+                    complete: outcome == helm_api::FindOutcome::Exhausted,
+                    ..Default::default()
+                },
             },
             page: helm_api::FindResultsPage {
                 session: 1,
@@ -12817,8 +18099,11 @@ theme = \"dark\"
             FeedOutcome::Ignored
         );
         let after_failure = app.search.as_ref().expect("failed page retained");
-        assert_eq!(app.query_counts().find, 1);
-        assert_eq!(app.query_counts().last_find_len, Some(grown_len));
+        // The addressed status observation now refuses a missing session before
+        // any positive-length content page is requested. Preserve every cached
+        // window/selection/error assertion below; do not adopt a new owner.
+        assert_eq!(app.query_counts().find, 0);
+        assert_eq!(app.query_counts().last_find_len, None);
         assert_eq!(after_failure.window_offset, before_failure.window_offset);
         assert_eq!(
             after_failure.last_good_offset,
@@ -12894,7 +18179,7 @@ theme = \"dark\"
 
         app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
         let search = buffer_text(&render_buffer(&mut app, 80, 7));
-        assert!(search.contains("resize to at least 24×8"));
+        assert!(search.contains("Resize: 24×11"));
         assert!(!search.contains("24×6"));
     }
 
@@ -13482,8 +18767,10 @@ theme = \"dark\"
     #[test]
     fn workspace_pane_details_preset_change_updates_live_filter_binding() {
         let root = fixture();
-        let app = crate::test_support::open_isolated_app_with_settings(root.path(),
-            "version = 1\n[ui]\ndensity = \"comfortable\"\nicon_size = \"large\"\n[viewer]\nwrap_f3 = false\nmaximized_f3 = false\n");
+        let app = crate::test_support::open_isolated_app_with_settings(
+            root.path(),
+            "version = 1\n[ui]\ndensity = \"comfortable\"\nicon_size = \"large\"\n[viewer]\nwrap_f3 = false\nmaximized_f3 = false\n",
+        );
         let before = app
             .shell
             .with_workspace(|ws, _, _| ws.settings_store().unwrap().load().unwrap());
@@ -14214,10 +19501,18 @@ theme = \"dark\"
         let mut app = open_app(root.path());
         let before = app.workspace_snapshot().expect("before");
         let outcome = app.handle_chord(Chord::from_str("Ctrl+D").expect("chord"));
-        assert!(
-            matches!(outcome, FeedOutcome::Failed { ref message } if message.contains("order 9") && message.contains("helm-cli"))
+        assert_eq!(
+            outcome,
+            FeedOutcome::Executed {
+                id: "hotlist.go".into()
+            }
         );
+        assert_eq!(app.mode(), &UiMode::Favorites);
         assert_eq!(app.workspace_snapshot().expect("after"), before);
+        assert!(app
+            .last_error
+            .as_ref()
+            .is_none_or(|message| !message.contains("order 9")));
     }
 
     #[test]
@@ -14760,6 +20055,375 @@ theme = \"dark\"
             panic!("right cursor must preview beta");
         };
         assert!(beta.path.as_str().ends_with("beta.txt"));
+    }
+
+    #[test]
+    fn task_6_2_viewer_search_and_line_input_use_shared_content() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use helm_api::{ViewPayload, ViewSearchPhase};
+        let root = tempfile::tempdir().expect("fixture");
+        let lines = [
+            "first",
+            "needle q FIRST",
+            "middle",
+            "needle q SECOND",
+            "last",
+        ];
+        std::fs::write(root.path().join("viewer.txt"), lines.join("\n")).expect("write");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        move_active_cursor_to_name(&mut app, "viewer.txt");
+        let panes = app.workspace_snapshot().expect("panes");
+        app.handle_chord(Chord::from_str("F3").expect("chord"));
+        app.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        for ch in "needle q".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            render_buffer(&mut app, 80, 10);
+            if app
+                .viewer
+                .as_ref()
+                .and_then(|v| v.last_good.as_ref())
+                .and_then(|v| v.search.as_ref())
+                .is_some_and(|s| s.phase != ViewSearchPhase::Searching)
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "actual local search never reached shared viewer state"
+            );
+            std::thread::yield_now();
+        }
+        let result = app.viewer.as_ref().unwrap().last_good.as_ref().unwrap();
+        let search = result.search.as_ref().expect("shared search");
+        assert_eq!(search.criteria.needle, "needle q");
+        assert_eq!(search.phase, ViewSearchPhase::Found);
+        assert_eq!(
+            search.active_match.as_ref().unwrap().byte_start,
+            (lines[0].len() + 1) as u64
+        );
+        assert_eq!(app.viewer.as_ref().unwrap().offsets.domain, 1);
+        let ViewPayload::Text(window) = &result.payload else {
+            panic!("text");
+        };
+        assert_eq!(window.lines[0].text, lines[1]);
+        assert!(window.match_spans.iter().any(|span| span.active));
+        assert!(!app.should_quit);
+        app.handle_key(KeyEvent::from(KeyCode::Char('l')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('0')));
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(buffer_text(&render_buffer(&mut app, 24, 6)).contains("ViewerLineOutOfRange"));
+        assert_eq!(app.viewer.as_ref().unwrap().offsets.domain, 1);
+        app.handle_key(KeyEvent::from(KeyCode::Backspace));
+        app.handle_key(KeyEvent::from(KeyCode::Char('4')));
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        render_buffer(&mut app, 80, 10);
+        assert_eq!(app.viewer.as_ref().unwrap().offsets.domain, 3);
+        let result = app.viewer.as_ref().unwrap().last_good.as_ref().unwrap();
+        assert_eq!(result.navigation.unwrap().target_line, 3);
+        let ViewPayload::Text(window) = &result.payload else {
+            panic!("text");
+        };
+        assert_eq!(window.lines[0].text, lines[3]);
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.workspace_snapshot().expect("restored"), panes);
+    }
+
+    #[test]
+    fn task_6_2_quick_search_named_entry_owns_input_and_target() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("fixture");
+        std::fs::write(
+            root.path().join("quick.txt"),
+            "QUICK zero\nQUICK q ONLY\nQUICK two",
+        )
+        .expect("write");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        move_active_cursor_to_name(&mut app, "quick.txt");
+        let panes = app.workspace_snapshot().expect("panes");
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("chord"));
+        assert!(
+            matches!(app.handle_chord(Chord::from_str("Ctrl+Shift+F").expect("chord")), FeedOutcome::Executed { id } if id == "view.quick_search_open")
+        );
+        for ch in "q ONLY".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        assert!(
+            !app.should_quit,
+            "q must edit the reachable quick search field"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            render_buffer(&mut app, 60, 10);
+            if matches!(app.quick_view.as_ref().map(|q| &q.content), Some(QuickViewContent::Preview(v)) if v.search.as_ref().is_some_and(|s| s.active_match.is_some()))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "quick search never settled"
+            );
+            std::thread::yield_now();
+        }
+        let QuickViewContent::Preview(v) = &app.quick_view.as_ref().unwrap().content else {
+            panic!("preview");
+        };
+        assert_eq!(v.search.as_ref().unwrap().criteria.needle, "q ONLY");
+        assert_eq!(app.quick_view.as_ref().unwrap().offsets.domain, 1);
+        assert!(app
+            .shell
+            .with_workspace(|ws, _, _| ws.viewer_session().is_none()));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("chord"));
+        assert_eq!(app.workspace_snapshot().expect("restored"), panes);
+    }
+
+    fn task_6_2_settle(app: &mut App, target: helm_api::ViewTarget) -> ViewResult {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            render_buffer(app, 80, 10);
+            if let Some(v) = app.viewer_result(target) {
+                if v.search
+                    .as_ref()
+                    .is_some_and(|s| s.phase != helm_api::ViewSearchPhase::Searching)
+                {
+                    return v.clone();
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "shared search did not settle"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn task_6_2_match_navigation_wraps_and_renders_real_highlight() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let root = tempfile::Builder::new()
+            .prefix("q-metadata-")
+            .tempdir()
+            .expect("fixture");
+        let lines = ["zero", "alpha q MATCH", "middle", "omega q MATCH", "end"];
+        std::fs::write(root.path().join("highlight.txt"), lines.join("\n")).expect("write");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        move_active_cursor_to_name(&mut app, "highlight.txt");
+        app.handle_chord(Chord::from_str("F3").unwrap());
+        app.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        for ch in "q MATCH".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        let first = task_6_2_settle(&mut app, helm_api::ViewTarget::View);
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+        let second = task_6_2_settle(&mut app, helm_api::ViewTarget::View);
+        assert_eq!(
+            second
+                .search
+                .as_ref()
+                .unwrap()
+                .active_match
+                .as_ref()
+                .unwrap()
+                .line,
+            3
+        );
+        assert!(
+            second.search.as_ref().unwrap().generation > first.search.as_ref().unwrap().generation
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+        let wrapped = task_6_2_settle(&mut app, helm_api::ViewTarget::View);
+        assert!(wrapped.search.as_ref().unwrap().wrapped);
+        assert_eq!(
+            wrapped.search.as_ref().unwrap().active_match,
+            first.search.as_ref().unwrap().active_match
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT));
+        let previous = task_6_2_settle(&mut app, helm_api::ViewTarget::View);
+        assert_eq!(
+            previous.search.as_ref().unwrap().active_match,
+            second.search.as_ref().unwrap().active_match
+        );
+        assert!(previous.search.as_ref().unwrap().wrapped);
+        let buffer = render_buffer(&mut app, 80, 10);
+        let theme = TuiTheme::from_choice(app.query_theme().unwrap());
+        let helm_api::ViewPayload::Text(window) = &previous.payload else {
+            panic!("actual text payload");
+        };
+        let active = window.match_spans.iter().find(|span| span.active).unwrap();
+        let row = window
+            .lines
+            .iter()
+            .find(|row| row.line_index == active.line_index)
+            .unwrap();
+        assert_eq!(row.text, "omega q MATCH");
+        assert_eq!(
+            &row.text[active.byte_start as usize..active.byte_end as usize],
+            "q MATCH"
+        );
+        let prefix = format!("{}: ", row.line_index + 1);
+        let payload_row = format!("{prefix}{}", row.text);
+        let cell = (0..buffer.area.height)
+            .find_map(|y| {
+                let rendered = (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>();
+                rendered.find(&payload_row).map(|x| {
+                    (
+                        (Line::from(&rendered[..x]).width()
+                            + Line::from(prefix.as_str()).width()
+                            + Line::from(&row.text[..active.byte_start as usize]).width())
+                            as u16,
+                        y,
+                    )
+                })
+            })
+            .expect("actual matched payload row and q cell");
+        assert_eq!(buffer[cell].symbol(), "q");
+        assert_eq!(
+            buffer[cell].fg,
+            theme.selection.fg.unwrap(),
+            "current match uses shared spans: cell={cell:?}, payload={:?}, frame={}",
+            previous.payload,
+            buffer_text(&buffer)
+        );
+        assert_eq!(buffer[cell].bg, theme.selection.bg.unwrap());
+        assert!(buffer[cell].modifier.contains(theme.selection.add_modifier));
+        app.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        for ch in "ABSENT literal".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        let no_match = task_6_2_settle(&mut app, helm_api::ViewTarget::View);
+        assert_eq!(
+            no_match.search.unwrap().phase,
+            helm_api::ViewSearchPhase::NotFound
+        );
+        assert_eq!(app.viewer.as_ref().unwrap().offsets.domain, 3);
+        assert!(buffer_text(&render_buffer(&mut app, 80, 10)).contains(lines[3]));
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        assert!(app
+            .viewer_result(helm_api::ViewTarget::View)
+            .unwrap()
+            .search
+            .is_none());
+    }
+
+    #[test]
+    fn task_6_2_quick_navigation_survives_f3_and_offset_labels_are_mode_specific() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("fixture");
+        let content = (0..30)
+            .map(|i| format!("distinct-line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(root.path().join("independent.txt"), content).unwrap();
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        move_active_cursor_to_name(&mut app, "independent.txt");
+        app.handle_chord(Chord::from_str("Ctrl+Q").unwrap());
+        app.handle_chord(Chord::from_str("Ctrl+Shift+F").unwrap());
+        app.handle_key(KeyEvent::from(KeyCode::Tab));
+        app.handle_key(KeyEvent::from(KeyCode::Char('l')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('9')));
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.quick_view.as_ref().unwrap().offsets.domain, 8);
+        let before = app.quick_view.as_ref().unwrap().content.clone();
+        app.handle_chord(Chord::from_str("F3").unwrap());
+        assert_eq!(
+            app.quick_view.as_ref().unwrap().offsets.domain,
+            8,
+            "F3 may not reset independent quick navigation"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        assert!(buffer_text(&render_buffer(&mut app, 80, 10)).contains("Line offset (0-based)"));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        app.handle_key(KeyEvent::from(KeyCode::Char('h')));
+        app.handle_key(KeyEvent::from(KeyCode::Char('g')));
+        assert!(buffer_text(&render_buffer(&mut app, 80, 10)).contains("Hex row (0-based)"));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(app.quick_view.as_ref().unwrap().offsets.domain, 8);
+        let (QuickViewContent::Preview(old), QuickViewContent::Preview(now)) =
+            (before, &app.quick_view.as_ref().unwrap().content)
+        else {
+            panic!("preview");
+        };
+        assert_eq!(now.navigation, old.navigation);
+        assert_eq!(now.payload, old.payload);
+    }
+
+    #[test]
+    fn task_6_2_compact_body_displays_the_row_it_queries() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("fixture");
+        std::fs::write(
+            root.path().join("compact.txt"),
+            "COMPACT exact row\nsecond unique",
+        )
+        .unwrap();
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 80, 10);
+        move_active_cursor_to_name(&mut app, "compact.txt");
+        app.handle_chord(Chord::from_str("F3").unwrap());
+        let compact = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(
+            compact.contains("1: COMPACT exact row"),
+            "actual one-row viewer body: {compact}"
+        );
+        assert_eq!(app.viewer_rows.get(), 1);
+        app.reset_query_counts();
+        render_buffer(&mut app, 23, 5);
+        app.handle_key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(app.query_counts().view, 0);
+        assert_eq!(app.viewer_rows.get(), 0);
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+    }
+
+    #[test]
+    fn task_6_2_quick_position_and_live_actions_are_visible_before_search() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().unwrap();
+        let lines = (0..40)
+            .map(|i| format!("POSITION fixture row {i}"))
+            .collect::<Vec<_>>();
+        let bytes = lines.join("\n");
+        std::fs::write(root.path().join("position.txt"), &bytes).unwrap();
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 10);
+        move_active_cursor_to_name(&mut app, "position.txt");
+        app.handle_chord(Chord::from_str("Ctrl+Q").unwrap());
+        app.handle_key(KeyEvent::from(KeyCode::PageDown));
+        let result = app.viewer_result(helm_api::ViewTarget::QuickView).unwrap();
+        let helm_api::ViewPayload::Text(window) = &result.payload else {
+            panic!("text");
+        };
+        let row = &window.lines[0];
+        let position = format!(
+            "Line {} | byte {}/{}",
+            row.line_index + 1,
+            row.byte_offset,
+            bytes.len()
+        );
+        let text = buffer_text(&render_buffer(&mut app, 100, 10));
+        assert!(
+            text.contains(&position),
+            "queried position must be visible before a form: {text}"
+        );
+        assert!(text.contains("PgUp/PgDn"));
+        assert!(
+            text.contains("Ctrl+Shift+F Find"),
+            "named live quick-search entrance must be discoverable"
+        );
     }
 
     #[test]
@@ -17078,7 +22742,9 @@ theme = \"dark\"
                 )) && !errors.contains(&format!("File ({} bytes)", targets[1].len())),
                 "Errors omits current collision generation/kind/size: {errors}"
             );
-            eprintln!("Actual inspection 120x36 before choice, list_start={list_start}, surface={next_surface:?}: {errors}");
+            eprintln!(
+                "Actual inspection 120x36 before choice, list_start={list_start}, surface={next_surface:?}: {errors}"
+            );
             if !list_start || next_surface == Some(KeyCode::Char('e')) {
                 assert_eq!(app.query_counts().job_errors, 1);
                 assert!(
@@ -17138,7 +22804,11 @@ theme = \"dark\"
             if matches!(result, FeedOutcome::Executed { .. }) {
                 wait_for_job(&app, id, JobState::is_terminal);
             }
-            assert_eq!(read("/dst/c.bin"), targets[1], "incomplete c review must preserve exact target after {next_surface:?}; result {result:?}");
+            assert_eq!(
+                read("/dst/c.bin"),
+                targets[1],
+                "incomplete c review must preserve exact target after {next_surface:?}; result {result:?}"
+            );
             assert!(
                 matches!(result, FeedOutcome::Failed { .. }),
                 "typed stale refusal: {result:?}"
@@ -18115,7 +23785,12 @@ theme = \"dark\"
                     .generation
         );
         let next = buffer_text(&render_buffer(&mut app, 120, 36));
-        assert!(next.contains("Provider retry #42") && next.contains("generation 1") && next.contains("e.bin"), "a newer execution item cannot be rejected because another owner's scoped attempt number matches: {next}");
+        assert!(
+            next.contains("Provider retry #42")
+                && next.contains("generation 1")
+                && next.contains("e.bin"),
+            "a newer execution item cannot be rejected because another owner's scoped attempt number matches: {next}"
+        );
         gate_e.release();
         assert_eq!(
             wait_for_job(&app, transition, JobState::is_terminal).state,
@@ -18227,7 +23902,11 @@ theme = \"dark\"
                 FeedOutcome::Executed { .. }
             ));
             if external_pause {
-                assert_ne!(queried_job(&app, id).state, JobState::Paused, "rendered Resume must act on the captured ID's current Paused state, not reapply its old Running-state Pause choice");
+                assert_ne!(
+                    queried_job(&app, id).state,
+                    JobState::Paused,
+                    "rendered Resume must act on the captured ID's current Paused state, not reapply its old Running-state Pause choice"
+                );
             }
             assert_eq!(
                 wait_for_job(&app, id, JobState::is_terminal).state,
@@ -18503,7 +24182,10 @@ theme = \"dark\"
                 std::fs::read(dst.join("sibling.bin")).expect("sibling"),
                 sibling_target
             );
-            eprintln!("Actual List before old choice, post_control={post_control}, id={id}, b_generation={}, c_generation={}:\n{repainted}", first.generation, second.generation);
+            eprintln!(
+                "Actual List before old choice, post_control={post_control}, id={id}, b_generation={}, c_generation={}:\n{repainted}",
+                first.generation, second.generation
+            );
             let result = app.handle_key(KeyEvent::from(KeyCode::Char('o')));
             render_buffer(&mut app, 120, 36);
             if matches!(result, FeedOutcome::Executed { .. }) {
@@ -19999,7 +25681,10 @@ theme = \"dark\"
                 b"b"
             );
         }
-        assert!(matches!(outcome,FeedOutcome::Failed {..}),"a landed generation change must refuse capture rather than observe a different row: {outcome:?}");
+        assert!(
+            matches!(outcome, FeedOutcome::Failed { .. }),
+            "a landed generation change must refuse capture rather than observe a different row: {outcome:?}"
+        );
         assert!(app.query_jobs().expect("jobs").is_empty());
         assert_eq!(
             std::fs::read(fixture.path().join("alpha.txt")).expect("alpha"),

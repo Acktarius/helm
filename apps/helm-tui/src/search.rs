@@ -234,12 +234,48 @@ fn fresh_status(result: &SearchView) -> String {
         format!("{} of {}", page.filtered, page.collected)
     };
     let status = &result.status;
-    match (status.outcome, status.enumeration_phase) {
+    let state = match (status.outcome, status.enumeration_phase) {
         (FindOutcome::Failed, _) | (_, EnumerationPhase::Failed) => match status.failure.as_ref() {
             Some(error) => format!("Failed · {}", typed_error(error)),
             None => "Failed".into(),
         },
         (FindOutcome::Stopped, _) => format!("Stopped · {total} hits (partial)"),
+        (FindOutcome::Exhausted, _) if !status.coverage.complete => {
+            let coverage = &status.coverage;
+            let mut reasons = Vec::new();
+            for (label, count) in [
+                ("metadata", coverage.skipped_unknown_metadata),
+                ("unreadable", coverage.skipped_unreadable),
+                ("encoding", coverage.skipped_invalid_encoding),
+                ("binary", coverage.skipped_binary),
+                ("limit", coverage.skipped_over_limit),
+                ("listing", coverage.skipped_listing_failures),
+            ] {
+                if count != 0 {
+                    reasons.push(format!("{label} {count}"));
+                }
+            }
+            let failed = coverage
+                .roots
+                .iter()
+                .filter(|root| root.state == helm_api::FindRootState::Failed)
+                .count();
+            let partial = coverage
+                .roots
+                .iter()
+                .filter(|root| root.state == helm_api::FindRootState::Partial)
+                .count();
+            if failed != 0 {
+                reasons.push(format!("failed roots {failed}"));
+            }
+            if partial != 0 {
+                reasons.push(format!("partial roots {partial}"));
+            }
+            if reasons.is_empty() {
+                reasons.push("coverage unknown".into());
+            }
+            format!("Partial · {total} hits · {}", reasons.join(", "))
+        }
         (FindOutcome::Exhausted, _) if page.collected == 0 => "Complete · No matches".into(),
         (FindOutcome::Exhausted, _) => format!("Complete · {total} hits"),
         (_, EnumerationPhase::Streaming) => format!("Searching · {total} hits"),
@@ -249,6 +285,15 @@ fn fresh_status(result: &SearchView) -> String {
         (FindOutcome::Running | FindOutcome::Unknown, EnumerationPhase::Complete) => {
             format!("Ended · {total} hits")
         }
+    };
+    let coverage = &status.coverage;
+    if coverage.excluded_files != 0 || coverage.excluded_folders != 0 {
+        format!(
+            "{state} · excluded {} files/{} folders",
+            coverage.excluded_files, coverage.excluded_folders
+        )
+    } else {
+        state
     }
 }
 
@@ -257,7 +302,7 @@ fn typed_error(error: &ApiError) -> String {
 }
 
 fn display_columns(text: &str, width: u64) -> String {
-    let line = Line::from(text);
+    let line = Line::from(crate::presentation::escape(text));
     let mut used = 0_u64;
     let mut visible = String::new();
 
@@ -437,7 +482,10 @@ mod tests {
                 failure: error,
                 current_dir: None,
                 query: None,
-                coverage: Default::default(),
+                coverage: helm_api::FindCoverage {
+                    complete: outcome == FindOutcome::Exhausted,
+                    ..Default::default()
+                },
             },
             page: FindResultsPage {
                 session: 1,

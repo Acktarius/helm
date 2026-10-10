@@ -52,6 +52,10 @@ pub enum UiMode {
     Connections,
     /// Full-screen bounded picker backed by `Query::Locations`.
     Locations,
+    /// Search-first Favorites and folders picker. Core owns the records.
+    Favorites,
+    /// Revision-aware favorites editor. The terminal does not own a store.
+    FavoriteManager,
     /// Read-only, scrollable full pane identity and path presentation.
     PaneDetails,
 }

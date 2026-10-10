@@ -478,13 +478,14 @@ pub enum ConnectionAttemptOpen {
 
 /// The non-secret authentication context two begins must share before they
 /// may reuse one worker: whether the caller supplied an explicit session
-/// password, plus the host-key trust choices that decide how the connection
+/// password, plus the host-key trust file and choices that decide how the connection
 /// authenticates. The password itself is never part of a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct AttemptAuthContext {
     explicit_password: bool,
     accept_new_host_key: bool,
     insecure_accept_any_host_key: bool,
+    known_hosts_path: Option<std::path::PathBuf>,
 }
 
 impl AttemptAuthContext {
@@ -496,11 +497,12 @@ impl AttemptAuthContext {
                 .is_some_and(|secret| !secret.is_empty()),
             accept_new_host_key: args.accept_new_host_key,
             insecure_accept_any_host_key: args.insecure_accept_any_host_key,
+            known_hosts_path: args.known_hosts_path.clone(),
         }
     }
 
     /// The key-safe spelling: no secret ever reaches a coalescing key.
-    fn tag(self) -> String {
+    fn tag(&self) -> String {
         format!(
             "p{}n{}i{}",
             u8::from(self.explicit_password),
@@ -562,6 +564,8 @@ enum AttemptStatus {
 }
 
 enum AttemptDone {
+    /// Only the folder half of an already-connected retained owner was probed.
+    FolderListed(std::result::Result<(), String>),
     /// A location the workspace must register, then act on the captured
     /// intent.
     Connected {
@@ -595,6 +599,9 @@ struct AttemptCompletion {
 /// Live and retained attempts, shared between the workspace and its workers.
 #[derive(Default)]
 struct AttemptState {
+    /// Retained owners temporarily pending a folder probe. Their independent
+    /// outcomes and authenticated credentials remain owned until completion.
+    folder_retries: BTreeMap<u64, FolderRetry>,
     /// Pending groups keyed by their leader attempt id.
     pending: BTreeMap<u64, PendingConnectionAttempt>,
     /// Subscribers of each pending group: leader id → (subscriber id →
@@ -604,7 +611,7 @@ struct AttemptState {
     members: BTreeMap<u64, u64>,
     /// Pending group per coalescing key — the exact
     /// endpoint/account/auth context/action two begins must match to share.
-    groups: BTreeMap<String, u64>,
+    groups: BTreeMap<(String, Option<std::path::PathBuf>), u64>,
     /// Pending group per endpoint, so an incompatible mutation of an
     /// endpoint already in flight is refused rather than overlapped.
     endpoints: BTreeMap<String, u64>,
@@ -644,6 +651,7 @@ struct AttemptState {
 /// The cancellation signal one off-lock worker polls.
 #[derive(Debug)]
 struct AttemptHandle {
+    generation: u64,
     abandoned: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     /// Set once the worker's `Done` message has been applied, which is the
@@ -679,11 +687,33 @@ struct AppliedCompletion {
 
 /// What an applied completion is allowed to do.
 enum AppliedVerdict {
+    FolderRetry(u64),
     /// Connect, register and (when the captured tab still matches) open.
     Live,
     /// The caller cancelled: never apply the result, but reconcile catalogue
     /// truth so a mount that landed anyway is still listed.
     Abandoned,
+}
+
+struct FolderRetry {
+    terminal: TerminalConnectionAttempt,
+    location: Location,
+    identity: Option<helm_api::RemoteRouteIdentity>,
+    provider: Arc<dyn VfsProvider + Send + Sync>,
+    target: VPath,
+}
+
+impl FolderRetry {
+    fn pending(&self) -> PendingConnectionAttempt {
+        PendingConnectionAttempt {
+            attempt: self.terminal.attempt,
+            generation: self.terminal.generation,
+            endpoint: self.terminal.endpoint.clone(),
+            action: self.terminal.action,
+            stage: ConnectionAttemptStage::Opening,
+            subscribers: 1,
+        }
+    }
 }
 
 /// The workspace's bounded attempt registry.
@@ -716,7 +746,8 @@ impl ConnectionAttempts {
     /// Pending attempts, for tests and diagnostics.
     #[must_use]
     pub fn pending_count(&self) -> usize {
-        lock_or_recover(&self.state).pending.len()
+        let state = lock_or_recover(&self.state);
+        state.pending.len() + state.folder_retries.len()
     }
 
     /// Retained terminal attempts, for tests and diagnostics.
@@ -759,7 +790,7 @@ impl ConnectionAttempts {
     #[must_use]
     pub fn pending(&self) -> Vec<PendingConnectionAttempt> {
         let state = lock_or_recover(&self.state);
-        state
+        let mut pending: Vec<_> = state
             .pending
             .keys()
             .filter_map(|leader| {
@@ -770,7 +801,10 @@ impl ConnectionAttempts {
                     .unwrap_or(*leader);
                 pending_view(&state, *leader, named)
             })
-            .collect()
+            .chain(state.folder_retries.values().map(FolderRetry::pending))
+            .collect();
+        pending.sort_unstable_by_key(|pending| pending.attempt);
+        pending
     }
 
     /// Every retained terminal attempt, oldest first.
@@ -805,6 +839,9 @@ impl ConnectionAttempts {
     #[must_use]
     pub fn pending_attempt(&self, attempt: u64) -> Option<PendingConnectionAttempt> {
         let state = lock_or_recover(&self.state);
+        if let Some(retry) = state.folder_retries.get(&attempt) {
+            return Some(retry.pending());
+        }
         let leader = *state.members.get(&attempt)?;
         pending_view(&state, leader, attempt)
     }
@@ -894,7 +931,10 @@ impl ConnectionAttempts {
         store_secret: bool,
     ) -> std::result::Result<Admission, ConnectionAttemptError> {
         let mut state = lock_or_recover(&self.state);
-        if state.members.contains_key(&attempt) || state.in_flight.contains_key(&attempt) {
+        if state.members.contains_key(&attempt)
+            || state.folder_retries.contains_key(&attempt)
+            || state.in_flight.contains_key(&attempt)
+        {
             return Err(ConnectionAttemptError::NotFound { attempt });
         }
         let endpoint_name = endpoint_key(&endpoint);
@@ -942,13 +982,15 @@ impl ConnectionAttempts {
             .endpoints
             .get(&endpoint_name)
             .copied()
-            .filter(|leader| state.pending.contains_key(leader));
+            .filter(|leader| {
+                state.pending.contains_key(leader) || state.folder_retries.contains_key(leader)
+            });
         if mutating.is_some() {
             return Err(ConnectionAttemptError::EndpointBusy {
                 endpoint: endpoint_name,
             });
         }
-        if state.pending.len() >= MAX_PENDING_ATTEMPTS {
+        if state.resource_count() >= MAX_PENDING_ATTEMPTS {
             return Err(ConnectionAttemptError::Busy {
                 limit: MAX_PENDING_ATTEMPTS,
             });
@@ -990,6 +1032,7 @@ impl ConnectionAttempts {
             generation,
             endpoint,
             handle: AttemptHandle {
+                generation,
                 abandoned: Arc::new(AtomicBool::new(false)),
                 worker: None,
                 reported: false,
@@ -1002,11 +1045,71 @@ impl ConnectionAttempts {
         lock_or_recover(&self.state).in_flight.insert(
             work.attempt,
             AttemptHandle {
+                generation: work.generation,
                 abandoned: Arc::clone(&work.handle.abandoned),
                 worker: Some(worker),
                 reported: false,
             },
         );
+    }
+
+    fn admit_folder_retry(
+        &self,
+        retry: FolderRetry,
+    ) -> std::result::Result<AttemptWork, ConnectionAttemptError> {
+        let mut state = lock_or_recover(&self.state);
+        let attempt = retry.terminal.attempt;
+        let endpoint_name = endpoint_key(&retry.terminal.endpoint);
+        if state.members.contains_key(&attempt)
+            || state.folder_retries.contains_key(&attempt)
+            || state.in_flight.contains_key(&attempt)
+        {
+            return Err(ConnectionAttemptError::EndpointBusy {
+                endpoint: endpoint_name,
+            });
+        }
+        if state.endpoints.contains_key(&endpoint_name) {
+            return Err(ConnectionAttemptError::EndpointBusy {
+                endpoint: endpoint_name,
+            });
+        }
+        if state.resource_count() >= MAX_PENDING_ATTEMPTS {
+            return Err(ConnectionAttemptError::Busy {
+                limit: MAX_PENDING_ATTEMPTS,
+            });
+        }
+        let work = AttemptWork {
+            attempt,
+            generation: retry.terminal.generation,
+            endpoint: retry.terminal.endpoint.clone(),
+            handle: AttemptHandle {
+                generation: retry.terminal.generation,
+                abandoned: Arc::new(AtomicBool::new(false)),
+                worker: None,
+                reported: false,
+            },
+        };
+        state
+            .terminal
+            .retain(|terminal| terminal.attempt != attempt);
+        state.deadlines.insert(
+            attempt,
+            Instant::now() + retry.terminal.endpoint.kind.budget(),
+        );
+        state.endpoints.insert(endpoint_name, attempt);
+        state.folder_retries.insert(attempt, retry);
+        Self::bump_registry_generation(&mut state);
+        Ok(work)
+    }
+
+    fn rollback_folder_retry(&self, attempt: u64) {
+        let mut state = lock_or_recover(&self.state);
+        if let Some(retry) = state.folder_retries.remove(&attempt) {
+            state.deadlines.remove(&attempt);
+            state.endpoints.retain(|_, leader| *leader != attempt);
+            state.retain(retry.terminal);
+            Self::bump_registry_generation(&mut state);
+        }
     }
 
     /// Take every completion that has arrived and still addresses a pending
@@ -1019,6 +1122,7 @@ impl ConnectionAttempts {
             }
         }
         self.reap();
+        self.expire_due(Instant::now());
         applied
     }
 
@@ -1162,12 +1266,37 @@ impl ConnectionAttempts {
                 if pending.generation != completion.generation {
                     return None;
                 }
-                pending.stage = stage;
+                if pending.stage != stage {
+                    pending.stage = stage;
+                    Self::bump_registry_generation(&mut state);
+                }
                 None
             }
             AttemptStatus::Done(done) => {
-                if let Some(handle) = state.in_flight.get_mut(&completion.attempt) {
+                if let Some(handle) = state
+                    .in_flight
+                    .get_mut(&completion.attempt)
+                    .filter(|handle| handle.generation == completion.generation)
+                {
                     handle.reported = true;
+                }
+                if matches!(done, AttemptDone::FolderListed(_)) {
+                    let retry = state.folder_retries.get(&completion.attempt)?;
+                    if retry.terminal.generation != completion.generation {
+                        return None;
+                    }
+                    let action = retry.terminal.action;
+                    state.deadlines.remove(&completion.attempt);
+                    // Keep the owner pinned until its reconciliation turn:
+                    // an earlier connected result may prune held credentials.
+                    return Some(AppliedCompletion {
+                        generation: completion.generation,
+                        endpoint: None,
+                        action,
+                        subscribers: Vec::new(),
+                        done,
+                        verdict: AppliedVerdict::FolderRetry(completion.attempt),
+                    });
                 }
                 if state.abandoned.remove(&completion.attempt) {
                     // The abandoned arm never builds a terminal record (its
@@ -1228,6 +1357,13 @@ impl ConnectionAttempts {
     /// observation ends and the late report reconciles catalogue truth.
     fn abandon(&self, attempt: u64) -> Option<TerminalConnectionAttempt> {
         let mut state = lock_or_recover(&self.state);
+        if state.folder_retries.contains_key(&attempt) {
+            return finish_folder_retry(
+                &mut state,
+                attempt,
+                "folder listing retry was cancelled".to_owned(),
+            );
+        }
         let leader = *state.members.get(&attempt)?;
         let pending = state.pending.get(&leader)?.clone();
         let remaining = {
@@ -1287,6 +1423,24 @@ impl ConnectionAttempts {
                 ConnectionAttemptOpen::NotConnected,
             );
         }
+        let due: Vec<u64> = state
+            .folder_retries
+            .keys()
+            .copied()
+            .filter(|attempt| {
+                state
+                    .deadlines
+                    .get(attempt)
+                    .is_some_and(|deadline| *deadline <= now)
+            })
+            .collect();
+        for attempt in due {
+            finish_folder_retry(
+                &mut state,
+                attempt,
+                "folder listing retry exceeded its deadline".to_owned(),
+            );
+        }
     }
 
     /// Abandon every pending attempt and mark every worker abandoned.
@@ -1298,6 +1452,7 @@ impl ConnectionAttempts {
     pub(super) fn abandon_all(&self) {
         let mut state = lock_or_recover(&self.state);
         state.pending.clear();
+        state.folder_retries.clear();
         state.subscribers.clear();
         state.members.clear();
         state.groups.clear();
@@ -1330,6 +1485,7 @@ impl ConnectionAttempts {
             .terminal
             .iter()
             .map(|retained| retained.attempt)
+            .chain(state.folder_retries.keys().copied())
             .collect();
         state
             .secrets
@@ -1426,6 +1582,16 @@ fn settle_deadline(budget: Duration, attempt: Option<Instant>, now: Instant) -> 
 /// the window's `truncated` flag names a dropped outcome rather than the cap
 /// merely being reached.
 impl AttemptState {
+    /// A pending worker appears in more than one map; charge it only once.
+    fn resource_count(&self) -> usize {
+        self.pending
+            .keys()
+            .chain(self.folder_retries.keys())
+            .chain(self.in_flight.keys())
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
     fn retain(&mut self, outcome: TerminalConnectionAttempt) {
         self.terminal
             .retain(|retained| retained.attempt != outcome.attempt);
@@ -1435,6 +1601,28 @@ impl AttemptState {
         }
         self.terminal.push(outcome);
     }
+}
+
+/// Stop only the folder observation. A held provider reports later so its
+/// handle remains charged and cannot be replaced before it has been reaped.
+fn finish_folder_retry(
+    state: &mut AttemptState,
+    attempt: u64,
+    reason: String,
+) -> Option<TerminalConnectionAttempt> {
+    let retry = state.folder_retries.remove(&attempt)?;
+    let mut terminal = retry.terminal;
+    if let Some(folder) = &mut terminal.folder {
+        folder.access = Err(reason);
+    }
+    if let Some(handle) = state.in_flight.get(&attempt) {
+        handle.abandoned.store(true, Ordering::Release);
+    }
+    state.deadlines.remove(&attempt);
+    state.endpoints.retain(|_, leader| *leader != attempt);
+    state.retain(terminal.clone());
+    ConnectionAttempts::bump_registry_generation(state);
+    Some(terminal)
 }
 
 /// Retire one pending group with the same typed outcome for every remaining
@@ -1510,8 +1698,11 @@ fn coalesce_key(
     endpoint_name: &str,
     auth: AttemptAuthContext,
     action: ConnectionAttemptAction,
-) -> String {
-    format!("{endpoint_name}|{}|{}", action.as_str(), auth.tag())
+) -> (String, Option<std::path::PathBuf>) {
+    (
+        format!("{endpoint_name}|{}|{}", action.as_str(), auth.tag()),
+        auth.known_hosts_path,
+    )
 }
 
 /// Canonical identity of the endpoint and account this attempt mutates.
@@ -1707,8 +1898,8 @@ pub struct ConnectionAttemptBeginArgs {
     #[serde(skip)]
     pub(super) command_id: Option<String>,
     /// Internal: OpenSSH-format known_hosts path for an SFTP route. The wire
-    /// `connections.attempt.begin` leaves it `None` (provider default); the
-    /// legacy `locations.connect` threads its own resolved path through here.
+    /// `connections.attempt.begin` cannot supply it; admission resolves the
+    /// host-owned default. Legacy routes may supply an internal override.
     #[serde(skip)]
     pub(super) known_hosts_path: Option<std::path::PathBuf>,
     /// Internal: project this attempt's result into the legacy SMB assist
@@ -1843,6 +2034,51 @@ impl ConnectionAttemptSaveIntent {
 fn reconcile_resolved(ws: &mut Workspace, applied: Vec<AppliedCompletion>) -> usize {
     let mut count = 0;
     for completion in applied {
+        if let AppliedVerdict::FolderRetry(attempt) = completion.verdict {
+            let AttemptDone::FolderListed(access) = completion.done else {
+                continue;
+            };
+            let retry = {
+                let mut state = lock_or_recover(&ws.connection_attempts.state);
+                if state
+                    .folder_retries
+                    .get(&attempt)
+                    .is_none_or(|retry| retry.terminal.generation != completion.generation)
+                {
+                    continue;
+                }
+                let Some(retry) = state.folder_retries.remove(&attempt) else {
+                    continue;
+                };
+                state.endpoints.retain(|_, leader| *leader != attempt);
+                retry
+            };
+            let mount = VPath::from_os_path(&retry.location.root).ok();
+            let same_mount = ws
+                .list_locations(false)
+                .iter()
+                .any(|location| location == &retry.location)
+                && ws.remote_route_identities.get(&retry.location.id) == retry.identity.as_ref()
+                && mount
+                    .and_then(|mount| ws.mounts.resolve(&mount).ok())
+                    .is_some_and(|(provider, target)| {
+                        Arc::ptr_eq(&provider, &retry.provider) && target == retry.target
+                    });
+            let mut terminal = retry.terminal;
+            if let Some(folder) = &mut terminal.folder {
+                folder.access = if same_mount {
+                    access
+                } else {
+                    Err(
+                        "the mounted folder changed during the listing retry; retry explicitly"
+                            .to_owned(),
+                    )
+                };
+            }
+            ws.connection_attempts.retain_terminal(terminal);
+            count += 1;
+            continue;
+        }
         if matches!(completion.verdict, AppliedVerdict::Abandoned) {
             // The attempt is cancelled: nothing is registered and nothing is
             // navigated, but the platform may have mounted the share anyway.
@@ -1939,7 +2175,7 @@ fn apply_attempt_completion(ws: &mut Workspace, completion: AppliedCompletion) -
             opener.as_ref().err().map(ToString::to_string),
         ),
         AttemptDone::Failed(failure) => Err(failure),
-        AttemptDone::Abandoned => return None,
+        AttemptDone::Abandoned | AttemptDone::FolderListed(_) => return None,
     };
 
     // Explicit consent belongs to a subscriber, not to the shared transport:
@@ -2346,6 +2582,9 @@ impl Workspace {
             ));
         }
         let kind = ConnectionAttemptKind::from_wire(&args.kind)?;
+        if kind == ConnectionAttemptKind::Sftp && args.known_hosts_path.is_none() {
+            args.known_hosts_path = self.connection_known_hosts_path().map(ToOwned::to_owned);
+        }
         let action = match &args.action {
             Some(raw) => ConnectionAttemptAction::from_wire(raw)?,
             None => ConnectionAttemptAction::ConnectAndOpen,
@@ -2715,8 +2954,9 @@ impl Workspace {
         })
     }
 
-    /// `connections.attempt.retry_listing`: open the target folder of an
-    /// attempt that already authenticated, and report the folder half again.
+    /// Admit an off-lock listing probe for a failed folder half. Success here
+    /// means admission; queries report Pending Opening until the worker's
+    /// folder result replaces that half, without repeating authentication.
     ///
     /// The server is not re-authenticated: a denied folder keeps its own typed
     /// reason and is never reclassified as an offline endpoint.
@@ -2738,37 +2978,64 @@ impl Workspace {
                 format!("connection attempt {attempt} has no target folder to list"),
             )
         })?;
+        if folder.location != id || folder.access.is_ok() {
+            return Err(begin_argument_error(
+                "connections.attempt.retry_listing",
+                "only the failed folder of this successful connection can be retried",
+            ));
+        }
         let location = self
             .list_locations(false)
             .into_iter()
             .find(|candidate| candidate.id == id)
             .ok_or_else(|| CoreError::UnknownLocation(id.clone()))?;
         let target = VPath::from_os_path(&location.root).map_err(CoreError::Path)?;
-        // Retry *listing* means enumerating the folder, not merely resolving
-        // it: a folder that refuses enumeration keeps its typed denial.
-        let provider = self.vfs_provider();
-        let access = provider
-            .metadata(&target)
-            .and_then(|_| provider.list(&target, helm_vfs::ListOptions::default()))
-            .map(|_| ())
-            .map_err(|err| err.to_string());
-        let retried = ConnectionAttemptFolder {
-            location: folder.location,
-            root: folder.root,
-            access,
+        let (provider, target) = self.mounts.resolve(&target).map_err(CoreError::Vfs)?;
+        let retry = FolderRetry {
+            terminal,
+            identity: self.remote_route_identities.get(&id).cloned(),
+            location,
+            provider: Arc::clone(&provider),
+            target: target.clone(),
         };
-        self.connection_attempts
-            .update_terminal(attempt, |terminal| terminal.folder = Some(retried.clone()));
-        match retried.access {
-            Ok(()) => Ok(()),
-            Err(reason) => Err(begin_argument_error(
-                "connections.attempt.retry_listing",
-                format!(
-                    "the target folder `{}` still cannot be listed: {reason}",
-                    retried.root
-                ),
-            )),
-        }
+        let work = self
+            .connection_attempts
+            .admit_folder_retry(retry)
+            .map_err(attempt_core_error)?;
+        let generation = work.generation;
+        let abandoned = Arc::clone(&work.handle.abandoned);
+        let tx = self.connection_attempts.tx.clone();
+        let worker = thread::Builder::new()
+            .name("helm-connection-folder-retry".to_owned())
+            .spawn(move || {
+                let access = if abandoned.load(Ordering::Acquire) {
+                    Err("folder listing retry was cancelled".to_owned())
+                } else {
+                    provider
+                        .metadata(&target)
+                        .map_err(|err| err.to_string())
+                        .and_then(|_| {
+                            if abandoned.load(Ordering::Acquire) {
+                                return Err("folder listing retry was cancelled".to_owned());
+                            }
+                            provider
+                                .list(&target, helm_vfs::ListOptions::default())
+                                .map(|_| ())
+                                .map_err(|err| err.to_string())
+                        })
+                };
+                let _ = tx.send(AttemptCompletion {
+                    attempt,
+                    generation,
+                    status: AttemptStatus::Done(AttemptDone::FolderListed(access)),
+                });
+            })
+            .map_err(|err| {
+                self.connection_attempts.rollback_folder_retry(attempt);
+                attempt_core_error(ConnectionAttemptError::WorkerSpawn(err.to_string()))
+            })?;
+        self.connection_attempts.adopt(&work, worker);
+        Ok(())
     }
 
     /// `connections.attempt.retry_open`: open the location a finished attempt
@@ -2860,8 +3127,11 @@ impl Workspace {
     /// registered here, the SMB mount is located here, and only a
     /// still-matching captured tab is navigated here.
     pub fn take_attempt_completions(&mut self) -> usize {
+        let before = self.connection_attempts.generation();
         let applied = self.connection_attempts.drain();
-        reconcile_resolved(self, applied)
+        let _ = reconcile_resolved(self, applied);
+        usize::try_from(self.connection_attempts.generation().saturating_sub(before))
+            .unwrap_or(usize::MAX)
     }
 
     /// Wait for outstanding attempt workers, applying each completion.
@@ -3479,6 +3749,1284 @@ mod tests {
 
     fn failed(name: &str, err: &CoreError) -> String {
         format!("{name} failed: {err}")
+    }
+
+    #[test]
+    fn tui_6_4_registered_begin_preserves_owned_trust_path() {
+        let server = helm_vfs::sftp_fixture::FixtureServer::start(&[(
+            "owned-trust.txt",
+            helm_vfs::sftp_fixture::FixtureNode::File(b"owned trust marker"),
+        )]);
+        let dir = tempfile::tempdir().expect("isolated trust directory");
+        let known = dir.path().join("known_hosts");
+        server.write_known_hosts(&known);
+        let original = std::fs::read(&known).expect("pinned key bytes");
+        let host = server.addr().ip().to_string();
+        let port = server.addr().port();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let mut ws = empty_workspace();
+        ws.set_credential_store(Arc::new(FakeCredentialStore::new()));
+        let paths = Arc::clone(&observed);
+        let expected = known.clone();
+        ws.set_sftp_connector(Arc::new(StubSftpConnector::new(move |options| {
+            lock_or_recover(&paths).push(options.known_hosts_path.clone());
+            // Refuse before the provider can consult ambient OpenSSH state.
+            if options.known_hosts_path.as_ref() != Some(&expected) {
+                return Err(helm_vfs::VfsError::Unsupported {
+                    op: "missing owned trust path",
+                });
+            }
+            StubSftpConnector::connect(options)
+        })));
+        let registry = crate::build_registry().expect("registry");
+        registry
+            .dispatch(
+                &mut ws,
+                "locations.connect",
+                serde_json::json!({
+                    "host": host, "port": port, "username": FIXTURE_USER,
+                    "password": FIXTURE_PASS, "known_hosts_path": known,
+                    "remote_root": "/", "store_password": false,
+                }),
+            )
+            .expect("legacy registered connect consumes the isolated pinned key");
+        assert_eq!(*lock_or_recover(&observed), vec![Some(known.clone())]);
+        assert_eq!(std::fs::read(&known).expect("trust bytes"), original);
+
+        let mut args = sftp_args(64, &host, port, FIXTURE_USER, FIXTURE_PASS);
+        args.insecure_accept_any_host_key = false;
+        ws.set_folder_connection_options(crate::workspace::AutoReconnectOptions {
+            known_hosts_path: Some(known.clone()),
+            ..crate::workspace::AutoReconnectOptions::default()
+        });
+        registry
+            .dispatch(
+                &mut ws,
+                "connections.attempt.begin",
+                serde_json::to_value(args).expect("wire request"),
+            )
+            .expect("addressed admission");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+        assert_eq!(std::fs::read(&known).expect("trust bytes"), original);
+        assert_eq!(
+            *lock_or_recover(&observed),
+            vec![Some(known.clone()), Some(known)],
+            "registered addressed Begin must preserve the owned trust path consumed by legacy connect"
+        );
+        assert!(ws
+            .connection_attempts()
+            .terminal_attempt(64)
+            .expect("terminal")
+            .connection
+            .is_ok());
+        let location = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| {
+                location.id
+                    == *ws
+                        .connection_attempts()
+                        .terminal_attempt(64)
+                        .expect("terminal")
+                        .connection
+                        .as_ref()
+                        .expect("connected")
+            })
+            .expect("registered location");
+        let mut marker = VPath::from_os_path(&location.root).expect("remote root");
+        marker.push("owned-trust.txt".into());
+        assert_eq!(
+            ws.vfs_provider()
+                .read(&marker)
+                .expect("real remote marker")
+                .read_to_end()
+                .expect("bytes"),
+            b"owned trust marker"
+        );
+    }
+
+    #[test]
+    fn tui_6_4_trust_context_internal_override_precedes_default() {
+        let server = helm_vfs::sftp_fixture::FixtureServer::start(&[(
+            "marker",
+            helm_vfs::sftp_fixture::FixtureNode::File(b"explicit override bytes"),
+        )]);
+        let dir = tempfile::tempdir().expect("isolated trust");
+        let pinned = dir.path().join("pinned");
+        let wrong = dir.path().join("wrong");
+        server.write_known_hosts(&pinned);
+        std::fs::write(&wrong, b"").expect("untrusted default");
+        let bytes = std::fs::read(&pinned).expect("pinned bytes");
+        let mut ws = empty_workspace();
+        ws.set_credential_store(Arc::new(FakeCredentialStore::new()));
+        ws.set_folder_connection_options(crate::workspace::AutoReconnectOptions {
+            known_hosts_path: Some(wrong.clone()),
+            ..Default::default()
+        });
+        let expected = pinned.clone();
+        ws.set_sftp_connector(Arc::new(StubSftpConnector::new(move |options| {
+            if options.known_hosts_path.as_ref() != Some(&expected) {
+                return Err(helm_vfs::VfsError::Unsupported {
+                    op: "incorrect internal override",
+                });
+            }
+            StubSftpConnector::connect(options)
+        })));
+        crate::build_registry()
+            .expect("registry")
+            .dispatch(
+                &mut ws,
+                "locations.connect",
+                serde_json::json!({
+                    "host": server.addr().ip().to_string(), "port": server.addr().port(),
+                    "username": FIXTURE_USER, "password": FIXTURE_PASS, "known_hosts_path": pinned,
+                }),
+            )
+            .expect("legacy override");
+        let location = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| location.kind == LocationKind::Remote)
+            .expect("mounted");
+        let mut path = VPath::from_os_path(&location.root).expect("root");
+        path.push("marker".into());
+        assert_eq!(
+            ws.vfs_provider()
+                .read(&path)
+                .expect("read")
+                .read_to_end()
+                .expect("bytes"),
+            b"explicit override bytes"
+        );
+        assert_eq!(std::fs::read(&pinned).expect("trust bytes"), bytes);
+        assert_eq!(std::fs::read(&wrong).expect("default bytes"), b"");
+    }
+
+    #[test]
+    fn tui_6_4_trust_context_refusals_do_not_inherit_folder_flags() {
+        let server = helm_vfs::sftp_fixture::FixtureServer::start(&[]);
+        let foreign = helm_vfs::sftp_fixture::FixtureServer::start(&[]);
+        for changed in [false, true] {
+            let dir = tempfile::tempdir().expect("isolated trust");
+            let known = dir.path().join("known_hosts");
+            let host = server.addr().ip().to_string();
+            let port = server.addr().port();
+            let original = if changed {
+                format!(
+                    "[{host}]:{port} {}\n",
+                    foreign.host_public_key().to_openssh().expect("foreign key")
+                )
+                .into_bytes()
+            } else {
+                Vec::new()
+            };
+            std::fs::write(&known, &original).expect("isolated trust bytes");
+            let credentials = Arc::new(FakeCredentialStore::new());
+            let mut ws = empty_workspace();
+            ws.set_credential_store(Arc::clone(&credentials) as Arc<dyn CredentialStore>);
+            let records = dir.path().join("connections.toml");
+            ws.set_connection_store(ConnectionStore::at(&records));
+            ws.set_folder_connection_options(crate::workspace::AutoReconnectOptions {
+                known_hosts_path: Some(known.clone()),
+                accept_new_host_key: true,
+                insecure_accept_any_host_key: true,
+            });
+            let expected = known.clone();
+            ws.set_sftp_connector(Arc::new(StubSftpConnector::new(move |options| {
+                // Guard the consumer before any ambient trust-file I/O.
+                if options.known_hosts_path.as_ref() != Some(&expected) {
+                    return Err(helm_vfs::VfsError::Unsupported {
+                        op: "missing configured trust file",
+                    });
+                }
+                assert!(
+                    !options.insecure_accept_any_host_key,
+                    "folder insecure flag must not be inherited"
+                );
+                assert_eq!(
+                    options.accept_new_host_key, changed,
+                    "only per-attempt explicit trust is inherited"
+                );
+                StubSftpConnector::connect(options)
+            })));
+            let before = ws
+                .column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("local pane")
+                .path()
+                .clone();
+            crate::build_registry().expect("registry").dispatch(&mut ws, "connections.attempt.begin", serde_json::json!({
+                "attempt": 671, "kind": "sftp", "host": host, "port": port, "username": FIXTURE_USER,
+                "password": FIXTURE_PASS, "pane": "left", "store_secret": true, "accept_new_host_key": changed,
+                "known_hosts_path": dir.path().join("malicious-wire-path"),
+                "save": {"nickname": "must-not-save", "host": host, "port": port, "username": FIXTURE_USER}
+            })).expect("admit");
+            ws.settle_pending_attempts(Duration::from_secs(10));
+            let terminal = ws
+                .connection_attempts()
+                .terminal_attempt(671)
+                .expect("terminal");
+            let refused = if changed {
+                matches!(
+                    &terminal.connection,
+                    Err(ConnectionAttemptFailure::ProviderTyped(
+                        helm_vfs::VfsError::HostKeyMismatch { .. }
+                    ))
+                )
+            } else {
+                matches!(
+                    &terminal.connection,
+                    Err(ConnectionAttemptFailure::ProviderTyped(
+                        helm_vfs::VfsError::HostKeyUntrusted { .. }
+                    ))
+                )
+            };
+            assert!(
+                refused,
+                "actual provider must preserve typed host-key refusal"
+            );
+            assert_eq!(std::fs::read(&known).expect("trust bytes"), original);
+            assert!(ws
+                .list_locations(false)
+                .iter()
+                .all(|location| location.kind != LocationKind::Remote));
+            assert_eq!(
+                ws.column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("pane")
+                    .path(),
+                &before
+            );
+            assert!(!credentials
+                .has(SFTP_SERVICE, &sftp_account(FIXTURE_USER, &host, port))
+                .expect("credential state"));
+            assert!(!records.exists());
+        }
+    }
+
+    #[test]
+    fn tui_6_4_trust_context_internal_paths_do_not_share() {
+        let dir = tempfile::tempdir().expect("isolated context");
+        let first = dir.path().join("first_known_hosts");
+        let second = dir.path().join("second_known_hosts");
+        let mut ws = empty_workspace();
+        ws.set_credential_store(Arc::new(FakeCredentialStore::new()));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        ws.set_sftp_connector(Arc::new(StubSftpConnector::new(move |options| {
+            entered_tx
+                .send(options.known_hosts_path)
+                .expect("observed path");
+            lock_or_recover(&release_rx)
+                .recv_timeout(Duration::from_secs(10))
+                .expect("release worker");
+            Err(helm_vfs::VfsError::Unsupported {
+                op: "held context fixture",
+            })
+        })));
+        let request = |attempt, path| {
+            let mut args = sftp_args(attempt, "isolated.invalid", 22, FIXTURE_USER, FIXTURE_PASS);
+            args.insecure_accept_any_host_key = false;
+            args.known_hosts_path = Some(path);
+            args
+        };
+        ws.begin_connection_attempt(request(651, first.clone()))
+            .expect("first");
+        let observed = entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker entered");
+        let same = ws.begin_connection_attempt(request(652, first.clone()));
+        let subscribers = ws
+            .connection_attempts()
+            .pending_attempt(651)
+            .expect("pending")
+            .subscribers;
+        let different = ws.begin_connection_attempt(request(653, second));
+        release_tx.send(()).expect("release");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+        assert_eq!(observed, Some(first));
+        assert!(same.is_ok());
+        assert_eq!(subscribers, 2);
+        assert!(
+            matches!(
+                different,
+                Err(CoreError::ConnectionAttemptEndpointBusy { .. })
+            ),
+            "different internal trust authorities must refuse sharing"
+        );
+        assert!(ws.connection_attempts().terminal_attempt(653).is_none());
+    }
+
+    #[test]
+    fn tui_6_4_trust_context_unconfigured_wire_path_stays_skipped() {
+        let mut ws = empty_workspace();
+        ws.set_credential_store(Arc::new(FakeCredentialStore::new()));
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let paths = Arc::clone(&observed);
+        ws.set_sftp_connector(Arc::new(StubSftpConnector::new(move |options| {
+            lock_or_recover(&paths).push((
+                options.known_hosts_path,
+                options.accept_new_host_key,
+                options.insecure_accept_any_host_key,
+            ));
+            // No provider/default-path I/O in this unconfigured discriminator.
+            Err(helm_vfs::VfsError::Unsupported {
+                op: "unconfigured fixture",
+            })
+        })));
+        crate::build_registry()
+            .expect("registry")
+            .dispatch(
+                &mut ws,
+                "connections.attempt.begin",
+                serde_json::json!({"attempt": 661, "kind": "sftp", "host": "isolated.invalid",
+                "username": FIXTURE_USER, "password": FIXTURE_PASS,
+                "known_hosts_path": "malicious-wire-path"}),
+            )
+            .expect("begin");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+        assert_eq!(*lock_or_recover(&observed), vec![(None, false, false)]);
+    }
+
+    #[test]
+    fn tui_6_4_trust_context_sharing_uses_captured_effective_path() {
+        let dir = tempfile::tempdir().expect("isolated context");
+        let first = dir.path().join("first_known_hosts");
+        let second = dir.path().join("second_known_hosts");
+        let mut ws = empty_workspace();
+        ws.set_credential_store(Arc::new(FakeCredentialStore::new()));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        ws.set_sftp_connector(Arc::new(StubSftpConnector::new(move |options| {
+            entered_tx
+                .send(options.known_hosts_path)
+                .expect("observed path");
+            lock_or_recover(&release_rx)
+                .recv_timeout(Duration::from_secs(10))
+                .expect("release worker");
+            Err(helm_vfs::VfsError::Unsupported {
+                op: "held context fixture",
+            })
+        })));
+        ws.set_folder_connection_options(crate::workspace::AutoReconnectOptions {
+            known_hosts_path: Some(first.clone()),
+            ..Default::default()
+        });
+        let registry = crate::build_registry().expect("registry");
+        let wire = |attempt| {
+            serde_json::json!({
+                "attempt": attempt, "kind": "sftp", "host": "isolated.invalid",
+                "username": FIXTURE_USER, "password": FIXTURE_PASS,
+            })
+        };
+        registry
+            .dispatch(&mut ws, "connections.attempt.begin", wire(641))
+            .expect("first");
+        let observed = entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker entered");
+        let same = registry.dispatch(&mut ws, "connections.attempt.begin", wire(642));
+        let subscribers = ws
+            .connection_attempts()
+            .pending_attempt(641)
+            .expect("pending")
+            .subscribers;
+        ws.set_folder_connection_options(crate::workspace::AutoReconnectOptions {
+            known_hosts_path: Some(second),
+            ..Default::default()
+        });
+        let different = registry.dispatch(&mut ws, "connections.attempt.begin", wire(643));
+        let pending = ws.connection_attempts().pending_count();
+        release_tx.send(()).expect("release");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+        assert!(same.is_ok(), "same effective trust context must share");
+        assert_eq!(subscribers, 2);
+        assert_eq!(pending, 1);
+        assert!(
+            different.is_err(),
+            "different effective trust context must refuse sharing"
+        );
+        assert_eq!(
+            observed,
+            Some(first),
+            "worker captures the first host-owned path"
+        );
+        assert!(ws.connection_attempts().terminal_attempt(643).is_none());
+    }
+
+    struct HeldRetryProvider {
+        inner: SftpProvider,
+        hold: Arc<std::sync::atomic::AtomicBool>,
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    struct FolderRetryScenario {
+        ws: Workspace,
+        server: helm_vfs::sftp_fixture::FixtureServer,
+        _trust: tempfile::TempDir,
+        credentials: Arc<FailingCredentialStore>,
+        hold: Arc<AtomicBool>,
+        entered: Receiver<()>,
+        release: Option<Sender<()>>,
+        connects: Arc<std::sync::atomic::AtomicUsize>,
+        original: TerminalConnectionAttempt,
+    }
+
+    impl FolderRetryScenario {
+        fn new() -> Self {
+            let server = helm_vfs::sftp_fixture::FixtureServer::start(&[(
+                "denied",
+                helm_vfs::sftp_fixture::FixtureNode::File(b"not a folder"),
+            )]);
+            let trust = tempfile::tempdir().expect("owned trust");
+            let known = trust.path().join("known_hosts");
+            server.write_known_hosts(&known);
+            let hold = Arc::new(AtomicBool::new(false));
+            let (entered_tx, entered) = std::sync::mpsc::channel();
+            let (release, release_rx) = std::sync::mpsc::channel();
+            let receiver = Arc::new(Mutex::new(Some(release_rx)));
+            let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let credentials = Arc::new(FailingCredentialStore::new());
+            let mut ws = empty_workspace();
+            ws.set_credential_store(Arc::clone(&credentials) as Arc<dyn CredentialStore>);
+            ws.set_folder_connection_options(crate::workspace::AutoReconnectOptions {
+                known_hosts_path: Some(known.clone()),
+                ..Default::default()
+            });
+            let worker_hold = Arc::clone(&hold);
+            let worker_connects = Arc::clone(&connects);
+            ws.set_sftp_connector(Arc::new(StubSftpConnector::new(move |options| {
+                if options.known_hosts_path.as_ref() != Some(&known) {
+                    return Err(helm_vfs::VfsError::Unsupported {
+                        op: "retry fixture requires owned trust",
+                    });
+                }
+                worker_connects.fetch_add(1, Ordering::SeqCst);
+                SftpProvider::connect(options).map(|inner| {
+                    Box::new(HeldRetryProvider {
+                        inner,
+                        hold: Arc::clone(&worker_hold),
+                        entered: entered_tx.clone(),
+                        release: Mutex::new(
+                            lock_or_recover(&receiver).take().expect("one transport"),
+                        ),
+                    }) as Box<dyn VfsProvider + Send + Sync>
+                })
+            })));
+            let host = server.addr().ip().to_string();
+            crate::build_registry().expect("registry").dispatch(&mut ws, "connections.attempt.begin", serde_json::json!({ "attempt": 711, "kind": "sftp", "host": host, "port": server.addr().port(), "username": FIXTURE_USER, "password": FIXTURE_PASS, "remote_root": "/denied", "pane": "left", "store_secret": true, "save": { "nickname": "owned retry", "kind": "sftp", "host": host, "username": FIXTURE_USER, "port": server.addr().port(), "remote_root": "/denied" } })).expect("registered Begin");
+            ws.settle_pending_attempts(Duration::from_secs(10));
+            let original = ws
+                .connection_attempts
+                .terminal_attempt(711)
+                .expect("terminal");
+            assert!(original.connection.is_ok());
+            assert!(original.folder.as_ref().expect("folder").access.is_err());
+            assert!(original.keychain.as_ref().expect("keychain").is_err());
+            assert!(original.save.as_ref().expect("save").is_err());
+            Self {
+                ws,
+                server,
+                _trust: trust,
+                credentials,
+                hold,
+                entered,
+                release: Some(release),
+                connects,
+                original,
+            }
+        }
+
+        fn recover_folder(&self) {
+            let folder = self.server.root_path().join("denied");
+            std::fs::remove_file(&folder).expect("replace owned fixture file");
+            std::fs::create_dir(&folder).expect("recovered fixture directory");
+            std::fs::write(
+                folder.join("recovered-marker"),
+                b"owned retry recovery\0bytes\n",
+            )
+            .expect("marker");
+        }
+
+        fn begin_held(&mut self) {
+            self.hold.store(true, Ordering::Release);
+            crate::build_registry()
+                .expect("registry")
+                .dispatch(
+                    &mut self.ws,
+                    "connections.attempt.retry_listing",
+                    serde_json::json!({"attempt": 711}),
+                )
+                .expect("retry admission");
+            self.entered
+                .recv_timeout(Duration::from_secs(10))
+                .expect("actual retry provider entry");
+        }
+
+        fn release_and_settle(&mut self) {
+            self.hold.store(false, Ordering::Release);
+            if let Some(release) = self.release.take() {
+                let _ = release.send(());
+            }
+            self.ws.settle_pending_attempts(Duration::from_secs(10));
+            assert_eq!(
+                self.ws.connection_attempts.in_flight_count(),
+                0,
+                "all retry workers reaped"
+            );
+        }
+
+        fn assert_other_halves(&self) -> TerminalConnectionAttempt {
+            let mut actual = self
+                .ws
+                .connection_attempts
+                .terminal_attempt(711)
+                .expect("original owner");
+            let result = actual.clone();
+            actual.folder = self.original.folder.clone();
+            assert_eq!(
+                actual, self.original,
+                "only the addressed folder half may change"
+            );
+            assert_eq!(self.connects.load(Ordering::SeqCst), 1, "no reconnect");
+            result
+        }
+    }
+
+    impl Drop for FolderRetryScenario {
+        fn drop(&mut self) {
+            self.hold.store(false, Ordering::Release);
+            if let Some(release) = self.release.take() {
+                let _ = release.send(());
+            }
+            self.ws.settle_pending_attempts(Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn tui_6_4_folder_retry_retention_preserves_owner_halves_and_live_secret() {
+        let mut fixture = FolderRetryScenario::new();
+        fixture.recover_folder();
+        fixture.begin_held();
+        let registry = crate::build_registry().expect("registry");
+        for attempt in 1200..1200 + MAX_RETAINED_ATTEMPTS as u64 + 1 {
+            registry.dispatch(&mut fixture.ws, "connections.attempt.begin", serde_json::json!({ "attempt": attempt, "action": "save_only", "kind": "sftp", "host": "other.fixture", "save": { "nickname": "separate save", "host": "other.fixture", "kind": "sftp" } })).expect("separate local terminal");
+        }
+        let pending_owner = fixture.ws.connection_attempts.pending_attempt(711);
+        let secret_survived = fixture.ws.connection_attempts.held_secret(711).is_some();
+        let retention = fixture.ws.connection_attempts.retained_count();
+        fixture.release_and_settle();
+        let result = fixture.assert_other_halves();
+        assert!(
+            pending_owner.is_some(),
+            "terminal retention cannot evict pending retry"
+        );
+        assert!(
+            secret_survived,
+            "another completion cannot prune the retry's authenticated credential"
+        );
+        assert_eq!(retention, MAX_RETAINED_ATTEMPTS);
+        assert!(result.folder.as_ref().expect("folder").access.is_ok());
+        let location = fixture
+            .ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| Some(&location.id) == result.connection.as_ref().ok())
+            .expect("same mount");
+        let mut target = VPath::from_os_path(&location.root).expect("mount");
+        target.push("recovered-marker".into());
+        assert_eq!(
+            fixture
+                .ws
+                .vfs_provider()
+                .read(&target)
+                .expect("mounted marker")
+                .read_to_end()
+                .expect("bytes"),
+            b"owned retry recovery\0bytes\n"
+        );
+        fixture.credentials.recover();
+        registry
+            .dispatch(
+                &mut fixture.ws,
+                "connections.attempt.retry_keychain",
+                serde_json::json!({"attempt": 711, "store_secret": true}),
+            )
+            .expect("original live credential retry");
+        assert!(
+            fixture
+                .credentials
+                .get(
+                    SFTP_SERVICE,
+                    &sftp_account(
+                        FIXTURE_USER,
+                        &fixture.server.addr().ip().to_string(),
+                        fixture.server.addr().port()
+                    )
+                )
+                .is_ok_and(|secret| secret == FIXTURE_PASS),
+            "only the authenticated credential is stored"
+        );
+    }
+
+    fn assert_folder_retry_stops_only_folder(cancel: bool) {
+        let mut fixture = FolderRetryScenario::new();
+        fixture.recover_folder();
+        fixture.begin_held();
+        let registry = crate::build_registry().expect("registry");
+        let expiry_observed = if cancel {
+            registry
+                .dispatch(
+                    &mut fixture.ws,
+                    "connections.attempt.cancel",
+                    serde_json::json!({"attempt": 711}),
+                )
+                .expect("cancel only listing");
+            true
+        } else {
+            lock_or_recover(&fixture.ws.connection_attempts.state)
+                .deadlines
+                .insert(711, Instant::now());
+            fixture.ws.take_attempt_completions() > 0
+        };
+        let stopped = fixture.ws.connection_attempts.terminal_attempt(711);
+        let refused = registry.dispatch(
+            &mut fixture.ws,
+            "connections.attempt.retry_listing",
+            serde_json::json!({"attempt": 711}),
+        );
+        let charged = lock_or_recover(&fixture.ws.connection_attempts.state).resource_count();
+        fixture.release_and_settle();
+        assert!(
+            matches!(
+                refused,
+                Err(CoreError::ConnectionAttemptEndpointBusy { .. })
+            ),
+            "the recorded owner is busy awaiting worker cleanup, not unknown"
+        );
+        assert!(expiry_observed, "expiry is an actual registry mutation");
+        assert_eq!(
+            charged, 1,
+            "an abandoned worker remains charged exactly once"
+        );
+        assert_eq!(
+            Some(fixture.assert_other_halves()),
+            stopped,
+            "late success cannot replace cancellation/deadline"
+        );
+        assert!(stopped
+            .expect("stopped folder")
+            .folder
+            .expect("folder")
+            .access
+            .is_err());
+    }
+
+    #[test]
+    fn tui_6_4_folder_retry_cancel_preserves_halves_and_reaps_late_work() {
+        assert_folder_retry_stops_only_folder(true);
+    }
+
+    #[test]
+    fn tui_6_4_folder_retry_deadline_preserves_halves_and_reaps_late_work() {
+        assert_folder_retry_stops_only_folder(false);
+    }
+
+    #[test]
+    fn tui_6_4_folder_retry_exact_mount_replacement_or_removal_cannot_publish_success() {
+        let mut refused = Vec::new();
+        for replace in [true, false] {
+            let mut fixture = FolderRetryScenario::new();
+            fixture.recover_folder();
+            fixture.begin_held();
+            let id = fixture
+                .original
+                .connection
+                .as_ref()
+                .expect("connection")
+                .clone();
+            let location = fixture
+                .ws
+                .list_locations(false)
+                .into_iter()
+                .find(|location| location.id == id)
+                .expect("location");
+            let identity = fixture.ws.remote_route_identities.get(&id).cloned();
+            if replace {
+                fixture
+                    .ws
+                    .register_remote(
+                        location.clone(),
+                        Arc::new(
+                            FakeVfs::builder()
+                                .dir("/")
+                                .file_with_content("/replacement-marker", b"replacement bytes")
+                                .build(),
+                        ),
+                    )
+                    .expect("replacement mount");
+                if let Some(identity) = identity {
+                    fixture
+                        .ws
+                        .remote_route_identities
+                        .insert(id.clone(), identity);
+                }
+            } else {
+                crate::build_registry()
+                    .expect("registry")
+                    .dispatch(
+                        &mut fixture.ws,
+                        "locations.disconnect",
+                        serde_json::json!({"id": id}),
+                    )
+                    .expect("remove addressed mount");
+            }
+            fixture.release_and_settle();
+            let result = fixture.assert_other_halves();
+            refused.push(result.folder.expect("folder").access.is_err());
+            if replace {
+                let mut target = VPath::from_os_path(&location.root).expect("root");
+                target.push("replacement-marker".into());
+                assert_eq!(
+                    fixture
+                        .ws
+                        .vfs_provider()
+                        .read(&target)
+                        .expect("replacement read")
+                        .read_to_end()
+                        .expect("bytes"),
+                    b"replacement bytes"
+                );
+            } else {
+                assert!(!fixture
+                    .ws
+                    .list_locations(false)
+                    .iter()
+                    .any(|location| location.id == id));
+            }
+        }
+        assert_eq!(refused, vec![true, true], "a successful captured provider probe cannot bless either a replacement or a missing mount");
+    }
+
+    #[test]
+    fn tui_6_4_folder_retry_shares_unique_bounded_capacity_with_unreaped_workers() {
+        struct ReleaseOpener(Arc<HeldOpener>);
+        impl Drop for ReleaseOpener {
+            fn drop(&mut self) {
+                self.0.release_all();
+            }
+        }
+        let mut fixture = FolderRetryScenario::new();
+        fixture.recover_folder();
+        fixture.begin_held();
+        let opener = Arc::new(HeldOpener::default());
+        for invoke in 0..MAX_PENDING_ATTEMPTS - 1 {
+            opener.hold_invoke(invoke);
+        }
+        let _release_opener = ReleaseOpener(Arc::clone(&opener));
+        fixture
+            .ws
+            .set_system_opener(Arc::clone(&opener) as Arc<dyn SystemOpener>);
+        let registry = crate::build_registry().expect("registry");
+        let mut admitted = Vec::new();
+        let attempts = 1200..1200 + MAX_PENDING_ATTEMPTS as u64 - 1;
+        for attempt in attempts.clone() {
+            let result = registry.dispatch(&mut fixture.ws, "connections.attempt.begin", serde_json::json!({"attempt": attempt, "kind": "smb", "host": format!("capacity-{attempt}.fixture"), "share": "Public"}));
+            admitted.push(result.is_ok());
+        }
+        opener.wait_holding(admitted.iter().filter(|accepted| **accepted).count());
+        let full_count = lock_or_recover(&fixture.ws.connection_attempts.state).resource_count();
+        let pending_order: Vec<u64> = fixture
+            .ws
+            .connection_attempts
+            .pending()
+            .into_iter()
+            .map(|pending| pending.attempt)
+            .collect();
+        let overflow = registry.dispatch(&mut fixture.ws, "connections.attempt.begin", serde_json::json!({"attempt": 801, "kind": "smb", "host": "overflow.fixture", "share": "Public"}));
+        for attempt in attempts.clone() {
+            let _ = registry.dispatch(
+                &mut fixture.ws,
+                "connections.attempt.cancel",
+                serde_json::json!({"attempt": attempt}),
+            );
+        }
+        let abandoned_count =
+            lock_or_recover(&fixture.ws.connection_attempts.state).resource_count();
+        let abandoned_overflow = registry.dispatch(&mut fixture.ws, "connections.attempt.begin", serde_json::json!({"attempt": 802, "kind": "smb", "host": "abandoned-overflow.fixture", "share": "Public"}));
+        opener.release_all();
+        fixture.release_and_settle();
+        assert!(
+            admitted.iter().all(|accepted| *accepted),
+            "each pending worker is charged once"
+        );
+        assert_eq!(full_count, MAX_PENDING_ATTEMPTS);
+        assert_eq!(abandoned_count, MAX_PENDING_ATTEMPTS);
+        let mut expected_order: Vec<u64> = std::iter::once(fixture.original.attempt)
+            .chain(attempts)
+            .collect();
+        expected_order.sort_unstable();
+        assert_eq!(
+            pending_order, expected_order,
+            "retry projection preserves the existing oldest-ID order"
+        );
+        assert!(
+            overflow.is_err() && abandoned_overflow.is_err(),
+            "pending and cancelled unreaped workers share the bounded resource budget"
+        );
+        assert!(fixture
+            .assert_other_halves()
+            .folder
+            .expect("folder")
+            .access
+            .is_ok());
+    }
+
+    #[test]
+    fn tui_6_4_folder_retry_drop_cancels_owned_worker_without_publication() {
+        let mut fixture = FolderRetryScenario::new();
+        fixture.recover_folder();
+        fixture.begin_held();
+        let handle = lock_or_recover(&fixture.ws.connection_attempts.state)
+            .in_flight
+            .get_mut(&711)
+            .expect("owned worker")
+            .worker
+            .take()
+            .expect("join handle");
+        let abandoned = Arc::clone(
+            &lock_or_recover(&fixture.ws.connection_attempts.state)
+                .in_flight
+                .get(&711)
+                .expect("owned worker")
+                .abandoned,
+        );
+        let original_provider = fixture
+            .ws
+            .connection_attempts
+            .state
+            .lock()
+            .expect("state")
+            .folder_retries
+            .get(&711)
+            .map(|retry| Arc::clone(&retry.provider))
+            .expect("captured provider");
+        let ws = std::mem::replace(&mut fixture.ws, empty_workspace());
+        drop(ws);
+        let cancelled = abandoned.load(Ordering::Acquire);
+        fixture.hold.store(false, Ordering::Release);
+        fixture
+            .release
+            .take()
+            .expect("release")
+            .send(())
+            .expect("release owned worker");
+        handle.join().expect("actual dropped worker exited");
+        assert!(cancelled, "workspace drop cancels the captured retry");
+        let target = VPath::parse("/recovered-marker").expect("marker");
+        assert_eq!(
+            original_provider
+                .read(&target)
+                .expect("captured mount survives only through its Arc")
+                .read_to_end()
+                .expect("bytes"),
+            b"owned retry recovery\0bytes\n"
+        );
+        assert_eq!(fixture.ws.connection_attempts.pending_count(), 0);
+        assert_eq!(
+            fixture.ws.connection_attempts.retained_count(),
+            0,
+            "dropped completion cannot publish into a new workspace"
+        );
+    }
+
+    #[test]
+    fn tui_6_4_folder_retry_wrong_owner_generation_cannot_finish_or_reap_held_worker() {
+        let mut fixture = FolderRetryScenario::new();
+        fixture.recover_folder();
+        fixture.begin_held();
+        fixture
+            .ws
+            .connection_attempts
+            .tx
+            .send(AttemptCompletion {
+                attempt: 711,
+                generation: fixture.original.generation + 1,
+                status: AttemptStatus::Done(AttemptDone::FolderListed(Ok(()))),
+            })
+            .expect("stale completion");
+        let changes = fixture.ws.take_attempt_completions();
+        let still_pending = fixture
+            .ws
+            .connection_attempts
+            .pending_attempt(711)
+            .is_some();
+        let still_charged = fixture.ws.connection_attempts.in_flight_count();
+        fixture.release_and_settle();
+        assert_eq!(
+            changes, 0,
+            "stale completion is not an observed registry change"
+        );
+        assert!(
+            still_pending,
+            "wrong original owner generation must not publish"
+        );
+        assert_eq!(
+            still_charged, 1,
+            "wrong completion cannot reap a live worker"
+        );
+        assert!(fixture
+            .assert_other_halves()
+            .folder
+            .expect("folder")
+            .access
+            .is_ok());
+    }
+
+    #[test]
+    fn tui_6_4_folder_retry_same_drain_preserves_original_authenticated_credential() {
+        fn wait_finished(ws: &Workspace, attempt: u64) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let finished = lock_or_recover(&ws.connection_attempts.state)
+                    .in_flight
+                    .get(&attempt)
+                    .and_then(|handle| handle.worker.as_ref())
+                    .is_some_and(JoinHandle::is_finished);
+                if finished || Instant::now() >= deadline {
+                    return finished;
+                }
+                std::thread::yield_now();
+            }
+        }
+        let mut fixture = FolderRetryScenario::new();
+        fixture.recover_folder();
+        fixture.begin_held();
+        // A second real registered worker, using the existing FakeVfs seam,
+        // queues Connected before the held pinned SFTP folder can report.
+        fixture
+            .ws
+            .set_sftp_connector(Arc::new(StubSftpConnector::new(|_options| {
+                Ok(Box::new(
+                    FakeVfs::builder()
+                        .dir("/")
+                        .file_with_content("/other-marker", b"other batch owner")
+                        .build(),
+                ))
+            })));
+        let registry = crate::build_registry().expect("registry");
+        registry.dispatch(&mut fixture.ws, "connections.attempt.begin", serde_json::json!({"attempt": 712, "kind": "sftp", "host": "other-batch.fixture", "username": "other-user", "password": "fixture-only second credential", "store_secret": false})).expect("separate registered admission");
+        let connected_finished_first = wait_finished(&fixture.ws, 712);
+        fixture.hold.store(false, Ordering::Release);
+        fixture
+            .release
+            .take()
+            .expect("release")
+            .send(())
+            .expect("release real SFTP folder");
+        let folder_finished_second = wait_finished(&fixture.ws, 711);
+        // Both actual workers have queued Done before this ONE drain. No
+        // fabricated completion, message requeue or timing/sleep premise.
+        fixture.ws.take_attempt_completions();
+        fixture.release_and_settle();
+        let original_after = fixture.assert_other_halves();
+        let credential_survived = fixture.ws.connection_attempts.held_secret(711).is_some();
+        let writes_before = fixture.credentials.writes().len();
+        fixture.credentials.recover();
+        let keychain_retry = registry.dispatch(
+            &mut fixture.ws,
+            "connections.attempt.retry_keychain",
+            serde_json::json!({"attempt": 711, "store_secret": true}),
+        );
+        let account = sftp_account(
+            FIXTURE_USER,
+            &fixture.server.addr().ip().to_string(),
+            fixture.server.addr().port(),
+        );
+        let actual_original_secret = fixture
+            .credentials
+            .get(SFTP_SERVICE, &account)
+            .is_ok_and(|secret| secret == FIXTURE_PASS);
+        assert!(
+            connected_finished_first && folder_finished_second,
+            "actual queued completion order must be observed before the single drain"
+        );
+        assert!(original_after.folder.expect("folder").access.is_ok());
+        assert!(
+            credential_survived,
+            "same-drain Connected retention pruned the authenticated folder-retry owner"
+        );
+        assert!(
+            keychain_retry.is_ok(),
+            "fresh-consent retry must use the original authenticated credential"
+        );
+        assert!(
+            actual_original_secret,
+            "the original account must receive its original credential, never the second worker's"
+        );
+        assert_eq!(fixture.credentials.writes().len(), writes_before + 1);
+        let second = fixture
+            .ws
+            .connection_attempts
+            .terminal_attempt(712)
+            .expect("second owner");
+        let second_location = fixture
+            .ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| Some(&location.id) == second.connection.as_ref().ok())
+            .expect("actual second mount");
+        let mut marker = VPath::from_os_path(&second_location.root).expect("second root");
+        marker.push("other-marker".into());
+        assert_eq!(
+            fixture
+                .ws
+                .vfs_provider()
+                .read(&marker)
+                .expect("second mounted contents")
+                .read_to_end()
+                .expect("bytes"),
+            b"other batch owner"
+        );
+    }
+
+    impl VfsProvider for HeldRetryProvider {
+        fn list(
+            &self,
+            path: &VPath,
+            opts: helm_vfs::ListOptions,
+        ) -> helm_vfs::Result<helm_vfs::ListingStream> {
+            self.inner.list(path, opts)
+        }
+
+        fn metadata(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+            if self.hold.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = self.entered.send(());
+                lock_or_recover(&self.release)
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("release held retry");
+            }
+            self.inner.metadata(path)
+        }
+
+        fn read(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+            self.inner.read(path)
+        }
+
+        fn capabilities(&self) -> helm_vfs::Capabilities {
+            self.inner.capabilities()
+        }
+    }
+
+    #[test]
+    fn tui_6_4_registered_retry_listing_releases_workspace_for_local_work() {
+        let server = helm_vfs::sftp_fixture::FixtureServer::start(&[(
+            "denied",
+            helm_vfs::sftp_fixture::FixtureNode::File(b"not a folder"),
+        )]);
+        let dir = tempfile::tempdir().expect("isolated trust directory");
+        let known = dir.path().join("known_hosts");
+        server.write_known_hosts(&known);
+        let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let trust_bytes = std::fs::read(&known).expect("trust bytes");
+        let connector_known = known.clone();
+        let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_connects = Arc::clone(&connects);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let receiver = Arc::new(Mutex::new(Some(release_rx)));
+        let mut ws = empty_workspace();
+        ws.set_credential_store(Arc::new(FakeCredentialStore::new()));
+        ws.set_folder_connection_options(crate::workspace::AutoReconnectOptions {
+            known_hosts_path: Some(known.clone()),
+            ..Default::default()
+        });
+        let provider_hold = Arc::clone(&hold);
+        ws.set_sftp_connector(Arc::new(StubSftpConnector::new(move |options| {
+            // Refuse an incorrect captured path before any ambient trust I/O.
+            if options.known_hosts_path.as_ref() != Some(&connector_known) {
+                return Err(helm_vfs::VfsError::Unsupported {
+                    op: "retry fixture requires its owned trust path",
+                });
+            }
+            worker_connects.fetch_add(1, Ordering::SeqCst);
+            SftpProvider::connect(options).map(|inner| {
+                Box::new(HeldRetryProvider {
+                    inner,
+                    hold: Arc::clone(&provider_hold),
+                    entered: entered_tx.clone(),
+                    release: Mutex::new(lock_or_recover(&receiver).take().expect("one transport")),
+                }) as Box<dyn VfsProvider + Send + Sync>
+            })
+        })));
+        let registry = crate::build_registry().expect("registry");
+        registry.dispatch(&mut ws, "connections.attempt.begin", serde_json::json!({
+            "attempt": 65, "kind": "sftp", "host": server.addr().ip().to_string(),
+            "port": server.addr().port(), "username": FIXTURE_USER, "password": FIXTURE_PASS,
+            "remote_root": "/denied", "pane": "left", "store_secret": false,
+        })).expect("registered admission");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+        let terminal = ws
+            .connection_attempts()
+            .terminal_attempt(65)
+            .expect("terminal");
+        assert!(terminal.connection.is_ok(), "fixture authenticated");
+        assert!(
+            terminal.folder.as_ref().expect("folder").access.is_err(),
+            "fixture folder failed"
+        );
+        let connected = terminal.connection.clone();
+        let locations_before = ws.list_locations(false);
+        let keymap = crate::default_keymap().expect("keymap");
+        let left_before = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("remote route")
+            .path()
+            .clone();
+        ws.set_active_side(PaneSide::Right);
+        let local_before = ws
+            .column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("local route")
+            .path()
+            .clone();
+        assert_eq!(local_before, VPath::parse("/home").expect("local path"));
+        let shared = Arc::new(Mutex::new(ws));
+        let retry_ws = Arc::clone(&shared);
+        let (returned_tx, returned_rx) = std::sync::mpsc::channel();
+        hold.store(true, std::sync::atomic::Ordering::SeqCst);
+        let retry = std::thread::spawn(move || {
+            let outcome = crate::build_registry().expect("registry").dispatch(
+                &mut lock_or_recover(&retry_ws),
+                "connections.attempt.retry_listing",
+                serde_json::json!({"attempt": 65}),
+            );
+            returned_tx.send(()).expect("report caller return");
+            outcome
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("actual registered retry entered provider");
+        // Observe the caller returning before local dispatch, so worker entry
+        // cannot race the admission borrow. Timeout is only a deadlock escape;
+        // release/join below precede every assertion about this outcome.
+        let caller_returned_while_held = returned_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+        let mut held_snapshot = None;
+        let mut duplicate = None;
+        let local_path_while_held = if caller_returned_while_held {
+            match shared.try_lock() {
+                Ok(mut ws) => {
+                    held_snapshot = crate::handle_query(
+                        Some(&mut ws),
+                        &registry,
+                        &keymap,
+                        helm_api::Query::ConnectionAttempt {
+                            attempt: 65,
+                            generation: None,
+                        },
+                    )
+                    .ok();
+                    duplicate = Some(registry.dispatch(
+                        &mut ws,
+                        "connections.attempt.retry_listing",
+                        serde_json::json!({"attempt": 65}),
+                    ));
+                    registry
+                        .dispatch(&mut ws, "nav.root", serde_json::Value::Null)
+                        .ok()
+                        .and_then(|_| {
+                            ws.column(PaneSide::Right)
+                                .active()
+                                .file()
+                                .ok()
+                                .map(|file| file.path().clone())
+                        })
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let local_completed_while_held = local_path_while_held.as_ref() == Some(&VPath::root());
+        hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        release_tx.send(()).expect("release provider");
+        let retry_outcome = retry.join().expect("retry caller joined");
+        let mut ws = lock_or_recover(&shared);
+        ws.settle_pending_attempts(Duration::from_secs(10));
+        if !local_completed_while_held {
+            registry
+                .dispatch(&mut ws, "nav.root", serde_json::Value::Null)
+                .expect("same local command after release");
+        }
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("local route")
+                .path(),
+            &VPath::parse("/").expect("root")
+        );
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("remote route")
+                .path(),
+            &left_before
+        );
+        assert_eq!(
+            ws.connection_attempts()
+                .terminal_attempt(65)
+                .expect("same attempt")
+                .connection,
+            connected
+        );
+        let retried = ws
+            .connection_attempts()
+            .terminal_attempt(65)
+            .expect("terminal");
+        assert_eq!(retried.generation, terminal.generation);
+        assert_eq!(retried.open, terminal.open);
+        assert_eq!(retried.save, terminal.save);
+        assert_eq!(retried.keychain, terminal.keychain);
+        assert_eq!(retried.folder.as_ref().expect("folder").root, "/denied");
+        assert!(retried.folder.as_ref().expect("folder").access.is_err());
+        assert_eq!(ws.list_locations(false), locations_before);
+        assert_eq!(
+            connects.load(Ordering::SeqCst),
+            1,
+            "retry must not reauthenticate or remount"
+        );
+        assert_eq!(std::fs::read(&known).expect("trust bytes"), trust_bytes);
+        assert_eq!(
+            std::fs::read(server.root_path().join("denied"))
+                .expect("exact remote fixture file bytes"),
+            b"not a folder"
+        );
+        assert!(
+            retry_outcome.is_ok(),
+            "command success means admission only"
+        );
+        assert!(duplicate.expect("held duplicate observation").is_err());
+        let Some(helm_api::QueryResult::ConnectionAttempt(Some(snapshot))) = held_snapshot else {
+            panic!("missing held addressed query");
+        };
+        assert_eq!(snapshot.generation, terminal.generation);
+        assert_eq!(snapshot.stage, helm_api::ConnectionAttemptStage::Opening);
+        assert!(snapshot.pending.is_some() && snapshot.terminal.is_none());
+        assert!(
+            caller_returned_while_held,
+            "registered retry_listing did not return admission while provider work was held"
+        );
+        assert!(local_completed_while_held, "registered retry_listing held the workspace borrow and blocked ordinary local navigation");
     }
 
     /// ADR-0037: production `connections.attempt.begin` must refuse the
@@ -4314,7 +5862,7 @@ mod tests {
                 1,
                 endpoint("alice"),
                 ConnectionAttemptAction::ConnectAndOpen,
-                explicit,
+                explicit.clone(),
                 None,
                 None,
                 false,
@@ -4329,7 +5877,7 @@ mod tests {
                 2,
                 endpoint("alice"),
                 ConnectionAttemptAction::ConnectAndOpen,
-                explicit,
+                explicit.clone(),
                 None,
                 None,
                 false,
@@ -5584,7 +7132,8 @@ mod tests {
                 "connections.attempt.retry_listing",
                 serde_json::json!({ "attempt": 13 }),
             )
-            .expect_err("retry listing must still report the denial, not pretend it opened");
+            .expect("retry listing admits work; its settled folder must still report denial");
+        ws.settle_pending_attempts(Duration::from_secs(10));
         let retried_reason = ws
             .connection_attempts()
             .terminal_attempt(13)

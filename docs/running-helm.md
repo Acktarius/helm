@@ -1178,6 +1178,19 @@ the query is authoritative, so a missed event is recovered by re-reading (never
 by replaying the event). The nickname commands above are compatibility adapters
 resolved to the same stable record and the same core attempt lifecycle.
 
+Retry listing returns **admission**, not folder success. The same addressed
+attempt becomes Pending `opening` while core checks its captured mounted folder;
+the original connection, navigation, shortcut and keychain outcomes remain owned.
+The terminal folder result reports success or the current denial without a new
+connection attempt, explicit re-authentication, remount or navigation. Existing
+provider reconnect/backoff remains unchanged. Ordinary `exec` settles this worker
+before the next script line; `exec-nowait` permits pending observation through the
+existing query.
+After recovery, opening an Unavailable tab is still a separate explicit
+`connections.attempt.retry_open` action. Cancelled workers remain counted until
+their completion is consumed and reaped, so admission can report Busy while
+cleanup is outstanding.
+
 **Attempt bounds and stages.** One coordinator owns every connect/open/save
 attempt. Admission is bounded to **32 pending attempts**, each attempt accepts at
 most **32 subscribers**, and at most **128 terminal outcomes** are retained —

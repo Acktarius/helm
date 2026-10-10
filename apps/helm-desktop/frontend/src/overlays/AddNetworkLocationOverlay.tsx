@@ -617,6 +617,7 @@ export function AddNetworkLocationOverlay(
                       type="button"
                       class="shell-overlay__btn shell-overlay__btn--primary"
                       data-testid="network-location-retry-listing"
+                      disabled={busy() || snap().attempt?.pending}
                       onClick={() =>
                         run(() => dialogController.retryAttemptListing())
                       }

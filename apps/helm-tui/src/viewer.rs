@@ -1,5 +1,98 @@
+use crate::{presentation, theme::TuiTheme};
 use helm_api::{DetectedEncoding, ViewImageFormat, ViewPayload, ViewResult};
+use ratatui::text::Span;
 use ratatui::{style::Style, text::Line};
+
+/// Style only core-reported match spans; clipping counts terminal cells.
+pub(crate) fn style_text_matches(
+    lines: &mut [Line<'static>],
+    result: &ViewResult,
+    horizontal: u64,
+    width: u16,
+    stale: bool,
+    theme: &TuiTheme,
+) {
+    let ViewPayload::Text(window) = &result.payload else {
+        return;
+    };
+    let header_rows = if stale { 2 } else { 1 };
+    for (index, row) in window.lines.iter().enumerate() {
+        let Some(line) = lines.get_mut(index + header_rows) else {
+            break;
+        };
+        let prefix = format!("{}: ", row.line_index.saturating_add(1));
+        let mut used = Line::from(prefix.as_str()).width() as u64;
+        let mut skip = horizontal;
+        let mut byte = 0_u64;
+        let mut spans = vec![Span::styled(
+            presentation::clip(&prefix, usize::from(width), ""),
+            theme.muted,
+        )];
+        let source = Line::from(row.text.as_str());
+        for grapheme in source.styled_graphemes(theme.primary) {
+            let start = byte;
+            byte = byte.saturating_add(grapheme.symbol.len() as u64);
+            let escaped = presentation::escape(grapheme.symbol);
+            let cells = Line::from(escaped.as_str()).width() as u64;
+            if skip >= cells && cells > 0 {
+                skip -= cells;
+                continue;
+            }
+            if skip > 0 {
+                skip = 0;
+                continue;
+            }
+            if used.saturating_add(cells) > u64::from(width) {
+                break;
+            }
+            used += cells;
+            let style = window
+                .match_spans
+                .iter()
+                .find(|m| {
+                    m.line_index == row.line_index && start < m.byte_end && byte > m.byte_start
+                })
+                .map_or(theme.primary, |m| {
+                    if m.active {
+                        theme.selection
+                    } else {
+                        theme.warning
+                    }
+                });
+            spans.push(Span::styled(escaped, style));
+        }
+        *line = Line::from(spans);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewerInputKind {
+    Search,
+    Line,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ViewerInput {
+    pub target: helm_api::ViewTarget,
+    pub kind: ViewerInputKind,
+    pub draft: String,
+    pub match_case: bool,
+    pub editing: bool,
+    pub error: Option<String>,
+}
+
+impl ViewerInput {
+    pub fn new(target: helm_api::ViewTarget, kind: ViewerInputKind) -> Self {
+        Self {
+            target,
+            kind,
+            draft: String::new(),
+            match_case: false,
+            editing: true,
+            error: None,
+        }
+    }
+}
 
 /// Offsets owned by a viewer presentation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

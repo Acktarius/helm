@@ -36,3 +36,8 @@ blake3 = "1.8"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+# Keep debug builds small: line tables are enough for backtraces, full debug
+# info grew target/debug to 60+ GB on Windows (PDBs per test binary).
+[profile.dev]
+debug = "line-tables-only"

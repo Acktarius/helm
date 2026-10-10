@@ -474,8 +474,15 @@ impl Workspace {
     }
 
     /// Host-supplied trust options are ephemeral, as on existing saved-connect.
+    /// Addressed attempts inherit only the known-hosts path, never trust consent.
     pub fn set_folder_connection_options(&mut self, options: super::AutoReconnectOptions) {
         self.folder_work.remote_options = options;
+    }
+
+    /// Borrow the host-owned default trust file, without consulting the provider.
+    /// Internal legacy overrides take precedence when an attempt is admitted.
+    pub fn connection_known_hosts_path(&self) -> Option<&std::path::Path> {
+        self.folder_work.remote_options.known_hosts_path.as_deref()
     }
 
     fn begin_saved_folder_open(

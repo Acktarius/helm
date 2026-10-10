@@ -52,7 +52,7 @@ impl Deref for IsolatedShell {
 
 /// Open a shell on `root` with private ambient store paths.
 pub fn open_isolated(root: &Path) -> IsolatedShell {
-    open_inner(root, None, None, None).expect("shell must open")
+    open_inner(root, None, None, None, None).expect("shell must open")
 }
 
 /// Open a shell on `root` against caller-supplied stores.
@@ -64,13 +64,18 @@ pub fn open_isolated_with(
     queue: Option<&Path>,
     settings: Option<&Path>,
 ) -> IsolatedShell {
-    open_inner(root, queue, settings, None).expect("shell must open")
+    open_inner(root, queue, settings, None, None).expect("shell must open")
 }
 
 /// Open a shell against a caller-supplied hotlist file while keeping every
 /// other ambient store private.
 pub fn open_isolated_with_hotlist(root: &Path, hotlist: &Path) -> IsolatedShell {
-    open_inner(root, None, None, Some(hotlist)).expect("shell must open")
+    open_inner(root, None, None, Some(hotlist), None).expect("shell must open")
+}
+
+/// Open the real shell with a caller-pinned trust file and private stores.
+pub fn open_isolated_with_known_hosts(root: &Path, known_hosts: &Path) -> IsolatedShell {
+    open_inner(root, None, None, None, Some(known_hosts)).expect("shell must open")
 }
 
 /// As [`open_isolated_with`], but hands back the open result.
@@ -82,7 +87,7 @@ pub fn try_open_isolated_with(
     queue: Option<&Path>,
     settings: Option<&Path>,
 ) -> Result<IsolatedShell, helm_tui::ShellError> {
-    open_inner(root, queue, settings, None)
+    open_inner(root, queue, settings, None, None)
 }
 
 fn open_inner(
@@ -90,6 +95,7 @@ fn open_inner(
     queue: Option<&Path>,
     settings: Option<&Path>,
     hotlist: Option<&Path>,
+    known_hosts: Option<&Path>,
 ) -> Result<IsolatedShell, helm_tui::ShellError> {
     let stores = tempfile::tempdir().expect("store tempdir");
     let private_queue = stores.path().join("queue");
@@ -100,6 +106,7 @@ fn open_inner(
     let private_hotlist = stores.path().join("hotlist.toml");
     let private_connections = stores.path().join("connections.toml");
     let private_known_hosts = stores.path().join("known_hosts");
+    let private_saved_searches = stores.path().join("saved-searches.json");
     std::fs::write(&private_known_hosts, "").expect("write private known_hosts");
 
     let guard = env_lock();
@@ -119,11 +126,16 @@ fn open_inner(
     let _connections_var = scoped_var(CONNECTIONS_FILE_ENV, Some(private_connections.as_os_str()));
     let _known_hosts_var = scoped_var(
         "HELM_SFTP_KNOWN_HOSTS",
-        Some(private_known_hosts.as_os_str()),
+        Some(known_hosts.unwrap_or(&private_known_hosts).as_os_str()),
+    );
+    let _saved_searches_var = scoped_var(
+        "HELM_SAVED_SEARCHES_FILE",
+        Some(private_saved_searches.as_os_str()),
     );
     let _credentials_var = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
     let opened = ShellState::open(root);
     drop(_credentials_var);
+    drop(_saved_searches_var);
     drop(_known_hosts_var);
     drop(_connections_var);
     drop(_hotlist_var);

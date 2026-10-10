@@ -12,6 +12,8 @@ mod chord;
 mod connections;
 pub mod connections_file;
 mod error;
+mod favorites;
+mod find_controls;
 pub mod hotlist_file;
 pub mod keymap_file;
 mod layout;

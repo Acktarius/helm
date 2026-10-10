@@ -112,7 +112,7 @@ are implementation acceptance work, not claims that every state is pictured.
 | T01 Workspace | Compact tabs/path, aligned rows, separate markers, summary and contextual shortcut row | Both active sides; selected cursor; long names/tabs/paths; empty/loading/error/offline; 120×36, 80×24, 60×20, 24×6 |
 | T02 Jobs and details | Full-screen Active/History list, selected job detail beside it when wide and stacked/second screen when narrow; stable job ID focus | Idle/one/two/many, paused, recovered, conflict, failed, completed with errors, unknown total; bounded file outcomes |
 | T03 Dialogs | Centered task title, exact target/destination, body or input, local error, fixed actions; full available area when narrow | New folder/rename, trash/permanent subset, cancel job, conflict with source/destination facts; long reason scrolls |
-| T04 Find | Name/Content/Root fields above bounded aligned results; stage/count separate from action footer | Empty, streaming, cancelled/failed, long hit paths; hide/resume, jump and feed; narrow form |
+| T04 Find | Basic criteria/results plus keyboard Advanced, Saved, Recent, Preview and Skips pages; stage/coverage separate from actions | All scopes and up to 16 independent roots with remote identities; name/content rules, kind/extensions, inclusive size/date/age, timezone, hidden/depth/exclusions; owning-field validation; full saved/recent round-trip and real errors; stable refinement/preview and partial/skipped/failed coverage; wide/narrow/minimum and four themes |
 | T05 Viewer / quick view | File/mode title, bounded content, position line and local controls; quick view replaces inactive pane or narrow full area | Text/hex/image metadata, large files, open/read failure, search/no match/goto validation, exact pane restoration |
 | T06 Locations / Network / Connections | Compact known-location picker; typed Network/server listing; saved list with detail and one connection editor | Empty/partial/error, saved/discovered/mounted distinction, protocol validation, sign-in/trust/changed-key refusal, OS handoff, stale/unavailable/retry/disconnect |
 | T07 Settings | Full-screen four-section navigation, grouped fields, bounded live sample, local save status | Appearance/Keymap/Tools/General, System/Dark/Daylight/Night, search/no results, invalid edits, load/save failure |
@@ -147,6 +147,41 @@ bindings, if needed, must be explicit keymap data, conflict-checked and visible
 in Help. Preserve other frontends' settings and keymap values on every save.
 
 ## Implementation boundaries
+
+### Network controls and address inspection
+
+Locations keeps the invoking pane and tab, searches known places, and offers
+Alt+B Browse network, Alt+C Connect and Alt+M Manage. Network and Server routes
+use shared cached catalogue/share facts and stable endpoint cursors. Only
+explicit Refresh starts discovery or share enumeration; Stop abandons that
+discovery view's interest. Actions uses arrows and Enter, with PgUp/PgDn paging
+the facts by the actual visible body height. Manual entry separates Host and
+Share; Tab changes field. A blank share browses the server. Multiple mounts
+require an exact human-readable Location choice.
+
+This TUI currently has no wired text clipboard writer. Copy address is therefore
+explicitly disabled with the reason `TUI clipboard writer unavailable`; activation
+reports refusal and changes no jobs, navigation or clipboard. This is a terminal
+consumer limit, not a claim about the operating system or endpoint protocol.
+The full canonical address and escaped names/mount details remain inspectable
+at 24×6 through the scrollable facts body, with actions fixed below it. Terminal
+selection can copy displayed text; the desktop's Copy address action remains
+available. No clipboard transport or terminal-specific copy protocol is added.
+
+### Viewer controls
+
+Full view uses `/` for literal shared search, `n`/`N` for next/previous with
+reported wrap, `c` to clear search, and `l` for a one-based text line. The
+existing `g` action stays a zero-based text-line offset or hex-row index;
+its prompt names the current unit. Rejected input keeps the draft and current
+bounded content. Text match styling comes from the core's returned spans.
+
+QuickView's named `view.quick_search_open` entrance is available through
+Commands and the live default Ctrl+Shift+F binding. Its form owns printable
+input, including `q`. Enter submits to QuickView; Tab switches between editing
+and local actions (`n` next, `p` previous, `c` clear, `l` one-based line, `/`
+search). Alt+C switches exact case. Escape closes the form and leaves QuickView
+enabled. Full-view open/close preserves QuickView's independent position.
 
 Ratatui and crossterm remain. Share small frame/field/list/action renderers
 inside `helm-tui`; split touched drawing code from `app.rs` only as needed to
@@ -202,8 +237,8 @@ saved/recent criteria, multiple roots/exclusions, independent name/content rules
 date/type filters, skip coverage and bounded refinement/sort/preview. Consume the
 synced typed model, hit identities and commands in order 9; do not recreate search
 logic in the terminal. Extend T04 criteria and command access as needed after sync,
-retaining TUI Escape-to-cancel. The current terminal preview does not demonstrate
-these new controls and must not count as their acceptance evidence.
+retaining TUI Escape-to-cancel. The preview now has six synthetic Find page
+studies. It is a design aid and cannot count as native terminal acceptance.
 
 ### What 8a delivered for order 9 — September 30, 2026
 
@@ -235,13 +270,45 @@ shared contracts; none needs a terminal-side reimplementation. Details:
 **Already in `helm-tui`:** the full-screen Find workspace (Name / Content / Root, Results
 cursor by hit id via `find.set_cursor`, Enter jump by hit, `f` feed), the Filter field (Tab from
 Results) with live `find.refine`, `s` / `S` sort cycle and reverse, "N of M hits", and
-Alt+F7 hide/resume. Not yet in the terminal: the Advanced and Saved surfaces, recent history,
-F3-style preview, skipped-coverage notes and Close Find Results through Commands.
+Alt+F7 hide/resume. Expanded Find adds Alt+B Basic, Alt+A Advanced, Alt+V Saved,
+Alt+R Recent, Alt+P Preview and Alt+K Skips; Alt+Left/Right also cycles pages.
+Ctrl+Enter explicitly starts from any page, Ctrl+T stops an owned running search,
+and Alt+0 resets criteria while retaining results. In Advanced, arrows/Tab select
+fields, Left/Right or Space changes choices, typing edits text, and Insert/Delete
+adds/removes roots. Empty size/depth means no bound; 0 depth means root entries.
+Core owns matching, inclusive calendar boundaries, timezone resolution and walks.
+
+Saved has separate name/list focus. Enter saves from the name input or loads
+the selected row; s saves, o explicitly overwrites the entered name, r renames
+the selected row to that name, and d deletes it. Recent uses Enter to load,
+r to toggle recording and c to clear. Loading retains the submitted session,
+results, stable hit, filter/sort and scroll until explicit Start. Full criteria,
+remote identity and unavailable root facts survive; real shared store/name/schema
+errors retain drafts and data. Recording is opt-in; disabling clears history.
+
+Preview addresses the highlighted session/hit/path and displays core's bounded
+context plus changed/incomplete/unsupported/unreadable facts. Skips pages actual
+typed reasons and retained/total/omitted counts; its final body determines a
+query length capped at 200. b or Alt+B returns to results without moving the hit;
+r refreshes, Left/Right inspects long details, and PgUp/PgDn pages. Hidden and
+minimum geometry fetch no preview/skips/result content. Escape cancels core even
+from Preview; explicit Back closes only that presentation. Close Find Results is
+already available through ordinary Commands and restores the addressed living
+directory while retaining the shared search and other fed tabs.
+
+Expanded T04 acceptance requires actual shared-query/exact-path tests, full
+canonical preset/store read-back, incoming-hit and other-consumer refinement
+discriminators, actual old-preview publication refusal, real skipped/coverage
+producers, theme/cell geometry, and a current-source native PTY journey with a
+fresh-process preset read-back. Preserve the original 37 lifecycle predicates
+and exact left-pane Feed/cursor-path/content/close-restoration checks. HTML
+studies are separate from terminal images, native evidence and visual goldens.
 
 **Escape stays cancel.** The desktop change (Escape, Close, X and a repeated Alt+F7 hide the
 dialog; statusbar Reopen/Stop; **Discard search**) is desktop-only. In the TUI Escape still
 cancels the core session and returns to the panes, and Alt+F7 remains the hide/resume key.
-The terminal preview does not depict the new controls and is not their acceptance evidence.
+The terminal preview illustrates the controls with synthetic values; native
+acceptance is recorded separately and the HTML remains a design study.
 
 ## Favorites handoff — September 10, 2026
 
@@ -255,9 +322,12 @@ Save/Cancel, group/reorder/remove/Undo and shared remote/store recovery.
 
 The existing TUI change's tasks 6.6–6.8 and added `helm-tui` requirements own this
 presentation and real-terminal acceptance. Use terminal-safe bindings and bounded
-queries; do not build another store or ranking algorithm. Extend preview/state
-coverage and terminal captures before claiming these views delivered; existing
-T01–T08 studies do not yet depict the new favorites screens.
+queries; do not build another store or ranking algorithm. Existing T01–T08 studies
+do not depict these screens. The terminal states the PTY journey records are:
+
+- Search-first picker: `Search:` focused, `Source:` All/Favorites/Recent/Open, `Rows:` the viewport length, `Id:` stable row identity, the selected row's full path, and terminal-safe `Ctrl+N` / `Ctrl+O` / `Ctrl+E` / `Ctrl+1` / `Ctrl+I` hints.
+- Separate manager: `Draft:`, `Group:`, `Id:` rows with availability (`Connection required` or the core repair reason), explicit `Ctrl+S` / `Esc`, dirty `Discard draft?`, and `Error:` / `Store:` for conflict, limit, and malformed-store refresh.
+- Real-binary evidence is `e2e_tui_favorites.py` on the existing Unix PTY. The file-list cursor is the pane-cell `>`; the first paint does not always put that glyph at the start of a full screen line. The journey adds the current folder, keeps two same-label favorites distinct by id and target, and a stale `Ctrl+S` reports `Reload before saving` without writing the dirty draft over the newer store. After restart, the query shows that saved id and its full target, and Open in the other pane lists that folder while the source selection stays put. The listed file's on-screen size matches the fixture bytes. Local evidence stays in `favorites-pty-6.8.json`. `favorites-pty-6.8-remote.json` continues that journey on the shared `helm-cli sftp-fixture`: sign-in, host-key trust, a favorite for the remote `deep` folder, and `remote-marker.txt` at the fixture file's size both before disconnect and after reconnect. Final visual golden acceptance remains task 8.4.
 
 ### Shared contracts archived for order 9 — October 7, 2026
 

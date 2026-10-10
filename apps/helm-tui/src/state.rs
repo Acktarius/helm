@@ -128,6 +128,10 @@ impl ShellState {
         let known_hosts_path = std::env::var_os("HELM_SFTP_KNOWN_HOSTS")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
+        workspace.set_folder_connection_options(helm_core::AutoReconnectOptions {
+            known_hosts_path: known_hosts_path.clone(),
+            ..Default::default()
+        });
 
         let fake_credentials_enabled = matches!(
             std::env::var("HELM_FAKE_CREDENTIALS").ok().as_deref(),

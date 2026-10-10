@@ -349,6 +349,17 @@ The TUI SHALL provide Appearance, Keymap, Tools and General settings with search
 - **WHEN** a user changes a supported terminal binding in Keymap and returns to Help
 - **THEN** Help and the appropriate shortcut hints reflect the saved binding and preserve the previous help search and position
 
+### Requirement: Terminal network address inspection reflects consumer capability
+Network and Server actions SHALL preserve the captured endpoint, pane, tab and route observation. Full canonical addresses and untrusted name/reason/mount fields SHALL remain inspectable through escaped, cell-aware facts at supported minimum geometry, with reachable fixed actions. Where this TUI has no wired text clipboard writer, Copy address SHALL be explicitly disabled with the actionable reason `TUI clipboard writer unavailable`, rather than infer an OS/protocol limitation, launch another application or report false success.
+
+#### Scenario: Disabled Copy address retains the exact target
+- **WHEN** the user activates Copy address in this TUI without a wired clipboard writer
+- **THEN** the action reports its consumer-specific refusal, retains the exact address and stable captured target for inspection, and changes no jobs, navigation or clipboard
+
+#### Scenario: Minimum facts paging loses no address cells
+- **WHEN** a Network action's facts wrap across a 24×6 terminal with long addresses, wide/combining text and control characters
+- **THEN** paging uses the actual visible facts height, every full field remains inspectable, controls are escaped before structural wrapping, and action choices remain reachable
+
 ### Requirement: Terminal viewer exposes shared search and navigation
 The full viewer SHALL expose the existing shared text-search and line/offset navigation capabilities with mode-appropriate labels, validation and no-match/error states. Quick view SHALL retain its separate navigation and ownership contracts. All content reads SHALL remain bounded by the actual viewport.
 

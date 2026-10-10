@@ -5,7 +5,6 @@ const DUAL_PANE_MIN_WIDTH: u16 = 80;
 const USEFUL_PANE_MIN_WIDTH: u16 = 24;
 const USEFUL_CONTENT_MIN_HEIGHT: u16 = 3;
 const SEARCH_FORM_ROWS: u16 = 3;
-const SEARCH_SHELL_ROWS: u16 = 2;
 
 /// Which shell surface owns the main content rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,7 +276,8 @@ pub(crate) fn calculate_activity_layout(
 /// Full-screen search geometry. Minimum geometry exposes no queryable rows.
 #[allow(dead_code)]
 pub(crate) fn calculate_search_layout(area: Rect) -> SearchLayout {
-    let reserved_height = SEARCH_FORM_ROWS.saturating_add(SEARCH_SHELL_ROWS);
+    let action_rows = if area.width >= 60 { 2 } else { 4 };
+    let reserved_height = SEARCH_FORM_ROWS + 1 + action_rows;
     let results_height = area.height.saturating_sub(reserved_height);
     if area.width < USEFUL_PANE_MIN_WIDTH || results_height <= 2 {
         return SearchLayout {
@@ -290,7 +290,7 @@ pub(crate) fn calculate_search_layout(area: Rect) -> SearchLayout {
     let form = Rect::new(area.x, area.y, area.width, SEARCH_FORM_ROWS);
     let results = Rect::new(area.x, form.bottom(), area.width, results_height);
     let progress = Rect::new(area.x, results.bottom(), area.width, 1);
-    let status = Rect::new(area.x, progress.bottom(), area.width, 1);
+    let status = Rect::new(area.x, progress.bottom(), area.width, action_rows);
     SearchLayout {
         content: SearchContent::Workspace {
             width: if area.width < DUAL_PANE_MIN_WIDTH {
@@ -639,17 +639,17 @@ mod tests {
 
     #[test]
     fn search_requires_one_inner_result_row_and_minimum_message_height_is_truthful() {
-        for height in [5, 6, 7] {
+        for height in [5, 6, 7, 8, 9, 10] {
             let area = Rect::new(0, 0, 24, height);
             let layout = calculate_search_layout(area);
             assert_eq!(layout.content, SearchContent::Minimum { area });
             assert_eq!(layout.result_area(), None);
         }
 
-        let first_usable = Rect::new(0, 0, 24, 8);
+        let first_usable = Rect::new(0, 0, 24, 11);
         let results = calculate_search_layout(first_usable)
             .result_area()
-            .expect("height 8 has one bordered inner result row");
+            .expect("height 11 has one bordered inner result row");
         assert_eq!(results.height, 3);
         assert_eq!(results.height.saturating_sub(2), 1);
     }
