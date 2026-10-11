@@ -24,8 +24,7 @@ cargo run --release -p helm-desktop -- /path/you/want
 Omit the path to open on the current working directory. You get dual panes over
 real directories and an operation queue for file jobs.
 
-There is also a terminal UI (`helm-tui`) for ssh sessions; this guide focuses on
-the desktop app.
+There is also a terminal UI (`helm-tui`) for ssh sessions. In it a person can use dual panes, jobs, dialogs, Find, the viewer, quick view, locations, connections, Settings, Help, and Commands. Commands is the palette: `Ctrl+P` opens it, the title is `Commands`, and the query line is `Search:`. Find keeps Escape as cancel. Desktop Escape still hides Find. Settings has no default chord; open it from Commands (`ui.settings_open`). Themes are System, Dark, Daylight (`light`), and Night Helm (`night-helm`). Help is F1, and Unassigned sits directly after Panel. Directory names show one trailing `/`; the size column can still say `<DIR>`. Favorites: `Ctrl+D` opens the picker, and the manager is a separate screen. Quick view paints one Close word (`Ctrl+Q Close`). This guide focuses on the desktop app.
 
 ## Navigation
 

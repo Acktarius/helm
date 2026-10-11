@@ -487,6 +487,13 @@ impl App {
                 self.connection_next_attempt = attempt + 1;
                 if let Some(manager) = self.connections.as_mut() {
                     manager.cancel_form();
+                    // A new caller-named id must not keep the previous attempt's
+                    // snapshot. Observe pins generation only for the same id;
+                    // leaving the old snapshot in place made the next begin look
+                    // like a reused id and drop the attempt it had just admitted.
+                    if manager.attempt_id != Some(attempt) {
+                        manager.attempt = None;
+                    }
                     manager.attempt_id = Some(attempt);
                     manager.prompt = Some(NestedPrompt::AttemptDetails);
                     manager.inspect_scroll.set(0);
@@ -508,13 +515,14 @@ impl App {
         else {
             return false;
         };
-        // Admission generation the dialog already showed. The query's
-        // generation is not a filter: core returns whoever occupies this
-        // public id, so a reused id is rejected here.
-        let pinned = self
-            .connections
-            .as_ref()
-            .and_then(|manager| manager.attempt.as_ref().map(|snapshot| snapshot.generation));
+        // Admission generation the dialog already showed for this same id.
+        // The query's generation is not a filter: core returns whoever occupies
+        // this public id, so a reused id is rejected here. A snapshot for a
+        // different attempt id is a new begin, not reuse.
+        let pinned = self.connections.as_ref().and_then(|manager| {
+            let snapshot = manager.attempt.as_ref()?;
+            (snapshot.attempt == id).then_some(snapshot.generation)
+        });
         let result = self.shell.with_workspace(|ws, reg, map| {
             handle_query(
                 Some(ws),

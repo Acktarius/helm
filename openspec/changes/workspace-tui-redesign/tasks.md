@@ -54,11 +54,11 @@
 
 ## 8. Verify visual quality and finish
 
-- [ ] 8.1 Run cargo test -p helm-tui, scoped Clippy and formatting plus affected core/API/CLI suites; prove new shared behavior through helm-cli and omit unrequested soak runs.
-- [ ] 8.2 Capture real T01–T08 and required variants across Daylight/Night/Dark/System, RGB/ANSI/monochrome and wide/narrow/minimum sizes; inspect cell/style snapshots, bounds and terminal images.
-- [ ] 8.3 Run affected and extended PTY journeys; record actual e2e outcomes, domain assertions, binary/terminal/fixture provenance and platform limits under design/workspace-refresh/evidence/workspace-tui-redesign/.
-- [ ] 8.4 Compare real captures against TUI.md and the proposed preview, resolve material differences and record user decisions before accepting terminal regression goldens.
-- [ ] 8.5 Update running-helm, user-guide, terminal keymap documentation, PLAN and AGENT-INDEX to actual behavior/archive links; account for desktop/API/CLI/spec consumers.
+- [x] 8.1 Run cargo test -p helm-tui, scoped Clippy and formatting plus affected core/API/CLI suites; prove new shared behavior through helm-cli and omit unrequested soak runs.
+- [x] 8.2 Capture real T01–T08 and required variants across Daylight/Night/Dark/System, RGB/ANSI/monochrome and wide/narrow/minimum sizes; inspect cell/style snapshots, bounds and terminal images.
+- [x] 8.3 Run affected and extended PTY journeys; record actual e2e outcomes, domain assertions, binary/terminal/fixture provenance and platform limits under design/workspace-refresh/evidence/workspace-tui-redesign/.
+- [x] 8.4 Compare real captures against TUI.md and the proposed preview, resolve material differences and record user decisions before accepting terminal regression goldens.
+- [x] 8.5 Update running-helm, user-guide, terminal keymap documentation, PLAN and AGENT-INDEX to actual behavior/archive links; account for desktop/API/CLI/spec consumers.
 - [ ] 8.6 Review and fix findings, commit implementation, then archive only after all tasks and product loops pass; perform archive-to-adr judgment and commit the archive.
 
 ## Expanded Find handoff from order 8a

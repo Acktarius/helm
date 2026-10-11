@@ -122,7 +122,7 @@ pub(crate) struct SettingsScreen {
 }
 
 impl SettingsScreen {
-    pub(crate) fn open(
+    pub(crate) fn from_loaded(
         loaded: Result<SettingsSnapshot, String>,
         settings_path: String,
         keymap_note: Option<String>,

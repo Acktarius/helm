@@ -79,7 +79,7 @@ pub(crate) struct HelpScreen {
 }
 
 impl HelpScreen {
-    pub(crate) fn open(commands: Vec<CommandInfo>) -> Self {
+    pub(crate) fn from_commands(commands: Vec<CommandInfo>) -> Self {
         let selected = commands.first().map(|command| command.id.clone());
         Self {
             query: String::new(),

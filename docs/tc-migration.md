@@ -33,7 +33,7 @@ helm-cli keymap list
 | Ctrl+R | Refresh | Refresh |
 | Ctrl+U | Swap panels | Swap panes |
 | Ctrl+T / Ctrl+W | New / close tab | New / close tab |
-| Ctrl+D | Directory hotlist | Favorites & folders: search saved places, recents and tabs, or enter a path |
+| Ctrl+D | Directory hotlist | Favorites & folders: search saved places, recents and tabs, or enter a path. In the terminal, Ctrl+D opens the Favorites picker; the manager is a separate screen |
 | Alt+Down | History | Pane history |
 | Insert | Select + advance | Select + advance |
 | Shift+Up / Down / Home / End / PgUp / PgDn | Range select | Inclusive range from the keyboard anchor (Ctrl+Shift adds) |
@@ -60,7 +60,7 @@ rebind or the vanilla-TC preset where noted.
 | Chord | In TC | In Helm | Why |
 | ----- | ----- | ------- | --- |
 | **Ctrl+F** | FTP connect | Focus the active pane's live quick filter | Modern “find in view” expectation; type to filter, then Esc to clear and return to the rows. Connections live in the palette / connection manager / hotlist |
-| **Ctrl+P** | Copy path to command line | **Command palette** | Discoverability backbone; `file.copy_path` copies exact paths from the desktop palette/context menu; no default chord |
+| **Ctrl+P** | Copy path to command line | **Commands** (the palette) | Discoverability backbone. The terminal screen title is `Commands` and the query line is `Search:`. `file.copy_path` copies exact paths from the desktop palette/context menu; no default chord |
 | **Ctrl+Z** | Edit file comment | **Undo latest safe file job** | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead runs one workspace-global, pane-independent undo step; it refuses changed paths, collisions, active work, and unsupported recovery rather than guessing |
 | **Alt+Enter** | Properties (the OS shell dialog) | **Unbound** | `file.properties` reaches the same place from the right-click menu or the palette: it asks the operating system for its own Properties window, exactly as TC's `Alt+Enter` does on Windows. Where there is no OS window to open — an archive member, a remote entry, more than 32 items, or a seat with no Properties route — Helm opens its own bounded dialog and prints the reason instead. Bind `Alt+Enter` to it if you want TC's chord back |
 | **Alt+F4** | Exit (Windows) | Left to the OS | Window close is a platform convention |

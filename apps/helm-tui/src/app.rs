@@ -51,6 +51,9 @@ mod network_routes_tests;
 #[cfg(test)]
 #[path = "settings_screen_tests.rs"]
 mod settings_screen_tests;
+#[cfg(test)]
+#[path = "visual_8_4.rs"]
+mod visual_8_4;
 use crate::help::{draw_help, HelpAction, HelpScreen};
 use crate::mode::{
     confirm_delete_prompt, confirm_trash_prompt, confirmed_name_args, name_prompt_label,
@@ -1935,7 +1938,7 @@ impl App {
             Err(err) => Err(format!("{} — {path}", format_typed_api_error(&err))),
         };
         let keymap_note = self.current_keymap_note();
-        self.settings = Some(SettingsScreen::open(loaded, path, keymap_note));
+        self.settings = Some(SettingsScreen::from_loaded(loaded, path, keymap_note));
         self.mode = UiMode::Settings;
         Ok(())
     }
@@ -1943,7 +1946,7 @@ impl App {
     fn open_help(&mut self) -> Result<(), ApiError> {
         self.dispatch_execute("ui.help_open", serde_json::Value::Null)?;
         let commands = self.query_commands(&Query::Commands { query: None })?;
-        let mut screen = HelpScreen::open(commands);
+        let mut screen = HelpScreen::from_commands(commands);
         screen.focus("ui.help_open", self.help_body_rows());
         self.help = Some(screen);
         self.help_return = false;
@@ -6588,7 +6591,7 @@ impl App {
     }
 
     fn draw_safety_dialog(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
-        let (title, text) = match &self.mode {
+        let (title, segments) = match &self.mode {
             UiMode::ConfirmDelete {
                 command_id,
                 target,
@@ -6608,7 +6611,11 @@ impl App {
                 };
                 (
                     title,
-                    format!("Target: {target}\n{prompt}\nReason: {reason}"),
+                    vec![
+                        format!("Target: {target}"),
+                        prompt,
+                        format!("Reason: {reason}"),
+                    ],
                 )
             }
             UiMode::Jobs {
@@ -6618,7 +6625,7 @@ impl App {
                 let Some(dialog) = &self.safety_dialog else {
                     return;
                 };
-                ("Cancel job", dialog.target.clone())
+                ("Cancel job", vec![dialog.target.clone()])
             }
             _ => return,
         };
@@ -6642,25 +6649,29 @@ impl App {
             width,
             height,
         );
-        frame.render_widget(Clear, outer);
+        clear_occupied_rows(frame, area, outer);
         frame.render_widget(Block::default().style(theme.surface), outer);
         frame.render_widget(
             Paragraph::new(format!("{title} | PgUp/PgDn")).style(theme.warning),
             Rect::new(outer.x, outer.y, width, 1),
         );
         let body = Rect::new(outer.x, outer.y + 1, width, height - 2);
-        let mut lines = presentation::wrap(&text, usize::from(width))
-            .into_iter()
+        let cells = usize::from(width);
+        let mut lines = segments
+            .iter()
+            .flat_map(|segment| presentation::wrap(segment, cells))
             .map(|line| Line::styled(line, theme.primary))
             .collect::<Vec<_>>();
         if let Some(error) = &dialog.error {
+            let error_lines = [
+                format!("Error: {error}"),
+                "Cancel and reopen to refresh the target.".to_string(),
+            ];
             lines.extend(
-                presentation::wrap(
-                    &format!("Error: {error}\nCancel and reopen to refresh the target."),
-                    usize::from(width),
-                )
-                .into_iter()
-                .map(|line| Line::styled(line, theme.failure)),
+                error_lines
+                    .iter()
+                    .flat_map(|segment| presentation::wrap(segment, cells))
+                    .map(|line| Line::styled(line, theme.failure)),
             );
         }
         dialog.page_rows = usize::from(body.height);
@@ -6709,7 +6720,7 @@ impl App {
             width,
             height,
         );
-        frame.render_widget(Clear, outer);
+        clear_occupied_rows(frame, area, outer);
         frame.render_widget(Block::default().style(theme.surface), outer);
         let title = if width >= 40 {
             format!(
@@ -7032,6 +7043,9 @@ impl App {
         } else {
             hints.into()
         };
+        if hints.contains("Close") {
+            frame.render_widget(Clear, actions);
+        }
         frame.render_widget(Paragraph::new(hints).style(theme.muted), actions);
     }
 
@@ -11089,6 +11103,28 @@ fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<Li
     items
 }
 
+fn clear_occupied_rows(frame: &mut Frame, area: Rect, outer: Rect) {
+    frame.render_widget(Clear, Rect::new(area.x, outer.y, area.width, outer.height));
+}
+
+/// One trailing slash on a directory, whether or not the name fits.
+fn directory_label(name: &str, cells: usize) -> String {
+    let bare = name.trim_end_matches('/');
+    if cells == 0 {
+        return String::new();
+    }
+    let slashed = format!("{bare}/");
+    if presentation::width(&slashed) <= cells {
+        return slashed;
+    }
+    let clipped = presentation::clip(bare, cells, "/");
+    if clipped.ends_with('/') {
+        return clipped;
+    }
+    let head = presentation::clip(bare, cells.saturating_sub(1), "");
+    format!("{head}/")
+}
+
 #[cfg(test)]
 fn format_row(row: &Row, is_cursor: bool, active: bool, theme: &TuiTheme) -> Line<'static> {
     format_row_at_width(row, is_cursor, active, theme, 80)
@@ -11127,29 +11163,21 @@ fn format_row_at_width(
     } else {
         row.name.rsplit_once('.').map_or("", |(_, ext)| ext)
     };
-    let suffix = if row.is_dir {
-        "/".to_string()
-    } else if extension.is_empty() {
+    let suffix = if extension.is_empty() {
         String::new()
     } else {
         format!(".{extension}")
     };
-    let displayed_name = if row.is_dir && !columns.size {
-        format!("{}/", row.name)
-    } else {
-        row.name.clone()
-    };
     // The link tag belongs to Name, not to the independent state markers.
     // Reserve it before clipping so it survives even without terminal color.
     let link_tag = if row.is_symlink { "@ " } else { "" };
-    let displayed_name = format!(
-        "{link_tag}{}",
-        presentation::clip(
-            &displayed_name,
-            columns.name.saturating_sub(link_tag.len()),
-            &suffix,
-        )
-    );
+    let budget = columns.name.saturating_sub(link_tag.len());
+    let clipped = if row.is_dir {
+        directory_label(&row.name, budget)
+    } else {
+        presentation::clip(&row.name, budget, &suffix)
+    };
+    let displayed_name = format!("{link_tag}{clipped}");
     let name = Span::styled(
         presentation::padded(&displayed_name, columns.name, false),
         name_style,
@@ -11227,6 +11255,9 @@ fn format_bytes(bytes: u64) -> String {
 mod tests {
     mod connection_dialog_tests {
         include!("connection_dialog_tests.rs");
+    }
+    mod visual_8_2 {
+        include!("visual_8_2.rs");
     }
     use ratatui::backend::TestBackend;
     use ratatui::style::Color;

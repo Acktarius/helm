@@ -20,12 +20,11 @@
 > **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
 > `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
 > (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
-> **`helm-tui`** now has its V2-c shell foundation plus the shared viewer and connection
-> tools: responsive dual/active-pane browse, four semantic themes, live Ctrl+F filtering,
-> F5–F8 file ops, `Ctrl+Z` global undo, an always-visible queue strip, an F2 full-screen job
-> panel, F3 full-screen viewing, Ctrl+Q quick view, a Ctrl+P command palette, and a
-> saved-connections manager — all
-> through the same core paths as desktop.
+> **`helm-tui`** ships the redesigned terminal, implemented and not yet archived: dual
+> panes, jobs, dialogs, Find, the viewer, quick view, locations, connections, Settings,
+> Help, and Commands. Commands is the palette (`Ctrl+P`, title `Commands`, query line
+> `Search:`). Find keeps Escape as cancel. Details and evidence are in
+> [§7](#7-the-terminal-shell-helm-tui).
 >
 > **`helm-cli` remains the complete headless client** for scripting and the product loop
 > without a display. The desktop is no longer navigator-only.
@@ -1681,8 +1680,7 @@ resolved mode, and stats (encoding/size/position) at a glance. **TUI viewer
 chrome (V2-c):** `F3` now opens the same bounded text/hex/image-metadata session.
 Up/Down and PgUp/PgDn scroll, Left/Right clips horizontally, Home resets, `t`/`h`/`i`/`a`
 switch mode, `g` accepts an unsigned offset, and Esc or F3 closes the session.
-The TUI has no presentation for the new text-search/goto-line controls in this
-change and is intentionally unchanged.
+The terminal viewer also presents literal text search (`/`, `n`/`N`, `c` clear) and one-based goto-line (`l`).
 
 **Document card (quick-view-focus-and-rich-preview):** the shared preview
 surface behind both the F3 viewer and quick view detects a curated set of
@@ -1757,7 +1755,7 @@ the replacement file. F3 and Quick View read and save separate Wrap defaults
 (`viewer.wrap_f3` / `viewer.wrap_quick_view`). **TUI quick view (V2-c):** at 80 columns
 or wider it replaces the inactive pane; below 80 it replaces the full visible list until
 toggled off. Up/Down keep selecting files through core while the preview follows;
-PgUp/PgDn, Left/Right, and Home move only the preview.
+PgUp/PgDn, Left/Right, and Home move only the preview. The close hint is one word, `Ctrl+Q Close`.
 
 **Focused quick view (quick-view-focus-and-rich-preview):** clicking anywhere
 in the desktop quick-view pane focuses the preview and marks the pane
@@ -2744,7 +2742,7 @@ undecidable on the wire, and that core's event stream cannot be subscribed to wi
 `Workspace` exclusively. Finding those against a renderer cost days; finding them after a shipped
 contract would have cost a rework.
 
-The TUI (`apps/helm-tui`) now includes its V2-c shell foundation — see
+The TUI (`apps/helm-tui`) ships the redesigned terminal described in
 [§7](#7-the-terminal-shell-helm-tui).
 
 ---
@@ -2752,6 +2750,12 @@ The TUI (`apps/helm-tui`) now includes its V2-c shell foundation — see
 ## 7. The terminal shell (`helm-tui`)
 
 Dual-pane ratatui over the headless core, in-process — no IPC. Same queue policy as desktop.
+The redesigned terminal is implemented and not yet archived. Evidence:
+`design/workspace-refresh/TUI.md`,
+`design/workspace-refresh/evidence/workspace-tui-redesign/e2e-record-8.3.json`,
+`design/workspace-refresh/evidence/workspace-tui-redesign/visual-8.2.json`,
+`design/workspace-refresh/evidence/workspace-tui-redesign/visual-8.4.json`,
+and `design/workspace-refresh/evidence/workspace-tui-redesign/visual-comparison-8.4.md`.
 
 ```bash
 cargo run --release -p helm-tui -- /some/directory   # defaults to the working directory
@@ -2761,21 +2765,22 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 `apps/helm-desktop/.env.example` — same env var and semantics as desktop).
 
 **Directory hotlist:** `data_dir()/hotlist.toml` by default, or set
-`HELM_HOTLIST_FILE` to a full file path. The TUI loads the shared hotlist for
-core commands, but does not yet provide a hotlist picker.
+`HELM_HOTLIST_FILE` to a full file path. `Ctrl+D` opens the Favorites picker.
+The manager is a separate screen.
 
 **Saved find searches:** `data_dir()/saved-searches.json` by default, or set
 `HELM_SAVED_SEARCHES_FILE` to a full file path. The TUI attaches the store for
-the shared `find.saved.*` commands and saved-search queries; it has no saved-search
-picker yet. The recent-searches history is `saved-searches.recent.json` beside that
+the shared `find.saved.*` commands and saved-search queries. Find includes a Saved
+searches page. The recent-searches history is `saved-searches.recent.json` beside that
 file, recorded only when `[find] record_recent_searches = true` in `settings.toml`.
 
 ### What works
 
 - Two panes over real directories with bounded rows, cursor, and selection. At 80 columns and
   wider both panes render; below 80 only the active pane renders; below 24×6 a safe resize message
-  replaces the shell.
-- Four semantic terminal themes: System, Dark, Light, and Night Helm. Theme colors supplement
+  replaces the shell. Directory names show one trailing `/`. The size column can still say `<DIR>`.
+- `Alt+F1` and `Alt+F2` open locations for the left and right panes.
+- Four semantic terminal themes: System, Dark, Daylight (`light`), and Night Helm (`night-helm`). Settings has no default chord; open it from Commands (`ui.settings_open`). Theme colors supplement
   textual state markers; they are never the only state signal. On a truecolor terminal, Night
   Helm's RGB roles derive from the refreshed desktop `tokens.css` values (ADR-0099) by a checked
   mapping, so the terminal identity cannot drift from the desktop one; other terminals fall back
@@ -2852,10 +2857,12 @@ file, recorded only when `[find] record_recent_searches = true` in `settings.tom
   Minimum Jobs geometry is 24x10; smaller geometry retains Escape/quit without content reads.
 - `F3` opens the cursor file in a full-screen bounded viewer. Up/Down and PgUp/PgDn scroll;
   Left/Right clip; Home resets; `t`, `h`, `i`, and `a` select text, hex, image metadata, or
-  auto mode; `g` goes to an unsigned offset; Esc or F3 closes.
+  auto mode; `/` searches, `n`/`N` move, `c` clears, `l` goes to a one-based line, and `g`
+  goes to an unsigned offset; Esc or F3 closes.
 - `Ctrl+Q` toggles cursor-following quick view. At 80 columns or wider it replaces the inactive
   pane. Below 80 it replaces the full list. Up/Down still select files; PgUp/PgDn,
-  Left/Right, and Home move only the preview. Toggle-off restores the pane state underneath.
+  Left/Right, and Home move only the preview. The close hint is one word, `Ctrl+Q Close`.
+  Toggle-off restores the pane state underneath.
 - `Alt+F7` opens the full-screen search workspace with editable Name, Content, and Root fields;
   Root starts at the active pane. Tab/Shift+Tab move between fields and Results, and Enter starts
   or restarts the bounded core search. In Results, Up/Down, PgUp/PgDn, Home, and End move the hit
@@ -2866,9 +2873,11 @@ file, recorded only when `[find] record_recent_searches = true` in `settings.tom
   returns to Results. Rows, counts ("N of M hits" while filtered), sorting and filtering all come
   from core (`find.refine`, `Query::FindResults`). `Alt+F7` hides a live search without cancelling
   it and resumes it later; Esc cancels the core session and returns to the panes.
-- `Ctrl+P` opens the full-screen command palette. Type to filter the live command catalog;
-  Up/Down, PgUp/PgDn, Home, and End move the selection; Enter runs it through the same route
-  as its key binding; Esc closes. Choose **Open Connection Manager** for saved SFTP remotes.
+- `Ctrl+P` opens Commands, the palette. The title is `Commands` and the query line is `Search:`.
+  Type to filter the live command catalog; Up/Down, PgUp/PgDn, Home, and End move the selection;
+  Enter runs it through the same route as its key binding; Esc closes. Choose **Open Connection Manager**
+  for saved connections. Settings (`ui.settings_open`) has no default chord; open it from here.
+- `F1` opens Help. Unassigned sits directly after Panel.
 - In the connection manager, Up/Down selects a row; `n`/`e` opens the secret-free form;
   `c` connects, `x` disconnects, `o` opens an already connected root, `d` asks before delete,
   and `r` refreshes. Forms use Tab/Shift+Tab, Space for auto-reconnect, Enter to save, and Esc
@@ -2941,7 +2950,7 @@ toolchain — no extra Python packages.
 
 ### What does not
 
-- Hotlist and history UI remain outside this V2-c slice. F4 / `file.edit` is already shipped
+- Pane history UI (`Alt+Down`) remains outside the terminal. F4 / `file.edit` is already shipped
   at CLI/core; see § External editor.
 
 Browse-only when the queue journal cannot open: navigation stays up, status reports writes
