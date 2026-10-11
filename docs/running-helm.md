@@ -20,7 +20,7 @@
 > **Alt+F5** packs the selection (or cursor entry) into a new `.zip` / `.tar` /
 > `.tar.gz` / `.tgz` in the other pane (`file.pack`). Archives enter like directories
 > (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` with `--features unrar`).
-> **`helm-tui`** ships the redesigned terminal, implemented and not yet archived: dual
+> **`helm-tui`** ships the redesigned terminal, archived 2026-10-11 (ADR-0121): dual
 > panes, jobs, dialogs, Find, the viewer, quick view, locations, connections, Settings,
 > Help, and Commands. Commands is the palette (`Ctrl+P`, title `Commands`, query line
 > `Search:`). Find keeps Escape as cancel. Details and evidence are in
@@ -2750,7 +2750,7 @@ The TUI (`apps/helm-tui`) ships the redesigned terminal described in
 ## 7. The terminal shell (`helm-tui`)
 
 Dual-pane ratatui over the headless core, in-process — no IPC. Same queue policy as desktop.
-The redesigned terminal is implemented and not yet archived. Evidence:
+The redesigned terminal is archived as `workspace-tui-redesign` (2026-10-11, ADR-0121). Evidence:
 `design/workspace-refresh/TUI.md`,
 `design/workspace-refresh/evidence/workspace-tui-redesign/e2e-record-8.3.json`,
 `design/workspace-refresh/evidence/workspace-tui-redesign/visual-8.2.json`,

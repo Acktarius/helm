@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change phase-2a-core-ui-state. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Keymaps are data mapping chords to command ids
 Keymaps SHALL be loaded from TOML data binding a chord to a command id with optional arguments. Keymap data MUST NOT contain behavior — only bindings — so that rebinding never requires a code change. Malformed keymap data MUST fail loading with a typed, actionable error rather than being silently ignored.
 
@@ -119,7 +121,13 @@ The default keymap SHALL bind `Shift+F4` to `file.create`. That chord MUST NOT b
 - **THEN** it yields `file.create`
 
 ### Requirement: A terminal keymap variant ships as data
-`helm-core` SHALL ship a terminal keymap variant that layers over the default Total Commander map, adding or overriding chords that terminals commonly cannot deliver and terminal-specific UI entry points, without redefining the whole base map. The terminal variant SHALL bind `F2` to `queue.panel_open`. F3–F8, Tab, Enter, and Backspace MUST remain bound to their default commands on the layered map, and the base default map MUST remain unchanged by the F2 addition.
+`helm-core` SHALL ship a terminal keymap variant that layers over the default
+Total Commander map, adding or overriding chords that terminals commonly cannot
+deliver and terminal-specific UI entry points without redefining the whole
+base map. It SHALL bind F2 to `queue.panel_open` and F12 to
+`ui.pane_details_open`. F3–F8, Tab, Enter and Backspace MUST retain their default
+commands; the base default map MUST remain unchanged by either terminal entry.
+User bindings and explicit masks SHALL take priority, including pane inspection.
 
 #### Scenario: Layered map keeps F8 on trash
 - **WHEN** the default map is layered with the terminal variant and `F8` is resolved
@@ -140,6 +148,18 @@ The default keymap SHALL bind `Shift+F4` to `file.create`. That chord MUST NOT b
 #### Scenario: User override can replace the terminal binding
 - **WHEN** a user keymap layer rebinds or masks F2 after the terminal variant
 - **THEN** the composed map follows the user layer and the TUI does not intercept F2 locally
+
+#### Scenario: Inspection is terminal-only
+- **WHEN** F12 is resolved with the terminal variant and no user overrides
+- **THEN** it resolves to `ui.pane_details_open`, while the base map leaves F12 unbound
+
+#### Scenario: Rebinding or masking inspection is authoritative
+- **WHEN** a user layer rebinds or explicitly masks F12
+- **THEN** the terminal follows that resolution without a local unbound fallback
+
+#### Scenario: Existing terminal compatibility remains
+- **WHEN** F2, F3–F8, Tab, Enter and Backspace are resolved in the terminal map
+- **THEN** F2 opens Jobs and the other keys retain the shipped default behavior
 
 ### Requirement: Alt+F5 binds pack
 The default keymap SHALL bind `Alt+F5` to `file.pack`. That chord MUST NOT bind to `file.copy`.
@@ -291,4 +311,3 @@ The default keymap SHALL bind Shift+Up/Down/PageUp/PageDown/Home/End and their C
 #### Scenario: Text input owns the key
 - **WHEN** Shift+Home is pressed in an editing input
 - **THEN** text is selected in that input and no file-selection command is dispatched
-

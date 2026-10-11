@@ -59,7 +59,7 @@
 - [x] 8.3 Run affected and extended PTY journeys; record actual e2e outcomes, domain assertions, binary/terminal/fixture provenance and platform limits under design/workspace-refresh/evidence/workspace-tui-redesign/.
 - [x] 8.4 Compare real captures against TUI.md and the proposed preview, resolve material differences and record user decisions before accepting terminal regression goldens.
 - [x] 8.5 Update running-helm, user-guide, terminal keymap documentation, PLAN and AGENT-INDEX to actual behavior/archive links; account for desktop/API/CLI/spec consumers.
-- [ ] 8.6 Review and fix findings, commit implementation, then archive only after all tasks and product loops pass; perform archive-to-adr judgment and commit the archive.
+- [x] 8.6 Review and fix findings, commit implementation, then archive only after all tasks and product loops pass; perform archive-to-adr judgment and commit the archive.
 
 ## Expanded Find handoff from order 8a
 

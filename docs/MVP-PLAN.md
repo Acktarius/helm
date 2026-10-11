@@ -549,7 +549,7 @@ Ordered by expected value; each becomes its own planning doc when its time comes
    channel. These are the parts of the original §5 wordings moved here when the checklist was
    formally reworded — closing them is what turns "MVP" into the Phase 7 full-MVP exit line
    (§2).
-2. **`helm-tui` daily driver:** the terminal viewer, search UI, connection manager, quick filter, and theming ship (workspace TUI redesign implemented, not yet archived; [running-helm.md](running-helm.md) §7).
+2. **`helm-tui` daily driver:** the terminal viewer, search UI, connection manager, quick filter, and theming ship (workspace TUI redesign archived 2026-10-11, [ADR-0121](adr/0121-terminal-workspace-is-cell-composition.md); [running-helm.md](running-helm.md) §7).
 3. **Cross-location index (the Spacedrive-inspired flagship):** opt-in background indexing of chosen Locations → instant global search, offline NAS browsing, dir-size analytics. The VFS + Locations design already leaves room for it.
 4. **Remote core over SSH ([ADR-0004](adr/0004-remote-core-topology-ssh-stdio.md)):** `helm serve --stdio` on a headless box, local desktop GUI as thin renderer — server-side ops that never transit the network, op queue survives the client. Launched as `ssh host helm serve`; no ports, no TLS, SSH does auth. **Caveats gate the build** (all detailed in the ADR): keymap data must ship to the client so keystrokes don't cost 2×RTT; events need reconnect/resync semantics; API version skew becomes real; and the payoff is GUI-only — the TUI already covers this over plain ssh — so it waits until the desktop is solid. Distinct from, and complementary to, the Phase-5 remote providers (§3).
 5. **Directory sync/compare** — TC's other killer tool, high demand among power users.

@@ -26,3 +26,7 @@ None. This extends the existing terminal frontend capability.
 Primary code: `apps/helm-tui` layout, theme, window sizing, modes, renderers and input routing. Shared core/API/CLI consumers must be checked against the final operations/network contracts before implementation; this proposal introduces no new provider, job engine, theme ID or dependency. Any newly discovered missing shared behavior needs an explicit delta and headless proof before implementation.
 
 Design and proposed visual examples live in `design/workspace-refresh/TUI.md` and `tui-preview.html`. Examples are synthetic design material, not screenshots or claims of implemented behavior. Planning e2e: `notApplicable` — documentation and mockups only. Implementation remains pending until order 8b completes; archive only after all tasks and product loops pass.
+
+## Decision record
+
+This change is recorded as ADR-0121 (docs/adr/0121-terminal-workspace-is-cell-composition.md).
