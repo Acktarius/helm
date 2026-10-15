@@ -593,3 +593,741 @@ fn overwrite_replaces_a_file_standing_where_a_directory_should_be() {
     assert_eq!(engine.wait(id), Some(JobState::Completed));
     assert!(vfs.metadata(&vp("/dst/taken")).is_ok_and(|m| m.is_dir()));
 }
+
+// --------------------------------------- supplied names obey the same rule ---
+
+const NAMED_SOURCE: &[u8] = b"source to publish under the chosen name";
+const NAMED_ORIGINAL: &[u8] = b"original destination must survive";
+const NAMED_OCCUPANT: &[u8] = b"another writer owns the chosen name";
+
+fn supplied_name_fixture(occupied_name: bool) -> Arc<FakeVfs> {
+    let mut fixture = FakeVfs::builder()
+        .dir("/src")
+        .file_with_content("/src/taken", NAMED_SOURCE.to_vec())
+        .dir("/trees/taken")
+        .file_with_content("/trees/taken/child.txt", NAMED_SOURCE.to_vec())
+        .dir("/dst")
+        .file_with_content("/dst/taken", NAMED_ORIGINAL.to_vec());
+    if occupied_name {
+        fixture = fixture.file_with_content("/dst/chosen", NAMED_OCCUPANT.to_vec());
+    }
+    Arc::new(fixture.build())
+}
+
+/// Extend the existing no-silent-overwrite conformance sweep with the new
+/// answer path. Tree cases also require descendants to follow the new root.
+fn supplied_name_requests() -> Vec<(&'static str, JobRequest, bool, Option<&'static str>)> {
+    vec![
+        (
+            "copy file",
+            JobRequest::Copy {
+                sources: vec![vp("/src/taken")],
+                destination: vp("/dst"),
+            },
+            false,
+            None,
+        ),
+        (
+            "move file",
+            JobRequest::Move {
+                sources: vec![vp("/src/taken")],
+                destination: vp("/dst"),
+            },
+            false,
+            Some("/src/taken"),
+        ),
+        (
+            "rename file",
+            JobRequest::Rename {
+                from: vp("/src/taken"),
+                to: vp("/dst/taken"),
+            },
+            false,
+            Some("/src/taken"),
+        ),
+        (
+            "mkdir",
+            JobRequest::Mkdir {
+                path: vp("/dst/taken"),
+            },
+            true,
+            None,
+        ),
+        (
+            "copy tree",
+            JobRequest::Copy {
+                sources: vec![vp("/trees/taken")],
+                destination: vp("/dst"),
+            },
+            true,
+            None,
+        ),
+        (
+            "move tree",
+            JobRequest::Move {
+                sources: vec![vp("/trees/taken")],
+                destination: vp("/dst"),
+            },
+            true,
+            Some("/trees/taken"),
+        ),
+    ]
+}
+
+#[test]
+fn supplied_name_writes_only_the_chosen_destination_for_every_destination_kind() {
+    for (kind, request, directory, removed_source) in supplied_name_requests() {
+        let tree = matches!(&request, JobRequest::Copy { sources, .. } | JobRequest::Move { sources, .. }
+            if sources == &vec![vp("/trees/taken")]);
+        let vfs = supplied_name_fixture(false);
+        let engine = engine(&vfs);
+        let id = engine
+            .submit(JobSpec::new(request, ConflictPolicy::Ask))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision), "{kind}");
+        let observed = engine.job(id).expect("parked job");
+        assert_eq!(observed.parked_on.expect("collision").target, "/dst/taken");
+
+        engine
+            .resolve_conflict_named_observed(id, "chosen", Some(observed.generation))
+            .expect("answer with a destination leaf");
+        assert_eq!(engine.wait(id), Some(JobState::Completed), "{kind}");
+        assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL, "{kind}");
+        assert_eq!(
+            vfs.metadata(&vp("/dst/chosen"))
+                .expect("chosen result")
+                .is_dir(),
+            directory,
+            "{kind}"
+        );
+        if !directory {
+            assert_eq!(read(&vfs, "/dst/chosen"), NAMED_SOURCE, "{kind}");
+        }
+        if tree {
+            assert_eq!(read(&vfs, "/dst/chosen/child.txt"), NAMED_SOURCE, "{kind}");
+        }
+        if let Some(source) = removed_source {
+            assert!(missing(&vfs, source), "{kind}: move must remove its source");
+        } else {
+            assert_eq!(read(&vfs, "/src/taken"), NAMED_SOURCE, "{kind}");
+            assert_eq!(read(&vfs, "/trees/taken/child.txt"), NAMED_SOURCE, "{kind}");
+        }
+        assert_eq!(vfs.in_flight_writes(), 0, "{kind}");
+    }
+}
+
+#[test]
+fn supplied_name_already_occupied_parks_without_overwriting_for_every_destination_kind() {
+    for (kind, request, _, _) in supplied_name_requests() {
+        let vfs = supplied_name_fixture(true);
+        let engine = engine(&vfs);
+        let id = engine
+            .submit(JobSpec::new(request, ConflictPolicy::Ask))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision), "{kind}");
+        let observed = engine.job(id).expect("parked job");
+        engine
+            .resolve_conflict_named_observed(id, "chosen", Some(observed.generation))
+            .expect("accept the name for write-time checking");
+
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision), "{kind}");
+        let parked = engine
+            .job(id)
+            .expect("job")
+            .parked_on
+            .expect("new collision");
+        assert_eq!(parked.target, "/dst/chosen", "{kind}");
+        assert_eq!(parked.collision.size, NAMED_OCCUPANT.len() as u64, "{kind}");
+        assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL, "{kind}");
+        assert_eq!(read(&vfs, "/dst/chosen"), NAMED_OCCUPANT, "{kind}");
+        assert_eq!(read(&vfs, "/src/taken"), NAMED_SOURCE, "{kind}");
+        assert_eq!(read(&vfs, "/trees/taken/child.txt"), NAMED_SOURCE, "{kind}");
+        assert_eq!(vfs.in_flight_writes(), 0, "{kind}");
+        engine.cancel(id).expect("cancel parked job");
+    }
+}
+
+#[test]
+fn supplied_name_occupied_after_the_answer_before_publication_parks_without_overwriting() {
+    use helm_testkit::{FaultRule, OpKind};
+
+    let vfs = supplied_name_fixture(false);
+    let engine = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/src/taken")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Ask,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    assert!(missing(&vfs, "/dst/chosen"));
+    let chosen = vp("/dst/chosen");
+    // Inject at finish, after the answer and all pre-write checks. A replacing
+    // publish bypasses this hook and fails both the fired and byte assertions.
+    vfs.schedule(
+        FaultRule::occupy(OpKind::NoReplacePublish, &chosen, NAMED_OCCUPANT).on_path(&chosen),
+    );
+    engine
+        .resolve_conflict_named_observed(id, "chosen", None)
+        .expect("answer before the competing writer arrives");
+
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    assert!(
+        vfs.unfired_faults().is_empty(),
+        "publication race must occur"
+    );
+    assert_eq!(
+        engine
+            .job(id)
+            .expect("job")
+            .parked_on
+            .expect("collision")
+            .target,
+        "/dst/chosen"
+    );
+    assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL);
+    assert_eq!(read(&vfs, "/dst/chosen"), NAMED_OCCUPANT);
+    assert_eq!(read(&vfs, "/src/taken"), NAMED_SOURCE);
+    assert_eq!(
+        vfs.in_flight_writes(),
+        0,
+        "refused staging must be discarded"
+    );
+    engine.cancel(id).expect("cancel parked job");
+}
+
+#[test]
+fn supplied_name_invalid_leaf_or_stale_generation_leaves_the_parked_choice_unchanged() {
+    let vfs = supplied_name_fixture(false);
+    let engine = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/src/taken")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Ask,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    let observed = engine.job(id).expect("parked job");
+    for (name, generation) in [
+        ("", observed.generation),
+        (".", observed.generation),
+        ("..", observed.generation),
+        ("../escape", observed.generation),
+        ("child/name", observed.generation),
+        ("child\\name", observed.generation),
+        ("/escape", observed.generation),
+        ("bad\0name", observed.generation),
+        ("chosen", observed.generation.saturating_sub(1)),
+    ] {
+        assert!(
+            matches!(
+                engine.resolve_conflict_named_observed(id, name, Some(generation)),
+                Err(OpsError::InvalidRequest { .. })
+            ),
+            "refuse invalid or stale answer {name:?}"
+        );
+        let after = engine.job(id).expect("job after refusal");
+        assert_eq!(after.state, observed.state, "{name:?}");
+        assert_eq!(after.generation, observed.generation, "{name:?}");
+        assert_eq!(after.parked_on, observed.parked_on, "{name:?}");
+        assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL);
+        assert_eq!(read(&vfs, "/src/taken"), NAMED_SOURCE);
+        assert!(missing(&vfs, "/dst/chosen"));
+        assert!(missing(&vfs, "/escape"));
+    }
+    // A refused answer must not poison the pending choice or its generation.
+    engine
+        .resolve_conflict_named_observed(id, "chosen", Some(observed.generation))
+        .expect("the original observation is still answerable");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    assert_eq!(read(&vfs, "/dst/chosen"), NAMED_SOURCE);
+    assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL);
+}
+
+#[test]
+fn supplied_name_is_one_shot_and_does_not_answer_the_next_collision() {
+    let vfs = three_collisions();
+    let original_a = read(&vfs, "/dst/a.txt");
+    let original_b = read(&vfs, "/dst/b.txt");
+    let source_a = read(&vfs, "/a.txt");
+    let engine = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(copy_three(), ConflictPolicy::Ask))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    engine
+        .resolve_conflict_named_observed(id, "chosen", None)
+        .expect("name only a");
+
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    assert_eq!(
+        engine
+            .job(id)
+            .expect("job")
+            .parked_on
+            .expect("next collision")
+            .target,
+        "/dst/b.txt"
+    );
+    assert_eq!(read(&vfs, "/dst/chosen"), source_a);
+    assert_eq!(read(&vfs, "/dst/a.txt"), original_a);
+    assert_eq!(read(&vfs, "/dst/b.txt"), original_b);
+    engine.cancel(id).expect("cancel parked job");
+}
+
+#[test]
+fn supplied_name_occupied_by_a_directory_parks_instead_of_merging_trees() {
+    for (kind, request, _, _) in supplied_name_requests() {
+        let vfs = supplied_name_fixture(false);
+        vfs.mkdir(&vp("/dst/chosen")).expect("occupied directory");
+        let engine = engine(&vfs);
+        let id = engine
+            .submit(JobSpec::new(request, ConflictPolicy::Ask))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision), "{kind}");
+        engine
+            .resolve_conflict_named_observed(id, "chosen", None)
+            .expect("choose name");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision), "{kind}");
+        assert_eq!(
+            engine
+                .job(id)
+                .expect("job")
+                .parked_on
+                .expect("chosen collision")
+                .target,
+            "/dst/chosen",
+            "{kind}"
+        );
+        assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL, "{kind}");
+        assert!(missing(&vfs, "/dst/chosen/child.txt"), "{kind}");
+        engine.cancel(id).expect("cancel");
+    }
+}
+
+#[test]
+fn supplied_name_can_be_changed_again_after_a_second_collision() {
+    let vfs = supplied_name_fixture(true);
+    let engine = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/trees/taken")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Ask,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    engine
+        .resolve_conflict_named_observed(id, "chosen", None)
+        .expect("first name");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    engine
+        .resolve_conflict_named_observed(id, "  final name  ", None)
+        .expect("second name");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    assert_eq!(read(&vfs, "/dst/  final name  /child.txt"), NAMED_SOURCE);
+    assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL);
+    assert_eq!(read(&vfs, "/dst/chosen"), NAMED_OCCUPANT);
+}
+
+#[test]
+fn supplied_name_create_file_and_pack_preserve_originals_and_all_pack_members() {
+    for pack in [false, true] {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/dst")
+                .file_with_content("/dst/taken.zip", NAMED_ORIGINAL.to_vec())
+                .file_with_content("/a.txt", b"first archive member".to_vec())
+                .file_with_content("/b.txt", b"second distinct member".to_vec())
+                .build(),
+        );
+        let request = if pack {
+            JobRequest::Pack {
+                sources: vec![vp("/a.txt"), vp("/b.txt")],
+                destination: vp("/dst/taken.zip"),
+            }
+        } else {
+            JobRequest::CreateFile {
+                path: vp("/dst/taken.zip"),
+            }
+        };
+        let engine = engine(&vfs);
+        let id = engine
+            .submit(JobSpec::new(request, ConflictPolicy::Ask))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        engine
+            .resolve_conflict_named_observed(id, "chosen.zip", None)
+            .expect("name");
+        assert_eq!(engine.wait(id), Some(JobState::Completed));
+        assert_eq!(read(&vfs, "/dst/taken.zip"), NAMED_ORIGINAL);
+        if pack {
+            let zip = helm_vfs::ZipArchiveProvider::new(
+                Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+                vp("/dst/chosen.zip"),
+            );
+            for member in ["a.txt", "b.txt"] {
+                let path = vp(&format!("/{member}"));
+                assert_eq!(
+                    zip.read(&path)
+                        .expect("member")
+                        .read_to_end()
+                        .expect("bytes"),
+                    read(&vfs, &path.display())
+                );
+            }
+        } else {
+            assert!(read(&vfs, "/dst/chosen.zip").is_empty());
+        }
+        assert_eq!(vfs.in_flight_writes(), 0);
+    }
+}
+
+#[test]
+fn supplied_name_publication_races_park_for_create_file_pack_mkdir_and_move() {
+    use helm_testkit::{FaultRule, OpKind};
+    for (kind, request, op, trigger) in [
+        (
+            "create file",
+            JobRequest::CreateFile {
+                path: vp("/dst/taken"),
+            },
+            OpKind::NoReplacePublish,
+            vp("/dst/chosen.zip"),
+        ),
+        (
+            "pack",
+            JobRequest::Pack {
+                sources: vec![vp("/src/taken"), vp("/trees/taken/child.txt")],
+                destination: vp("/dst/taken.zip"),
+            },
+            OpKind::NoReplacePublish,
+            vp("/dst/chosen.zip"),
+        ),
+        (
+            "mkdir",
+            JobRequest::Mkdir {
+                path: vp("/dst/taken"),
+            },
+            OpKind::Mkdir,
+            vp("/dst/chosen.zip"),
+        ),
+        (
+            "move",
+            JobRequest::Move {
+                sources: vec![vp("/src/taken")],
+                destination: vp("/dst"),
+            },
+            OpKind::Rename,
+            vp("/src/taken"),
+        ),
+    ] {
+        let vfs = supplied_name_fixture(false);
+        let mut original = vfs
+            .write(&vp("/dst/taken.zip"), Default::default())
+            .expect("original");
+        original.write(NAMED_ORIGINAL).expect("bytes");
+        original.finish().expect("publish original");
+        let engine = engine(&vfs);
+        let id = engine
+            .submit(JobSpec::new(request, ConflictPolicy::Ask))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision), "{kind}");
+        let chosen = vp("/dst/chosen.zip");
+        vfs.schedule(FaultRule::occupy(op, &chosen, NAMED_OCCUPANT).on_path(&trigger));
+        engine
+            .resolve_conflict_named_observed(id, "chosen.zip", None)
+            .expect("name");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision), "{kind}");
+        assert!(vfs.unfired_faults().is_empty(), "{kind}: race must fire");
+        assert_eq!(
+            engine
+                .job(id)
+                .expect("job")
+                .parked_on
+                .expect("collision")
+                .target,
+            chosen.display(),
+            "{kind}"
+        );
+        assert_eq!(read(&vfs, "/dst/chosen.zip"), NAMED_OCCUPANT, "{kind}");
+        assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL, "{kind}");
+        assert_eq!(read(&vfs, "/dst/taken.zip"), NAMED_ORIGINAL, "{kind}");
+        assert_eq!(read(&vfs, "/src/taken"), NAMED_SOURCE, "{kind}");
+        assert_eq!(vfs.in_flight_writes(), 0, "{kind}");
+        engine.cancel(id).expect("cancel");
+    }
+}
+
+#[test]
+fn supplied_name_rewrites_nested_descendants_past_interleaved_siblings() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .dir("/src/tree")
+            .dir("/dst")
+            .dir("/src/tree/a")
+            .file_with_content("/src/tree/a/child", NAMED_SOURCE.to_vec())
+            .file_with_content("/src/tree/z-peer", b"peer bytes".to_vec())
+            .dir("/dst/tree")
+            .file_with_content("/dst/tree/a", NAMED_ORIGINAL.to_vec())
+            .build(),
+    );
+    let spec = JobSpec::new(
+        JobRequest::Copy {
+            sources: vec![vp("/src/tree")],
+            destination: vp("/dst"),
+        },
+        ConflictPolicy::Ask,
+    );
+    let plan = helm_ops::scan(&*vfs, &spec).expect("plan");
+    let index_of = |target: &str| {
+        plan.items()
+            .iter()
+            .position(|item| item.target().display() == target)
+            .expect("planned target")
+    };
+    assert!(index_of("/dst/tree/a") < index_of("/dst/tree/z-peer"));
+    assert!(
+        index_of("/dst/tree/z-peer") < index_of("/dst/tree/a/child"),
+        "fixture discriminates noncontiguous descendants"
+    );
+    let engine = engine(&vfs);
+    let id = engine.submit(spec).expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    assert_eq!(
+        engine
+            .job(id)
+            .expect("job")
+            .parked_on
+            .expect("nested collision")
+            .target,
+        "/dst/tree/a"
+    );
+    engine
+        .resolve_conflict_named_observed(id, "chosen", None)
+        .expect("name nested tree");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    assert_eq!(read(&vfs, "/dst/tree/chosen/child"), NAMED_SOURCE);
+    assert_eq!(read(&vfs, "/dst/tree/a"), NAMED_ORIGINAL);
+    assert_eq!(read(&vfs, "/dst/tree/z-peer"), b"peer bytes");
+}
+
+#[test]
+fn supplied_name_pack_invalid_extension_keeps_the_pending_choice_unchanged() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/dst")
+            .file_with_content("/src.txt", NAMED_SOURCE.to_vec())
+            .file_with_content("/dst/taken.zip", NAMED_ORIGINAL.to_vec())
+            .build(),
+    );
+    let engine = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Pack {
+                sources: vec![vp("/src.txt")],
+                destination: vp("/dst/taken.zip"),
+            },
+            ConflictPolicy::Ask,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    let before = engine.job(id).expect("job");
+    for name in ["no-extension", "unsupported.7z", "unsupported.rar"] {
+        assert!(
+            matches!(
+                engine.resolve_conflict_named_observed(id, name, Some(before.generation)),
+                Err(OpsError::InvalidRequest { .. })
+            ),
+            "{name}"
+        );
+        let after = engine.job(id).expect("job");
+        assert_eq!(after.state, before.state);
+        assert_eq!(after.generation, before.generation);
+        assert_eq!(after.parked_on, before.parked_on);
+    }
+    engine
+        .resolve_conflict_named_observed(id, "chosen.tar.gz", Some(before.generation))
+        .expect("supported archive format");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    let tar = helm_vfs::TarArchiveProvider::new(
+        Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+        vp("/dst/chosen.tar.gz"),
+        helm_vfs::ArchiveKind::TarGz,
+    );
+    assert_eq!(
+        tar.read(&vp("/src.txt"))
+            .expect("member")
+            .read_to_end()
+            .expect("bytes"),
+        NAMED_SOURCE
+    );
+    assert_eq!(read(&vfs, "/dst/taken.zip"), NAMED_ORIGINAL);
+}
+
+#[test]
+fn supplied_name_refuses_unsupported_no_replace_for_files_and_tree_descendants() {
+    use helm_testkit::{FaultRule, OpKind};
+    use helm_vfs::VfsError;
+    for (kind, request, publication) in [
+        (
+            "copy file",
+            JobRequest::Copy {
+                sources: vec![vp("/src/taken")],
+                destination: vp("/dst"),
+            },
+            "/dst/chosen",
+        ),
+        (
+            "copy tree",
+            JobRequest::Copy {
+                sources: vec![vp("/trees/taken")],
+                destination: vp("/dst"),
+            },
+            "/dst/chosen/child.txt",
+        ),
+        (
+            "expanded move tree",
+            JobRequest::Move {
+                sources: vec![vp("/trees/taken")],
+                destination: vp("/dst"),
+            },
+            "/dst/chosen/child.txt",
+        ),
+    ] {
+        let vfs = supplied_name_fixture(false);
+        let moving = matches!(request, JobRequest::Move { .. });
+        let engine = engine(&vfs);
+        let id = engine
+            .submit(JobSpec::new(request, ConflictPolicy::Ask))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision), "{kind}");
+        if moving {
+            vfs.schedule(
+                FaultRule::fail(
+                    OpKind::Rename,
+                    VfsError::CrossDevice {
+                        from: "/trees/taken".to_owned(),
+                        to: "/dst/chosen".to_owned(),
+                    },
+                )
+                .on_path(&vp("/trees/taken")),
+            );
+        }
+        vfs.schedule(
+            FaultRule::fail(OpKind::NoReplacePublish, VfsError::no_replace_unsupported())
+                .on_path(&vp(publication)),
+        );
+        engine
+            .resolve_conflict_named_observed(id, "chosen", None)
+            .expect("name");
+        assert_eq!(
+            engine.wait(id),
+            Some(JobState::CompletedWithErrors),
+            "{kind}"
+        );
+        assert!(
+            vfs.unfired_faults().is_empty(),
+            "{kind}: actual provider refusal must fire"
+        );
+        assert!(
+            engine
+                .failures(id, 0, 10)
+                .expect("failures")
+                .failures
+                .iter()
+                .any(|failure| failure.error.is_no_replace_unsupported()),
+            "{kind}"
+        );
+        assert!(missing(&vfs, publication), "{kind}: no replacing fallback");
+        assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL, "{kind}");
+        assert_eq!(read(&vfs, "/src/taken"), NAMED_SOURCE, "{kind}");
+        assert_eq!(
+            read(&vfs, "/trees/taken/child.txt"),
+            NAMED_SOURCE,
+            "{kind}: guarded removal retains source"
+        );
+        assert_eq!(vfs.in_flight_writes(), 0, "{kind}");
+    }
+}
+
+#[test]
+fn supplied_name_unsupported_publication_still_honors_a_later_explicit_overwrite() {
+    use helm_testkit::{FaultRule, OpKind};
+    let vfs = supplied_name_fixture(true);
+    let engine = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/src/taken")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Ask,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    engine
+        .resolve_conflict_named_observed(id, "chosen", None)
+        .expect("name");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::NoReplacePublish,
+            helm_vfs::VfsError::no_replace_unsupported(),
+        )
+        .on_path(&vp("/dst/chosen")),
+    );
+    engine
+        .resolve_conflict(id, ConflictDecision::Overwrite, false)
+        .expect("explicit replacement of chosen occupant");
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    assert!(vfs.unfired_faults().is_empty());
+    assert_eq!(read(&vfs, "/dst/chosen"), NAMED_SOURCE);
+    assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL);
+}
+
+#[test]
+fn supplied_name_refuses_unsupported_automatic_alternative_after_reparking() {
+    use helm_testkit::{FaultRule, OpKind};
+    let vfs = supplied_name_fixture(true);
+    let engine = engine(&vfs);
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/src/taken")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Ask,
+        ))
+        .expect("submit");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    engine
+        .resolve_conflict_named_observed(id, "chosen", None)
+        .expect("name");
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    let alternative = vp("/dst/chosen (2)");
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::NoReplacePublish,
+            helm_vfs::VfsError::no_replace_unsupported(),
+        )
+        .on_path(&alternative),
+    );
+    engine
+        .resolve_conflict(id, ConflictDecision::Rename, false)
+        .expect("derive an alternative");
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+    assert!(vfs.unfired_faults().is_empty());
+    assert!(missing(&vfs, &alternative.display()));
+    assert_eq!(read(&vfs, "/dst/chosen"), NAMED_OCCUPANT);
+    assert_eq!(read(&vfs, "/dst/taken"), NAMED_ORIGINAL);
+}

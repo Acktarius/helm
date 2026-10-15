@@ -199,7 +199,7 @@ fn require_sources(sources: &[VPath]) -> Result<()> {
 /// (`.7z`, `.rar`, …) fails closed without touching the destination. Pack
 /// formats are a fixed subset of enterable archives — when `.7z`/`.rar` join
 /// the enter allowlist they still must not become pack destinations.
-fn require_packable_extension(destination: &VPath) -> Result<()> {
+pub(crate) fn require_packable_extension(destination: &VPath) -> Result<()> {
     let name = destination
         .segments()
         .last()

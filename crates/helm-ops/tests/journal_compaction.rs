@@ -180,7 +180,8 @@ fn unfinished_jobs_and_the_undo_slot_survive_compaction_exactly() {
         "the parked job replays from its own records, untouched"
     );
     let recovered = reopened.job(parked).expect("the parked job is kept");
-    assert!(!recovered.state.is_terminal() && recovered.awaiting_resume);
+    assert_eq!(recovered.state, JobState::AwaitingDecision);
+    assert!(!recovered.awaiting_resume);
 
     // Once nothing is pending, the copy's receipt is still the ready slot and
     // still undoes exactly what the copy made.

@@ -13,12 +13,12 @@
     },
     {
       "capability": "conflict-policy: one-shot supplied names and write-time collision recheck",
-      "library": "Planned: crates/helm-ops/src/engine.rs, runner.rs and journal.rs",
-      "runtimeOwner": "Pending tasks 2.2 and 4.2: ResolveConflictNamed dispatch to real operation engine",
+      "library": "crates/helm-ops/src/engine.rs, runner.rs, job.rs and journal.rs",
+      "runtimeOwner": "Engine::resolve_conflict_named_observed resumes the real operation worker; shared Command/frontend dispatch remains registered task 4.2-api-wiring",
       "writes": "Only the exact named destination after write-time collision handling; durable resolution journal",
       "reads": "Parked item identity, displayed generation, source and supplied basename",
       "uiConsumer": "Desktop conflict card/details, CLI and TUI",
-      "evidence": "Pending existing conflicts conformance extensions, journal tests and CLI/native byte assertions; no execution claimed"
+      "evidence": "Executed Forge RED/GREEN tasks 1.3, 2.1, 2.2, 2.3: conflicts supplied_name, named_conflict_resolution and named_conflict_journal assert bytes, write-time refusal, exact indexed recovery and compaction. CLI/native product loop remains pending tasks 4.3/7.2; no product-entry execution claimed"
     },
     {
       "capability": "conflict-policy: answerable non-conflict failures with safe per-item retry",

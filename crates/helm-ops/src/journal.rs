@@ -49,7 +49,10 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = RETIRED_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = DECISION_FORMAT_VERSION;
+/// Format 6: indexed pending collisions and supplied destination decisions.
+/// Declared lazily in the same synced write as the first decision record.
+const DECISION_FORMAT_VERSION: u32 = 6;
 /// Format 5: [`Record::Retired`]. Only a compacted journal declares it — as
 /// its first record, since compaction rewrites the whole file ([`compacted`]).
 const RETIRED_FORMAT_VERSION: u32 = 5;
@@ -130,6 +133,42 @@ impl PathRecord {
     }
 }
 
+/// Faithful collision kind without changing the provider's public types.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum ExistingRecord {
+    File,
+    Dir,
+    Symlink { target_is_dir: Option<bool> },
+}
+
+impl ExistingRecord {
+    fn of(kind: helm_vfs::FileType) -> Self {
+        match kind {
+            helm_vfs::FileType::File => Self::File,
+            helm_vfs::FileType::Dir => Self::Dir,
+            helm_vfs::FileType::Symlink { target } => Self::Symlink {
+                target_is_dir: target.map(|t| t == helm_vfs::TargetKind::Dir),
+            },
+        }
+    }
+
+    fn to_kind(&self) -> helm_vfs::FileType {
+        match self {
+            Self::File => helm_vfs::FileType::File,
+            Self::Dir => helm_vfs::FileType::Dir,
+            Self::Symlink { target_is_dir } => helm_vfs::FileType::Symlink {
+                target: target_is_dir.map(|dir| {
+                    if dir {
+                        helm_vfs::TargetKind::Dir
+                    } else {
+                        helm_vfs::TargetKind::File
+                    }
+                }),
+            },
+        }
+    }
+}
+
 /// One line of the journal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum Record {
@@ -204,6 +243,23 @@ enum Record {
         job: u64,
         decision: ConflictDecision,
         apply_to_all: bool,
+    },
+    /// The actual unanswered collision, durable before it becomes answerable.
+    Parked {
+        version: u16,
+        job: u64,
+        index: usize,
+        source: Option<PathRecord>,
+        target: PathRecord,
+        existing: ExistingRecord,
+        size: u64,
+    },
+    /// A supplied destination for one exact item, durable before execution.
+    NamedResolved {
+        version: u16,
+        job: u64,
+        index: usize,
+        target: PathRecord,
     },
     /// A job stopped for good.
     Terminal { job: u64, state: JobState },
@@ -635,8 +691,8 @@ impl Journal {
                 if let Ok((file, len)) = written {
                     drop(file);
                     read = ReadRecords {
+                        format_version: records_format(&records),
                         records,
-                        format_version: RETIRED_FORMAT_VERSION,
                         valid_bytes: len,
                         discarded_tail: false,
                         needs_separator: false,
@@ -718,7 +774,7 @@ impl Journal {
         // The copy's handle followed it through the rename: it is the
         // journal's append handle now.
         self.file = file;
-        self.format = RETIRED_FORMAT_VERSION;
+        self.format = records_format(&records);
         self.compacted_len = len;
         Ok(true)
     }
@@ -775,13 +831,16 @@ impl Journal {
             mut copy,
             mut len,
             snapshot_len,
+            mut format,
         } = prepared;
         let tail = read_tail(&self.path, snapshot_len)?;
         let mut out = std::io::BufWriter::new(&mut copy);
         for record in tail {
-            // The copy already declares the newest format.
-            if matches!(record, Record::Version(_)) {
-                continue;
+            if let Record::Version(next) = &record {
+                if *next <= format {
+                    continue;
+                }
+                format = *next;
             }
             let mut line = serde_json::to_vec(&record).map_err(|err| OpsError::Journal {
                 message: format!("cannot encode a journal record: {err}"),
@@ -798,7 +857,7 @@ impl Journal {
             .map_err(|err| Self::io(&self.path, "compact", &err))?;
         publish_compact_copy(&self.path)?;
         self.file = copy;
-        self.format = RETIRED_FORMAT_VERSION;
+        self.format = format;
         self.compacted_len = len;
         Ok(())
     }
@@ -1102,6 +1161,47 @@ impl Journal {
         })
     }
 
+    fn decision_record(&mut self, record: &Record) -> Result<()> {
+        if self.format < DECISION_FORMAT_VERSION {
+            self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
+            self.format = DECISION_FORMAT_VERSION;
+        }
+        self.write_record(record)?;
+        self.sync()
+    }
+
+    pub(crate) fn parked(
+        &mut self,
+        job: JobId,
+        index: usize,
+        item: &PlanItem,
+        collision: &crate::Collision,
+    ) -> Result<()> {
+        self.decision_record(&Record::Parked {
+            version: 1,
+            job: job.get(),
+            index,
+            source: item.source().map(PathRecord::of),
+            target: PathRecord::of(item.target()),
+            existing: ExistingRecord::of(collision.existing),
+            size: collision.size,
+        })
+    }
+
+    pub(crate) fn resolved_named(
+        &mut self,
+        job: JobId,
+        index: usize,
+        target: &helm_vfs::VPath,
+    ) -> Result<()> {
+        self.decision_record(&Record::NamedResolved {
+            version: 1,
+            job: job.get(),
+            index,
+            target: PathRecord::of(target),
+        })
+    }
+
     /// Persist a complete receipt, then arm it as the ready global slot.
     ///
     /// Each append is synced separately. A stop after the first record leaves
@@ -1283,6 +1383,10 @@ pub struct RecoveredJob {
     pub failures: u64,
     pub skipped: u64,
     pub for_the_rest: Option<ConflictDecision>,
+    /// Named item still pending, run serially under Ask after explicit resume.
+    pub named_once: Option<usize>,
+    /// Durable question and exact plan index; absent in legacy journals.
+    pub parked: Option<(usize, crate::ParkedConflict)>,
     /// Items that were started and never finished — what a kill left behind.
     /// Each is a destination and the tag its staging artefact carries, in
     /// item-index order.
@@ -1491,6 +1595,23 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
                 });
             }
         }
+        if format_version < DECISION_FORMAT_VERSION
+            && matches!(record, Record::Parked { .. } | Record::NamedResolved { .. })
+        {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains a decision record before format 6 transition",
+                    path.display()
+                ),
+            });
+        }
+        if let Record::NamedResolved { version, .. } | Record::Parked { version, .. } = record {
+            if *version != 1 {
+                return Err(OpsError::Journal {
+                    message: format!("unsupported named resolution record version {version}"),
+                });
+            }
+        }
     }
 
     Ok(ReadRecords {
@@ -1625,6 +1746,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                         failures: 0,
                         skipped: 0,
                         for_the_rest: None,
+                        named_once: None,
+                        parked: None,
                         in_flight: Vec::new(),
                         finished_beyond_cursor: BTreeSet::new(),
                         exact,
@@ -1670,6 +1793,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                         failures,
                         skipped,
                         for_the_rest: None,
+                        named_once: None,
+                        parked: None,
                         in_flight: Vec::new(),
                         finished_beyond_cursor: BTreeSet::new(),
                         undo_effects: Vec::new(),
@@ -1754,6 +1879,9 @@ fn fold(records: Vec<Record>) -> Recovered {
                     // either published or released by the handle's own
                     // cleanup.
                     state.finish(&mut entry.cursor, index, effects);
+                    if entry.named_once == Some(index) {
+                        entry.named_once = None;
+                    }
                     entry.items_done += 1;
                     entry.bytes_done = entry.bytes_done.saturating_add(bytes);
                     entry.undo_unavailable_reasons.extend(unavailable_reasons);
@@ -1766,7 +1894,7 @@ fn fold(records: Vec<Record>) -> Recovered {
             }
             Record::Expanded { job, index, items } => {
                 if let (Some(entry), Some(state)) = (jobs.get_mut(&job), progress.get_mut(&job)) {
-                    let rebuilt: Vec<PlanItem> = items
+                    let mut rebuilt: Vec<PlanItem> = items
                         .iter()
                         .map(|item| {
                             rebuild(
@@ -1780,6 +1908,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                         })
                         .collect();
                     if index < entry.items.len() {
+                        if entry.named_once == Some(index) {
+                            let target = entry.items[index].target().clone();
+                            crate::job::apply_named_target(&mut rebuilt, 0, target);
+                        }
                         state.expand(index, rebuilt.len());
                         entry.items.splice(index..=index, rebuilt);
                     }
@@ -1791,14 +1923,68 @@ fn fold(records: Vec<Record>) -> Recovered {
                 apply_to_all,
             } => {
                 if let Some(entry) = jobs.get_mut(&job) {
+                    entry.named_once = None;
+                    entry.parked = None;
+                    entry.state = JobState::Queued;
                     if apply_to_all {
                         entry.for_the_rest = Some(decision);
+                    }
+                }
+            }
+            Record::Parked {
+                job,
+                index,
+                source,
+                target,
+                existing,
+                size,
+                ..
+            } => {
+                if let Some(entry) = jobs.get_mut(&job) {
+                    if !target.exact
+                        || source.as_ref().is_some_and(|p| !p.exact)
+                        || index < entry.cursor
+                        || entry.items.get(index).is_none_or(|item| {
+                            item.target() != &target.to_vpath()
+                                || item.source().cloned()
+                                    != source.as_ref().map(PathRecord::to_vpath)
+                        })
+                    {
+                        entry.exact = false;
+                    } else {
+                        entry.parked = Some((
+                            index,
+                            crate::ParkedConflict {
+                                source: source.map(|p| p.to_vpath().display()),
+                                target: target.to_vpath().display(),
+                                collision: crate::Collision {
+                                    existing: existing.to_kind(),
+                                    size,
+                                },
+                            },
+                        ));
+                        entry.state = JobState::AwaitingDecision;
+                    }
+                }
+            }
+            Record::NamedResolved {
+                job, index, target, ..
+            } => {
+                if let Some(entry) = jobs.get_mut(&job) {
+                    if !target.exact || index >= entry.items.len() || index < entry.cursor {
+                        entry.exact = false;
+                    } else {
+                        crate::job::apply_named_target(&mut entry.items, index, target.to_vpath());
+                        entry.named_once = Some(index);
+                        entry.parked = None;
+                        entry.state = JobState::Queued;
                     }
                 }
             }
             Record::Terminal { job, state } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.state = state;
+                    entry.parked = None;
                 }
                 if let Some(items) = progress.get_mut(&job) {
                     items.in_flight.clear();
@@ -1983,6 +2169,8 @@ impl Record {
             | Self::Finished { job, .. }
             | Self::Expanded { job, .. }
             | Self::Resolved { job, .. }
+            | Self::NamedResolved { job, .. }
+            | Self::Parked { job, .. }
             | Self::Terminal { job, .. }
             | Self::Retired { job, .. } => Some(*job),
             Self::Version(_)
@@ -2091,7 +2279,16 @@ fn compacted(records: &[Record]) -> Option<Vec<Record>> {
         return None;
     }
 
-    let mut out = vec![Record::Version(RETIRED_FORMAT_VERSION)];
+    let format = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Version(v) => Some(*v),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(RETIRED_FORMAT_VERSION)
+        .max(RETIRED_FORMAT_VERSION);
+    let mut out = vec![Record::Version(format)];
     let mut by_job: BTreeMap<u64, Vec<Record>> = BTreeMap::new();
     for (at, record) in records.iter().enumerate() {
         let live = |job: u64| last_submitted.get(&job).is_none_or(|&first| at >= first);
@@ -2244,6 +2441,7 @@ pub(crate) struct PreparedCompaction {
     copy: File,
     len: u64,
     snapshot_len: u64,
+    format: u32,
 }
 
 impl CompactionSnapshot {
@@ -2259,6 +2457,7 @@ impl CompactionSnapshot {
             copy,
             len,
             snapshot_len: self.len,
+            format: records_format(&records),
         }))
     }
 }
@@ -2400,6 +2599,17 @@ fn rebuild(
     }
 }
 
+fn records_format(records: &[Record]) -> u32 {
+    records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Version(v) => Some(*v),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(DEFERRED_FORMAT_VERSION)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -2421,6 +2631,81 @@ mod tests {
             },
             items,
         )
+    }
+
+    #[test]
+    fn decision_format_transition_appended_during_compaction_is_preserved() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("queue.jsonl");
+        let mut journal = Journal::open(&path).expect("open");
+        let names: Vec<String> = (0..2_000).map(|i| format!("{:0>60}", i)).collect();
+        let (request, items) = copy_of(&names);
+        journal
+            .submitted(
+                JobId::new(1),
+                &request,
+                ConflictPolicy::Fail,
+                ErrorPolicy::Continue,
+                &items,
+            )
+            .expect("history");
+        journal
+            .terminal(JobId::new(1), JobState::Completed)
+            .expect("terminal");
+        let prepared = journal.begin_compaction().expect("snapshot").prepare();
+        let (request, items) = copy_of(&["a".to_owned()]);
+        let id = JobId::new(2);
+        journal
+            .submitted(
+                id,
+                &request,
+                ConflictPolicy::Ask,
+                ErrorPolicy::Continue,
+                &items,
+            )
+            .expect("submit");
+        journal
+            .parked(
+                id,
+                0,
+                &items[0],
+                &crate::Collision {
+                    existing: helm_vfs::FileType::File,
+                    size: 17,
+                },
+            )
+            .expect("park");
+        let chosen = VPath::parse("/dst/chosen").expect("chosen");
+        journal.resolved_named(id, 0, &chosen).expect("answer");
+        journal.finish_compaction(prepared);
+        let mut renamed = items;
+        crate::job::apply_named_target(&mut renamed, 0, chosen.clone());
+        journal
+            .parked(
+                id,
+                0,
+                &renamed[0],
+                &crate::Collision {
+                    existing: helm_vfs::FileType::Dir,
+                    size: 29,
+                },
+            )
+            .expect("repark after swap");
+        let replay = replay(&path).expect("valid transitioned journal");
+        let job = replay.jobs.iter().find(|j| j.id == id).expect("job");
+        assert_eq!(job.items[0].target(), &chosen);
+        assert_eq!(job.parked.as_ref().expect("park").1.collision.size, 29);
+        assert_eq!(
+            job.parked.as_ref().expect("park").1.collision.existing,
+            helm_vfs::FileType::Dir
+        );
+        let text = std::fs::read_to_string(&path).expect("text");
+        assert!(text.starts_with("{\"Version\":5}\n"));
+        assert_eq!(text.matches("{\"Version\":6}").count(), 1);
+        assert!(
+            text.find("{\"Version\":6}").expect("transition")
+                < text.find("\"Parked\"").expect("park")
+        );
     }
 
     /// A background compaction works from a snapshot while the queue keeps

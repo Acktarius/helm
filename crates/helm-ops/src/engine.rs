@@ -832,6 +832,8 @@ struct JobRecord {
     /// that applies to that item only, then clears. `run_job` runs that item
     /// alone before anything else, so no other item can receive it.
     once: Option<(usize, ConflictDecision)>,
+    /// A supplied destination belongs to this item and runs first under Ask.
+    named_once: Option<usize>,
     /// A decision that applies to every remaining collision in this job.
     ///
     /// Scoped to the job on purpose: "apply to all" means all of *this*
@@ -1702,7 +1704,11 @@ impl JobRecord {
         let state = if job.state.is_terminal() {
             job.state
         } else if job.exact {
-            JobState::Queued
+            if job.parked.is_some() {
+                JobState::AwaitingDecision
+            } else {
+                JobState::Queued
+            }
         } else {
             JobState::Failed
         };
@@ -1731,15 +1737,16 @@ impl JobRecord {
             // A restart always starts here, whatever was acknowledged before it.
             acknowledged_issue_version: None,
             failure_items: Vec::new(),
-            parked_on: None,
-            parked_index: None,
+            parked_on: job.parked.as_ref().map(|(_, question)| question.clone()),
+            parked_index: job.parked.as_ref().map(|(index, _)| *index),
             once: None,
+            named_once: job.named_once,
             for_the_rest: job.for_the_rest,
             generation: 1,
             last_notified: None,
             running: false,
             // Non-terminal recoveries wait for an explicit resume command.
-            awaiting_resume: !state.is_terminal(),
+            awaiting_resume: !state.is_terminal() && job.parked.is_none(),
             // Each recovered effect keeps its item index, so an item run after
             // recovery — one a batch left unfinished below items it finished
             // out of order — merges into item order (`record_undo_facts`).
@@ -1864,6 +1871,11 @@ struct Shared {
     undo_slot: Mutex<RecoveredUndo>,
     /// Serializes ordinary and undo submission through their active-state check.
     submission_lock: Mutex<()>,
+    /// Serializes durable collision publication/answers and cancellation without
+    /// holding the jobs lock across journal I/O. Queries never acquire it.
+    decision_lock: Mutex<()>,
+    #[cfg(test)]
+    before_stop_publication: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Bumped whenever any job's [`ActiveGroup`] changes — a job entering or
     /// leaving Active, or moving between its priority groups — and on every
     /// fresh submission. Never bumped by a bare progress update. Read by
@@ -2255,6 +2267,7 @@ fn reverse_job_record(
         parked_on: None,
         parked_index: None,
         once: None,
+        named_once: None,
         for_the_rest: None,
         generation: 1,
         last_notified: None,
@@ -2704,6 +2717,9 @@ impl Engine {
                 known_backups: Mutex::new(Vec::new()),
                 undo_slot: Mutex::new(RecoveredUndo::Empty),
                 submission_lock: Mutex::new(()),
+                decision_lock: Mutex::new(()),
+                #[cfg(test)]
+                before_stop_publication: Mutex::new(None),
                 order_generation: AtomicU64::new(0),
                 next_terminal_seq: AtomicU64::new(0),
                 next_outcome_seq: AtomicU64::new(0),
@@ -2805,6 +2821,9 @@ impl Engine {
                 known_backups: Mutex::new(recovered.pending_backups),
                 undo_slot: Mutex::new(recovered.undo),
                 submission_lock: Mutex::new(()),
+                decision_lock: Mutex::new(()),
+                #[cfg(test)]
+                before_stop_publication: Mutex::new(None),
                 order_generation: AtomicU64::new(0),
                 next_terminal_seq: AtomicU64::new(next_terminal_seq),
                 next_outcome_seq: AtomicU64::new(0),
@@ -3201,6 +3220,7 @@ impl Engine {
             parked_on: None,
             parked_index: None,
             once: None,
+            named_once: None,
             for_the_rest: None,
             generation: 1,
             last_notified: None,
@@ -3317,11 +3337,10 @@ impl Engine {
                 hook(self);
             }
         }
+        let decision_guard = lock(&self.shared.decision_lock);
         {
-            let mut jobs = lock(&self.shared.jobs);
-            let record = jobs
-                .get_mut(&id.get())
-                .ok_or_else(|| Self::unknown_job(id))?;
+            let jobs = lock(&self.shared.jobs);
+            let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
             if record.state != JobState::AwaitingDecision {
                 return Err(OpsError::InvalidRequest {
                     message: format!("{id} is {:?}, not awaiting a decision", record.state),
@@ -3334,6 +3353,15 @@ impl Engine {
                     ),
                 });
             }
+        }
+        journal_write(&self.shared, |journal| {
+            journal.resolved(id, decision, apply_to_all)
+        })?;
+        {
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs
+                .get_mut(&id.get())
+                .ok_or_else(|| Self::unknown_job(id))?;
             if apply_to_all {
                 record.for_the_rest = Some(decision);
             } else {
@@ -3342,14 +3370,97 @@ impl Engine {
                 let index = record.parked_index.unwrap_or(record.cursor);
                 record.once = Some((index, decision));
             }
+            record.named_once = None;
             record.parked_on = None;
             record.parked_index = None;
             record.state = JobState::Queued;
+            record.awaiting_resume = false;
             self.shared.note_order(record);
         }
+        drop(decision_guard);
+        self.start_ready();
+        Ok(())
+    }
+
+    /// Answer exactly one collision with a basename beneath its current parent.
+    /// The durable target is installed before the job can execute it, and it
+    /// always re-enters the ordinary Ask/no-replace publication path.
+    pub fn resolve_conflict_named_observed(
+        &self,
+        id: JobId,
+        name: &str,
+        expected_generation: Option<u64>,
+    ) -> Result<()> {
+        if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', '\0']) {
+            return Err(OpsError::InvalidRequest {
+                message: "a supplied name must be one nonempty destination basename".to_owned(),
+            });
+        }
+        let decision_guard = lock(&self.shared.decision_lock);
+        let (index, target) =
+            {
+                let jobs = lock(&self.shared.jobs);
+                let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
+                if record.state != JobState::AwaitingDecision
+                    || expected_generation.is_some_and(|expected| expected != record.generation)
+                {
+                    return Err(OpsError::InvalidRequest {
+                        message: format!("{id} conflict changed; review the current collision"),
+                    });
+                }
+                let index = record
+                    .parked_index
+                    .ok_or_else(|| OpsError::InvalidRequest {
+                        message: format!("{id} has no parked collision item"),
+                    })?;
+                let item = record
+                    .items
+                    .get(index)
+                    .ok_or_else(|| OpsError::InvalidRequest {
+                        message: format!("{id} parked collision item is unavailable"),
+                    })?;
+                if record
+                    .parked_on
+                    .as_ref()
+                    .is_none_or(|parked| parked.target != item.target().display())
+                    || index < record.cursor
+                    || record.finished_ahead.contains(&index)
+                {
+                    return Err(OpsError::InvalidRequest {
+                        message: format!("{id} is not awaiting this collision"),
+                    });
+                }
+                let (_, parent) = item.target().segments().split_last().ok_or_else(|| {
+                    OpsError::InvalidRequest {
+                        message: "a provider root cannot be renamed by a collision answer"
+                            .to_owned(),
+                    }
+                })?;
+                let mut target = helm_vfs::VPath::from_segments(parent.to_vec());
+                target.push(name.into());
+                if item.action() == crate::ItemAction::PackMember {
+                    crate::plan::require_packable_extension(&target)?;
+                }
+                (index, target)
+            };
         journal_write(&self.shared, |journal| {
-            journal.resolved(id, decision, apply_to_all)
+            journal.resolved_named(id, index, &target)
         })?;
+        {
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs
+                .get_mut(&id.get())
+                .ok_or_else(|| Self::unknown_job(id))?;
+            crate::job::apply_named_target(&mut record.items, index, target);
+            record.once = None;
+            record.named_once = Some(index);
+            record.parked_on = None;
+            record.parked_index = None;
+            record.state = JobState::Queued;
+            record.awaiting_resume = false;
+            self.shared.note_order(record);
+        }
+        drop(decision_guard);
         self.start_ready();
         Ok(())
     }
@@ -3365,6 +3476,7 @@ impl Engine {
     /// terminal, and a terminal state that only ever existed in memory is not
     /// one.
     pub fn cancel(&self, id: JobId) -> Result<()> {
+        let decision_guard = lock(&self.shared.decision_lock);
         self.with_control(id, Control::cancel)?;
         // A job that never started has no worker to notice, so settle it here.
         let settle_here = {
@@ -3409,6 +3521,7 @@ impl Engine {
                 None
             }
         };
+        drop(decision_guard);
         if let Some(event) = event {
             arm_terminal_job(&self.shared, id.get());
             if let Some(record) = lock(&self.shared.jobs).get_mut(&id.get()) {
@@ -4097,6 +4210,13 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 ControlState::Run => {
                     skip_finished_ahead(record);
                     let cursor = record.cursor;
+                    if record.named_once.is_some_and(|decided| {
+                        decided < cursor
+                            || decided >= record.items.len()
+                            || record.finished_ahead.contains(&decided)
+                    }) {
+                        record.named_once = None;
+                    }
                     // A decision whose item is already complete has nothing
                     // left to answer.
                     if let Some((decided, _)) = record.once {
@@ -4109,6 +4229,13 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                     }
                     if cursor >= record.items.len() {
                         None
+                    } else if let Some(decided) = record.named_once {
+                        let end = pack_batch_end(&record.items, decided);
+                        Some(Step::Serial {
+                            members: record.items[decided..end].to_vec(),
+                            policy: ConflictPolicy::Ask,
+                            index: decided,
+                        })
                     } else if let Some((decided, _)) = record.once {
                         // The item a one-shot decision answers runs alone and
                         // first — before any lower item still unfinished (one
@@ -4620,6 +4747,70 @@ fn apply_stop(
     }
 }
 
+/// Make the exact question durable before a caller can answer it. A resolver
+/// cannot append its answer ahead of this park; cancellation shares the same
+/// boundary. Journal I/O runs with no jobs lock held.
+fn publish_stop(
+    shared: &Arc<Shared>,
+    id: u64,
+    parked: Option<(usize, crate::ParkedConflict)>,
+    failed_stop: bool,
+) -> Result<Option<JobEvent>> {
+    #[cfg(test)]
+    {
+        let hook = lock(&shared.before_stop_publication).take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+    let _decision_guard = lock(&shared.decision_lock);
+    let control = {
+        let jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get(&id) else {
+            return Ok(None);
+        };
+        // A late worker checkpoint cannot replace an already settled outcome.
+        if record.state.is_terminal() {
+            return Ok(None);
+        }
+        record.control.state()
+    };
+    if control == ControlState::Cancelled {
+        // Cancel may have returned while this worker was still running. It
+        // owns the outcome even though the collision was already observed.
+        journal_terminal(shared, id, JobState::Cancelled)?;
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
+            return Ok(None);
+        };
+        record.state = JobState::Cancelled;
+        record.parked_on = None;
+        record.parked_index = None;
+        return Ok(shared.touch(&mut jobs, id));
+    }
+    // Pause still leaves the real question answerable. Abandon decides
+    // nothing, so the same unanswered facts remain available after reopening.
+    if !failed_stop {
+        if let Some((index, question)) = &parked {
+            let item = lock(&shared.jobs)
+                .get(&id)
+                .and_then(|record| record.items.get(*index))
+                .cloned();
+            if let Some(item) = item {
+                journal_write(shared, |journal| {
+                    journal.parked(JobId::new(id), *index, &item, &question.collision)
+                })?;
+            }
+        }
+    }
+    let mut jobs = lock(&shared.jobs);
+    let Some(record) = jobs.get_mut(&id) else {
+        return Ok(None);
+    };
+    apply_stop(record, parked, failed_stop);
+    Ok(shared.touch(&mut jobs, id))
+}
+
 /// Fold one item's outcome back into the record. This is the checkpoint: the
 /// item boundary, which is where the provider's atomic publish already makes
 /// "done" a durable fact (ADR-0012).
@@ -4660,6 +4851,14 @@ fn checkpoint_item(
     // file; clearing it when some other item settles would lose the answer.
     if record.once.is_some_and(|(decided, _)| decided == index) {
         record.once = None;
+    }
+    if record.named_once == Some(index)
+        && !matches!(
+            outcome,
+            Executed::Interrupted | Executed::Expanded(_) | Executed::Parked(_)
+        )
+    {
+        record.named_once = None;
     }
     match outcome {
         Executed::Done { bytes, mutations } => {
@@ -4814,7 +5013,10 @@ fn checkpoint_item(
                 },
             ));
         }
-        Executed::Expanded(items) => {
+        Executed::Expanded(mut items) => {
+            if record.named_once == Some(index) {
+                crate::job::apply_named_target(&mut items, 0, item.target().clone());
+            }
             // A cross-device move's original `MoveEntry` item is file-shaped
             // and counted in `files_total` already; it expands into a
             // `CopyFile` (file-shaped) and a guarded `Remove` (excluded — see
@@ -4980,10 +5182,9 @@ fn journal_settled(shared: &Arc<Shared>, id: u64, index: usize, settled: &Settle
     Ok(())
 }
 
-/// Checkpoint one item under the jobs lock and return the event to emit. `None`
-/// when the job vanished. With `apply_now` a stop is applied in the same lock
-/// (a serial item); without it (a batched item) it waits for the batch to
-/// drain.
+/// Checkpoint one item under the jobs lock and return the event to emit.
+/// Stops are published separately after their journal records are durable;
+/// batched items first wait for their siblings to drain.
 fn checkpoint_locked(
     shared: &Arc<Shared>,
     id: u64,
@@ -4991,14 +5192,10 @@ fn checkpoint_locked(
     members: &[PlanItem],
     outcome: Executed,
     announced_bytes: u64,
-    apply_now: bool,
 ) -> Option<(Settled, Option<JobEvent>)> {
     let mut jobs = lock(&shared.jobs);
     let record = jobs.get_mut(&id)?;
     let settled = checkpoint_item(shared, record, index, members, outcome, announced_bytes);
-    if apply_now {
-        apply_stop(record, settled.parked.clone(), settled.failed_stop);
-    }
     // `record`'s borrow ends above; only `jobs` itself is touched from here,
     // so this may reach into any job's ring, not only the one just
     // checkpointed — exactly what engine-wide (as opposed to per-job) eviction
@@ -5062,7 +5259,7 @@ fn serial_step(
     };
 
     let Some((settled, event)) =
-        checkpoint_locked(shared, id, cursor, members, outcome, announced_bytes, true)
+        checkpoint_locked(shared, id, cursor, members, outcome, announced_bytes)
     else {
         return false;
     };
@@ -5070,6 +5267,17 @@ fn serial_step(
         fail_job(shared, id, &err);
         return false;
     }
+    let event = if settled.stops() {
+        match publish_stop(shared, id, settled.parked.clone(), settled.failed_stop) {
+            Ok(event) => event,
+            Err(err) => {
+                fail_job(shared, id, &err);
+                return false;
+            }
+        }
+    } else {
+        event
+    };
     let stop = settled.stops();
     // A terminal stop notifies its own, newer generation (see `mark_stopped`).
     let superseded = stop && mark_stopped(shared, id);
@@ -5148,15 +5356,9 @@ fn trash_group_step(
     let mut failed_stop = false;
     let mut parked = None;
     for ((&index, item), outcome) in indices.iter().zip(items).zip(outcomes) {
-        let Some((settled, event)) = checkpoint_locked(
-            shared,
-            id,
-            index,
-            std::slice::from_ref(item),
-            outcome,
-            0,
-            false,
-        ) else {
+        let Some((settled, event)) =
+            checkpoint_locked(shared, id, index, std::slice::from_ref(item), outcome, 0)
+        else {
             return false;
         };
         failed_stop |= settled.failed_stop;
@@ -5175,13 +5377,12 @@ fn trash_group_step(
     if !failed_stop && parked.is_none() {
         return true;
     }
-    let event = {
-        let mut jobs = lock(&shared.jobs);
-        let Some(record) = jobs.get_mut(&id) else {
+    let event = match publish_stop(shared, id, parked, failed_stop) {
+        Ok(event) => event,
+        Err(err) => {
+            fail_job(shared, id, &err);
             return false;
-        };
-        apply_stop(record, parked, failed_stop);
-        shared.touch(&mut jobs, id)
+        }
     };
     // A terminal stop notifies its own, newer generation (see `mark_stopped`).
     let superseded = mark_stopped(shared, id);
@@ -5301,7 +5502,7 @@ fn batch_step(
                     other => other,
                 };
                 let Some((settled, event)) =
-                    checkpoint_locked(shared, id, index, members, outcome, announced_bytes, false)
+                    checkpoint_locked(shared, id, index, members, outcome, announced_bytes)
                 else {
                     halt.store(true, Ordering::SeqCst);
                     break;
@@ -5339,13 +5540,12 @@ fn batch_step(
     if !failed_stop && parked.is_none() {
         return true;
     }
-    let event = {
-        let mut jobs = lock(&shared.jobs);
-        let Some(record) = jobs.get_mut(&id) else {
+    let event = match publish_stop(shared, id, parked, failed_stop) {
+        Ok(event) => event,
+        Err(err) => {
+            fail_job(shared, id, &err);
             return false;
-        };
-        apply_stop(record, parked, failed_stop);
-        shared.touch(&mut jobs, id)
+        }
     };
     // A terminal stop notifies its own, newer generation (see `mark_stopped`).
     let superseded = mark_stopped(shared, id);
@@ -5513,6 +5713,9 @@ fn fail_job(shared: &Arc<Shared>, id: u64, err: &OpsError) {
 /// would make the more specific instruction the one that is ignored. A
 /// one-shot decision about a different item does not apply at all.
 fn effective_policy(record: &JobRecord, index: usize) -> ConflictPolicy {
+    if record.named_once == Some(index) {
+        return ConflictPolicy::Ask;
+    }
     record
         .once
         .filter(|(decided, _)| *decided == index)
@@ -5586,13 +5789,15 @@ fn finish(shared: &Arc<Shared>, id: u64) {
 /// handing it to the sink afterwards would make the stale generation the last
 /// one a consumer heard.
 fn mark_stopped(shared: &Arc<Shared>, id: u64) -> bool {
+    let decision_guard = lock(&shared.decision_lock);
     let terminal = {
         let jobs = lock(&shared.jobs);
-        jobs.get(&id)
-            .is_some_and(|record| record.state.is_terminal())
+        jobs.get(&id).and_then(|record| {
+            matches!(record.state, JobState::Failed | JobState::Cancelled).then_some(record.state)
+        })
     };
-    if terminal {
-        let _ = journal_terminal(shared, id, JobState::Failed);
+    if let Some(state) = terminal {
+        let _ = journal_terminal(shared, id, state);
         arm_terminal_job(shared, id);
     }
     let event = {
@@ -5600,12 +5805,16 @@ fn mark_stopped(shared: &Arc<Shared>, id: u64) -> bool {
         let Some(record) = jobs.get_mut(&id) else {
             return false;
         };
-        record.running = false;
-        if terminal {
+        if terminal.is_some() {
+            record.running = false;
             clear_in_flight(record);
         }
-        terminal.then(|| shared.touch(&mut jobs, id)).flatten()
+        terminal
+            .is_some()
+            .then(|| shared.touch(&mut jobs, id))
+            .flatten()
     };
+    drop(decision_guard);
     let notified = event.is_some();
     if let Some(event) = event {
         (shared.sink)(event);
@@ -6125,6 +6334,8 @@ mod samples_capacity_tests {
             failures: 0,
             skipped: 0,
             for_the_rest: None,
+            named_once: None,
+            parked: None,
             in_flight: Vec::new(),
             finished_beyond_cursor: std::collections::BTreeSet::new(),
             exact: true,
@@ -6152,6 +6363,375 @@ mod samples_capacity_tests {
             "an engine-created undo job's ring must start at its final \
              capacity too: {}",
             record.samples.capacity()
+        );
+    }
+}
+
+#[cfg(test)]
+mod decision_durability_tests {
+    use super::*;
+    use helm_testkit::{FakeVfs, FaultRule, OpKind};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    fn vp(s: &str) -> helm_vfs::VPath {
+        helm_vfs::VPath::parse(s).expect("fixture path")
+    }
+    fn wait_for_decision_boundary(engine: &Engine) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if engine.shared.decision_lock.try_lock().is_err() {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "worker must reach decision boundary"
+            );
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn cancel_after_collision_checkpoint_wins_before_park_publication_serial() {
+        cancel_after_collision_checkpoint(1);
+    }
+
+    #[test]
+    fn cancel_after_collision_checkpoint_wins_before_park_publication_batch() {
+        cancel_after_collision_checkpoint(4);
+    }
+
+    fn cancel_after_collision_checkpoint(width: usize) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.jsonl");
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .parallel_items(width)
+                .file_with_content("/a", b"source alpha")
+                .file_with_content("/b", b"source bravo distinct")
+                .dir("/out")
+                .build(),
+        );
+        vfs.schedule(
+            FaultRule::occupy(
+                OpKind::NoReplacePublish,
+                &vp("/out/a"),
+                b"occupant alpha".to_vec(),
+            )
+            .on_path(&vp("/out/a")),
+        );
+        let engine = Engine::open(vfs.clone(), Journal::open(&path).expect("journal"), |_| {})
+            .expect("engine");
+        let (checkpoint_tx, checkpoint_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *lock(&engine.shared.before_stop_publication) = Some(Box::new(move || {
+            checkpoint_tx.send(()).expect("checkpoint reached");
+            release_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("release checkpoint");
+        }));
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/a"), vp("/b")],
+                    destination: vp("/out"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        checkpoint_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("real collision checkpoint");
+        assert_eq!(
+            engine.job(id).expect("before publication").state,
+            JobState::Running
+        );
+        assert!(engine
+            .job(id)
+            .expect("before publication")
+            .parked_on
+            .is_none());
+        engine
+            .cancel(id)
+            .expect("cancel wins decision boundary before publication");
+        release_tx.send(()).expect("release publisher");
+        assert_eq!(engine.wait(id), Some(JobState::Cancelled), "width {width}");
+        let job = engine.job(id).expect("cancelled job");
+        assert!(job.parked_on.is_none());
+        let copied_b = vfs.metadata(&vp("/out/b")).is_ok();
+        assert_eq!(job.progress.items_done, u64::from(copied_b));
+        assert_eq!(
+            vfs.read(&vp("/out/a"))
+                .expect("occupant")
+                .read_to_end()
+                .expect("bytes"),
+            b"occupant alpha"
+        );
+        if copied_b {
+            assert_eq!(
+                vfs.read(&vp("/out/b"))
+                    .expect("completed sibling")
+                    .read_to_end()
+                    .expect("bytes"),
+                b"source bravo distinct"
+            );
+        }
+        assert!(engine
+            .resolve_conflict_named_observed(id, "unasked", None)
+            .is_err());
+        let text = std::fs::read_to_string(&path).expect("journal bytes");
+        assert!(!text.contains("\"Parked\""));
+        assert_eq!(
+            text.contains("\"StartedBatch\""),
+            width > 1,
+            "actual batch route"
+        );
+        drop(engine);
+        let reopened = Engine::open(
+            vfs.clone(),
+            Journal::open(&path).expect("reopen journal"),
+            |_| {},
+        )
+        .expect("reopen");
+        let job = reopened.job(id).expect("reopened job");
+        assert_eq!(job.state, JobState::Cancelled);
+        assert!(job.parked_on.is_none());
+        assert!(!job.awaiting_resume);
+        for (source, source_bytes) in [
+            ("/a", b"source alpha".as_slice()),
+            ("/b", b"source bravo distinct".as_slice()),
+        ] {
+            assert_eq!(
+                vfs.read(&vp(source))
+                    .expect("source")
+                    .read_to_end()
+                    .expect("source bytes"),
+                source_bytes
+            );
+        }
+    }
+
+    #[test]
+    fn park_io_never_exposes_an_answerable_question_or_blocks_queries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.jsonl");
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/a", b"source")
+                .dir("/out")
+                .file_with_content("/out/a", b"occupant")
+                .build(),
+        );
+        let engine = Arc::new(
+            Engine::open(vfs.clone(), Journal::open(&path).expect("journal"), |_| {})
+                .expect("engine"),
+        );
+        // Plan first, then stop the runner at its collision metadata request.
+        let spec = JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/a")],
+                destination: vp("/out"),
+            },
+            ConflictPolicy::Ask,
+        );
+        let (rule, gate) = FaultRule::hang(OpKind::Metadata);
+        vfs.schedule(rule.on_path(&vp("/out/a")).after_calls(1));
+        let id = engine.submit(spec).expect("submit");
+        assert!(gate.wait_until_waiting(1, Duration::from_secs(5)));
+        let journal_guard = lock(&engine.shared.journal);
+        gate.release();
+        wait_for_decision_boundary(&engine);
+        // Worker is blocked on journal I/O; these queries remain synchronous.
+        let observation = engine.job(id).expect("query during park I/O");
+        assert_eq!(observation.state, JobState::Running);
+        assert!(observation.parked_on.is_none());
+        let answerer = Arc::clone(&engine);
+        let answer = thread::spawn(move || {
+            answerer.resolve_conflict_named_observed(id, "stale", Some(observation.generation))
+        });
+        drop(journal_guard);
+        assert!(answer.join().expect("answer thread").is_err());
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        engine.pause(id).expect("pause");
+        engine
+            .resolve_conflict_named_observed(id, "chosen", None)
+            .expect("answer");
+        assert_eq!(engine.wait(id), Some(JobState::Paused));
+        let text = std::fs::read_to_string(&path).expect("journal bytes");
+        assert!(
+            text.find("\"Parked\"").expect("park")
+                < text.find("\"NamedResolved\"").expect("answer")
+        );
+        let replay = crate::replay(&path).expect("replay");
+        let job = replay.jobs.iter().find(|j| j.id == id).expect("job");
+        assert!(job.parked.is_none());
+        assert_eq!(job.items[0].target(), &vp("/out/chosen"));
+        assert!(vfs.metadata(&vp("/out/chosen")).is_err());
+    }
+
+    #[test]
+    fn failed_stop_check_and_terminal_append_share_the_cancel_boundary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.jsonl");
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/a", b"source")
+                .dir("/out")
+                .file_with_content("/out/a", b"occupant")
+                .build(),
+        );
+        let engine = Arc::new(
+            Engine::open(vfs, Journal::open(&path).expect("journal"), |_| {}).expect("engine"),
+        );
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/a")],
+                    destination: vp("/out"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        // Model the exact failed checkpoint immediately before its terminal
+        // notifier. Its journal append is held after the state check.
+        apply_stop(
+            lock(&engine.shared.jobs).get_mut(&id.get()).expect("job"),
+            None,
+            true,
+        );
+        let journal_guard = lock(&engine.shared.journal);
+        let stopping = Arc::clone(&engine);
+        let stop = thread::spawn(move || mark_stopped(&stopping.shared, id.get()));
+        wait_for_decision_boundary(&engine);
+        assert_eq!(
+            engine.job(id).expect("query during terminal I/O").state,
+            JobState::Failed
+        );
+        let cancelling = Arc::clone(&engine);
+        let cancel = thread::spawn(move || cancelling.cancel(id));
+        drop(journal_guard);
+        stop.join().expect("stop notifier");
+        cancel.join().expect("cancel thread").expect("cancel");
+        let replay = crate::replay(&path).expect("replay");
+        assert_eq!(
+            replay
+                .jobs
+                .iter()
+                .find(|job| job.id == id)
+                .expect("job")
+                .state,
+            engine.job(id).expect("live job").state
+        );
+    }
+
+    #[test]
+    fn a_late_park_stop_cannot_overwrite_a_concurrent_cancel_in_the_journal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.jsonl");
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/a", b"source")
+                .dir("/out")
+                .file_with_content("/out/a", b"occupant")
+                .build(),
+        );
+        let engine =
+            Engine::open(vfs, Journal::open(&path).expect("journal"), |_| {}).expect("engine");
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/a")],
+                    destination: vp("/out"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        engine.cancel(id).expect("cancel published park");
+        // Deterministically run the old worker's delayed stop notification
+        // after the concurrent control action has settled the visible park.
+        mark_stopped(&engine.shared, id.get());
+        assert_eq!(engine.job(id).expect("live job").state, JobState::Cancelled);
+        let replay = crate::replay(&path).expect("replay");
+        assert_eq!(
+            replay
+                .jobs
+                .iter()
+                .find(|job| job.id == id)
+                .expect("job")
+                .state,
+            JobState::Cancelled
+        );
+    }
+
+    #[test]
+    fn cancel_serializes_with_answer_io_and_refused_answers_never_replay() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.jsonl");
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/a", b"source")
+                .dir("/out")
+                .file_with_content("/out/a", b"occupant")
+                .build(),
+        );
+        let engine = Arc::new(
+            Engine::open(vfs.clone(), Journal::open(&path).expect("journal"), |_| {})
+                .expect("engine"),
+        );
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/a")],
+                    destination: vp("/out"),
+                },
+                ConflictPolicy::Ask,
+            ))
+            .expect("submit");
+        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+        engine.pause(id).expect("pause before answer");
+        let journal_guard = lock(&engine.shared.journal);
+        let answering = Arc::clone(&engine);
+        let answer =
+            thread::spawn(move || answering.resolve_conflict_named_observed(id, "accepted", None));
+        wait_for_decision_boundary(&engine);
+        assert_eq!(
+            engine.job(id).expect("query during answer I/O").state,
+            JobState::AwaitingDecision
+        );
+        let cancelling = Arc::clone(&engine);
+        let (started_tx, started_rx) = mpsc::channel();
+        let cancellation = thread::spawn(move || {
+            started_tx.send(()).expect("started");
+            cancelling.cancel(id)
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cancel launched");
+        drop(journal_guard);
+        answer
+            .join()
+            .expect("answer thread")
+            .expect("accepted answer");
+        cancellation.join().expect("cancel thread").expect("cancel");
+        assert_eq!(engine.wait(id), Some(JobState::Cancelled));
+        assert!(engine
+            .resolve_conflict_named_observed(id, "refused", None)
+            .is_err());
+        let replay = crate::replay(&path).expect("replay");
+        let job = replay.jobs.iter().find(|j| j.id == id).expect("job");
+        assert_eq!(job.state, JobState::Cancelled);
+        assert_eq!(job.items[0].target(), &vp("/out/accepted"));
+        assert!(!std::fs::read_to_string(&path)
+            .expect("journal")
+            .contains("refused"));
+        assert_eq!(
+            vfs.read(&vp("/out/a"))
+                .expect("read")
+                .read_to_end()
+                .expect("bytes"),
+            b"occupant"
         );
     }
 }

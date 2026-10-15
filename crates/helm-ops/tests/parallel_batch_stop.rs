@@ -492,3 +492,82 @@ fn a_one_shot_decision_reaches_only_the_parked_item_not_an_interrupted_lower_one
     }
     assert_eq!(vfs.in_flight_writes(), 0);
 }
+
+#[test]
+fn supplied_name_reaches_only_the_parked_item_not_an_interrupted_lower_one() {
+    let vfs = flat(WIDTH);
+    let spec = copy_all(ConflictPolicy::Ask, ErrorPolicy::Continue);
+    assert_plan_is_file_per_item(&vfs, &spec);
+    let (lower, parked, held) = (0usize, 1usize, [2usize, 3]);
+    for n in [lower, parked] {
+        vfs.schedule(FaultRule::occupy(OpKind::Read, &dst(n), THEIRS).on_path(&src(n)));
+    }
+    let (hold_lower, lower_gate) = FaultRule::hang(OpKind::Write);
+    vfs.schedule(hold_lower.on_path(&dst(lower)));
+    let held_gates: Vec<_> = held
+        .iter()
+        .map(|&n| {
+            let (rule, gate) = FaultRule::hang(OpKind::Write);
+            vfs.schedule(rule.on_path(&dst(n)));
+            gate
+        })
+        .collect();
+    let (stat, park_gate) = FaultRule::hang(OpKind::Metadata);
+    vfs.schedule(stat.on_path(&dst(parked)).after_calls(1));
+    let q = queue(&vfs);
+    let id = q.engine.submit(spec).expect("submit");
+    assert!(lower_gate.wait_until_waiting(1, WAIT));
+    for gate in &held_gates {
+        assert!(gate.wait_until_waiting(1, WAIT));
+    }
+    assert!(park_gate.wait_until_waiting(1, WAIT));
+    let before = generation(&q.engine, id);
+    park_gate.release();
+    assert!(eventually(WAIT, || generation(&q.engine, id) > before));
+    q.engine.pause(id).expect("pause");
+    lower_gate.release();
+    for gate in &held_gates {
+        gate.release();
+    }
+    assert_eq!(q.engine.wait(id), Some(JobState::AwaitingDecision));
+    let observed = q.engine.job(id).expect("job");
+    assert_eq!(
+        observed.parked_on.expect("parked P").target,
+        dst(parked).display()
+    );
+    q.engine
+        .resolve_conflict_named_observed(id, "chosen.txt", Some(observed.generation))
+        .expect("name P");
+    assert_eq!(q.engine.wait(id), Some(JobState::Paused));
+    q.engine.resume(id).expect("resume");
+    assert_eq!(q.engine.wait(id), Some(JobState::AwaitingDecision));
+    assert_eq!(
+        read(&vfs, &vp("/dst/chosen.txt")),
+        Some(content(&src(parked).display())),
+        "P receives the chosen name"
+    );
+    for n in [lower, parked] {
+        assert_eq!(
+            read(&vfs, &dst(n)).as_deref(),
+            Some(THEIRS),
+            "original occupant {n} survives"
+        );
+    }
+    assert_eq!(
+        q.engine
+            .job(id)
+            .expect("job")
+            .parked_on
+            .expect("L asks")
+            .target,
+        dst(lower).display()
+    );
+    q.engine
+        .resolve_conflict(id, ConflictDecision::Skip, false)
+        .expect("skip L");
+    assert_eq!(q.engine.wait(id), Some(JobState::CompletedWithErrors));
+    for n in (0..FILES).filter(|&n| n != lower && n != parked) {
+        assert_eq!(read(&vfs, &dst(n)), Some(content(&src(n).display())));
+    }
+    assert_eq!(vfs.in_flight_writes(), 0);
+}

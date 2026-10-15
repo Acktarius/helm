@@ -239,6 +239,8 @@ pub struct PlanItem {
     /// target before the item is built. Meaningless for every other action;
     /// never read except through [`Self::is_directory_step`].
     is_dir: bool,
+    /// A supplied name must not silently merge into an existing directory.
+    named_target: bool,
 }
 
 impl PlanItem {
@@ -252,6 +254,7 @@ impl PlanItem {
             collision: None,
             guarded: false,
             is_dir: false,
+            named_target: false,
         }
     }
 
@@ -265,6 +268,7 @@ impl PlanItem {
             collision: None,
             guarded: false,
             is_dir: false,
+            named_target: false,
         }
     }
 
@@ -278,6 +282,7 @@ impl PlanItem {
             collision: None,
             guarded: false,
             is_dir: false,
+            named_target: false,
         }
     }
 
@@ -298,6 +303,7 @@ impl PlanItem {
             collision: None,
             guarded: false,
             is_dir: false,
+            named_target: false,
         }
     }
 
@@ -311,6 +317,7 @@ impl PlanItem {
             collision: None,
             guarded: false,
             is_dir: false,
+            named_target: false,
         }
     }
 
@@ -331,6 +338,7 @@ impl PlanItem {
             collision: None,
             guarded: false,
             is_dir: false,
+            named_target: false,
         }
     }
 
@@ -345,6 +353,7 @@ impl PlanItem {
             collision: None,
             guarded: false,
             is_dir: false,
+            named_target: false,
         }
     }
 
@@ -358,6 +367,7 @@ impl PlanItem {
             collision: None,
             guarded: false,
             is_dir: false,
+            named_target: false,
         }
     }
 
@@ -428,6 +438,10 @@ impl PlanItem {
         &self.target
     }
 
+    pub(crate) fn has_named_target(&self) -> bool {
+        self.named_target
+    }
+
     /// The item's contribution to the job's byte total.
     ///
     /// Not the same question as [`Self::known_bytes`]: every item must
@@ -465,6 +479,57 @@ impl PlanItem {
     /// repeated rather than cached.
     pub fn collision(&self) -> Option<&Collision> {
         self.collision.as_ref()
+    }
+}
+
+/// Retarget one collision and its destination subtree. Sources and
+/// guarded source cleanup paths retain their original meaning. Replay uses the
+/// same transformation as the live decision boundary.
+pub(crate) fn apply_named_target(items: &mut [PlanItem], index: usize, target: VPath) {
+    let Some(item) = items.get_mut(index) else {
+        return;
+    };
+    let previous = item.target.clone();
+    let directory = item.action.makes_directory() || item.is_dir;
+    let pack = item.action == ItemAction::PackMember;
+    item.target = target.clone();
+    item.collision = None;
+    item.named_target = true;
+    if item.action == ItemAction::EnsureDir {
+        // Ordinary copy roots may merge. An explicitly chosen name may not.
+        item.action = ItemAction::CreateDir;
+    }
+    for child in &mut items[index + 1..] {
+        if directory && matches!(child.action, ItemAction::Remove | ItemAction::Trash) {
+            // Expanded move cleanup addresses sources, never destinations.
+            continue;
+        }
+        // A later copy root at this path (or one of its ancestors) starts a
+        // different selected tree. Within this tree, siblings can appear
+        // between a directory's create step and its descendants.
+        if directory
+            && child.action.makes_directory()
+            && previous.segments().starts_with(child.target.segments())
+        {
+            break;
+        }
+        let suffix = if pack && child.target == previous {
+            &[][..]
+        } else if directory
+            && child.target.segments().starts_with(previous.segments())
+            && child.target.segments().len() > previous.segments().len()
+        {
+            &child.target.segments()[previous.segments().len()..]
+        } else if pack || !directory {
+            break;
+        } else {
+            continue;
+        };
+        let mut segments = target.segments().to_vec();
+        segments.extend_from_slice(suffix);
+        child.target = VPath::from_segments(segments);
+        child.collision = None;
+        child.named_target = true;
     }
 }
 

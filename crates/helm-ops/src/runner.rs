@@ -521,9 +521,9 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
             staging_tag: ctx.staging_tag.clone(),
             // The archive's proof becomes its undo fact (`published_mutation`).
             require_proof: true,
-            // Replacing publish on purpose: an occupied target was already
-            // resolved by the conflict policy before this item ran.
-            no_replace: false,
+            // Naming an archive grants no overwrite permission, including
+            // when an occupant arrives after encoding began.
+            no_replace: items[0].has_named_target() && !overwrite,
         },
     ) {
         Ok(publication) => {
@@ -539,6 +539,14 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
             Executed::Done {
                 bytes: publication.source_bytes,
                 mutations: published_mutation(ctx, &target, overwrite, publication.proof),
+            }
+        }
+        Err(err @ VfsError::AlreadyExists { .. })
+            if ctx.policy == ConflictPolicy::Ask && !stashed =>
+        {
+            match occupant(ctx.provider, &target) {
+                Some(found) => Executed::Parked(found),
+                None => Executed::Failed(err),
             }
         }
         Err(err) if is_interrupt(&err) => restore_after_failed_publish(ctx, &target, stashed, None),
@@ -611,7 +619,7 @@ fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     } else {
         false
     };
-    match publish_empty_file(ctx, &target) {
+    match publish_empty_file(ctx, &target, item.has_named_target() && !overwrite) {
         Ok(proof) => {
             if let Err(err) = record_backup_published(ctx, stashed) {
                 return Executed::Failed(err);
@@ -619,6 +627,12 @@ fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             Executed::Done {
                 bytes: 0,
                 mutations: published_mutation(ctx, &target, overwrite, proof),
+            }
+        }
+        Err(err @ VfsError::AlreadyExists { .. }) if ctx.policy == ConflictPolicy::Ask => {
+            match occupant(ctx.provider, &target) {
+                Some(found) => Executed::Parked(found),
+                None => Executed::Failed(err),
             }
         }
         Err(err) => Executed::Failed(err),
@@ -629,6 +643,7 @@ fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 fn publish_empty_file(
     ctx: &ItemContext<'_>,
     target: &VPath,
+    no_replace: bool,
 ) -> Result<Option<MutationProof>, VfsError> {
     let writer = ctx.provider.write(
         target,
@@ -636,9 +651,9 @@ fn publish_empty_file(
             staging_tag: ctx.staging_tag.clone(),
             // The empty file's proof becomes its undo fact.
             require_proof: true,
-            // Replacing publish on purpose: the caller's occupant check has
-            // already applied the conflict policy (Overwrite stashes first).
-            no_replace: false,
+            // A supplied name grants no replacement permission. Explicit
+            // Overwrite retains its normal stashed/replacing publication.
+            no_replace,
         },
     )?;
     writer
@@ -874,6 +889,12 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 ctx.provider.capture_mutation_proof(item.target()),
             ),
         },
+        Err(err @ VfsError::AlreadyExists { .. }) if ctx.policy == ConflictPolicy::Ask => {
+            match occupant(ctx.provider, item.target()) {
+                Some(found) => Executed::Parked(found),
+                None => Executed::Failed(err),
+            }
+        }
         Err(err) => Executed::Failed(err),
     }
 }
@@ -972,7 +993,13 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: boo
     // no-replace path below — but the flag is passed on rather than assumed
     // away.
     if item.collision().is_some() {
-        return copy_checking_first(ctx, source, target, recovered_in_flight);
+        return copy_checking_first(
+            ctx,
+            source,
+            target,
+            recovered_in_flight,
+            item.has_named_target(),
+        );
     }
 
     let mut retried = false;
@@ -988,7 +1015,18 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: boo
             // The medium cannot refuse replacement: fall back to looking
             // first, for this item, rather than failing it.
             Err(err) if err.is_no_replace_unsupported() => {
-                return copy_checking_first(ctx, source, target, recovered_in_flight)
+                if item.has_named_target() {
+                    // A name never authorizes check-then-replace. Preserve
+                    // an explicit later answer about an observed occupant;
+                    // otherwise report the provider's atomic-publish refusal.
+                    return match occupant(ctx.provider, target) {
+                        Some(found) if ctx.policy != ConflictPolicy::Rename => {
+                            settle_collision(ctx, source, target, found, true, false)
+                        }
+                        _ => Executed::Failed(err),
+                    };
+                }
+                return copy_checking_first(ctx, source, target, recovered_in_flight, false);
             }
             Err(err) => err,
         };
@@ -1007,7 +1045,14 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: boo
                         return done;
                     }
                 }
-                return settle_collision(ctx, source, target, found, true);
+                return settle_collision(
+                    ctx,
+                    source,
+                    target,
+                    found,
+                    true,
+                    !item.has_named_target(),
+                );
             }
             // Refused, but nothing is there any more: whatever was in the way
             // left between the refusal and the look. Try again, once.
@@ -1023,6 +1068,7 @@ fn copy_checking_first(
     source: &VPath,
     target: &VPath,
     recovered_in_flight: bool,
+    strict_no_replace: bool,
 ) -> Executed {
     match occupant(ctx.provider, target) {
         Some(found) => {
@@ -1031,9 +1077,23 @@ fn copy_checking_first(
                     return done;
                 }
             }
-            settle_collision(ctx, source, target, found, false)
+            settle_collision(
+                ctx,
+                source,
+                target,
+                found,
+                strict_no_replace,
+                !strict_no_replace,
+            )
         }
-        None => publish_copy(ctx, source, target, false, false),
+        None => publish_copy(
+            ctx,
+            source,
+            target,
+            false,
+            strict_no_replace,
+            !strict_no_replace,
+        ),
     }
 }
 
@@ -1161,31 +1221,40 @@ fn settle_collision(
     target: &VPath,
     found: Collision,
     beside_no_replace: bool,
+    allow_no_replace_fallback: bool,
 ) -> Executed {
     match resolve(ctx, target, found) {
-        Resolution::Proceed => publish_copy(ctx, source, target, true, false),
+        Resolution::Proceed => {
+            publish_copy(ctx, source, target, true, false, allow_no_replace_fallback)
+        }
         Resolution::Skip => Executed::Skipped,
         Resolution::Park(found) => Executed::Parked(found),
         Resolution::Refuse => Executed::Failed(VfsError::AlreadyExists {
             path: target.display(),
         }),
-        Resolution::Beside(alternative) => {
-            publish_copy(ctx, source, &alternative, false, beside_no_replace)
-        }
+        Resolution::Beside(alternative) => publish_copy(
+            ctx,
+            source,
+            &alternative,
+            false,
+            beside_no_replace,
+            allow_no_replace_fallback,
+        ),
     }
 }
 
 /// Copy `source` to `target`, stashing the occupant first when `overwrite`.
 ///
-/// A `no_replace` publish the medium cannot perform is repeated with the
-/// replacing publish: a caller passing `no_replace` has just seen `target`
-/// free, which is all the check-first path would have established.
+/// Legacy copies may fall back to check-first publication where the medium
+/// cannot refuse replacement. Supplied destinations and their descendants
+/// forbid that fallback; a later explicit Overwrite still grants replacement.
 fn publish_copy(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: &VPath,
     overwrite: bool,
     no_replace: bool,
+    allow_no_replace_fallback: bool,
 ) -> Executed {
     let stashed = if overwrite {
         match stash_overwrite_backup(ctx, target) {
@@ -1197,7 +1266,7 @@ fn publish_copy(
     };
 
     let copied = match copy_bytes(ctx, source, target, no_replace) {
-        Err(err) if no_replace && err.is_no_replace_unsupported() => {
+        Err(err) if no_replace && allow_no_replace_fallback && err.is_no_replace_unsupported() => {
             copy_bytes(ctx, source, target, false)
         }
         copied => copied,
@@ -1523,7 +1592,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             .provider
             .metadata(source)
             .is_ok_and(|meta| meta.is_dir());
-        if source_is_dir && matches!(found.existing, FileType::Dir) {
+        if source_is_dir && matches!(found.existing, FileType::Dir) && !item.has_named_target() {
             return match crate::plan::expand_move(ctx.provider, source, &target) {
                 Ok(items) => Executed::Expanded(items),
                 Err(crate::OpsError::Vfs(err)) => Executed::Failed(err),
@@ -1614,6 +1683,12 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 Err(other) => Executed::Failed(VfsError::Other {
                     message: other.to_string(),
                 }),
+            }
+        }
+        Err(err @ VfsError::AlreadyExists { .. }) if ctx.policy == ConflictPolicy::Ask && !stashed => {
+            match occupant(ctx.provider, &target) {
+                Some(found) => Executed::Parked(found),
+                None => Executed::Failed(err),
             }
         }
         Err(err) => match restore_failed_move_backup(ctx, &target, stashed) {
@@ -1821,9 +1896,18 @@ mod tests {
             overwrite_backup: None,
         };
         let gone = VPath::parse("/gone.txt").expect("path");
-        for item in [PlanItem::remove(gone.clone(), 1), PlanItem::trash(gone.clone())] {
-            assert!(matches!(execute_item(&item, &ctx, true), Executed::Done { .. }));
-            assert!(matches!(execute_item(&item, &ctx, false), Executed::Failed(_)));
+        for item in [
+            PlanItem::remove(gone.clone(), 1),
+            PlanItem::trash(gone.clone()),
+        ] {
+            assert!(matches!(
+                execute_item(&item, &ctx, true),
+                Executed::Done { .. }
+            ));
+            assert!(matches!(
+                execute_item(&item, &ctx, false),
+                Executed::Failed(_)
+            ));
         }
     }
 }

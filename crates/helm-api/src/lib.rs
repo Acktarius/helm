@@ -4684,6 +4684,61 @@ pub enum ConflictDecision {
     Fail,
 }
 
+/// Resolve one parked collision with a caller-supplied destination name.
+///
+/// Kept separate from [`ConflictDecision`] and [`ConflictPolicy`] so a supplied
+/// name cannot apply to the rest of a job or become a submit-time policy. The
+/// existing [`Command::ResolveConflict`] contract remains unchanged. This payload
+/// does not yet expose a command entry point; dispatch is added with its engine
+/// integration.
+///
+/// A supplied name cannot carry apply-to-all:
+///
+/// ```compile_fail
+/// use helm_api::{JobId, NamedConflictResolution};
+/// let resolution = NamedConflictResolution {
+///     job: JobId::new(7),
+///     name: "report-v2.docx".to_owned(),
+///     expected_generation: None,
+///     apply_to_all: true,
+/// };
+/// ```
+///
+/// Unlike an ordinary conflict decision, it has no policy conversion:
+///
+/// ```compile_fail
+/// use helm_api::{JobId, NamedConflictResolution};
+/// let resolution = NamedConflictResolution {
+///     job: JobId::new(7),
+///     name: "report-v2.docx".to_owned(),
+///     expected_generation: None,
+/// };
+/// let policy = resolution.as_policy();
+/// ```
+///
+/// Nor can it be converted into a submit-time policy through `Into`:
+///
+/// ```compile_fail
+/// use helm_api::{ConflictPolicy, JobId, NamedConflictResolution};
+/// let resolution = NamedConflictResolution {
+///     job: JobId::new(7),
+///     name: "report-v2.docx".to_owned(),
+///     expected_generation: None,
+/// };
+/// let policy: ConflictPolicy = resolution.into();
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NamedConflictResolution {
+    /// Job whose current parked collision is being answered.
+    pub job: JobId,
+    /// Caller-supplied destination name for this item only.
+    pub name: String,
+    /// Generation actually observed by the caller, or `None` for the current item.
+    #[serde(default)]
+    pub expected_generation: Option<u64>,
+}
+
 /// What to do when an item fails for a reason that is not a conflict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub enum ErrorPolicy {

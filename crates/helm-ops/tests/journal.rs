@@ -1431,7 +1431,7 @@ fn a_job_whose_path_cannot_be_recorded_exactly_is_failed_rather_than_resumed() {
 ///
 /// The job is held non-running by the engine's own conflict protocol rather
 /// than by timing: parked under `Ask`, it survives into the next queue as
-/// `Queued` (recovery deliberately restarts nothing until asked), which is
+/// `AwaitingDecision` (recovery restores the question without work), which is
 /// exactly the state a real `queue cancel` invocation finds.
 #[test]
 fn cancelling_a_job_that_is_not_running_survives_a_reopen() {
@@ -1466,8 +1466,8 @@ fn cancelling_a_job_that_is_not_running_survives_a_reopen() {
     let next = engine_at(&vfs, &dir);
     assert_eq!(
         next.job(id).expect("job").state,
-        JobState::Queued,
-        "recovery puts an unfinished job back, and starts nothing"
+        JobState::AwaitingDecision,
+        "recovery restores the durable unanswered question, and starts nothing"
     );
     next.cancel(id).expect("cancel");
     assert_eq!(next.job(id).expect("job").state, JobState::Cancelled);
