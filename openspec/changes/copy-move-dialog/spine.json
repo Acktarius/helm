@@ -22,12 +22,12 @@
     },
     {
       "capability": "conflict-policy: answerable non-conflict failures with safe per-item retry",
-      "library": "Planned: helm-ops failure-stage classification, pending decisions and recovery journal",
-      "runtimeOwner": "Pending tasks 3.1-3.3 and 4.2: ErrorPolicy::Ask execution and ResolveFailure dispatch",
+      "library": "helm-ops engine.rs/runner.rs/journal.rs durable Ask parking, positive per-attempt proof, exact failure answers and authoritative typed decision availability",
+      "runtimeOwner": "Engine::submit/submit_deferred workers park real Ask failures; Engine::resolve_failure_observed durably answers Retry/Skip/SkipAll/Abort and runs the exact item/group; shared Command dispatch remains registered 4.2-api-wiring",
       "writes": "Durable parked failure; one-time final item outcomes and actual effects after an available decision",
-      "reads": "Exact unfinished item, failure stage/effect evidence, generation and retained backups",
+      "reads": "Exact unfinished item, failure stage/effect evidence, generation, retained backups and per-kind DecisionAvailability computed without provider I/O",
       "uiConsumer": "Desktop attention/drawer/details and CLI/TUI decision surfaces",
-      "evidence": "Pending FakeVfs fault tests and CLI/native retry/skip domain checks; no execution claimed"
+      "evidence": "Executed task3.1/3.2/3.3 Forge RED/GREEN; final288affected ops tests passed including20availability tests and actual restored-mutation discriminators, safe useful Retry, unsafe landed-move cleanup refusal, typed collision choices, exact bytes/counters, compact/reopen, query no-I/O, stale-answer refusal and linked staging ownership. Independent whole group3 review APPROVED round2 after actual regressions and fixes for implicit move-target proof and torn scan-plan recovery; named Move Retry and accepted scan answers survive compact/reopen. VFS projection2passed and scoped Clippy passed. API59passed/1schema snapshot pending registered4.2; shared command/CLI/native loops remain pending4.2/4.3/7.2. No complete decision capability or product-entry execution claimed"
     }
   ]
 }

@@ -4684,6 +4684,52 @@ pub enum ConflictDecision {
     Fail,
 }
 
+/// Answer one unfinished non-conflict failure. Retry remains subject to the
+/// engine's evidence for that exact attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum FailureDecision {
+    Retry,
+    Skip,
+    SkipAll,
+    Abort,
+}
+
+/// Whether an answer is meaningful for this exact parked item. Available
+/// does not promise storage success; the worker still checks at write time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum DecisionAvailability {
+    Available,
+    Unavailable { reason: String },
+}
+
+/// Supported answers to the current collision. A supplied name is one-shot
+/// and remains separate from the ordinary policy-compatible decisions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConflictDecisions {
+    pub overwrite: DecisionAvailability,
+    pub skip: DecisionAvailability,
+    pub rename: DecisionAvailability,
+    pub fail: DecisionAvailability,
+    pub supplied_name: DecisionAvailability,
+}
+
+/// Supported answers to the exact failed attempt, using durable stage evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FailureDecisions {
+    pub retry: DecisionAvailability,
+    pub skip: DecisionAvailability,
+    pub skip_all: DecisionAvailability,
+    pub abort: DecisionAvailability,
+}
+
+/// The question kind determines its answer set; an unchosen available answer
+/// is distinct from an unavailable answer and from the absence of a question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ParkedDecisions {
+    Collision(ConflictDecisions),
+    Failure(FailureDecisions),
+}
+
 /// Resolve one parked collision with a caller-supplied destination name.
 ///
 /// Kept separate from [`ConflictDecision`] and [`ConflictPolicy`] so a supplied
@@ -4747,6 +4793,8 @@ pub enum ErrorPolicy {
     Continue,
     /// Stop the job at the first failure.
     Stop,
+    /// Wait for a caller decision on a non-conflict failure.
+    Ask,
 }
 
 /// Where a job is in its life.

@@ -192,6 +192,22 @@ only the job's actual conflict policy or a fresh conflict decision can authorize
 replacement. A newly colliding supplied name must park again. A safety decision
 must be revalidated when answered; stale job generations are rejected.
 
+Implementation boundary (task 3.2): `Engine::resolve_failure_observed` writes one
+synced format-6 `FailureResolved` record before publishing the answer. Abort
+uses the existing terminal `Cancelled` stop semantics and finalizes every
+drained pending failure once; SkipAll also finalizes already drained failures
+and switches only this job to Continue. Retry retains an explicit requested
+item/group until execution checkpoints it. Legacy pending records default to
+Unknown proof and cannot acquire retry permission from a requested flag alone.
+An accepted retry recovered after restart waits for explicit ResumeRecovered;
+an unanswered failure remains directly answerable without that resume step.
+The engine removes positively unlanded attempt announcements when parking,
+while persisting the original announced-byte count; replay already starts from
+Finished bytes, so answering after reopening never subtracts completed siblings.
+Default fast-copy selection is unchanged: bare fast-copy errors remain Unknown.
+Implicit policy-generated alternative names without durable retargeting also
+remain unavailable for Retry; supplied names retain their durable exact target.
+
 Park an Ask failure **before** finalizing its failure or completion checkpoint.
 Successful retry records one completed item and one set of effects; an earlier
 failed attempt must not block guarded move removals. Skip/SkipAll finalize the
@@ -316,6 +332,29 @@ particular collision; failure Skip/SkipAll/Abort remain available. Retain the
 existing collision-only `JobInfo.parked_on` compatibility field, adding bounded
 failure/availability data rather than putting a failure into `JobConflict`.
 The query and mutation checks must agree, including after journal reopen.
+
+Implementation boundary (task 3.3): shared `ParkedDecisions` distinguishes
+`Collision(ConflictDecisions)` from `Failure(FailureDecisions)`, with named
+fields containing `DecisionAvailability`. `Engine::job` exposes this set beside
+the exact question; `pending_failures` also computes each failure's choices.
+These query annotations are not journaled or used as replay permission. Retry
+uses the same durable attempt predicate as live answers and recovery. Shared
+API query/command routing, consumer mapping and schema regeneration remain 4.2.
+Move expansion scan failures retain Retry only when the effective destination
+equals the durable plan target; an unbound derived alternative has no Retry.
+A synced ScanCoverage record follows every planned Item and commits that stored
+plan if the following Planned record is torn. Recovery retains the original
+plan and accepted scan answers instead of rescanning skipped sources.
+
+An existing directory cannot be replaced by a collision answer. Derived Rename
+is unavailable for a directory with planned descendants; the supplied-name
+subtree transform remains available. Internal multi-rename staging destinations
+cannot be retargeted while a later move reads their original path. Both named
+and derived-name answers refuse there; unattended derived Rename fails closed.
+After a failure or skip, dependent multi-rename moves are conservatively skipped,
+retaining originals in their current source or owned temporary paths. Selected
+LocalProvider projection also rejects Windows-invalid components using pure
+name checks before the supplied answer is journaled.
 
 **Headless product loop:** use the existing long-lived `helm-cli workspace`
 stdin protocol. Submit Ask work with `command-nowait <JSON Command>`, poll

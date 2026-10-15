@@ -260,6 +260,17 @@ pub enum Executed {
     Skipped,
     /// The work could not be done.
     Failed(VfsError),
+    /// The runner positively established no remaining public mutation.
+    RetryableFailed {
+        error: VfsError,
+        proof: crate::RetryProof,
+    },
+    /// An observed collision refused by the conflict policy.
+    ConflictFailed(VfsError),
+    /// Preparation of the real move item could not cover every source path.
+    ScanFailed(Vec<crate::ScanError>),
+    /// Expansion scan failed before any child work or retained backup.
+    RetryableScanFailed(Vec<crate::ScanError>),
     /// The item failed after a filesystem mutation that cannot be proved
     /// reversible. The failure is still an item failure, while the mutation
     /// fact prevents an older undo slot from remaining usable.
@@ -354,7 +365,15 @@ pub enum CopyPathKind {
 
 /// Do one item's work.
 pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
-    execute_item(item, ctx, false)
+    match execute_item(item, ctx, false) {
+        Executed::ConflictFailed(error) | Executed::RetryableFailed { error, .. } => {
+            Executed::Failed(error)
+        }
+        Executed::ScanFailed(errors) | Executed::RetryableScanFailed(errors) => {
+            Executed::Failed(errors[0].error.clone())
+        }
+        outcome => outcome,
+    }
 }
 
 /// [`execute`], told whether the item was in flight when its job was
@@ -460,7 +479,7 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
             Resolution::Skip => return Executed::Skipped,
             Resolution::Park(found) => return Executed::Parked(found),
             Resolution::Refuse => {
-                return Executed::Failed(VfsError::AlreadyExists {
+                return Executed::ConflictFailed(VfsError::AlreadyExists {
                     path: target.display(),
                 });
             }
@@ -550,7 +569,21 @@ pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) ->
             }
         }
         Err(err) if is_interrupt(&err) => restore_after_failed_publish(ctx, &target, stashed, None),
-        Err(err) => restore_after_failed_publish(ctx, &target, stashed, Some(err)),
+        Err(err) => {
+            // This concrete helper only returns Err before its single atomic
+            // staged publication succeeds; it has no post-publication work.
+            let proof = if target == *items[0].target()
+                && ctx
+                    .provider
+                    .capabilities_at(&target)
+                    .is_ok_and(|caps| caps.atomic_publish)
+            {
+                crate::RetryProof::AtomicStagingAbandoned
+            } else {
+                crate::RetryProof::Unknown
+            };
+            failed_publish_with_proof(ctx, &target, stashed, err, proof)
+        }
     }
 }
 
@@ -589,7 +622,7 @@ fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             Resolution::Skip => return Executed::Skipped,
             Resolution::Park(found) => return Executed::Parked(found),
             Resolution::Refuse => {
-                return Executed::Failed(VfsError::AlreadyExists {
+                return Executed::ConflictFailed(VfsError::AlreadyExists {
                     path: target.display(),
                 });
             }
@@ -600,9 +633,12 @@ fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 // at open; fail loudly here so the policy decision is visible
                 // before a VFS call.
                 if occupied_by_directory {
-                    return Executed::Failed(VfsError::AlreadyExists {
-                        path: target.display(),
-                    });
+                    return Executed::RetryableFailed {
+                        error: VfsError::AlreadyExists {
+                            path: target.display(),
+                        },
+                        proof: crate::RetryProof::BeforeMutation,
+                    };
                 }
                 overwrite = true;
                 // An existing file is replaced by a successful empty publish
@@ -635,7 +671,22 @@ fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 None => Executed::Failed(err),
             }
         }
-        Err(err) => Executed::Failed(err),
+        Err(error) => {
+            if !overwrite
+                && target == *item.target()
+                && ctx
+                    .provider
+                    .capabilities_at(&target)
+                    .is_ok_and(|caps| caps.atomic_publish)
+            {
+                Executed::RetryableFailed {
+                    error,
+                    proof: crate::RetryProof::AtomicStagingAbandoned,
+                }
+            } else {
+                Executed::Failed(error)
+            }
+        }
     }
 }
 
@@ -689,7 +740,12 @@ fn execute_trash(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 Err(err) => Executed::Failed(err),
             };
         }
-        Err(err) => return Executed::Failed(err),
+        Err(error) => {
+            return Executed::RetryableFailed {
+                error,
+                proof: crate::RetryProof::BeforeMutation,
+            }
+        }
     };
 
     trash_executed(item, ctx.trash.move_to_trash(&os_path))
@@ -713,7 +769,10 @@ pub(crate) fn execute_trash_group(items: &[PlanItem], ctx: &ItemContext<'_>) -> 
                 outcomes.push(None);
             }
             Err(VfsError::Unsupported { .. }) => outcomes.push(Some(execute_trash(item, ctx))),
-            Err(err) => outcomes.push(Some(Executed::Failed(err))),
+            Err(error) => outcomes.push(Some(Executed::RetryableFailed {
+                error,
+                proof: crate::RetryProof::BeforeMutation,
+            })),
         }
     }
     let paths: Vec<_> = grouped.iter().map(|(_, path)| Clone::clone(path)).collect();
@@ -826,6 +885,25 @@ fn free_name_beside(provider: &dyn VfsProvider, target: &VPath) -> Option<VPath>
 /// How far the rename policy counts before giving up and reporting instead.
 const MAX_RENAME_ATTEMPTS: u32 = 1000;
 
+fn replace_file_with_directory(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    if let Err(error) = ctx.provider.delete(item.target(), DeleteMode::Single) {
+        return Executed::Failed(error);
+    }
+    let mutations = vec![ItemMutation::Irreversible {
+        reason: format!(
+            "{} replaced an existing entry without a restorable backup",
+            item.target().display()
+        ),
+    }];
+    match ctx.provider.mkdir(item.target()) {
+        Ok(()) => Executed::Done {
+            bytes: 0,
+            mutations,
+        },
+        Err(error) => Executed::FailedWithMutations { error, mutations },
+    }
+}
+
 fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     // An explicit new-directory job: anything already at the name is a
     // collision, including another directory. The user asked for a *new* one.
@@ -834,7 +912,7 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         return match resolve(ctx, item.target(), found) {
             Resolution::Skip => Executed::Skipped,
             Resolution::Park(found) => Executed::Parked(found),
-            Resolution::Refuse => Executed::Failed(VfsError::AlreadyExists {
+            Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
                 path: item.target().display(),
             }),
             Resolution::Beside(alternative) => match ctx.provider.mkdir(&alternative) {
@@ -858,26 +936,14 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 // pointed it out — made `Overwrite` mean two different things
                 // depending on which action reached the destination.
                 if occupied_by_directory {
-                    return Executed::Failed(VfsError::AlreadyExists {
-                        path: item.target().display(),
-                    });
+                    return Executed::RetryableFailed {
+                        error: VfsError::AlreadyExists {
+                            path: item.target().display(),
+                        },
+                        proof: crate::RetryProof::BeforeMutation,
+                    };
                 }
-                match ctx
-                    .provider
-                    .delete(item.target(), DeleteMode::Single)
-                    .and_then(|()| ctx.provider.mkdir(item.target()))
-                {
-                    Ok(()) => Executed::Done {
-                        bytes: 0,
-                        mutations: vec![ItemMutation::Irreversible {
-                            reason: format!(
-                                "{} replaced an existing entry without a restorable backup",
-                                item.target().display()
-                            ),
-                        }],
-                    },
-                    Err(err) => Executed::Failed(err),
-                }
+                replace_file_with_directory(item, ctx)
             }
         };
     }
@@ -914,7 +980,7 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         Some(found) => match resolve(ctx, item.target(), found) {
             Resolution::Skip => Executed::Skipped,
             Resolution::Park(found) => Executed::Parked(found),
-            Resolution::Refuse => Executed::Failed(VfsError::AlreadyExists {
+            Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
                 path: item.target().display(),
             }),
             Resolution::Beside(alternative) => match ctx.provider.mkdir(&alternative) {
@@ -927,22 +993,7 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 },
                 Err(err) => Executed::Failed(err),
             },
-            Resolution::Proceed => match ctx
-                .provider
-                .delete(item.target(), DeleteMode::Single)
-                .and_then(|()| ctx.provider.mkdir(item.target()))
-            {
-                Ok(()) => Executed::Done {
-                    bytes: 0,
-                    mutations: vec![ItemMutation::Irreversible {
-                        reason: format!(
-                            "{} replaced an existing entry without a restorable backup",
-                            item.target().display()
-                        ),
-                    }],
-                },
-                Err(err) => Executed::Failed(err),
-            },
+            Resolution::Proceed => replace_file_with_directory(item, ctx),
         },
         None => match ctx.provider.mkdir(item.target()) {
             Ok(()) => Executed::Done {
@@ -1004,17 +1055,17 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: boo
 
     let mut retried = false;
     loop {
-        let refusal = match copy_bytes(ctx, source, target, true) {
+        let refusal = match copy_bytes_evidenced(ctx, source, target, true) {
             Ok((bytes, proof)) => {
                 return Executed::Done {
                     bytes,
                     mutations: published_mutation(ctx, target, false, proof),
                 }
             }
-            Err(err) if is_interrupt(&err) => return Executed::Interrupted,
+            Err(err) if is_interrupt(&err.error) => return Executed::Interrupted,
             // The medium cannot refuse replacement: fall back to looking
             // first, for this item, rather than failing it.
-            Err(err) if err.is_no_replace_unsupported() => {
+            Err(err) if err.error.is_no_replace_unsupported() => {
                 if item.has_named_target() {
                     // A name never authorizes check-then-replace. Preserve
                     // an explicit later answer about an observed occupant;
@@ -1023,7 +1074,7 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: boo
                         Some(found) if ctx.policy != ConflictPolicy::Rename => {
                             settle_collision(ctx, source, target, found, true, false)
                         }
-                        _ => Executed::Failed(err),
+                        _ => Executed::Failed(err.error),
                     };
                 }
                 return copy_checking_first(ctx, source, target, recovered_in_flight, false);
@@ -1034,9 +1085,16 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: boo
         // directory, as `IsADirectory` from a streaming write that refuses it
         // at open. Either way the occupant's metadata decides, exactly as a
         // planned collision's would.
-        let refused_as_occupied = matches!(refusal, VfsError::AlreadyExists { .. });
-        if !refused_as_occupied && !matches!(refusal, VfsError::IsADirectory { .. }) {
-            return Executed::Failed(refusal);
+        let refused_as_occupied = matches!(refusal.error, VfsError::AlreadyExists { .. });
+        if !refused_as_occupied && !matches!(refusal.error, VfsError::IsADirectory { .. }) {
+            return if refusal.proof == crate::RetryProof::Unknown {
+                Executed::Failed(refusal.error)
+            } else {
+                Executed::RetryableFailed {
+                    error: refusal.error,
+                    proof: refusal.proof,
+                }
+            };
         }
         match occupant(ctx.provider, target) {
             Some(found) if refused_as_occupied || matches!(found.existing, FileType::Dir) => {
@@ -1057,7 +1115,7 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: boo
             // Refused, but nothing is there any more: whatever was in the way
             // left between the refusal and the look. Try again, once.
             None if refused_as_occupied && !retried => retried = true,
-            _ => return Executed::Failed(refusal),
+            _ => return Executed::Failed(refusal.error),
         }
     }
 }
@@ -1229,17 +1287,22 @@ fn settle_collision(
         }
         Resolution::Skip => Executed::Skipped,
         Resolution::Park(found) => Executed::Parked(found),
-        Resolution::Refuse => Executed::Failed(VfsError::AlreadyExists {
+        Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
             path: target.display(),
         }),
-        Resolution::Beside(alternative) => publish_copy(
+        Resolution::Beside(alternative) => match publish_copy(
             ctx,
             source,
             &alternative,
             false,
             beside_no_replace,
             allow_no_replace_fallback,
-        ),
+        ) {
+            // The implicit alternative has no durable plan retargeting. Do
+            // not promise a same-target retry until that identity is retained.
+            Executed::RetryableFailed { error, .. } => Executed::Failed(error),
+            outcome => outcome,
+        },
     }
 }
 
@@ -1265,9 +1328,11 @@ fn publish_copy(
         false
     };
 
-    let copied = match copy_bytes(ctx, source, target, no_replace) {
-        Err(err) if no_replace && allow_no_replace_fallback && err.is_no_replace_unsupported() => {
-            copy_bytes(ctx, source, target, false)
+    let copied = match copy_bytes_evidenced(ctx, source, target, no_replace) {
+        Err(err)
+            if no_replace && allow_no_replace_fallback && err.error.is_no_replace_unsupported() =>
+        {
+            copy_bytes_evidenced(ctx, source, target, false)
         }
         copied => copied,
     };
@@ -1279,8 +1344,32 @@ fn publish_copy(
             let mutations = published_mutation(ctx, target, overwrite, proof);
             Executed::Done { bytes, mutations }
         }
-        Err(err) if is_interrupt(&err) => restore_after_failed_publish(ctx, target, stashed, None),
-        Err(err) => restore_after_failed_publish(ctx, target, stashed, Some(err)),
+        Err(err) if is_interrupt(&err.error) => {
+            restore_after_failed_publish(ctx, target, stashed, None)
+        }
+        Err(err) => failed_publish_with_proof(ctx, target, stashed, err.error, err.proof),
+    }
+}
+
+fn failed_publish_with_proof(
+    ctx: &ItemContext<'_>,
+    target: &VPath,
+    stashed: bool,
+    error: VfsError,
+    proof: crate::RetryProof,
+) -> Executed {
+    match restore_after_failed_publish(ctx, target, stashed, Some(error)) {
+        Executed::Failed(error) if proof != crate::RetryProof::Unknown => {
+            Executed::RetryableFailed {
+                error,
+                proof: if stashed {
+                    crate::RetryProof::ExactOverwriteRestored
+                } else {
+                    proof
+                },
+            }
+        }
+        outcome => outcome,
     }
 }
 
@@ -1426,12 +1515,17 @@ fn record_backup_published(ctx: &ItemContext<'_>, stashed: bool) -> Result<(), V
 /// Prefers the provider fast-copy hook when advertised (and not forced off);
 /// any typed fast-path fallback signal retries once via the generic chunk
 /// loop. Never materialises the file in memory.
-fn copy_bytes(
+struct CopyFailure {
+    error: VfsError,
+    proof: crate::RetryProof,
+}
+
+fn copy_bytes_evidenced(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: &VPath,
     no_replace: bool,
-) -> Result<(u64, Option<MutationProof>), VfsError> {
+) -> Result<(u64, Option<MutationProof>), CopyFailure> {
     let force_generic =
         ctx.force_generic_copy || std::env::var_os("HELM_COPY_FORCE_FALLBACK").is_some();
     // Do NOT gate on pathless `capabilities().fast_copy`: MountedProvider
@@ -1479,7 +1573,12 @@ fn copy_bytes(
                 }
                 return Ok((report.bytes_copied, report.proof));
             }
-            Err(_) if stop_for_control => return Err(INTERRUPTED),
+            Err(_) if stop_for_control => {
+                return Err(CopyFailure {
+                    error: INTERRUPTED,
+                    proof: crate::RetryProof::Unknown,
+                })
+            }
             Err(err) if err.is_fast_copy_fallback() => {
                 // Unsupported(fast_copy) means the provider never offered the
                 // hook (FakeVfs, archives, …) — count as Generic. CrossDevice /
@@ -1490,7 +1589,12 @@ fn copy_bytes(
                 };
                 observe_path(ctx, kind);
             }
-            Err(err) => return Err(err),
+            Err(error) => {
+                return Err(CopyFailure {
+                    error,
+                    proof: crate::RetryProof::Unknown,
+                })
+            }
         }
     } else {
         observe_path(ctx, CopyPathKind::Generic);
@@ -1510,24 +1614,42 @@ fn copy_bytes_generic(
     source: &VPath,
     target: &VPath,
     no_replace: bool,
-) -> Result<(u64, Option<MutationProof>), VfsError> {
-    let mut reader = ctx.provider.read(source)?;
-    let mut writer = ctx.provider.write(
-        target,
-        WriteOptions {
-            staging_tag: ctx.staging_tag.clone(),
-            // Always requested, unlike `FastCopyOptions::require_proof`:
-            // `ctx.require_copy_proof` decides whether a proof is worth giving
-            // up the native fast path for, not whether one is consumed. Every
-            // streamed proof becomes the item's undo fact via
-            // `published_mutation` — including large files and cross-mount
-            // copies that stream because no fast path exists — so skipping it
-            // here would turn undoable copies into undo barriers.
-            require_proof: true,
-            // As for the fast copy above: chosen by `execute_copy`.
-            no_replace,
-        },
-    )?;
+) -> Result<(u64, Option<MutationProof>), CopyFailure> {
+    let mut reader = ctx.provider.read(source).map_err(|error| CopyFailure {
+        error,
+        proof: crate::RetryProof::SourceUnopened,
+    })?;
+    // The selected destination's contract governs this attempt, not a router's
+    // conservative pathless capability intersection.
+    let proof = if ctx
+        .provider
+        .capabilities_at(target)
+        .is_ok_and(|caps| caps.atomic_publish)
+    {
+        crate::RetryProof::AtomicStagingAbandoned
+    } else {
+        crate::RetryProof::Unknown
+    };
+    let failed = |error| CopyFailure { error, proof };
+    let mut writer = ctx
+        .provider
+        .write(
+            target,
+            WriteOptions {
+                staging_tag: ctx.staging_tag.clone(),
+                // Always requested, unlike `FastCopyOptions::require_proof`:
+                // `ctx.require_copy_proof` decides whether a proof is worth giving
+                // up the native fast path for, not whether one is consumed. Every
+                // streamed proof becomes the item's undo fact via
+                // `published_mutation` — including large files and cross-mount
+                // copies that stream because no fast path exists — so skipping it
+                // here would turn undoable copies into undo barriers.
+                require_proof: true,
+                // As for the fast copy above: chosen by `execute_copy`.
+                no_replace,
+            },
+        )
+        .map_err(failed)?;
 
     let mut buf = vec![0u8; CHUNK];
     let mut moved: u64 = 0;
@@ -1538,13 +1660,13 @@ fn copy_bytes_generic(
         // abandons the staged content, so an interrupted copy publishes
         // nothing.
         if ctx.control.interrupted() {
-            return Err(INTERRUPTED);
+            return Err(failed(INTERRUPTED));
         }
-        let read = reader.read(&mut buf)?;
+        let read = reader.read(&mut buf).map_err(failed)?;
         if read == 0 {
             break;
         }
-        writer.write_all(&buf[..read])?;
+        writer.write_all(&buf[..read]).map_err(failed)?;
         moved = moved.saturating_add(read as u64);
 
         if let Some(sink) = ctx.progress {
@@ -1557,7 +1679,7 @@ fn copy_bytes_generic(
     // Dropping `writer` on any `?` above abandons the staged content, leaving
     // the destination exactly as it was — the guarantee `WriteHandle` enforces
     // rather than something this loop has to remember.
-    let publication = writer.finish_with_proof()?;
+    let publication = writer.finish_with_proof().map_err(failed)?;
     Ok((moved, publication.proof))
 }
 
@@ -1576,7 +1698,10 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 bytes: item.bytes(),
                 mutations: Vec::new(),
             },
-            Err(err) => Executed::Failed(err),
+            Err(error) => Executed::RetryableFailed {
+                error,
+                proof: crate::RetryProof::BeforeMutation,
+            },
         };
     }
 
@@ -1595,10 +1720,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         if source_is_dir && matches!(found.existing, FileType::Dir) && !item.has_named_target() {
             return match crate::plan::expand_move(ctx.provider, source, &target) {
                 Ok(items) => Executed::Expanded(items),
-                Err(crate::OpsError::Vfs(err)) => Executed::Failed(err),
-                Err(other) => Executed::Failed(VfsError::Other {
-                    message: other.to_string(),
-                }),
+                Err(errors) => Executed::RetryableScanFailed(errors),
             };
         }
         match resolve(ctx, &target, found) {
@@ -1606,7 +1728,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             Resolution::Skip => return Executed::Skipped,
             Resolution::Park(found) => return Executed::Parked(found),
             Resolution::Refuse => {
-                return Executed::Failed(VfsError::AlreadyExists {
+                return Executed::ConflictFailed(VfsError::AlreadyExists {
                     path: target.display(),
                 })
             }
@@ -1676,13 +1798,11 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             }
             match crate::plan::expand_move(ctx.provider, source, &target) {
                 Ok(items) => Executed::Expanded(items),
-                // `expand_move`'s only failure is a path it could not read, so
-                // unwrapping the VFS cause loses nothing and keeps every
-                // `Executed::Failed` carrying the same kind of thing.
-                Err(crate::OpsError::Vfs(err)) => Executed::Failed(err),
-                Err(other) => Executed::Failed(VfsError::Other {
-                    message: other.to_string(),
-                }),
+                // A derived alternative exists only in this attempt. Its
+                // destination is not the durable plan item's target, so a
+                // retry could select a different alternative after reopening.
+                Err(errors) if target != *item.target() => Executed::ScanFailed(errors),
+                Err(errors) => Executed::RetryableScanFailed(errors),
             }
         }
         Err(err @ VfsError::AlreadyExists { .. }) if ctx.policy == ConflictPolicy::Ask && !stashed => {
@@ -1784,13 +1904,21 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
                     report.skipped = report.skipped.saturating_add(batch.len() as u64);
                     index = end;
                 }
-                Executed::Failed(err) => {
+                Executed::Failed(err)
+                | Executed::ConflictFailed(err)
+                | Executed::RetryableFailed { error: err, .. } => {
                     report.failures.push((queue[index].target().clone(), err));
                     index = end;
                 }
                 Executed::FailedWithMutations { error, mutations } => {
                     report.failures.push((queue[index].target().clone(), error));
                     report.mutations.extend(mutations);
+                    index = end;
+                }
+                Executed::ScanFailed(errors) | Executed::RetryableScanFailed(errors) => {
+                    report
+                        .failures
+                        .extend(errors.into_iter().map(|e| (e.path, e.error)));
                     index = end;
                 }
                 Executed::Parked(collision) => {
@@ -1821,13 +1949,21 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
                 report.skipped += 1;
                 index += 1;
             }
-            Executed::Failed(err) => {
+            Executed::Failed(err)
+            | Executed::ConflictFailed(err)
+            | Executed::RetryableFailed { error: err, .. } => {
                 report.failures.push((queue[index].target().clone(), err));
                 index += 1;
             }
             Executed::FailedWithMutations { error, mutations } => {
                 report.failures.push((queue[index].target().clone(), error));
                 report.mutations.extend(mutations);
+                index += 1;
+            }
+            Executed::ScanFailed(errors) | Executed::RetryableScanFailed(errors) => {
+                report
+                    .failures
+                    .extend(errors.into_iter().map(|e| (e.path, e.error)));
                 index += 1;
             }
             Executed::Parked(collision) => {

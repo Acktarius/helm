@@ -12,9 +12,9 @@
 
 ## 3. Make non-conflict failures answerable
 
-- [ ] 3.1 Add the ask error policy and park a job on a non-conflict item failure using the existing awaiting-decision state, query surface and recovery journal; test that continue and stop behave exactly as before.
-- [ ] 3.2 Add the failure decision — retry, skip, skip-all, abort — with retry offered only where task 1.1 established it is safe; test that skip-all binds one job's remainder, that abort reports truthful outcome counts, and that a retried item is never applied twice.
-- [ ] 3.3 Report per-item which decisions are available, distinguishing unavailable from not-yet-chosen, and test an item that cannot be retried.
+- [x] 3.1 Add the ask error policy and park a job on a non-conflict item failure using the existing awaiting-decision state, query surface and recovery journal; test that continue and stop behave exactly as before.
+- [x] 3.2 Add the failure decision — retry, skip, skip-all, abort — with retry offered only where task 1.1 established it is safe; test that skip-all binds one job's remainder, that abort reports truthful outcome counts, and that a retried item is never applied twice.
+- [x] 3.3 Report per-item which decisions are available, distinguishing unavailable from not-yet-chosen, and test an item that cannot be retried.
 
 ## 4. Expose the contracts and prove them headlessly
 

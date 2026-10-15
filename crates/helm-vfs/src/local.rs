@@ -32,6 +32,46 @@ use crate::provider::{
 };
 use crate::vpath::VPath;
 
+/// Pure Win32 component checks, before any native path projection. Keep this
+/// provider-local: virtual and Unix namespaces have different naming rules.
+/// https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
+#[cfg(windows)]
+fn valid_windows_component(name: &OsStr) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    let units: Vec<u16> = name.encode_wide().collect();
+    if units
+        .iter()
+        .any(|&unit| unit < 32 || b"<>:\"/\\|?*".iter().any(|&bad| unit == u16::from(bad)))
+    {
+        return false;
+    }
+    if units
+        .last()
+        .is_some_and(|&unit| unit == u16::from(b' ') || unit == u16::from(b'.'))
+    {
+        return false;
+    }
+    // Test the exact stem even if a non-Unicode extension follows it. Do not
+    // decode lossily or change the original native path used by the caller.
+    let end = units
+        .iter()
+        .position(|&unit| unit == u16::from(b'.'))
+        .unwrap_or(units.len());
+    let Ok(stem) = String::from_utf16(&units[..end]) else {
+        return true;
+    };
+    let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        })
+}
+
 /// [`VfsProvider`] backed by a real directory tree rooted at `root`.
 ///
 /// Every [`VPath`] is resolved relative to `root`:
@@ -2592,6 +2632,12 @@ impl VfsProvider for LocalProvider {
         }
         let mut real = self.root.clone();
         for segment in path.segments() {
+            #[cfg(windows)]
+            if !valid_windows_component(segment.as_os_str()) {
+                return Err(VfsError::InvalidInput {
+                    message: "native projection requires a valid Windows filename component".into(),
+                });
+            }
             let mut components = Path::new(segment.as_os_str()).components();
             if !matches!(components.next(), Some(std::path::Component::Normal(name)) if name == segment.as_os_str())
                 || components.next().is_some()

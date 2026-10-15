@@ -37,7 +37,10 @@ use helm_platform::trash::{OsTrash, Trash};
 use helm_vfs::{StagingTag, UndoBackupTag, VfsError, VfsProvider};
 
 use crate::error::{OpsError, Result};
-use helm_api::{ConflictDecision, ConflictPolicy, JobState};
+use helm_api::{
+    ConflictDecision, ConflictDecisions, ConflictPolicy, DecisionAvailability, FailureDecisions,
+    JobState, ParkedDecisions,
+};
 
 use crate::job::{JobRequest, JobSpec, PlanItem};
 use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo};
@@ -136,6 +139,107 @@ pub struct ItemFailure {
     pub error: VfsError,
 }
 
+/// Stable identity of unfinished failed work. Scan errors have no plan item.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum FailureIdentity {
+    Scan { ordinal: usize },
+    Item { index: usize, end: usize },
+}
+
+/// Positive evidence from the actual attempt, never inferred from its error.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RetryProof {
+    #[default]
+    Unknown,
+    BeforeMutation,
+    SourceUnopened,
+    AtomicStagingAbandoned,
+    ExactOverwriteRestored,
+}
+
+/// The exact unfinished failure, retained independently of the plan cursor.
+/// Absence of mutation facts does not prove that the attempt had no effect.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PendingFailure {
+    /// Query annotation, computed from the authoritative attempt and plan.
+    /// Never persisted or trusted as replay permission.
+    #[serde(skip)]
+    pub decisions: Option<FailureDecisions>,
+    #[serde(default)]
+    pub retry_proof: RetryProof,
+    #[serde(default)]
+    pub attempt_announced_bytes: u64,
+    #[serde(default)]
+    pub retry_requested: bool,
+    pub identity: FailureIdentity,
+    pub source: Option<String>,
+    pub target: String,
+    pub reason: String,
+    /// All failed paths when preparation of this same plan item was incomplete.
+    pub scan_coverage: Vec<(String, String)>,
+    pub scan_coverage_total: u64,
+    pub effects: Vec<crate::UndoEffect>,
+    pub unavailable_reasons: Vec<String>,
+}
+
+impl PendingFailure {
+    fn bounded(&self) -> Self {
+        // Display limits never change the durable evidence or action paths.
+        let display_reason = |reason: &str| reason.chars().take(1024).collect::<String>();
+        Self {
+            decisions: self.decisions.clone(),
+            retry_proof: self.retry_proof,
+            attempt_announced_bytes: self.attempt_announced_bytes,
+            retry_requested: self.retry_requested,
+            identity: self.identity.clone(),
+            source: self.source.clone(),
+            target: self.target.clone(),
+            reason: display_reason(&self.reason),
+            scan_coverage: self
+                .scan_coverage
+                .iter()
+                .take(128)
+                .map(|(path, reason)| (path.clone(), display_reason(reason)))
+                .collect(),
+            scan_coverage_total: self.scan_coverage_total,
+            effects: self.effects.clone(),
+            unavailable_reasons: self
+                .unavailable_reasons
+                .iter()
+                .take(128)
+                .map(|reason| display_reason(reason))
+                .collect(),
+        }
+    }
+
+    fn queried(&self, items: &[PlanItem]) -> Self {
+        let mut failure = self.bounded();
+        failure.decisions = Some(failure_decisions(self, items));
+        failure
+    }
+}
+
+pub(crate) fn shift_pending_failures(
+    pending: &mut BTreeMap<FailureIdentity, PendingFailure>,
+    at: usize,
+    added: usize,
+) {
+    *pending = std::mem::take(pending)
+        .into_values()
+        .map(|mut failure| {
+            if let FailureIdentity::Item { index, end } = &mut failure.identity {
+                if *index > at {
+                    *index = *index - 1 + added;
+                }
+                if *end > at {
+                    *end = *end - 1 + added;
+                }
+            }
+            (failure.identity.clone(), failure)
+        })
+        .collect();
+}
+
 /// A bounded window over a job's recorded failures.
 ///
 /// ADR-0002 applies to jobs exactly as it does to listings: a job over a
@@ -165,6 +269,12 @@ pub struct JobSummary {
     pub skipped: u64,
     /// The collision this job is parked on, if it is parked.
     pub parked_on: Option<crate::ParkedConflict>,
+    /// Current answerable failure; terminal jobs retain evidence only.
+    pub parked_failure: Option<PendingFailure>,
+    /// Authoritative choices for the current question, with no provider I/O.
+    pub decisions: Option<ParkedDecisions>,
+    /// Unfinalized failure evidence, also retained after cancellation.
+    pub pending_failure_count: u64,
     /// True when this job reopened from the journal and still needs an
     /// explicit [`Engine::resume_recovered_job`] (or bulk
     /// [`Engine::resume_recovered`]) before [`start_next`] may pick it up.
@@ -779,6 +889,7 @@ impl JobUndoFacts {
 }
 
 struct JobRecord {
+    pending_failures: BTreeMap<FailureIdentity, PendingFailure>,
     needs_scan: bool,
     spec: JobSpec,
     items: Vec<PlanItem>,
@@ -1650,7 +1761,7 @@ fn phase(record: &JobRecord) -> Phase {
 impl JobRecord {
     /// Rebuild a record from what the journal remembered.
     fn recovered(mut job: crate::journal::RecoveredJob) -> Self {
-        if job.deferred_scan {
+        if job.deferred_scan && job.pending_failures.is_empty() {
             job.items.clear();
             job.finished_beyond_cursor.clear();
         }
@@ -1704,7 +1815,10 @@ impl JobRecord {
         let state = if job.state.is_terminal() {
             job.state
         } else if job.exact {
-            if job.parked.is_some() {
+            if !job.pending_failures.values().any(|f| f.retry_requested)
+                && (job.parked.is_some()
+                    || job.pending_failures.values().any(|f| !f.retry_requested))
+            {
                 JobState::AwaitingDecision
             } else {
                 JobState::Queued
@@ -1713,6 +1827,7 @@ impl JobRecord {
             JobState::Failed
         };
         Self {
+            pending_failures: job.pending_failures.clone(),
             needs_scan: job.deferred_scan,
             spec: JobSpec {
                 request: job.request,
@@ -1737,7 +1852,11 @@ impl JobRecord {
             // A restart always starts here, whatever was acknowledged before it.
             acknowledged_issue_version: None,
             failure_items: Vec::new(),
-            parked_on: job.parked.as_ref().map(|(_, question)| question.clone()),
+            parked_on: if job.pending_failures.is_empty() {
+                job.parked.as_ref().map(|(_, question)| question.clone())
+            } else {
+                None
+            },
             parked_index: job.parked.as_ref().map(|(index, _)| *index),
             once: None,
             named_once: job.named_once,
@@ -1746,7 +1865,7 @@ impl JobRecord {
             last_notified: None,
             running: false,
             // Non-terminal recoveries wait for an explicit resume command.
-            awaiting_resume: !state.is_terminal() && job.parked.is_none(),
+            awaiting_resume: !state.is_terminal() && state != JobState::AwaitingDecision,
             // Each recovered effect keeps its item index, so an item run after
             // recovery — one a batch left unfinished below items it finished
             // out of order — merges into item order (`record_undo_facts`).
@@ -1822,6 +1941,29 @@ impl JobRecord {
             failure_count: self.failures.len() as u64,
             skipped: self.skipped,
             parked_on: self.parked_on.clone(),
+            decisions: if self.state != JobState::AwaitingDecision {
+                None
+            } else if let Some(failure) =
+                self.pending_failures.values().find(|f| !f.retry_requested)
+            {
+                Some(ParkedDecisions::Failure(failure_decisions(
+                    failure,
+                    &self.items,
+                )))
+            } else {
+                collision_item(self)
+                    .ok()
+                    .map(|(index, _)| ParkedDecisions::Collision(conflict_decisions(self, index)))
+            },
+            parked_failure: (self.state == JobState::AwaitingDecision)
+                .then(|| {
+                    self.pending_failures
+                        .values()
+                        .find(|f| !f.retry_requested)
+                        .map(|failure| failure.queried(&self.items))
+                })
+                .flatten(),
+            pending_failure_count: self.pending_failures.len() as u64,
             awaiting_resume: self.awaiting_resume,
             finish_time: self.finish_time,
         }
@@ -2266,6 +2408,7 @@ fn reverse_job_record(
         failure_items: Vec::new(),
         parked_on: None,
         parked_index: None,
+        pending_failures: BTreeMap::new(),
         once: None,
         named_once: None,
         for_the_rest: None,
@@ -3189,6 +3332,7 @@ impl Engine {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
 
         let record = JobRecord {
+            pending_failures: scan_pending_failures(&plan, spec.error_policy),
             needs_scan,
             progress: Progress {
                 items_done: 0,
@@ -3202,6 +3346,7 @@ impl Engine {
             failures: plan
                 .scan_errors()
                 .iter()
+                .filter(|_| spec.error_policy != helm_api::ErrorPolicy::Ask)
                 .map(|err| ItemFailure {
                     path: err.path.display(),
                     error: err.error.clone(),
@@ -3251,12 +3396,22 @@ impl Engine {
             if needs_scan {
                 return journal.submitted_deferred(JobId::new(id), &record.spec, None);
             }
-            journal.submitted(
+            if plan.scan_errors().is_empty() {
+                return journal.submitted(
+                    JobId::new(id),
+                    &record.spec.request,
+                    record.spec.conflict_policy,
+                    record.spec.error_policy,
+                    &record.items,
+                );
+            }
+            journal.submitted_with_scan_errors(
                 JobId::new(id),
                 &record.spec.request,
                 record.spec.conflict_policy,
                 record.spec.error_policy,
                 &record.items,
+                plan.scan_errors(),
             )
         })?;
 
@@ -3341,7 +3496,10 @@ impl Engine {
         {
             let jobs = lock(&self.shared.jobs);
             let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
-            if record.state != JobState::AwaitingDecision {
+            if record.state != JobState::AwaitingDecision
+                || record.parked_on.is_none()
+                || !record.pending_failures.is_empty()
+            {
                 return Err(OpsError::InvalidRequest {
                     message: format!("{id} is {:?}, not awaiting a decision", record.state),
                 });
@@ -3353,6 +3511,8 @@ impl Engine {
                     ),
                 });
             }
+            let (index, _) = collision_item(record)?;
+            require_available(conflict_availability(record, index, Some(decision)))?;
         }
         journal_write(&self.shared, |journal| {
             journal.resolved(id, decision, apply_to_all)
@@ -3402,34 +3562,15 @@ impl Engine {
                 let jobs = lock(&self.shared.jobs);
                 let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
                 if record.state != JobState::AwaitingDecision
+                    || !record.pending_failures.is_empty()
                     || expected_generation.is_some_and(|expected| expected != record.generation)
                 {
                     return Err(OpsError::InvalidRequest {
                         message: format!("{id} conflict changed; review the current collision"),
                     });
                 }
-                let index = record
-                    .parked_index
-                    .ok_or_else(|| OpsError::InvalidRequest {
-                        message: format!("{id} has no parked collision item"),
-                    })?;
-                let item = record
-                    .items
-                    .get(index)
-                    .ok_or_else(|| OpsError::InvalidRequest {
-                        message: format!("{id} parked collision item is unavailable"),
-                    })?;
-                if record
-                    .parked_on
-                    .as_ref()
-                    .is_none_or(|parked| parked.target != item.target().display())
-                    || index < record.cursor
-                    || record.finished_ahead.contains(&index)
-                {
-                    return Err(OpsError::InvalidRequest {
-                        message: format!("{id} is not awaiting this collision"),
-                    });
-                }
+                let (index, item) = collision_item(record)?;
+                require_available(conflict_availability(record, index, None))?;
                 let (_, parent) = item.target().segments().split_last().ok_or_else(|| {
                     OpsError::InvalidRequest {
                         message: "a provider root cannot be renamed by a collision answer"
@@ -3443,6 +3584,18 @@ impl Engine {
                 }
                 (index, target)
             };
+        // Pure provider-owned geometry check: a native path prefix is not a
+        // basename, while virtual providers may accept the same spelling.
+        match self.shared.provider.project_os_path(&target) {
+            Ok(_) | Err(VfsError::Unsupported { .. }) => {}
+            Err(error) => {
+                return Err(OpsError::InvalidRequest {
+                    message: format!(
+                        "the supplied name is not a destination basename for this provider: {error}"
+                    ),
+                });
+            }
+        }
         journal_write(&self.shared, |journal| {
             journal.resolved_named(id, index, &target)
         })?;
@@ -3461,6 +3614,115 @@ impl Engine {
             self.shared.note_order(record);
         }
         drop(decision_guard);
+        self.start_ready();
+        Ok(())
+    }
+
+    /// Answer the current exact failure. An answer is journaled atomically
+    /// before its failure accounting or resumed state becomes observable.
+    pub fn resolve_failure_observed(
+        &self,
+        id: JobId,
+        decision: helm_api::FailureDecision,
+        expected_generation: Option<u64>,
+    ) -> Result<()> {
+        use helm_api::FailureDecision;
+        let guard = lock(&self.shared.decision_lock);
+        let failures = {
+            let jobs = lock(&self.shared.jobs);
+            let record = jobs.get(&id.get()).ok_or_else(|| Self::unknown_job(id))?;
+            if record.state != JobState::AwaitingDecision
+                || record.parked_on.is_some()
+                || expected_generation.is_some_and(|expected| expected != record.generation)
+            {
+                return Err(OpsError::InvalidRequest {
+                    message: format!("{id} failure changed; review the current failure"),
+                });
+            }
+            let current = record
+                .pending_failures
+                .values()
+                .find(|failure| !failure.retry_requested)
+                .ok_or_else(|| OpsError::InvalidRequest {
+                    message: format!("{id} has no unanswered failure"),
+                })?;
+            if let FailureIdentity::Item { index, end } = current.identity {
+                if index < record.cursor
+                    || end <= index
+                    || end > record.items.len()
+                    || record.finished_ahead.contains(&index)
+                    || record.items[index].target().display() != current.target
+                    || record.items[index].source().map(|path| path.display()) != current.source
+                {
+                    return Err(OpsError::InvalidRequest {
+                        message: format!("{id} exact failed item is unavailable"),
+                    });
+                }
+            }
+            require_available(failure_availability(current, &record.items, decision))?;
+            if matches!(decision, FailureDecision::Abort | FailureDecision::SkipAll) {
+                record
+                    .pending_failures
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            } else {
+                vec![current.clone()]
+            }
+        };
+        let identities = failures
+            .iter()
+            .map(|failure| failure.identity.clone())
+            .collect::<Vec<_>>();
+        if let Err(error) = journal_write(&self.shared, |journal| {
+            journal.failure_resolved(id, decision, &identities)
+        }) {
+            drop(guard);
+            fail_job(&self.shared, id.get(), &error);
+            return Err(error);
+        }
+        let event = {
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs
+                .get_mut(&id.get())
+                .ok_or_else(|| Self::unknown_job(id))?;
+            if decision == FailureDecision::Retry {
+                if let Some(failure) = record.pending_failures.get_mut(&failures[0].identity) {
+                    failure.retry_requested = true;
+                }
+            } else {
+                for failure in &failures {
+                    record.pending_failures.remove(&failure.identity);
+                    finalize_pending_failure(&self.shared, record, failure);
+                }
+            }
+            if decision == FailureDecision::SkipAll {
+                record.spec.error_policy = helm_api::ErrorPolicy::Continue;
+            }
+            record.state = if decision == FailureDecision::Abort {
+                record.control.cancel();
+                record.running = true;
+                JobState::Cancelled
+            } else if decision != FailureDecision::Retry && !record.pending_failures.is_empty() {
+                JobState::AwaitingDecision
+            } else {
+                JobState::Queued
+            };
+            record.awaiting_resume = false;
+            self.shared.note_order(record);
+            self.shared.touch(&mut jobs, id.get())
+        };
+        drop(guard);
+        if decision == FailureDecision::Abort {
+            arm_terminal_job(&self.shared, id.get());
+            if let Some(record) = lock(&self.shared.jobs).get_mut(&id.get()) {
+                record.running = false;
+            }
+        }
+        if let Some(event) = event {
+            self.emit(event);
+        }
+        self.shared.changed.notify_all();
         self.start_ready();
         Ok(())
     }
@@ -3855,6 +4117,26 @@ impl Engine {
         Some(())
     }
 
+    /// Bounded exact pending failures, in deterministic identity order.
+    pub fn pending_failures(
+        &self,
+        id: JobId,
+        offset: u64,
+        len: u32,
+    ) -> Option<Vec<PendingFailure>> {
+        let jobs = lock(&self.shared.jobs);
+        let record = jobs.get(&id.get())?;
+        Some(
+            record
+                .pending_failures
+                .values()
+                .skip(offset.min(record.pending_failures.len() as u64) as usize)
+                .take(len.min(128) as usize)
+                .map(|failure| failure.queried(&record.items))
+                .collect(),
+        )
+    }
+
     /// A bounded window over one job's failures.
     pub fn failures(&self, id: JobId, offset: u64, len: u32) -> Option<FailureWindow> {
         let jobs = lock(&self.shared.jobs);
@@ -4103,6 +4385,238 @@ impl Drop for Engine {
     }
 }
 
+/// Scan identities remain separate from items that the partial plan contains.
+fn scan_pending_failures(
+    plan: &crate::Plan,
+    policy: helm_api::ErrorPolicy,
+) -> BTreeMap<FailureIdentity, PendingFailure> {
+    if policy != helm_api::ErrorPolicy::Ask {
+        return BTreeMap::new();
+    }
+    plan.scan_errors()
+        .iter()
+        .enumerate()
+        .map(|(ordinal, error)| {
+            let identity = FailureIdentity::Scan { ordinal };
+            (
+                identity.clone(),
+                PendingFailure {
+                    decisions: None,
+                    retry_proof: RetryProof::Unknown,
+                    attempt_announced_bytes: 0,
+                    retry_requested: false,
+                    identity,
+                    source: Some(error.path.display()),
+                    target: error.path.display(),
+                    reason: error.error.to_string(),
+                    scan_coverage: Vec::new(),
+                    scan_coverage_total: 0,
+                    effects: Vec::new(),
+                    unavailable_reasons: Vec::new(),
+                },
+            )
+        })
+        .collect()
+}
+
+fn unavailable(reason: &str) -> DecisionAvailability {
+    DecisionAvailability::Unavailable {
+        reason: reason.to_owned(),
+    }
+}
+
+fn require_available(availability: DecisionAvailability) -> Result<()> {
+    match availability {
+        DecisionAvailability::Available => Ok(()),
+        DecisionAvailability::Unavailable { reason } => {
+            Err(OpsError::InvalidRequest { message: reason })
+        }
+    }
+}
+
+fn collision_item(record: &JobRecord) -> Result<(usize, &PlanItem)> {
+    let index = record.parked_index.unwrap_or(record.cursor);
+    let item = record
+        .items
+        .get(index)
+        .filter(|item| {
+            index >= record.cursor
+                && !record.finished_ahead.contains(&index)
+                && record.parked_on.as_ref().is_some_and(|parked| {
+                    parked.target == item.target().display()
+                        && parked.source == item.source().map(|source| source.display())
+                })
+        })
+        .ok_or_else(|| OpsError::InvalidRequest {
+            message: "the exact parked collision item is unavailable".into(),
+        })?;
+    Ok((index, item))
+}
+
+fn conflict_availability(
+    record: &JobRecord,
+    index: usize,
+    decision: Option<ConflictDecision>,
+) -> DecisionAvailability {
+    use crate::ItemAction;
+    let Some(item) = record.items.get(index) else {
+        return unavailable("the collision item is unavailable");
+    };
+    if !matches!(
+        item.action(),
+        ItemAction::CopyFile
+            | ItemAction::MoveEntry
+            | ItemAction::CreateFile
+            | ItemAction::CreateDir
+            | ItemAction::EnsureDir
+            | ItemAction::PackMember
+    ) {
+        return unavailable("this operation has no destination collision answer");
+    }
+    if matches!(decision, None | Some(ConflictDecision::Rename)) {
+        if item.target().segments().is_empty() {
+            return unavailable("a provider root cannot be renamed by a collision answer");
+        }
+        if internal_move_stage(record, index) {
+            return unavailable(
+                "an internal multi-rename staging destination is the source of a later move",
+            );
+        }
+        if decision == Some(ConflictDecision::Rename)
+            && item.action().makes_directory()
+            && record.items[index + 1..].iter().any(|later| {
+                later.target().segments().len() > item.target().segments().len()
+                    && later
+                        .target()
+                        .segments()
+                        .starts_with(item.target().segments())
+            })
+        {
+            return unavailable("derived Rename cannot retarget this directory's planned descendants; supply a name instead");
+        }
+    }
+    if decision == Some(ConflictDecision::Overwrite)
+        && record
+            .parked_on
+            .as_ref()
+            .is_some_and(|parked| parked.collision.existing == helm_vfs::FileType::Dir)
+    {
+        return unavailable("this operation cannot replace an existing directory");
+    }
+    DecisionAvailability::Available
+}
+
+fn internal_move_stage(record: &JobRecord, index: usize) -> bool {
+    matches!(record.spec.request, JobRequest::MultiRename { .. })
+        && record.items.get(index).is_some_and(|item| {
+            item.action() == crate::ItemAction::MoveEntry
+                && record.items[index + 1..].iter().any(|later| {
+                    later.action() == crate::ItemAction::MoveEntry
+                        && later.source() == Some(item.target())
+                })
+        })
+}
+
+fn conflict_decisions(record: &JobRecord, index: usize) -> ConflictDecisions {
+    ConflictDecisions {
+        overwrite: conflict_availability(record, index, Some(ConflictDecision::Overwrite)),
+        skip: conflict_availability(record, index, Some(ConflictDecision::Skip)),
+        rename: conflict_availability(record, index, Some(ConflictDecision::Rename)),
+        fail: conflict_availability(record, index, Some(ConflictDecision::Fail)),
+        supplied_name: conflict_availability(record, index, None),
+    }
+}
+
+fn failure_availability(
+    failure: &PendingFailure,
+    items: &[PlanItem],
+    decision: helm_api::FailureDecision,
+) -> DecisionAvailability {
+    if decision != helm_api::FailureDecision::Retry || retry_available(failure, items) {
+        return DecisionAvailability::Available;
+    }
+    match failure.identity {
+        FailureIdentity::Scan { .. } => unavailable("Retry unavailable: initial scan has no replayable plan item"),
+        FailureIdentity::Item { index, .. } if items.get(index).is_some_and(|item| item.action() == crate::ItemAction::Remove) => {
+            unavailable("Retry unavailable: removal may have partially completed; repeating deletion has no stable identity guard")
+        }
+        _ => unavailable("Retry unavailable: this exact attempt has no proven safe replay after effects and rollback"),
+    }
+}
+
+fn failure_decisions(failure: &PendingFailure, items: &[PlanItem]) -> FailureDecisions {
+    use helm_api::FailureDecision;
+    FailureDecisions {
+        retry: failure_availability(failure, items, FailureDecision::Retry),
+        skip: failure_availability(failure, items, FailureDecision::Skip),
+        skip_all: failure_availability(failure, items, FailureDecision::SkipAll),
+        abort: failure_availability(failure, items, FailureDecision::Abort),
+    }
+}
+
+pub(crate) fn retry_available(failure: &PendingFailure, items: &[PlanItem]) -> bool {
+    let FailureIdentity::Item { index, end } = failure.identity else {
+        return false;
+    };
+    failure.retry_proof != RetryProof::Unknown
+        && failure.effects.is_empty()
+        && failure.unavailable_reasons.is_empty()
+        && items.get(index).is_some_and(|item| {
+            let shape = match item.action() {
+                crate::ItemAction::PackMember => end == pack_batch_end(items, index),
+                crate::ItemAction::CopyFile | crate::ItemAction::CreateFile => {
+                    end == index + 1 && failure.scan_coverage.is_empty()
+                }
+                crate::ItemAction::MoveEntry => {
+                    end == index + 1 && failure.retry_proof == RetryProof::BeforeMutation
+                }
+                crate::ItemAction::CreateDir
+                | crate::ItemAction::EnsureDir
+                | crate::ItemAction::Trash => {
+                    end == index + 1 && failure.retry_proof == RetryProof::BeforeMutation
+                }
+                _ => false,
+            };
+            shape
+                && item.target().display() == failure.target
+                && item.source().map(|path| path.display()) == failure.source
+        })
+}
+
+fn finalize_pending_failure(
+    shared: &Arc<Shared>,
+    record: &mut JobRecord,
+    failure: &PendingFailure,
+) {
+    let error = VfsError::Other {
+        message: failure.reason.clone(),
+    };
+    match failure.identity {
+        FailureIdentity::Scan { .. } => record.failures.push(ItemFailure {
+            path: failure.target.clone(),
+            error,
+        }),
+        FailureIdentity::Item { index, end } => {
+            let members = record.items[index..end].to_vec();
+            let policy = record.spec.error_policy;
+            record.spec.error_policy = helm_api::ErrorPolicy::Continue;
+            settle_failure(
+                shared,
+                record,
+                index,
+                &members,
+                end - index,
+                is_file_item(&members[0]),
+                error,
+                JobUndoFacts::default(),
+                &mut Settled::default(),
+                true,
+            );
+            record.spec.error_policy = policy;
+        }
+    }
+}
+
 /// Run storage planning outside queue, submission and workspace locks. A
 /// cancelled/abandoned request can never reach its first mutation after scan.
 fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
@@ -4147,7 +4661,12 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
         }
     };
     if let Err(error) = journal_write(shared, |journal| {
-        journal.submitted_deferred(JobId::new(id), &spec, Some(plan.items()))
+        journal.submitted_deferred_with_scan_errors(
+            JobId::new(id),
+            &spec,
+            Some(plan.items()),
+            plan.scan_errors(),
+        )
     }) {
         fail_job(shared, id, &error);
         return false;
@@ -4161,9 +4680,11 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
         record.progress.items_total = plan.item_count();
         record.progress.bytes_total = plan.total_bytes();
         record.files_total = count_file_items(plan.items());
+        record.pending_failures = scan_pending_failures(&plan, spec.error_policy);
         record.failures = plan
             .scan_errors()
             .iter()
+            .filter(|_| spec.error_policy != helm_api::ErrorPolicy::Ask)
             .map(|error| ItemFailure {
                 path: error.path.display(),
                 error: error.error.clone(),
@@ -4184,6 +4705,23 @@ fn run_job(shared: Arc<Shared>, id: u64) {
         return;
     }
 
+    if lock(&shared.jobs).get(&id).is_some_and(|r| {
+        r.pending_failures.values().any(|f| !f.retry_requested)
+            && !r.pending_failures.values().any(|f| f.retry_requested)
+    }) {
+        match publish_stop(&shared, id, None, false) {
+            Ok(event) => {
+                let superseded = mark_stopped(&shared, id);
+                if let (false, Some(event)) = (superseded, event) {
+                    (shared.sink)(event);
+                }
+                shared.changed.notify_all();
+            }
+            Err(error) => fail_job(&shared, id, &error),
+        }
+        return;
+    }
+
     if lock(&shared.jobs)
         .get(&id)
         .is_some_and(|record| record.reverse_items.is_some())
@@ -4198,6 +4736,25 @@ fn run_job(shared: Arc<Shared>, id: u64) {
     let durable_undo_provider =
         lock(&shared.journal).is_some() && validated_provider_identity(&shared).is_ok();
     loop {
+        // Drained sibling failures remain parked while the explicitly chosen
+        // retry alone runs. They must be answered before normal dispatch.
+        let waiting = lock(&shared.jobs).get(&id).is_some_and(|record| {
+            record.pending_failures.values().any(|f| !f.retry_requested)
+                && !record.pending_failures.values().any(|f| f.retry_requested)
+        });
+        if waiting {
+            match publish_stop(&shared, id, None, false) {
+                Ok(event) => {
+                    let superseded = mark_stopped(&shared, id);
+                    if let (false, Some(event)) = (superseded, event) {
+                        (shared.sink)(event);
+                    }
+                    shared.changed.notify_all();
+                }
+                Err(error) => fail_job(&shared, id, &error),
+            }
+            return;
+        }
         // Take the next step and the control state together, then release the
         // lock: executing an item can take minutes, and holding the queue lock
         // across it would make every query wait for a copy.
@@ -4227,7 +4784,21 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                             record.once = None;
                         }
                     }
-                    if cursor >= record.items.len() {
+                    let retry = record
+                        .pending_failures
+                        .values()
+                        .find(|f| f.retry_requested)
+                        .and_then(|f| match f.identity {
+                            FailureIdentity::Item { index, end } => Some((index, end)),
+                            _ => None,
+                        });
+                    if let Some((index, end)) = retry {
+                        Some(Step::Serial {
+                            members: record.items[index..end].to_vec(),
+                            policy: effective_policy(record, index),
+                            index,
+                        })
+                    } else if cursor >= record.items.len() {
                         None
                     } else if let Some(decided) = record.named_once {
                         let end = pack_batch_end(&record.items, decided);
@@ -4641,6 +5212,7 @@ fn run_item(
     } else {
         None
     };
+    let checkpoint_failure = Mutex::new(None);
     let checkpoint = |state: BackupCheckpoint,
                       ownership: &BackupOwnership|
      -> std::result::Result<(), VfsError> {
@@ -4649,8 +5221,11 @@ fn run_item(
             BackupCheckpoint::Stashed => journal.record_backup_stashed(ownership),
             BackupCheckpoint::Published => journal.record_backup_published(ownership),
         });
-        if recorded.is_ok() {
+        if recorded.is_ok() || !matches!(state, BackupCheckpoint::Owned) {
             remember_backup_checkpoint(shared, state, ownership);
+        }
+        if let Err(error) = &recorded {
+            lock(&checkpoint_failure).get_or_insert_with(|| error.to_string());
         }
         recorded.map_err(|err| VfsError::Other {
             message: err.to_string(),
@@ -4694,7 +5269,46 @@ fn run_item(
     } else {
         execute_item(item, &ctx, recovered_in_flight)
     };
+    if let Some(message) = lock(&checkpoint_failure).take() {
+        let mutations = match outcome {
+            Executed::Done { mutations, .. } | Executed::FailedWithMutations { mutations, .. } => {
+                mutations
+            }
+            _ => Vec::new(),
+        };
+        let mut facts = bind_item_mutations(validated_provider_identity(shared), mutations);
+        facts
+            .unavailable_reasons
+            .push("a backup checkpoint failed; filesystem state requires recovery".to_owned());
+        if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+            record_undo_facts(record, index, &facts);
+        }
+        return Err(OpsError::Journal { message });
+    }
     let announced_bytes = *lock(&announced);
+    if matches!(
+        outcome,
+        Executed::RetryableFailed {
+            proof: RetryProof::ExactOverwriteRestored,
+            ..
+        } | Executed::RetryableScanFailed(_)
+    ) {
+        let restored = lock(&shared.known_backups)
+            .iter()
+            .find(|backup| {
+                backup.ownership.source_job_id().get() == id
+                    && backup.ownership.item_index() == index
+            })
+            .map(|backup| backup.ownership.clone());
+        if let Some(ownership) = restored {
+            journal_write(shared, |journal| {
+                journal.record_backup_cleanup_complete(&ownership)
+            })?;
+        }
+        lock(&shared.known_backups).retain(|backup| {
+            backup.ownership.source_job_id().get() != id || backup.ownership.item_index() != index
+        });
+    }
     Ok((outcome, announced_bytes))
 }
 
@@ -4713,13 +5327,14 @@ struct Settled {
     parked: Option<(usize, crate::ParkedConflict)>,
     /// The item failed under a stop-on-error policy. Applied like `parked`.
     failed_stop: bool,
+    failure: Option<PendingFailure>,
 }
 
 impl Settled {
     /// Whether the job stops here: parked, or failed under a stop-on-error
     /// policy.
     fn stops(&self) -> bool {
-        self.parked.is_some() || self.failed_stop
+        self.parked.is_some() || self.failure.is_some() || self.failed_stop
     }
 }
 
@@ -4808,6 +5423,12 @@ fn publish_stop(
         return Ok(None);
     };
     apply_stop(record, parked, failed_stop);
+    if !failed_stop && !record.pending_failures.is_empty() {
+        record.running = false;
+        record.state = JobState::AwaitingDecision;
+        record.parked_on = None;
+        record.parked_index = None;
+    }
     Ok(shared.touch(&mut jobs, id))
 }
 
@@ -4829,6 +5450,15 @@ fn checkpoint_item(
     announced_bytes: u64,
 ) -> Settled {
     let item = &members[0];
+    record.pending_failures.retain(|_, failure| {
+        !matches!(failure.identity,
+        FailureIdentity::Item { index: at, .. } if at == index && failure.retry_requested)
+    });
+    let retry_proof = match &outcome {
+        Executed::RetryableFailed { proof, .. } => *proof,
+        Executed::RetryableScanFailed(_) => RetryProof::BeforeMutation,
+        _ => RetryProof::Unknown,
+    };
     let batch_len = if item.action() == crate::ItemAction::PackMember {
         members.len()
     } else {
@@ -4853,6 +5483,15 @@ fn checkpoint_item(
         record.once = None;
     }
     if record.named_once == Some(index)
+        && !(record.spec.error_policy == helm_api::ErrorPolicy::Ask
+            && matches!(
+                outcome,
+                Executed::Failed(_)
+                    | Executed::RetryableFailed { .. }
+                    | Executed::FailedWithMutations { .. }
+                    | Executed::ScanFailed(_)
+                    | Executed::RetryableScanFailed(_)
+            ))
         && !matches!(
             outcome,
             Executed::Interrupted | Executed::Expanded(_) | Executed::Parked(_)
@@ -4972,7 +5611,33 @@ fn checkpoint_item(
                 record.files_skipped = record.files_skipped.saturating_add(batch_len as u64);
             }
         }
-        Executed::Failed(error) => {
+        Executed::ScanFailed(errors) | Executed::RetryableScanFailed(errors) => {
+            if let Some(error) = errors.first() {
+                settle_failure(
+                    shared,
+                    record,
+                    index,
+                    members,
+                    batch_len,
+                    count_as_file,
+                    error.error.clone(),
+                    JobUndoFacts::default(),
+                    &mut settled,
+                    true,
+                );
+                if let Some(failure) = &mut settled.failure {
+                    failure.scan_coverage = errors
+                        .iter()
+                        .map(|e| (e.path.display(), e.error.to_string()))
+                        .collect();
+                    failure.scan_coverage_total = failure.scan_coverage.len() as u64;
+                    record
+                        .pending_failures
+                        .insert(failure.identity.clone(), failure.clone());
+                }
+            }
+        }
+        Executed::ConflictFailed(error) => {
             settle_failure(
                 shared,
                 record,
@@ -4983,6 +5648,21 @@ fn checkpoint_item(
                 error,
                 JobUndoFacts::default(),
                 &mut settled,
+                false,
+            );
+        }
+        Executed::Failed(error) | Executed::RetryableFailed { error, .. } => {
+            settle_failure(
+                shared,
+                record,
+                index,
+                members,
+                batch_len,
+                count_as_file,
+                error,
+                JobUndoFacts::default(),
+                &mut settled,
+                true,
             );
         }
         Executed::FailedWithMutations { error, mutations } => {
@@ -4998,6 +5678,7 @@ fn checkpoint_item(
                 error,
                 facts,
                 &mut settled,
+                true,
             );
         }
         // Neither consumed nor recorded: the item stays unfinished and runs
@@ -5028,6 +5709,7 @@ fn checkpoint_item(
             let added = items.len();
             record.items.splice(at..=at, items);
             shift_finished_ahead(&mut record.finished_ahead, at, added);
+            shift_pending_failures(&mut record.pending_failures, at, added);
             // The move was in flight, not the items replacing it.
             shift_finished_ahead(&mut record.recovered_in_flight, at, added);
             shift_item_indices(&mut record.undo_effect_items, at, added);
@@ -5066,6 +5748,31 @@ fn checkpoint_item(
     // `Executed::Skipped` and never names itself. In a batch it hands the
     // name to the most recently started item still running, if any.
     settle_in_flight(record, index, shared.clock.now());
+    if let Some(failure) = &mut settled.failure {
+        failure.retry_proof = retry_proof;
+        failure.attempt_announced_bytes = announced_bytes;
+        if retry_proof != RetryProof::Unknown {
+            // These bytes never landed. Replay only sums Finished bytes, so
+            // retire this attempt here, once, rather than at a later answer.
+            record.progress.bytes_done = record.progress.bytes_done.saturating_sub(announced_bytes);
+        } else if failure.unavailable_reasons.is_empty() {
+            // No typed proof means effects may be unknown, even when no
+            // mutation receipt could be captured. An older Undo is unsafe.
+            let reason = "failed attempt has unknown public effects".to_owned();
+            failure.unavailable_reasons.push(reason.clone());
+            record_undo_facts(
+                record,
+                index,
+                &JobUndoFacts {
+                    effects: Vec::new(),
+                    unavailable_reasons: vec![reason],
+                },
+            );
+        }
+        record
+            .pending_failures
+            .insert(failure.identity.clone(), failure.clone());
+    }
     settled
 }
 
@@ -5082,8 +5789,33 @@ fn settle_failure(
     error: VfsError,
     facts: JobUndoFacts,
     settled: &mut Settled,
+    non_conflict: bool,
 ) {
     let item = &members[0];
+    if non_conflict && record.spec.error_policy == helm_api::ErrorPolicy::Ask {
+        let failure = PendingFailure {
+            decisions: None,
+            retry_proof: RetryProof::Unknown,
+            attempt_announced_bytes: 0,
+            retry_requested: false,
+            identity: FailureIdentity::Item {
+                index,
+                end: index + batch_len,
+            },
+            source: item.source().map(|p| p.display()),
+            target: item.target().display(),
+            reason: error.to_string(),
+            scan_coverage: Vec::new(),
+            scan_coverage_total: 0,
+            effects: facts.effects,
+            unavailable_reasons: facts.unavailable_reasons,
+        };
+        record
+            .pending_failures
+            .insert(failure.identity.clone(), failure.clone());
+        settled.failure = Some(failure);
+        return;
+    }
     settled
         .finished
         .push((index, ItemOutcome::Failed, 0, facts));
@@ -5174,6 +5906,11 @@ fn journal_settled(shared: &Arc<Shared>, id: u64, index: usize, settled: &Settle
             )
         })?;
     }
+    if let Some(failure) = &settled.failure {
+        journal_write(shared, |journal| {
+            journal.pending_failure(JobId::new(id), failure)
+        })?;
+    }
     if let Some(items) = settled.expanded.as_ref() {
         journal_write(shared, |journal| {
             journal.expanded(JobId::new(id), index, items)
@@ -5220,10 +5957,27 @@ fn serial_step(
     // A guarded item — the removal half of a cross-device move — runs only if
     // the copy phase was clean. Checked here rather than in the runner
     // because only the queue knows what the job has done so far.
-    let guard_blocked = {
+    let (guard_blocked, policy) = {
         let jobs = lock(&shared.jobs);
-        jobs.get(&id).is_some_and(|record| {
-            item.is_guarded() && !(record.failures.is_empty() && record.skipped == 0)
+        jobs.get(&id).map_or((false, policy), |record| {
+            let dependent_rename = matches!(record.spec.request, JobRequest::MultiRename { .. })
+                && item.action() == crate::ItemAction::MoveEntry
+                && record.items[..cursor].iter().any(|earlier| {
+                    earlier.action() == crate::ItemAction::MoveEntry
+                        && item.source() == Some(earlier.target())
+                });
+            let blocked = (item.is_guarded() || dependent_rename)
+                && !(record.failures.is_empty() && record.skipped == 0);
+            // Derived names cannot retarget a producer while its dependent
+            // move still reads the original temp. Also close submit-time
+            // Rename, whose choice did not pass the interactive predicate.
+            let policy = if policy == ConflictPolicy::Rename && internal_move_stage(record, cursor)
+            {
+                ConflictPolicy::Fail
+            } else {
+                policy
+            };
+            (blocked, policy)
         })
     };
 
@@ -5374,7 +6128,12 @@ fn trash_group_step(
         }
     }
     shared.changed.notify_all();
-    if !failed_stop && parked.is_none() {
+    if !failed_stop
+        && parked.is_none()
+        && lock(&shared.jobs)
+            .get(&id)
+            .is_none_or(|r| r.pending_failures.is_empty())
+    {
         return true;
     }
     let event = match publish_stop(shared, id, parked, failed_stop) {
@@ -5511,6 +6270,9 @@ fn batch_step(
                 // visible in the record, and the journal lock is one every
                 // sibling contends for — a sibling settling in that window must
                 // find the batch halted rather than start another item.
+                if settled.failure.is_some() {
+                    halt.store(true, Ordering::SeqCst);
+                }
                 if settled.failed_stop {
                     failed_stop.store(true, Ordering::SeqCst);
                     halt.store(true, Ordering::SeqCst);
@@ -5537,7 +6299,12 @@ fn batch_step(
     }
     let failed_stop = failed_stop.load(Ordering::SeqCst);
     let parked = lock(&parks).drain(..).min_by_key(|(index, _)| *index);
-    if !failed_stop && parked.is_none() {
+    if !failed_stop
+        && parked.is_none()
+        && lock(&shared.jobs)
+            .get(&id)
+            .is_none_or(|r| r.pending_failures.is_empty())
+    {
         return true;
     }
     let event = match publish_stop(shared, id, parked, failed_stop) {
@@ -5684,7 +6451,7 @@ fn fail_job(shared: &Arc<Shared>, id: u64, err: &OpsError) {
     let event = {
         let mut jobs = lock(&shared.jobs);
         if let Some(record) = jobs.get_mut(&id) {
-            record.running = false;
+            record.running = true;
             record.state = JobState::Failed;
             record.failures.push(ItemFailure {
                 path: String::new(),
@@ -5697,6 +6464,10 @@ fn fail_job(shared: &Arc<Shared>, id: u64, err: &OpsError) {
         }
         shared.touch(&mut jobs, id)
     };
+    arm_terminal_job(shared, id);
+    if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+        record.running = false;
+    }
     if let Some(event) = event {
         (shared.sink)(event);
     }
@@ -6318,6 +7089,7 @@ mod samples_capacity_tests {
     #[test]
     fn a_recovered_jobs_sample_ring_is_pre_sized() {
         let record = JobRecord::recovered(crate::journal::RecoveredJob {
+            pending_failures: BTreeMap::new(),
             deferred_scan: false,
             id: JobId::new(1),
             request: JobRequest::Copy {
@@ -6735,3 +7507,7 @@ mod decision_durability_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "failure_parking_tests.rs"]
+mod failure_parking_tests;

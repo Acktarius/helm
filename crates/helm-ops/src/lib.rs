@@ -44,14 +44,18 @@ mod undo;
 
 pub use engine::{
     BackupCleanupFailure, BackupCleanupFailureKind, Clock, CurrentItem, ElapsedTime, Engine,
-    EngineUndoDescriptor, EngineUndoStatus, FailureWindow, FileOutcomeResult, FileOutcomeRow,
-    FileOutcomeWindow, FileOutcomes, ItemFailure, JobEvent, JobSummary, JobUndoFacts, Observation,
-    Phase, Progress, QueueStateCounts, QueueSummary, QueueView, QueueWindow, RouteSummary,
-    SourceSummary, SystemClock, Timing, WorkTotal, WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE,
-    MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
+    EngineUndoDescriptor, EngineUndoStatus, FailureIdentity, FailureWindow, FileOutcomeResult,
+    FileOutcomeRow, FileOutcomeWindow, FileOutcomes, ItemFailure, JobEvent, JobSummary,
+    JobUndoFacts, Observation, PendingFailure, Phase, Progress, QueueStateCounts, QueueSummary,
+    QueueView, QueueWindow, RetryProof, RouteSummary, SourceSummary, SystemClock, Timing,
+    WorkTotal, WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE, MAX_FILE_OUTCOMES_PER_JOB,
+    MAX_FILE_OUTCOME_WINDOW,
 };
 pub use error::{OpsError, Result, UndoSubmitError};
-pub use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
+pub use helm_api::{
+    ConflictDecision, ConflictDecisions, ConflictPolicy, DecisionAvailability, ErrorPolicy,
+    FailureDecision, FailureDecisions, JobState, ParkedDecisions,
+};
 pub use job::{
     Collision, ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem, ScanError,
 };

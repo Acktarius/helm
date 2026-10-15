@@ -863,7 +863,7 @@ pub(crate) fn expand_move(
     provider: &dyn VfsProvider,
     source: &VPath,
     target: &VPath,
-) -> Result<Vec<PlanItem>> {
+) -> std::result::Result<Vec<PlanItem>, Vec<ScanError>> {
     let mut items = Vec::new();
     let mut errors = Vec::new();
     scan_copy_to(provider, source, target, &mut items, &mut errors);
@@ -877,8 +877,8 @@ pub(crate) fn expand_move(
     scan_delete(provider, source, true, &mut removals, &mut errors);
     items.extend(removals.into_iter().map(PlanItem::guarded));
 
-    if let Some(first) = errors.into_iter().next() {
-        return Err(OpsError::Vfs(first.error));
+    if !errors.is_empty() {
+        return Err(errors);
     }
     Ok(items)
 }

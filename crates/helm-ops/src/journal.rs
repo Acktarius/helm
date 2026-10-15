@@ -174,6 +174,24 @@ impl ExistingRecord {
 enum Record {
     /// Always first. A journal that does not begin with one is not ours.
     Version(u32),
+    /// Complete scan coverage follows every planned Item. This synced record
+    /// also commits that stored plan if the following Planned record is torn.
+    ScanCoverage {
+        version: u16,
+        job: u64,
+        errors: Vec<(PathRecord, String)>,
+    },
+    PendingFailure {
+        version: u16,
+        job: u64,
+        failure: crate::PendingFailure,
+    },
+    FailureResolved {
+        version: u16,
+        job: u64,
+        decision: helm_api::FailureDecision,
+        identities: Vec<crate::FailureIdentity>,
+    },
     /// A job was accepted, with the policies it runs under.
     Submitted {
         #[serde(default)]
@@ -670,6 +688,10 @@ impl std::fmt::Debug for Journal {
 }
 
 impl Journal {
+    #[cfg(test)]
+    pub(crate) fn make_read_only_for_test(&mut self) {
+        self.file = File::open(&self.path).expect("reopen journal read-only");
+    }
     /// Open (creating if needed) the journal at `path`, replaying whatever a
     /// previous run left there.
     ///
@@ -919,6 +941,19 @@ impl Journal {
         error: ErrorPolicy,
         items: &[PlanItem],
     ) -> Result<()> {
+        self.submitted_with_scan_errors(job, request, conflict, error, items, &[])
+    }
+
+    pub(crate) fn submitted_with_scan_errors(
+        &mut self,
+        job: JobId,
+        request: &JobRequest,
+        conflict: ConflictPolicy,
+        error: ErrorPolicy,
+        items: &[PlanItem],
+        errors: &[crate::ScanError],
+    ) -> Result<()> {
+        self.declare_error_policy(error)?;
         // One fsync for the whole submission, not one per planned item: a
         // large tree copy would otherwise spend its life in sync_data.
         // Durability of the plan before any item runs is what matters, and
@@ -942,18 +977,31 @@ impl Journal {
                 is_dir: item.is_directory_step(),
             })?;
         }
+        self.scan_coverage(job, errors)?;
         self.write_record(&Record::Planned { job: job.get() })?;
         self.sync()
     }
 
     /// Persist an accepted request before its worker scans storage. Repeating
-    /// Submitted resets any torn partial plan; Planned is the execution barrier.
+    /// Submitted resets a torn partial plan. Planned, or a synced ScanCoverage
+    /// after every Item, commits the complete execution plan.
     pub(crate) fn submitted_deferred(
         &mut self,
         job: JobId,
         spec: &crate::JobSpec,
         items: Option<&[PlanItem]>,
     ) -> Result<()> {
+        self.submitted_deferred_with_scan_errors(job, spec, items, &[])
+    }
+
+    pub(crate) fn submitted_deferred_with_scan_errors(
+        &mut self,
+        job: JobId,
+        spec: &crate::JobSpec,
+        items: Option<&[PlanItem]>,
+        errors: &[crate::ScanError],
+    ) -> Result<()> {
+        self.declare_error_policy(spec.error_policy)?;
         self.write_record(&Record::Submitted {
             deferred_scan: true,
             job: job.get(),
@@ -973,9 +1021,58 @@ impl Journal {
                     is_dir: item.is_directory_step(),
                 })?;
             }
+            self.scan_coverage(job, errors)?;
             self.write_record(&Record::Planned { job: job.get() })?;
         }
         self.sync()
+    }
+
+    fn declare_error_policy(&mut self, error: ErrorPolicy) -> Result<()> {
+        if error == ErrorPolicy::Ask && self.format < DECISION_FORMAT_VERSION {
+            self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
+            self.format = DECISION_FORMAT_VERSION;
+        }
+        Ok(())
+    }
+
+    fn scan_coverage(&mut self, job: JobId, errors: &[crate::ScanError]) -> Result<()> {
+        if !errors.is_empty() {
+            self.decision_record(&Record::ScanCoverage {
+                version: 1,
+                job: job.get(),
+                errors: errors
+                    .iter()
+                    .map(|e| (PathRecord::of(&e.path), e.error.to_string()))
+                    .collect(),
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pending_failure(
+        &mut self,
+        job: JobId,
+        failure: &crate::PendingFailure,
+    ) -> Result<()> {
+        self.decision_record(&Record::PendingFailure {
+            version: 1,
+            job: job.get(),
+            failure: failure.clone(),
+        })
+    }
+
+    pub(crate) fn failure_resolved(
+        &mut self,
+        job: JobId,
+        decision: helm_api::FailureDecision,
+        identities: &[crate::FailureIdentity],
+    ) -> Result<()> {
+        self.decision_record(&Record::FailureResolved {
+            version: 1,
+            job: job.get(),
+            decision,
+            identities: identities.to_vec(),
+        })
     }
 
     /// Durably submit the complete versioned inverse plan as one queue job.
@@ -1298,7 +1395,8 @@ impl Journal {
         })
     }
 
-    /// Durably confirm that the provider discarded this exact backup.
+    /// Durably confirm that the provider consumed this exact backup through
+    /// discard or a successful exact restoration.
     pub fn record_backup_cleanup_complete(&mut self, ownership: &BackupOwnership) -> Result<()> {
         self.append(&Record::BackupCleanupComplete {
             version: BACKUP_RECORD_VERSION,
@@ -1367,6 +1465,7 @@ pub enum RecoveredUndo {
 /// One job as the journal remembers it.
 #[derive(Debug)]
 pub struct RecoveredJob {
+    pub pending_failures: BTreeMap<crate::FailureIdentity, crate::PendingFailure>,
     /// Accepted request whose complete plan was never committed. Never execute
     /// any partial items until this request has been re-scanned and committed.
     pub deferred_scan: bool,
@@ -1596,7 +1695,22 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
             }
         }
         if format_version < DECISION_FORMAT_VERSION
-            && matches!(record, Record::Parked { .. } | Record::NamedResolved { .. })
+            && matches!(
+                record,
+                Record::Parked { .. }
+                    | Record::NamedResolved { .. }
+                    | Record::PendingFailure { .. }
+                    | Record::FailureResolved { .. }
+                    | Record::ScanCoverage { .. }
+                    | Record::Submitted {
+                        error: ErrorPolicy::Ask,
+                        ..
+                    }
+                    | Record::Retired {
+                        error: ErrorPolicy::Ask,
+                        ..
+                    }
+            )
         {
             return Err(OpsError::Journal {
                 message: format!(
@@ -1605,7 +1719,12 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
                 ),
             });
         }
-        if let Record::NamedResolved { version, .. } | Record::Parked { version, .. } = record {
+        if let Record::NamedResolved { version, .. }
+        | Record::Parked { version, .. }
+        | Record::PendingFailure { version, .. }
+        | Record::FailureResolved { version, .. }
+        | Record::ScanCoverage { version, .. } = record
+        {
             if *version != 1 {
                 return Err(OpsError::Journal {
                     message: format!("unsupported named resolution record version {version}"),
@@ -1733,6 +1852,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 jobs.insert(
                     job,
                     RecoveredJob {
+                        pending_failures: BTreeMap::new(),
                         deferred_scan,
                         id: JobId::new(job),
                         request: request.to_request(),
@@ -1779,6 +1899,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 jobs.insert(
                     job,
                     RecoveredJob {
+                        pending_failures: BTreeMap::new(),
                         deferred_scan: false,
                         id: JobId::new(job),
                         exact: request.is_exact(),
@@ -1833,6 +1954,150 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.reverse_items.push(item);
                 }
             }
+            Record::ScanCoverage { job, errors, .. } => {
+                if let Some(entry) = jobs.get_mut(&job) {
+                    // Both submission writers emit every Item before syncing
+                    // ScanCoverage. Keep that complete original plan when the
+                    // crash prefix ends here: rescanning would erase accepted
+                    // Scan answers and could turn a skipped source into work.
+                    entry.deferred_scan = false;
+                    for (ordinal, (path, reason)) in errors.into_iter().enumerate() {
+                        if !path.exact {
+                            entry.exact = false;
+                        }
+                        if entry.error == ErrorPolicy::Ask {
+                            let identity = crate::FailureIdentity::Scan { ordinal };
+                            entry.pending_failures.insert(
+                                identity.clone(),
+                                crate::PendingFailure {
+                                    decisions: None,
+                                    retry_proof: crate::RetryProof::Unknown,
+                                    attempt_announced_bytes: 0,
+                                    retry_requested: false,
+                                    identity,
+                                    source: Some(path.to_vpath().display()),
+                                    target: path.to_vpath().display(),
+                                    reason,
+                                    scan_coverage: Vec::new(),
+                                    scan_coverage_total: 0,
+                                    effects: Vec::new(),
+                                    unavailable_reasons: Vec::new(),
+                                },
+                            );
+                            entry.state = JobState::AwaitingDecision;
+                        } else {
+                            entry.failures += 1;
+                        }
+                    }
+                }
+            }
+            Record::PendingFailure {
+                job, mut failure, ..
+            } => {
+                if let Some(entry) = jobs.get_mut(&job) {
+                    if failure.retry_requested
+                        && !crate::engine::retry_available(&failure, &entry.items)
+                    {
+                        failure.retry_requested = false;
+                    }
+                    if let crate::FailureIdentity::Item { index, end } = failure.identity {
+                        if failure.retry_proof == crate::RetryProof::ExactOverwriteRestored {
+                            pending_backups.remove(&(job, index));
+                        }
+                        if index < entry.cursor
+                            || end <= index
+                            || end > entry.items.len()
+                            || entry.items[index].target().display() != failure.target
+                            || entry.items[index].source().map(|p| p.display()) != failure.source
+                        {
+                            entry.exact = false;
+                        }
+                        if let Some(state) = progress.get_mut(&job) {
+                            state.in_flight.retain(|(at, _, _)| *at != index);
+                            state.in_flight_items.remove(&index);
+                            state
+                                .effects
+                                .entry(index)
+                                .or_default()
+                                .extend(failure.effects.clone());
+                        }
+                    }
+                    entry
+                        .undo_unavailable_reasons
+                        .extend(failure.unavailable_reasons.clone());
+                    entry
+                        .pending_failures
+                        .insert(failure.identity.clone(), failure);
+                    if !entry.state.is_terminal() {
+                        entry.state = JobState::AwaitingDecision;
+                    }
+                }
+            }
+            Record::FailureResolved {
+                job,
+                decision,
+                identities,
+                ..
+            } => {
+                use helm_api::FailureDecision;
+                if let (Some(entry), Some(state)) = (jobs.get_mut(&job), progress.get_mut(&job)) {
+                    if entry.state.is_terminal()
+                        || !identities
+                            .iter()
+                            .any(|identity| entry.pending_failures.contains_key(identity))
+                    {
+                        continue;
+                    }
+                    for identity in identities {
+                        // Consuming the exact pending identity makes a duplicate
+                        // answer inert rather than counting a failed item twice.
+                        let Some(mut failure) = entry.pending_failures.remove(&identity) else {
+                            continue;
+                        };
+                        if decision == FailureDecision::Retry {
+                            if crate::engine::retry_available(&failure, &entry.items) {
+                                failure.retry_requested = true;
+                                entry.pending_failures.insert(identity, failure);
+                            } else {
+                                failure.retry_requested = false;
+                                entry.pending_failures.insert(identity, failure);
+                            }
+                        } else {
+                            entry.failures += 1;
+                            if let crate::FailureIdentity::Item { index, end } = identity {
+                                for at in index..end {
+                                    state.finish(&mut entry.cursor, at, Vec::new());
+                                    entry.items_done += 1;
+                                    if at > index {
+                                        entry.skipped += 1;
+                                    }
+                                }
+                                if entry.named_once == Some(index) {
+                                    entry.named_once = None;
+                                }
+                            }
+                        }
+                    }
+                    if decision == FailureDecision::SkipAll {
+                        entry.error = ErrorPolicy::Continue;
+                    }
+                    entry.state = if decision == FailureDecision::Abort {
+                        JobState::Cancelled
+                    } else if entry
+                        .pending_failures
+                        .values()
+                        .any(|failure| !failure.retry_requested)
+                        && !entry
+                            .pending_failures
+                            .values()
+                            .any(|failure| failure.retry_requested)
+                    {
+                        JobState::AwaitingDecision
+                    } else {
+                        JobState::Queued
+                    };
+                }
+            }
             Record::Planned { job } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.deferred_scan = false;
@@ -1879,6 +2144,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                     // either published or released by the handle's own
                     // cleanup.
                     state.finish(&mut entry.cursor, index, effects);
+                    entry.pending_failures.retain(|_, failure| !matches!(failure.identity,
+                        crate::FailureIdentity::Item { index: at, .. } if at == index && failure.retry_requested));
                     if entry.named_once == Some(index) {
                         entry.named_once = None;
                     }
@@ -1913,6 +2180,11 @@ fn fold(records: Vec<Record>) -> Recovered {
                             crate::job::apply_named_target(&mut rebuilt, 0, target);
                         }
                         state.expand(index, rebuilt.len());
+                        crate::engine::shift_pending_failures(
+                            &mut entry.pending_failures,
+                            index,
+                            rebuilt.len(),
+                        );
                         entry.items.splice(index..=index, rebuilt);
                     }
                 }
@@ -2171,6 +2443,9 @@ impl Record {
             | Self::Resolved { job, .. }
             | Self::NamedResolved { job, .. }
             | Self::Parked { job, .. }
+            | Self::ScanCoverage { job, .. }
+            | Self::PendingFailure { job, .. }
+            | Self::FailureResolved { job, .. }
             | Self::Terminal { job, .. }
             | Self::Retired { job, .. } => Some(*job),
             Self::Version(_)
@@ -2229,7 +2504,12 @@ fn compacted(records: &[Record]) -> Option<Vec<Record>> {
                     resubmitted.insert(*job);
                 }
             }
-            Record::Terminal { job, .. } => {
+            Record::Terminal { job, .. }
+            | Record::FailureResolved {
+                job,
+                decision: helm_api::FailureDecision::Abort,
+                ..
+            } => {
                 if let Some(done) = finished.get_mut(job) {
                     *done = true;
                 }
