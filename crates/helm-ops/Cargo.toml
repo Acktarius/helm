@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "Helm operation engine (queue, progress, conflicts)"
 
+[features]
+# Deterministic worker-boundary gates for downstream tests; absent in normal builds.
+test-support = []
+
 [dependencies]
 thiserror = { workspace = true }
 helm-api = { path = "../helm-api" }

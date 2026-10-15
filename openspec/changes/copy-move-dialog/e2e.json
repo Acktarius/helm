@@ -3,7 +3,7 @@
   "notApplicable": null,
   "steps": [
     {
-      "name": "CLI transfer and decision product loop (pending task 4.3 implementation)",
+      "name": "CLI confirmed transfer and parked-decision product loop",
       "cmd": "cargo test -p helm-cli --test copy_move_dialog -- --nocapture",
       "timeoutMs": 300000
     },

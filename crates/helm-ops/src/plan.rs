@@ -99,6 +99,40 @@ pub fn scan_until(
                 );
             }
         }
+        JobRequest::CopyTo { source, target } => {
+            require_pack_parent(provider, target)?;
+            scan_copy_to_with(
+                provider,
+                source,
+                target,
+                Known::default(),
+                stop,
+                &mut items,
+                &mut errors,
+            );
+            strict_targets(provider, &mut items)?;
+        }
+        JobRequest::MoveTo { source, target } => {
+            require_pack_parent(provider, target)?;
+            validate_projection(provider, target)?;
+            match provider.metadata(source) {
+                Ok(meta) => {
+                    let mut item = PlanItem::move_entry(source.clone(), target.clone(), meta.size);
+                    if meta.is_dir() {
+                        item = item.as_directory();
+                    }
+                    if let Some(collision) = look_for_collision(provider, target) {
+                        item = item.with_collision(collision);
+                    }
+                    item.strict_target();
+                    items.push(item);
+                }
+                Err(error) => errors.push(ScanError {
+                    path: source.clone(),
+                    error,
+                }),
+            }
+        }
         JobRequest::Delete { targets, recursive } => {
             require_sources(targets)?;
             for target in targets {
@@ -189,6 +223,28 @@ fn require_sources(sources: &[VPath]) -> Result<()> {
         return Err(OpsError::InvalidRequest {
             message: "a job needs at least one source".to_owned(),
         });
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_projection(provider: &dyn VfsProvider, target: &VPath) -> Result<()> {
+    match provider.project_os_path(target) {
+        Ok(_) | Err(helm_vfs::VfsError::Unsupported { .. }) => Ok(()),
+        Err(error) => Err(OpsError::InvalidRequest {
+            message: format!("invalid exact target {}: {error}", target.display()),
+        }),
+    }
+}
+
+pub(crate) fn strict_targets(provider: &dyn VfsProvider, items: &mut [PlanItem]) -> Result<()> {
+    for item in items {
+        if !matches!(
+            item.action(),
+            crate::ItemAction::Remove | crate::ItemAction::Trash
+        ) {
+            validate_projection(provider, item.target())?;
+            item.strict_target();
+        }
     }
     Ok(())
 }

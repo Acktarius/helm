@@ -384,6 +384,9 @@ mod tests {
             failure_count: failures,
             skipped: 0,
             parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
             awaiting_resume: false,
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.

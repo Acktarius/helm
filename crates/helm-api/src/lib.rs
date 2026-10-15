@@ -631,6 +631,13 @@ pub enum Command {
         #[serde(default)]
         error: ErrorPolicy,
     },
+    /// Revalidate the displayed destination against a captured chosen set and
+    /// submit exactly one interactive job. A refused confirmation creates none.
+    ConfirmTransfer {
+        capture: u64,
+        destination: String,
+        interpretation: TransferInterpretation,
+    },
     /// Ask a running job to stop at the next boundary. Resumable.
     PauseJob { job: JobId },
     /// Let a paused job continue from where it stopped.
@@ -659,6 +666,16 @@ pub enum Command {
         /// Generation of the displayed parked job, checked atomically with
         /// resolution. Omission retains legacy current-conflict semantics.
         /// A live process observation fence, not a durable/restart CAS token.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_generation: Option<u64>,
+    },
+    /// Answer one collision with a supplied leaf name, never apply-to-all.
+    ResolveConflictNamed(NamedConflictResolution),
+    /// Answer the displayed non-conflict failure. Omission addresses the current
+    /// question; generations are live observations, not restart CAS tokens.
+    ResolveFailure {
+        job: JobId,
+        decision: FailureDecision,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_generation: Option<u64>,
     },
@@ -1082,9 +1099,75 @@ pub enum ChosenSource {
     },
 }
 
+/// An additive preflight contract. Captures are workspace-owned and ephemeral;
+/// validation grants neither overwrite authority nor effective ACL permission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum TransferOperation {
+    Copy,
+    Move,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferDraft {
+    pub capture: u64,
+    pub operation: TransferOperation,
+    pub count: u64,
+    /// None means Unknown; directories and symlinks are never sized recursively.
+    pub total_bytes: Option<u64>,
+    pub destination: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum TransferInterpretation {
+    Directory,
+    ExactPath,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum TransferRefusal {
+    /// The destination now has a different meaning from the displayed probe.
+    InterpretationChanged,
+    StaleCapture,
+    Busy,
+    InvalidPath,
+    Unavailable,
+    MissingDirectory,
+    NotDirectory,
+    UnsupportedDirectoryAlias,
+    ReadOnly,
+    UnsupportedSource,
+    SameSource,
+    Descendant,
+    IdentityUnavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferValidation {
+    pub capture: u64,
+    /// Echoed input identifies this answer; a frontend must discard obsolete answers.
+    pub destination: String,
+    pub interpretation: Option<TransferInterpretation>,
+    /// Normalized logical destination (directory or exact path as interpreted).
+    pub resolved_destination: Option<String>,
+    pub refusal: Option<TransferRefusal>,
+}
+
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// Replaces the workspace's one retained transfer capture. No provider I/O.
+    PrepareTransfer {
+        operation: TransferOperation,
+    },
+    /// Read-only provider preflight; lock-owning callers use core's prepared seam.
+    ValidateTransfer {
+        capture: u64,
+        destination: String,
+    },
+    /// Release an abandoned capture; an outstanding probe retains its admission permit.
+    ReleaseTransfer {
+        capture: u64,
+    },
     /// Capture the active chosen source without changing marks or cursor.
     ChosenScope,
     FolderFavoriteDraft {
@@ -1725,6 +1808,12 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    TransferDraft(TransferDraft),
+    TransferValidation(TransferValidation),
+    TransferConfirmation(TransferConfirmation),
+    TransferReleased {
+        capture: u64,
+    },
     /// Answers [`Query::ChosenScope`].
     ChosenScope(ChosenScope),
     FolderFavoriteDraft(FolderFavoriteDraft),
@@ -4734,9 +4823,8 @@ pub enum ParkedDecisions {
 ///
 /// Kept separate from [`ConflictDecision`] and [`ConflictPolicy`] so a supplied
 /// name cannot apply to the rest of a job or become a submit-time policy. The
-/// existing [`Command::ResolveConflict`] contract remains unchanged. This payload
-/// does not yet expose a command entry point; dispatch is added with its engine
-/// integration.
+/// existing [`Command::ResolveConflict`] contract remains unchanged. Carried by
+/// [`Command::ResolveConflictNamed`].
 ///
 /// A supplied name cannot carry apply-to-all:
 ///
@@ -4866,6 +4954,16 @@ pub enum JobSubmission {
         sources: Vec<VPathRepr>,
         destination: VPathRepr,
     },
+    /// Copy one source to this exact path, with strict no-replace publication.
+    CopyTo {
+        source: VPathRepr,
+        target: VPathRepr,
+    },
+    /// Move one source to this exact path, retaining the move operation kind.
+    MoveTo {
+        source: VPathRepr,
+        target: VPathRepr,
+    },
     Delete {
         targets: Vec<VPathRepr>,
         recursive: bool,
@@ -4930,6 +5028,15 @@ pub struct JobInfo {
     pub failure_count: u64,
     pub skipped: u64,
     pub parked_on: Option<JobConflict>,
+    /// Current non-conflict question, distinct from the collision-only field.
+    #[serde(default)]
+    pub parked_failure: Option<JobFailure>,
+    /// Producer-owned availability for the current question; None means no question.
+    #[serde(default)]
+    pub decisions: Option<ParkedDecisions>,
+    /// Unanswered attempts are not finalized failures.
+    #[serde(default)]
+    pub pending_failure_count: u64,
     /// True when the job reopened from a journal and still needs
     /// [`Command::ResumeRecovered`] before a worker may start it.
     pub awaiting_resume: bool,
@@ -4940,6 +5047,29 @@ pub struct JobInfo {
     /// journal written before this field existed, which has no real finish
     /// moment to report.
     pub finish_time: Option<u64>,
+}
+
+/// Display facts for a parked failure. Internal retry proofs and mutation
+/// receipts remain in the engine and never grant frontend authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobFailure {
+    pub source: Option<VPathRepr>,
+    pub target: VPathRepr,
+    pub reason: String,
+    pub origin: FailureOrigin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum FailureOrigin {
+    Scan,
+    Item,
+}
+
+/// A fresh confirmation probe and its accepted job, absent on typed refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferConfirmation {
+    pub validation: TransferValidation,
+    pub job: Option<JobId>,
 }
 
 impl JobInfo {
@@ -7341,6 +7471,9 @@ mod tests {
                 failure_count: 0,
                 skipped: 0,
                 parked_on: None,
+                parked_failure: None,
+                decisions: None,
+                pending_failure_count: 0,
                 awaiting_resume: false,
                 finish_time: None,
             }]),
@@ -7361,6 +7494,9 @@ mod tests {
                     existing_is_dir: false,
                     existing_size: 12,
                 }),
+                parked_failure: None,
+                decisions: None,
+                pending_failure_count: 0,
                 awaiting_resume: false,
                 finish_time: None,
             })),
@@ -7386,6 +7522,9 @@ mod tests {
                     failure_count: 0,
                     skipped: 0,
                     parked_on: None,
+                    parked_failure: None,
+                    decisions: None,
+                    pending_failure_count: 0,
                     awaiting_resume: false,
                     finish_time: None,
                 }],
@@ -8057,6 +8196,9 @@ mod tests {
             failure_count: 2,
             skipped: 1,
             parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
         };
@@ -8090,6 +8232,9 @@ mod tests {
             failure_count,
             skipped,
             parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
         };
@@ -8162,6 +8307,9 @@ mod tests {
                 existing_size: 9,
             }),
             awaiting_resume: false,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
             finish_time: None,
         }));
         let answered = Command::ResolveConflict {

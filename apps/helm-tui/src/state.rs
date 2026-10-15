@@ -252,6 +252,21 @@ impl ShellState {
         &self,
         command: helm_api::Command,
     ) -> Result<Option<helm_api::QueryResult>, helm_api::ApiError> {
+        if let helm_api::Command::ConfirmTransfer {
+            capture,
+            destination,
+            interpretation,
+        } = command
+        {
+            let prepared = self
+                .with_workspace_mut(|ws, _| ws.prepare_transfer_validation(capture, destination));
+            let outcome = prepared.perform();
+            return self.with_workspace_mut(|ws, _| {
+                ws.finish_transfer_confirmation(outcome, interpretation)
+                    .map(|result| Some(helm_api::QueryResult::TransferConfirmation(result)))
+                    .map_err(helm_api::ApiError::from)
+            });
+        }
         let refresh = matches!(
             &command,
             helm_api::Command::RebindKey { .. }

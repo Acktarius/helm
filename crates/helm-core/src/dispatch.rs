@@ -429,6 +429,38 @@ fn handle_command_core(
             engine(workspace)?.pause(job).map_err(from_ops)?;
             Ok(None)
         }
+        Command::ConfirmTransfer {
+            capture,
+            destination,
+            interpretation,
+        } => {
+            let outcome = workspace
+                .prepare_transfer_validation(capture, destination)
+                .perform();
+            workspace
+                .finish_transfer_confirmation(outcome, interpretation)
+                .map(|result| Some(QueryResult::TransferConfirmation(result)))
+        }
+        Command::ResolveConflictNamed(resolution) => {
+            engine(workspace)?
+                .resolve_conflict_named_observed(
+                    resolution.job,
+                    &resolution.name,
+                    resolution.expected_generation,
+                )
+                .map_err(from_ops)?;
+            Ok(None)
+        }
+        Command::ResolveFailure {
+            job,
+            decision,
+            expected_generation,
+        } => {
+            engine(workspace)?
+                .resolve_failure_observed(job, decision, expected_generation)
+                .map_err(from_ops)?;
+            Ok(None)
+        }
         Command::ResumeJob { job } => {
             engine(workspace)?.resume(job).map_err(from_ops)?;
             Ok(None)
@@ -943,6 +975,26 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
+        Query::PrepareTransfer { operation } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .prepare_transfer(operation)
+            .map(QueryResult::TransferDraft),
+        Query::ValidateTransfer {
+            capture,
+            destination,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let prepared = workspace.prepare_transfer_validation(capture, destination);
+            Ok(QueryResult::TransferValidation(
+                workspace.finish_transfer_validation(prepared.perform()),
+            ))
+        }
+        Query::ReleaseTransfer { capture } => {
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .release_transfer(capture);
+            Ok(QueryResult::TransferReleased { capture })
+        }
         Query::ChosenScope => workspace
             .ok_or(CoreError::NoWorkspace)?
             .capture_chosen_scope()
@@ -2971,6 +3023,14 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
             targets: to_vpaths(&targets)?,
             recursive,
         },
+        JobSubmission::CopyTo { source, target } => helm_ops::JobRequest::CopyTo {
+            source: VPath::parse(source.as_str())?,
+            target: VPath::parse(target.as_str())?,
+        },
+        JobSubmission::MoveTo { source, target } => helm_ops::JobRequest::MoveTo {
+            source: VPath::parse(source.as_str())?,
+            target: VPath::parse(target.as_str())?,
+        },
         JobSubmission::Trash { targets } => helm_ops::JobRequest::Trash {
             targets: to_vpaths(&targets)?,
         },
@@ -3013,6 +3073,20 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
         failure_count: summary.failure_count,
         skipped: summary.skipped,
         parked_on: summary.parked_on.as_ref().map(to_api_job_conflict),
+        parked_failure: summary
+            .parked_failure
+            .as_ref()
+            .map(|failure| helm_api::JobFailure {
+                source: failure.source.clone().map(VPathRepr::from),
+                target: VPathRepr::from(failure.target.clone()),
+                reason: failure.reason.clone(),
+                origin: match failure.identity {
+                    helm_ops::FailureIdentity::Scan { .. } => helm_api::FailureOrigin::Scan,
+                    helm_ops::FailureIdentity::Item { .. } => helm_api::FailureOrigin::Item,
+                },
+            }),
+        decisions: summary.decisions.clone(),
+        pending_failure_count: summary.pending_failure_count,
         awaiting_resume: summary.awaiting_resume,
         finish_time: to_api_finish_time(summary.finish_time),
     }

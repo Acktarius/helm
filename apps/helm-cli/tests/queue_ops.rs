@@ -34,6 +34,9 @@ use helm_cli::{
 };
 use tempfile::TempDir;
 
+#[path = "support/queued_recovery.rs"]
+mod queued_recovery;
+
 // ------------------------------------------------------------- fixtures ---
 
 fn workspace() -> TempDir {
@@ -600,22 +603,16 @@ fn the_queue_subcommands_dispatch_and_cancel_outlives_the_invocation() {
         queue: queue.clone(),
     };
 
-    // A job left unfinished, so the next invocation has something to act on.
-    let job = {
-        let mut session = QueueSession::open(Some(&queue)).expect("the queue must open");
-        let job = session
-            .submit_copy(
-                &[dir.path().join("src/a.txt")],
-                &dir.path().join("dst"),
-                ConflictPolicy::Ask,
-                false,
-            )
-            .expect("submit");
-        until("the job to park", || {
-            state(&mut session, job) == JobState::AwaitingDecision
-        });
-        job
-    };
+    // Interrupted before any item or question: reopening gives genuine Queued
+    // work, rather than a durable unanswered collision.
+    let job = queued_recovery::paused_copy_jobs(
+        &queue,
+        &[dir.path().join("src/a.txt")],
+        &dir.path().join("dst"),
+    )
+    .into_iter()
+    .next()
+    .expect("one interrupted job");
 
     // `queue list` and `queue show`, through the subcommand.
     let listed = run_queue(QueueAction::List { at: at() }).expect("queue list");
@@ -896,30 +893,15 @@ fn recover_resume_waits_for_every_job_it_restarted() {
         put(&dir.path().join(format!("dst/{name}.txt")), b"theirs");
     }
 
-    // Two jobs, each left parked on its own collision, so the queue comes back
-    // holding two unfinished jobs rather than one.
-    let (first, second) = {
-        let mut session = QueueSession::open(Some(&queue)).expect("the queue must open");
-        let submit = |session: &mut QueueSession, name: &str| {
-            session
-                .submit_copy(
-                    &[dir.path().join(format!("src/{name}.txt"))],
-                    &dir.path().join("dst"),
-                    ConflictPolicy::Ask,
-                    false,
-                )
-                .expect("the submission must be accepted")
-        };
-        let first = submit(&mut session, "a");
-        until("the first job to park", || {
-            state(&mut session, first) == JobState::AwaitingDecision
-        });
-        let second = submit(&mut session, "b");
-        until("the second job to park too", || {
-            state(&mut session, second) == JobState::AwaitingDecision
-        });
-        (first, second)
-    };
+    // Both jobs are interrupted before their first item or question, so both
+    // genuinely need restarting before they can reach their collisions.
+    let [first, second]: [JobId; 2] = queued_recovery::paused_copy_jobs(
+        &queue,
+        &["a", "b"].map(|name| dir.path().join(format!("src/{name}.txt"))),
+        &dir.path().join("dst"),
+    )
+    .try_into()
+    .expect("two interrupted jobs");
 
     let mut session = QueueSession::open(Some(&queue)).expect("the queue must reopen");
     assert_eq!(

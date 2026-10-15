@@ -270,8 +270,22 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli queue show <JOB> --queue DIR` | One job: state/progress, a folded `detail` line (`Query::TransferDetail`), parked collision, and a bounded failure window. Same subcommand as before — there is no `queue files` (or similar) |
 | `helm-cli queue pause \| resume \| cancel <JOB> --queue DIR` | Control one job |
 | `helm-cli queue resolve <JOB> --decision D [--all] --queue DIR` | Settle a parked collision |
+| `helm-cli queue resolve-named <JOB> --name NAME [--generation N] --queue DIR` | Answer one collision with the exact supplied basename; no `--all` |
+| `helm-cli queue resolve-failure <JOB> --decision retry\|skip\|skip-all\|abort [--generation N] --queue DIR` | Answer the current parked failure; `skip-all` affects this job only |
 | `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
 | `helm-cli undo --queue DIR` | Query the queue-global undo slot, submit one reverse job when ready, wait, and report its domain result |
+
+`resolve-named` and `resolve-failure` keep their process alive until the addressed
+job settles or parks again, then report its actual state. They do not resume
+other recovered work. Names retain their whitespace and are validated by the
+selected provider. Failure choices and reasons come from `queue show` or the
+shared `Job` query; Retry can be unavailable after an ambiguous partial effect.
+Omitting `--generation` answers the current unanswered question. A supplied
+generation fences an observation in the same engine lifetime: a value printed
+by an earlier process is not a restart CAS token. Live workspace scripts can
+send the generation from their own `query-api` response. An already accepted
+Retry recovered as queued work still requires explicit `ResumeRecovered`
+(or `queue recover --resume`); querying or answering another job does not start it.
 
 `mkdir`, `new-file`, `delete`, `trash` and `rename` take `--queue`/`--wait` too. Every invocation
 that worked before still works and still behaves identically: without `--queue`, the job runs on
@@ -664,6 +678,47 @@ command {"AcknowledgeIssues":{"job":1,"version":0}}
 version actually displayed, does not clear failures or history, and does not
 resolve a conflict. Existing `Jobs` / `Job` / `JobErrors` queries and
 pause / resume / cancel / conflict / recovery / Undo commands remain.
+
+Transfer destination preflight uses the existing headless `query-api` grammar:
+
+```text
+query-api {"PrepareTransfer":{"operation":"Copy"}}
+query-api {"ValidateTransfer":{"capture":1,"destination":"/out/new-name"}}
+query-api {"ReleaseTransfer":{"capture":1}}
+```
+
+Use the returned capture number, rather than the example `1`; `Move` is also
+supported. Preparation captures the active chosen set and the inactive pane's
+directory. Its bounded summary includes the operation, item count and
+`total_bytes` (`null` means Unknown, including directories and symlinks).
+These queries submit no job and perform no writes. Confirmed submission and the
+transfer dialog are separate parts of the copy/move change.
+
+Destination text accepts absolute logical paths and, on Windows, drive-rooted
+native paths. Dot and parent components are normalized; input is limited to
+1,024 bytes without control characters. With one item, an existing directory or
+a trailing separator means a directory; other paths name the exact target.
+Multiple items always require an existing directory. Missing directories are
+never created by validation. Refusals are typed; unsupported directory symlink
+aliases are refused. Validation provides no overwrite authority or guarantee of
+effective ACL access; the worker checks actual writes.
+
+Directory preflight across different provider handles requires native canonical
+path evidence or matching provider-owned storage namespace evidence. When a
+non-native provider cannot supply that proof, the query refuses with
+`IdentityUnavailable`; separate handles or different identity keys do not prove
+that their trees are disjoint. Same-provider virtual transfers and cross-provider
+file transfers remain available. This limitation belongs to preflight; existing
+direct transfer routes keep their current behavior.
+
+Each workspace retains one capture and admits one provider probe at a time.
+Reopening replaces the capture; `ReleaseTransfer` drops an abandoned capture.
+Selection, source ownership or mount routing changes make it stale. A `Busy`
+answer means retry after the outstanding probe completes. Answers echo the
+capture and destination: discard obsolete answers. Lock-owning Rust callers use
+`prepare_transfer_validation`, run `perform` outside their lock, then call
+`finish_transfer_validation` under the lock. The desktop IPC runs provider work
+on its blocking pool after admission.
 
 Remote recovery uses the same `query-api` / `command` grammar — no new stdin
 verb:

@@ -1352,8 +1352,9 @@ fn an_expanded_move_reopens_with_the_items_it_grew_into() {
 /// A path that cannot be written down faithfully is not resumed against a name
 /// that might not be the one it meant.
 ///
-/// Unix-only: a name that is not valid UTF-8 is legal here and occasionally
-/// deliberate, and there is no portable way to make one elsewhere.
+/// Historical format-3 data has only a lossy name and `exact: false`. Today's
+/// writer can record native overlays; that cannot restore identity already lost
+/// by an old writer. Unix supplies this legacy raw-name fixture.
 #[cfg(unix)]
 #[test]
 fn a_job_whose_path_cannot_be_recorded_exactly_is_failed_rather_than_resumed() {
@@ -1363,10 +1364,12 @@ fn a_job_whose_path_cannot_be_recorded_exactly_is_failed_rather_than_resumed() {
     let dir = tempfile::tempdir().expect("tempdir");
     // A lone continuation byte: valid on the filesystem, not valid UTF-8.
     let hostile = OsString::from_vec(vec![b'h', 0x80, b'.', b'b', b'i', b'n']);
+    let display = hostile.to_string_lossy().to_string();
     let vfs = Arc::new(
         FakeVfs::builder()
             .dir("/src")
             .file_named("/src", hostile.clone(), 32)
+            .file_named("/src", display.clone(), 64)
             .dir("/dst")
             .build(),
     );
@@ -1374,47 +1377,51 @@ fn a_job_whose_path_cannot_be_recorded_exactly_is_failed_rather_than_resumed() {
     let mut source = vp("/src");
     source.push(helm_vfs::VfsName::from(hostile));
 
-    let id = {
-        let engine = engine_at(&vfs, &dir);
-        let id = engine
-            .submit(JobSpec::new(
-                JobRequest::Copy {
-                    sources: vec![source],
-                    destination: vp("/dst"),
-                },
-                ConflictPolicy::Fail,
-            ))
-            .expect("submit");
-        engine.resume_recovered();
-        engine.wait(id);
-        id
-    };
-
-    let text = journal_text(&dir);
+    let before_source = vfs.inspect(&vp("/src")).expect("source and lossy decoy");
+    let before_destination = vfs.inspect(&vp("/dst")).expect("destination");
+    let id = helm_api::JobId::new(1);
+    let legacy_source = serde_json::json!({"segments":["src",display],"exact":false});
+    let records = [
+        serde_json::json!({"Version":3}),
+        serde_json::json!({"Submitted":{"job":id,"deferred_scan":false,
+            "request":{"Copy":{"sources":[legacy_source.clone()],
+                "destination":{"segments":["dst"],"exact":true}}},
+            "conflict":"Fail","error":"Continue"}}),
+        serde_json::json!({"Item":{"job":id,"action":"CopyFile","source":legacy_source,
+            "target":{"segments":["dst",display],"exact":false},
+            "bytes":vfs.metadata(&source).expect("raw source").size,"guarded":false,"is_dir":false}}),
+        serde_json::json!({"Planned":{"job":id}}),
+    ];
+    let text = records
+        .iter()
+        .map(|record| serde_json::to_string(record).expect("legacy record"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     assert!(
         text.contains("\"exact\":false"),
         "the journal must record that the name it wrote down is not the name \
          on disk: {text}"
     );
 
-    // Drop the terminal record, so the reopened queue sees a job that still
-    // has work to do. A finished job needs no resuming and keeps its outcome;
-    // the rule under test is about the ones that would carry on.
-    let kept: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.contains("\"Terminal\""))
-        .collect();
-    std::fs::write(
-        dir.path().join("queue.jsonl"),
-        format!("{}\n", kept.join("\n")),
-    )
-    .expect("truncate");
+    // Explicit historical prefix has unfinished work, with no invented native
+    // overlay or effect receipt that could confer exact ownership.
+    std::fs::write(dir.path().join("queue.jsonl"), text).expect("truncate");
 
     let reopened = engine_at(&vfs, &dir);
     assert_eq!(
         reopened.job(id).expect("job").state,
         JobState::Failed,
         "acting on a nearly-right path is worse than not acting"
+    );
+    assert!(reopened.resume_recovered_job(id).is_err());
+    assert_eq!(
+        vfs.inspect(&vp("/src")).expect("source unchanged"),
+        before_source
+    );
+    assert_eq!(
+        vfs.inspect(&vp("/dst")).expect("destination unchanged"),
+        before_destination
     );
 }
 

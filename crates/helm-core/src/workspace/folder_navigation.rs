@@ -22,6 +22,38 @@ const MAX_PENDING: usize = 8;
 const MAX_RETAINED: usize = 32;
 const MAX_SCAN: u32 = 4096;
 
+/// Shared lexical normalization for typed folder/transfer paths. Provider
+/// policy (favorites, mounts, native name geometry) is checked by the caller.
+pub(super) fn normalize_folder_components(
+    mut base: Vec<VfsName>,
+    mut value: String,
+) -> Result<VPath> {
+    if cfg!(windows) {
+        value = value.replace('\\', "/");
+    }
+    let floor = usize::from(
+        cfg!(windows)
+            && base.first().is_some_and(|name| {
+                name.as_os_str()
+                    .to_str()
+                    .is_some_and(|name| name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic())
+            }),
+    );
+    for part in value.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if base.len() <= floor {
+                    return Err(invalid("path", "This path leaves the folder root").into());
+                }
+                base.pop();
+            }
+            part => base.push(VfsName::from(part)),
+        }
+    }
+    Ok(VPath::from_segments(base))
+}
+
 pub(super) struct FolderWork {
     pub(super) connections: std::sync::Mutex<Vec<crate::SavedConnection>>,
     remote_options: super::AutoReconnectOptions,
@@ -263,30 +295,7 @@ impl Workspace {
                 .into());
             }
         }
-        if cfg!(windows) {
-            value = value.replace('\\', "/");
-        }
-        let floor = usize::from(
-            cfg!(windows)
-                && base.first().is_some_and(|name| {
-                    name.as_os_str().to_str().is_some_and(|name| {
-                        name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic()
-                    })
-                }),
-        );
-        for part in value.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    if base.len() <= floor {
-                        return Err(invalid("path", "This path leaves the folder root").into());
-                    }
-                    base.pop();
-                }
-                part => base.push(VfsName::from(part)),
-            }
-        }
-        let target = favorite_local_target(&VPath::from_segments(base));
+        let target = favorite_local_target(&normalize_folder_components(base, value)?);
         validate_target(&target)?;
         Ok(target)
     }

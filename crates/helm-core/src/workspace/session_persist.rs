@@ -269,6 +269,7 @@ impl Workspace {
 
         let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
         let mut ws = Self {
+            transfer: super::transfer::TransferState::default(),
             file_tools: super::file_tools::FileTools::default(),
             left,
             right,

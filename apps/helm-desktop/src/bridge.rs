@@ -147,6 +147,23 @@ impl ConfigDiagnostics {
 /// answers nothing. The value is forwarded rather than discarded: a bridge
 /// typed `BridgeResult<()>` would say the shell can never learn a job id.
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
+    if let Command::ConfirmTransfer {
+        capture,
+        destination,
+        interpretation,
+    } = &command
+    {
+        let prepared = state.with_workspace(|workspace, _, _| {
+            workspace.prepare_transfer_validation(*capture, destination.clone())
+        });
+        let outcome = prepared.perform();
+        return state.with_workspace(|workspace, _, _| {
+            workspace
+                .finish_transfer_confirmation(outcome, *interpretation)
+                .map(|result| Some(QueryResult::TransferConfirmation(result)))
+                .map_err(ApiError::from)
+        });
+    }
     if let Command::Execute { id, args } = &command {
         if id.starts_with("hotlist.") {
             let prepared =
@@ -239,6 +256,19 @@ pub(crate) fn observe_favorites(state: &ShellState) -> bool {
 
 /// Answer one [`Query`] against the workspace.
 pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult> {
+    if let Query::ValidateTransfer {
+        capture,
+        destination,
+    } = query
+    {
+        let prepared = state.with_workspace(|workspace, _, _| {
+            workspace.prepare_transfer_validation(capture, destination)
+        });
+        let outcome = prepared.perform();
+        return Ok(QueryResult::TransferValidation(state.with_workspace(
+            |workspace, _, _| workspace.finish_transfer_validation(outcome),
+        )));
+    }
     state.with_workspace(|workspace, registry, keymap| {
         helm_core::handle_query(Some(workspace), registry, keymap, query)
     })
@@ -252,13 +282,78 @@ pub async fn dispatch_command(
     state: State<'_, ShellState>,
     command: Command,
 ) -> BridgeResult<Option<QueryResult>> {
-    dispatch(&state, command)
+    dispatch_async(&state, command).await
+}
+
+pub(crate) async fn dispatch_async(
+    state: &ShellState,
+    command: Command,
+) -> BridgeResult<Option<QueryResult>> {
+    if let Command::ConfirmTransfer {
+        capture,
+        destination,
+        interpretation,
+    } = command
+    {
+        let prepared = state.with_workspace(|workspace, _, _| {
+            workspace.prepare_transfer_validation(capture, destination)
+        });
+        let outcome = if prepared.requires_provider_work() {
+            tauri::async_runtime::spawn_blocking(move || prepared.perform())
+                .await
+                .map_err(|error| ApiError {
+                    kind: helm_api::ApiErrorKind::Ops,
+                    target: None,
+                    reason: format!("Transfer confirmation worker failed: {error}"),
+                    action: Some("Confirm the destination again".into()),
+                })?
+        } else {
+            prepared.perform()
+        };
+        return state.with_workspace(|workspace, _, _| {
+            workspace
+                .finish_transfer_confirmation(outcome, interpretation)
+                .map(|result| Some(QueryResult::TransferConfirmation(result)))
+                .map_err(ApiError::from)
+        });
+    }
+    dispatch(state, command)
 }
 
 /// Answer one [`Query`] against the workspace.
 #[tauri::command]
 pub async fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResult<QueryResult> {
-    ask(&state, query)
+    ask_async(&state, query).await
+}
+
+/// Admit provider work under the short workspace lock before scheduling it.
+/// Busy/invalid requests never spawn a worker; the core permit bounds the pool.
+pub(crate) async fn ask_async(state: &ShellState, query: Query) -> BridgeResult<QueryResult> {
+    if let Query::ValidateTransfer {
+        capture,
+        destination,
+    } = query
+    {
+        let prepared = state.with_workspace(|workspace, _, _| {
+            workspace.prepare_transfer_validation(capture, destination)
+        });
+        let outcome = if prepared.requires_provider_work() {
+            tauri::async_runtime::spawn_blocking(move || prepared.perform())
+                .await
+                .map_err(|error| ApiError {
+                    kind: helm_api::ApiErrorKind::Ops,
+                    target: None,
+                    reason: format!("Transfer validation worker failed: {error}"),
+                    action: Some("Validate the destination again".into()),
+                })?
+        } else {
+            prepared.perform()
+        };
+        return Ok(QueryResult::TransferValidation(state.with_workspace(
+            |workspace, _, _| workspace.finish_transfer_validation(outcome),
+        )));
+    }
+    ask(state, query)
 }
 
 /// Answer the shell's queue attach status for the statusbar / strip.
@@ -273,6 +368,14 @@ pub async fn queue_status(state: State<'_, ShellState>) -> BridgeResult<QueueSta
 pub async fn config_diagnostics(state: State<'_, ShellState>) -> BridgeResult<ConfigDiagnostics> {
     Ok(ConfigDiagnostics::from_shell(&state))
 }
+
+#[cfg(test)]
+#[path = "transfer_validation_tests.rs"]
+mod transfer_validation_tests;
+
+#[cfg(test)]
+#[path = "transfer_confirmation_tests.rs"]
+mod transfer_confirmation_tests;
 
 #[cfg(test)]
 mod tests {

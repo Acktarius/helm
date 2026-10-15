@@ -878,6 +878,26 @@ impl From<CliConflictDecision> for ConflictDecision {
     }
 }
 
+/// Answers to a parked item failure; `skip-all` affects this job only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliFailureDecision {
+    Retry,
+    Skip,
+    SkipAll,
+    Abort,
+}
+
+impl From<CliFailureDecision> for helm_api::FailureDecision {
+    fn from(decision: CliFailureDecision) -> Self {
+        match decision {
+            CliFailureDecision::Retry => Self::Retry,
+            CliFailureDecision::Skip => Self::Skip,
+            CliFailureDecision::SkipAll => Self::SkipAll,
+            CliFailureDecision::Abort => Self::Abort,
+        }
+    }
+}
+
 /// The two flags every job-submitting subcommand carries (task 10.8).
 ///
 /// Both are optional, and that is what keeps `mkdir`/`delete`/`rename`'s
@@ -1559,6 +1579,28 @@ pub enum QueueAction {
         /// parks again on the next.
         #[arg(long)]
         all: bool,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Answer one collision with an exact destination basename.
+    ResolveNamed {
+        job: u64,
+        #[arg(long)]
+        name: String,
+        /// Fence an observation from this engine lifetime, not a restart token.
+        #[arg(long)]
+        generation: Option<u64>,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Answer the failure a job is currently parked on.
+    ResolveFailure {
+        job: u64,
+        #[arg(long, value_enum)]
+        decision: CliFailureDecision,
+        /// Fence an observation from this engine lifetime, not a restart token.
+        #[arg(long)]
+        generation: Option<u64>,
         #[command(flatten)]
         at: QueueLocation,
     },
@@ -8521,6 +8563,8 @@ pub struct QueueSession {
     /// queue's directory, so an unnamed queue must outlive every command run
     /// against it.
     _ephemeral: Option<tempfile::TempDir>,
+    #[cfg(test)]
+    terminal_wait_observer: Option<Box<dyn Fn() + Send>>,
 }
 
 /// How many of a job's failures a foreground run reports before summarising
@@ -8691,6 +8735,8 @@ impl QueueSession {
             ctx,
             abort_after_bytes,
             _ephemeral: ephemeral,
+            #[cfg(test)]
+            terminal_wait_observer: None,
         })
     }
 
@@ -8929,6 +8975,10 @@ impl QueueSession {
                     || self.undo_status()?.state != UndoState::Busy;
                 if slot_finalized {
                     return Ok(info);
+                }
+                #[cfg(test)]
+                if let Some(observer) = &self.terminal_wait_observer {
+                    observer();
                 }
             }
             if info.state == JobState::Paused || info.state == JobState::AwaitingDecision {
@@ -9186,6 +9236,21 @@ impl QueueSession {
         let info = self.job(id)?;
         let mut out = job_line(&info);
         out.push_str(&detail_line(&self.detail(id)?));
+        if let Some(failure) = &info.parked_failure {
+            out.push_str(&format!(
+                "parked_failure source={} target={} origin={:?} reason={}\n",
+                failure.source.as_ref().map(|p| p.as_str()).unwrap_or(""),
+                failure.target.as_str(),
+                failure.origin,
+                failure.reason
+            ));
+        }
+        if let Some(decisions) = &info.decisions {
+            out.push_str(&format!(
+                "decisions={decisions:?} pending_failures={}\n",
+                info.pending_failure_count
+            ));
+        }
         if let Some(conflict) = &info.parked_on {
             out.push_str(&format!(
                 "conflict source={} target={} existing_is_dir={} existing_size={}\n",
@@ -9293,6 +9358,43 @@ impl QueueSession {
             apply_to_all,
             expected_generation: None,
         })?;
+        self.show(id)
+    }
+
+    /// Answer the current collision. Raw name whitespace is significant.
+    pub fn resolve_named(
+        &mut self,
+        id: JobId,
+        name: String,
+        expected_generation: Option<u64>,
+    ) -> Result<String, CliError> {
+        let events = self.ws.subscribe();
+        self.send(Command::ResolveConflictNamed(
+            helm_api::NamedConflictResolution {
+                job: id,
+                name,
+                expected_generation,
+            },
+        ))?;
+        self.wait_for_settled(id, events, true)?;
+        self.show(id)
+    }
+
+    /// Answer the current failure and keep this process alive until it settles
+    /// or asks another question. Other recovered jobs remain unstarted.
+    pub fn resolve_failure(
+        &mut self,
+        id: JobId,
+        decision: helm_api::FailureDecision,
+        expected_generation: Option<u64>,
+    ) -> Result<String, CliError> {
+        let events = self.ws.subscribe();
+        self.send(Command::ResolveFailure {
+            job: id,
+            decision,
+            expected_generation,
+        })?;
+        self.wait_for_settled(id, events, true)?;
         self.show(id)
     }
 
@@ -9722,6 +9824,22 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
             all,
             at,
         } => QueueSession::open(Some(&at.queue))?.resolve(JobId::new(job), decision.into(), all),
+        QueueAction::ResolveNamed {
+            job,
+            name,
+            generation,
+            at,
+        } => QueueSession::open(Some(&at.queue))?.resolve_named(JobId::new(job), name, generation),
+        QueueAction::ResolveFailure {
+            job,
+            decision,
+            generation,
+            at,
+        } => QueueSession::open(Some(&at.queue))?.resolve_failure(
+            JobId::new(job),
+            decision.into(),
+            generation,
+        ),
         QueueAction::Recover { resume, at } => QueueSession::open(Some(&at.queue))?.recover(resume),
     }
 }
@@ -9793,6 +9911,9 @@ pub fn query_workspace(workspace: &mut Workspace, query: Query) -> Result<QueryR
     handle_query(Some(workspace), &ctx.registry, &ctx.keymap, query)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))
 }
+
+#[cfg(all(test, feature = "dev-fixtures"))]
+mod answer_finalization_tests;
 
 #[cfg(test)]
 mod tests {

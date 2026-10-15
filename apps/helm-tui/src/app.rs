@@ -5763,7 +5763,9 @@ impl App {
             | Command::ResumeJob { job }
             | Command::ResumeRecovered { job }
             | Command::CancelJob { job }
-            | Command::ResolveConflict { job, .. } => *job,
+            | Command::ResolveConflict { job, .. }
+            | Command::ResolveFailure { job, .. } => *job,
+            Command::ResolveConflictNamed(resolution) => resolution.job,
             _ => return FeedOutcome::Ignored,
         };
         let dispatched = self.shell.dispatch_command(command);
@@ -24868,6 +24870,9 @@ theme = \"dark\"
             failure_count: 1,
             skipped: 0,
             parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
             awaiting_resume: false,
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
@@ -24944,6 +24949,9 @@ theme = \"dark\"
             failure_count: 0,
             skipped: 0,
             parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
             awaiting_resume: false,
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
@@ -24996,6 +25004,9 @@ theme = \"dark\"
             failure_count: 0,
             skipped: 0,
             parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
             awaiting_resume: false,
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
@@ -25059,6 +25070,9 @@ theme = \"dark\"
             failure_count: 0,
             skipped: 0,
             parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
             awaiting_resume: false,
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
@@ -27952,6 +27966,9 @@ theme = \"dark\"
             failure_count: 0,
             skipped: 0,
             parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
         };

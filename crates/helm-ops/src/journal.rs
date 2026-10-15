@@ -77,26 +77,47 @@ const REVERSE_RECORD_VERSION: u16 = 1;
 /// and `exact` records whether the text is a faithful rendering of the name on
 /// disk.
 ///
-/// # The lossy case, stated rather than hidden
-///
-/// `VfsName` carries exact OS bytes and its display form is a lossy projection
-/// (ADR-0006). A name that is not valid UTF-8 therefore cannot be written here
-/// and read back as the same name — and a journal that got a path *slightly*
-/// wrong would resume by acting on a different file, which is worse than not
-/// resuming at all.
-///
-/// So such a path is recorded with `exact: false`, and recovery refuses to
-/// resume any job containing one. The job is reported failed with a reason
-/// naming the path. That is a real limitation on Unix, where non-UTF-8 names
-/// are legal and occasionally deliberate; it is bounded, visible, and it never
-/// touches the wrong file. A byte-exact encoding needs platform-specific
-/// handling (`OsStrExt` differs between Unix bytes and Windows wide chars),
-/// which is `helm-platform`'s business, not this crate's.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Format 6 adds optional native-name overlays using helm-platform's codec.
+/// Unicode records keep their old shape. The decoded component is authoritative;
+/// malformed/foreign overlays refuse opening rather than using display text.
+/// Historical `exact: false` records remain inexact and cannot be resumed.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct PathRecord {
     segments: Vec<String>,
     #[serde(default = "yes")]
     exact: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    native_segments: Vec<crate::native_path::NativeSegment>,
+    #[serde(skip)]
+    decoded: Vec<helm_vfs::VfsName>,
+}
+
+impl<'de> Deserialize<'de> for PathRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            segments: Vec<String>,
+            #[serde(default = "yes")]
+            exact: bool,
+            #[serde(default)]
+            native_segments: Vec<crate::native_path::NativeSegment>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let decoded = if wire.native_segments.is_empty() {
+            Vec::new()
+        } else {
+            crate::native_path::decode(&wire.segments, &wire.native_segments)
+                .map_err(serde::de::Error::custom)?
+        };
+        Ok(Self {
+            segments: wire.segments,
+            exact: wire.exact,
+            native_segments: wire.native_segments,
+            decoded,
+        })
+    }
 }
 
 fn yes() -> bool {
@@ -105,7 +126,6 @@ fn yes() -> bool {
 
 impl PathRecord {
     fn of(path: &helm_vfs::VPath) -> Self {
-        let mut exact = true;
         let segments = path
             .segments()
             .iter()
@@ -114,22 +134,33 @@ impl PathRecord {
             // both ways cost a 135k-path request ~0.2 s to journal.
             .map(|name| match name.as_os_str().to_str() {
                 Some(text) => text.to_owned(),
-                None => {
-                    exact = false;
-                    name.display()
-                }
+                None => name.display(),
             })
             .collect();
-        Self { segments, exact }
+        let native_segments = crate::native_path::encode(path.segments());
+        let decoded = if native_segments.is_empty() {
+            Vec::new()
+        } else {
+            path.segments().to_vec()
+        };
+        Self {
+            segments,
+            exact: true,
+            native_segments,
+            decoded,
+        }
     }
 
     fn to_vpath(&self) -> helm_vfs::VPath {
-        helm_vfs::VPath::from_segments(
+        let names = if self.native_segments.is_empty() {
             self.segments
                 .iter()
-                .map(|s| helm_vfs::VfsName::from(s.as_str()))
-                .collect(),
-        )
+                .map(|name| helm_vfs::VfsName::from(name.as_str()))
+                .collect()
+        } else {
+            self.decoded.clone()
+        };
+        helm_vfs::VPath::from_segments(names)
     }
 }
 
@@ -413,6 +444,14 @@ struct ExpandedItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum RequestRecord {
+    CopyTo {
+        source: PathRecord,
+        target: PathRecord,
+    },
+    MoveTo {
+        source: PathRecord,
+        target: PathRecord,
+    },
     Copy {
         sources: Vec<PathRecord>,
         destination: PathRecord,
@@ -454,6 +493,14 @@ impl RequestRecord {
     fn of(request: &JobRequest) -> Self {
         let many = |paths: &[helm_vfs::VPath]| paths.iter().map(PathRecord::of).collect();
         match request {
+            JobRequest::CopyTo { source, target } => Self::CopyTo {
+                source: PathRecord::of(source),
+                target: PathRecord::of(target),
+            },
+            JobRequest::MoveTo { source, target } => Self::MoveTo {
+                source: PathRecord::of(source),
+                target: PathRecord::of(target),
+            },
             JobRequest::Copy {
                 sources,
                 destination,
@@ -507,6 +554,14 @@ impl RequestRecord {
     fn to_request(&self) -> JobRequest {
         let many = |paths: &[PathRecord]| paths.iter().map(PathRecord::to_vpath).collect();
         match self {
+            Self::CopyTo { source, target } => JobRequest::CopyTo {
+                source: source.to_vpath(),
+                target: target.to_vpath(),
+            },
+            Self::MoveTo { source, target } => JobRequest::MoveTo {
+                source: source.to_vpath(),
+                target: target.to_vpath(),
+            },
             Self::Copy {
                 sources,
                 destination,
@@ -611,7 +666,9 @@ impl RequestRecord {
                 },
                 pairs.len() as u64,
             ),
-            Self::Rename { .. }
+            Self::CopyTo { .. }
+            | Self::MoveTo { .. }
+            | Self::Rename { .. }
             | Self::Mkdir { .. }
             | Self::CreateFile { .. }
             | Self::Undo { .. } => (self.clone(), 1),
@@ -634,6 +691,9 @@ impl RequestRecord {
                 destination,
             } => all(sources) && destination.exact,
             Self::Delete { targets, .. } | Self::Trash { targets } => all(targets),
+            Self::CopyTo { source, target } | Self::MoveTo { source, target } => {
+                source.exact && target.exact
+            }
             Self::Rename { from, to } => from.exact && to.exact,
             Self::MultiRename { pairs } => pairs.iter().all(|(from, to)| from.exact && to.exact),
             Self::Mkdir { path } | Self::CreateFile { path } => path.exact,
@@ -909,6 +969,10 @@ impl Journal {
         let mut line = serde_json::to_vec(record).map_err(|err| OpsError::Journal {
             message: format!("cannot encode a journal record: {err}"),
         })?;
+        if self.format < DECISION_FORMAT_VERSION && crate::native_path::encoded_overlay(&line) {
+            self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
+            self.format = DECISION_FORMAT_VERSION;
+        }
         line.push(b'\n');
         self.file
             .write_all(&line)
@@ -953,7 +1017,7 @@ impl Journal {
         items: &[PlanItem],
         errors: &[crate::ScanError],
     ) -> Result<()> {
-        self.declare_error_policy(error)?;
+        self.declare_request(request, error)?;
         // One fsync for the whole submission, not one per planned item: a
         // large tree copy would otherwise spend its life in sync_data.
         // Durability of the plan before any item runs is what matters, and
@@ -1001,7 +1065,7 @@ impl Journal {
         items: Option<&[PlanItem]>,
         errors: &[crate::ScanError],
     ) -> Result<()> {
-        self.declare_error_policy(spec.error_policy)?;
+        self.declare_request(&spec.request, spec.error_policy)?;
         self.write_record(&Record::Submitted {
             deferred_scan: true,
             job: job.get(),
@@ -1027,8 +1091,10 @@ impl Journal {
         self.sync()
     }
 
-    fn declare_error_policy(&mut self, error: ErrorPolicy) -> Result<()> {
-        if error == ErrorPolicy::Ask && self.format < DECISION_FORMAT_VERSION {
+    fn declare_request(&mut self, request: &JobRequest, error: ErrorPolicy) -> Result<()> {
+        if (error == ErrorPolicy::Ask || request.has_exact_target())
+            && self.format < DECISION_FORMAT_VERSION
+        {
             self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
             self.format = DECISION_FORMAT_VERSION;
         }
@@ -1563,6 +1629,7 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
     let mut valid_bytes = 0;
     let mut discarded_tail = false;
     let mut needs_separator = false;
+    let mut observed_format = 0;
     loop {
         line.clear();
         let bytes = reader
@@ -1575,10 +1642,30 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
         // record that fails to parse ends the replay — along with anything
         // after it, which cannot be trusted either.
         if !std::str::from_utf8(&line).is_ok_and(|text| text.trim().is_empty()) {
-            let Ok(record) = serde_json::from_slice::<Record>(&line) else {
-                discarded_tail = true;
-                break;
+            let native = crate::native_path::encoded_overlay(&line)
+                || (observed_format < DECISION_FORMAT_VERSION
+                    && line.windows(2).any(|pair| pair == b"\\u")
+                    && crate::native_path::structural_overlay(&line));
+            let record = match serde_json::from_slice::<Record>(&line) {
+                Ok(record) => record,
+                Err(error) => {
+                    if crate::native_path::structural_overlay(&line) {
+                        return Err(OpsError::Journal {
+                            message: format!("invalid native path journal record: {error}"),
+                        });
+                    }
+                    discarded_tail = true;
+                    break;
+                }
             };
+            if native && observed_format < DECISION_FORMAT_VERSION {
+                return Err(OpsError::Journal {
+                    message: "native path record precedes format 6 declaration".into(),
+                });
+            }
+            if let Record::Version(version) = &record {
+                observed_format = *version;
+            }
             records.push(record);
         }
         valid_bytes += bytes as u64;
@@ -2392,6 +2479,11 @@ fn fold(records: Vec<Record>) -> Recovered {
 
     let mut in_flight_items = BTreeMap::new();
     for (id, entry) in &mut jobs {
+        if entry.request.has_exact_target() {
+            for item in &mut entry.items {
+                item.strict_target();
+            }
+        }
         let Some(state) = progress.remove(id) else {
             continue;
         };

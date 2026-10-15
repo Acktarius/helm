@@ -440,3 +440,51 @@ actual CLI product loop passes; do not install temporary no-op handlers.
    ordinary decisions/`--all`, add separate supplied-name and failure routes,
    and use the existing live workspace protocol for observed-generation loops
    (Decision 7).
+
+## Destination preflight and confirmed submission boundaries (tasks 4.1–4.2)
+
+Confirmed submission (task 4.2) carries the capture, displayed destination text
+and displayed Directory/ExactPath interpretation. It performs a fresh admitted
+probe outside the workspace lock, then checks capture, chosen scope, input
+revision and mount routing again before accepting one deferred job. A changed
+interpretation refuses explicitly; a successful confirmation consumes the
+capture. Refusal leaves the capture editable. Validation results are display
+facts rather than cached destination authority.
+
+Exact CopyTo/MoveTo requests retain the Copy/Move kind, raw journal paths and
+strict destination publication through planning, move expansion and recovery.
+Pure provider projection rejects an invalid exact root before enqueue and
+invalid appended descendants before tree writes. A typed target grants no
+overwrite authority; only an observed later ordinary Overwrite answer can do so.
+Format 6 is declared before these new Submitted shapes even under Continue.
+Directory-only legacy requests retain their existing interpretation. The shared
+wire additions preserve old command shapes and default missing new JobInfo
+fields conservatively; generated clients must be rebuilt with the updated
+schema. This evolves the current unshipped API without changing persisted
+settings/session versions.
+
+The same format 6 also carries lossless native-component overlays in journal
+paths and undo effect paths, using the existing platform codec. Unicode records
+keep their previous shape and ordinary format declaration; historical inexact
+paths remain refused. Every writer declares format 6 before its first raw path,
+including a raw child first discovered in an ordinary Continue transfer's plan
+or effects. Readers refuse pre-6 overlays and malformed/foreign encodings,
+including legal escaped JSON key spellings, without using lossy display text.
+This shared serializer repair also removes the old raw-directory receipt failure;
+it does not change provider ownership of native filename legality.
+
+Captured source scope includes a shared mount-routing revision, so a nested
+mount change invalidates both later validation and an already-prepared result.
+Provider work runs outside workspace/queue locks, with one outstanding probe
+and one retained capture per workspace.
+
+Native directory containment uses read-only canonical folder evidence. Virtual
+paths reject observable symlink ancestors. Separate provider handles are not
+evidence of disjoint storage: directory preflight needs native canonical paths
+on both sides or matching positive provider-owned storage namespace identities.
+Without that evidence it returns typed `IdentityUnavailable`, including
+non-native cross-provider directory requests whose roots cannot be compared.
+Missing or different identity keys do not establish disjointness. Object IDs
+are compared only within the same provider handle. Same-provider virtual
+transfers and cross-provider files remain usable; validation grants no overwrite
+authority, and direct transfer routes retain their existing behavior.

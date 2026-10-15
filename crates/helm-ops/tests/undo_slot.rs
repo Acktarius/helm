@@ -270,13 +270,52 @@ fn recovered_unfinished_work_masks_a_durable_ready_slot_as_busy() {
     drop(engine);
 
     let reopened = durable_engine(&vfs, Journal::open(&journal_path).expect("reopen journal"));
+    let recovered = reopened.job(unfinished).expect("recovered job");
+    assert_eq!(recovered.state, JobState::AwaitingDecision);
     assert!(
-        reopened
-            .job(unfinished)
-            .expect("recovered job")
-            .awaiting_resume
+        !recovered.awaiting_resume,
+        "a recovered unanswered collision is directly answerable"
     );
     assert_eq!(reopened.undo_status(), EngineUndoStatus::Busy);
+    let source = vfs
+        .read(&path("/source.txt"))
+        .expect("source")
+        .read_to_end()
+        .expect("source bytes");
+    let occupant = vfs
+        .read(&path("/out/source.txt"))
+        .expect("occupant")
+        .read_to_end()
+        .expect("occupant bytes");
+    assert_eq!(source, b"source");
+    assert_eq!(occupant, b"occupied");
+    reopened
+        .resolve_conflict_observed(
+            unfinished,
+            ConflictDecision::Skip,
+            false,
+            Some(recovered.generation),
+        )
+        .expect("answer recovered collision");
+    assert_eq!(
+        reopened.wait(unfinished),
+        Some(JobState::CompletedWithErrors)
+    );
+    assert_eq!(ready_job(&reopened), older);
+    assert_eq!(
+        vfs.read(&path("/source.txt"))
+            .expect("source")
+            .read_to_end()
+            .expect("source bytes"),
+        source
+    );
+    assert_eq!(
+        vfs.read(&path("/out/source.txt"))
+            .expect("occupant")
+            .read_to_end()
+            .expect("occupant bytes"),
+        occupant
+    );
 }
 
 #[test]

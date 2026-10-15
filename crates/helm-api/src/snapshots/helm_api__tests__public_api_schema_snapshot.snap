@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 9078
 expression: rendered
 ---
 {
@@ -2288,6 +2289,37 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Revalidate the displayed destination against a captured chosen set and submit exactly one interactive job. A refused confirmation creates none.",
+          "type": "object",
+          "required": [
+            "ConfirmTransfer"
+          ],
+          "properties": {
+            "ConfirmTransfer": {
+              "type": "object",
+              "required": [
+                "capture",
+                "destination",
+                "interpretation"
+              ],
+              "properties": {
+                "capture": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "destination": {
+                  "type": "string"
+                },
+                "interpretation": {
+                  "$ref": "#/definitions/TransferInterpretation"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Ask a running job to stop at the next boundary. Resumable.",
           "type": "object",
           "required": [
@@ -2402,6 +2434,54 @@ expression: rendered
                 },
                 "expected_generation": {
                   "description": "Generation of the displayed parked job, checked atomically with resolution. Omission retains legacy current-conflict semantics. A live process observation fence, not a durable/restart CAS token.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answer one collision with a supplied leaf name, never apply-to-all.",
+          "type": "object",
+          "required": [
+            "ResolveConflictNamed"
+          ],
+          "properties": {
+            "ResolveConflictNamed": {
+              "$ref": "#/definitions/NamedConflictResolution"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answer the displayed non-conflict failure. Omission addresses the current question; generations are live observations, not restart CAS tokens.",
+          "type": "object",
+          "required": [
+            "ResolveFailure"
+          ],
+          "properties": {
+            "ResolveFailure": {
+              "type": "object",
+              "required": [
+                "decision",
+                "job"
+              ],
+              "properties": {
+                "decision": {
+                  "$ref": "#/definitions/FailureDecision"
+                },
+                "expected_generation": {
                   "type": [
                     "integer",
                     "null"
@@ -2776,6 +2856,34 @@ expression: rendered
         "Rename",
         "Fail"
       ]
+    },
+    "ConflictDecisions": {
+      "description": "Supported answers to the current collision. A supplied name is one-shot and remains separate from the ordinary policy-compatible decisions.",
+      "type": "object",
+      "required": [
+        "fail",
+        "overwrite",
+        "rename",
+        "skip",
+        "supplied_name"
+      ],
+      "properties": {
+        "fail": {
+          "$ref": "#/definitions/DecisionAvailability"
+        },
+        "overwrite": {
+          "$ref": "#/definitions/DecisionAvailability"
+        },
+        "rename": {
+          "$ref": "#/definitions/DecisionAvailability"
+        },
+        "skip": {
+          "$ref": "#/definitions/DecisionAvailability"
+        },
+        "supplied_name": {
+          "$ref": "#/definitions/DecisionAvailability"
+        }
+      }
     },
     "ConflictPolicy": {
       "description": "What to do when a destination already exists.\n\nNo `Default`: `ARCHITECTURE.md` §5.4 requires that a job never silently overwrites, and a default is how that erodes.",
@@ -3553,6 +3661,37 @@ expression: rendered
         }
       }
     },
+    "DecisionAvailability": {
+      "description": "Whether an answer is meaningful for this exact parked item. Available does not promise storage success; the worker still checks at write time.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Available"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unavailable"
+          ],
+          "properties": {
+            "Unavailable": {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "DensityChoice": {
       "description": "Row-density selection carried by [`UiSettingsSnapshot`].\n\nWire-level mirror of `helm_core::DensityChoice` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one. Serialized with the settings file's own spelling (`compact`, `default`, `comfortable`).\n\n[`Command::UpdateSettings`] deliberately carries the density as a plain `String` instead — see that variant's doc comment.",
       "oneOf": [
@@ -4034,6 +4173,13 @@ expression: rendered
           "enum": [
             "Stop"
           ]
+        },
+        {
+          "description": "Wait for a caller decision on a non-conflict failure.",
+          "type": "string",
+          "enum": [
+            "Ask"
+          ]
         }
       ]
     },
@@ -4204,6 +4350,47 @@ expression: rendered
           },
           "additionalProperties": false
         }
+      ]
+    },
+    "FailureDecision": {
+      "description": "Answer one unfinished non-conflict failure. Retry remains subject to the engine's evidence for that exact attempt.",
+      "type": "string",
+      "enum": [
+        "Retry",
+        "Skip",
+        "SkipAll",
+        "Abort"
+      ]
+    },
+    "FailureDecisions": {
+      "description": "Supported answers to the exact failed attempt, using durable stage evidence.",
+      "type": "object",
+      "required": [
+        "abort",
+        "retry",
+        "skip",
+        "skip_all"
+      ],
+      "properties": {
+        "abort": {
+          "$ref": "#/definitions/DecisionAvailability"
+        },
+        "retry": {
+          "$ref": "#/definitions/DecisionAvailability"
+        },
+        "skip": {
+          "$ref": "#/definitions/DecisionAvailability"
+        },
+        "skip_all": {
+          "$ref": "#/definitions/DecisionAvailability"
+        }
+      }
+    },
+    "FailureOrigin": {
+      "type": "string",
+      "enum": [
+        "Scan",
+        "Item"
       ]
     },
     "FavoriteCommandContracts": {
@@ -8035,6 +8222,32 @@ expression: rendered
         }
       }
     },
+    "JobFailure": {
+      "description": "Display facts for a parked failure. Internal retry proofs and mutation receipts remain in the engine and never grant frontend authority.",
+      "type": "object",
+      "required": [
+        "origin",
+        "reason",
+        "target"
+      ],
+      "properties": {
+        "origin": {
+          "$ref": "#/definitions/FailureOrigin"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      }
+    },
     "JobInfo": {
       "description": "Everything a caller can learn about one job in a bounded payload.\n\nBounded is the point (ADR-0002): a job over a hundred thousand entries answers this query with the same number of bytes as a job over one. The failures themselves come through [`Query::JobErrors`], which is windowed.",
       "type": "object",
@@ -8052,6 +8265,18 @@ expression: rendered
         "awaiting_resume": {
           "description": "True when the job reopened from a journal and still needs [`Command::ResumeRecovered`] before a worker may start it.",
           "type": "boolean"
+        },
+        "decisions": {
+          "description": "Producer-owned availability for the current question; None means no question.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ParkedDecisions"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "failure_count": {
           "type": "integer",
@@ -8078,6 +8303,18 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "parked_failure": {
+          "description": "Current non-conflict question, distinct from the collision-only field.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/JobFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "parked_on": {
           "anyOf": [
             {
@@ -8087,6 +8324,13 @@ expression: rendered
               "type": "null"
             }
           ]
+        },
+        "pending_failure_count": {
+          "description": "Unanswered attempts are not finalized failures.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         },
         "progress": {
           "$ref": "#/definitions/JobProgress"
@@ -8202,6 +8446,56 @@ expression: rendered
                   "items": {
                     "type": "string"
                   }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Copy one source to this exact path, with strict no-replace publication.",
+          "type": "object",
+          "required": [
+            "CopyTo"
+          ],
+          "properties": {
+            "CopyTo": {
+              "type": "object",
+              "required": [
+                "source",
+                "target"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Move one source to this exact path, retaining the move operation kind.",
+          "type": "object",
+          "required": [
+            "MoveTo"
+          ],
+          "properties": {
+            "MoveTo": {
+              "type": "object",
+              "required": [
+                "source",
+                "target"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
                 }
               }
             }
@@ -8582,6 +8876,37 @@ expression: rendered
         "collision",
         "invalid"
       ]
+    },
+    "NamedConflictResolution": {
+      "description": "Resolve one parked collision with a caller-supplied destination name.\n\nKept separate from [`ConflictDecision`] and [`ConflictPolicy`] so a supplied name cannot apply to the rest of a job or become a submit-time policy. The existing [`Command::ResolveConflict`] contract remains unchanged. Carried by [`Command::ResolveConflictNamed`].\n\nA supplied name cannot carry apply-to-all:\n\n```compile_fail use helm_api::{JobId, NamedConflictResolution}; let resolution = NamedConflictResolution { job: JobId::new(7), name: \"report-v2.docx\".to_owned(), expected_generation: None, apply_to_all: true, }; ```\n\nUnlike an ordinary conflict decision, it has no policy conversion:\n\n```compile_fail use helm_api::{JobId, NamedConflictResolution}; let resolution = NamedConflictResolution { job: JobId::new(7), name: \"report-v2.docx\".to_owned(), expected_generation: None, }; let policy = resolution.as_policy(); ```\n\nNor can it be converted into a submit-time policy through `Into`:\n\n```compile_fail use helm_api::{ConflictPolicy, JobId, NamedConflictResolution}; let resolution = NamedConflictResolution { job: JobId::new(7), name: \"report-v2.docx\".to_owned(), expected_generation: None, }; let policy: ConflictPolicy = resolution.into(); ```",
+      "type": "object",
+      "required": [
+        "job",
+        "name"
+      ],
+      "properties": {
+        "expected_generation": {
+          "description": "Generation actually observed by the caller, or `None` for the current item.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "job": {
+          "description": "Job whose current parked collision is being answered.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "name": {
+          "description": "Caller-supplied destination name for this item only.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "NavigationSettingsSnapshot": {
       "type": "object",
@@ -9173,6 +9498,35 @@ expression: rendered
         }
       }
     },
+    "ParkedDecisions": {
+      "description": "The question kind determines its answer set; an unchosen available answer is distinct from an unavailable answer and from the absence of a question.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "Collision"
+          ],
+          "properties": {
+            "Collision": {
+              "$ref": "#/definitions/ConflictDecisions"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Failure"
+          ],
+          "properties": {
+            "Failure": {
+              "$ref": "#/definitions/FailureDecisions"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "PendingConnectionAttemptInfo": {
       "description": "The in-flight half of one attempt.",
       "type": "object",
@@ -9330,6 +9684,77 @@ expression: rendered
     "Query": {
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
+        {
+          "description": "Replaces the workspace's one retained transfer capture. No provider I/O.",
+          "type": "object",
+          "required": [
+            "PrepareTransfer"
+          ],
+          "properties": {
+            "PrepareTransfer": {
+              "type": "object",
+              "required": [
+                "operation"
+              ],
+              "properties": {
+                "operation": {
+                  "$ref": "#/definitions/TransferOperation"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Read-only provider preflight; lock-owning callers use core's prepared seam.",
+          "type": "object",
+          "required": [
+            "ValidateTransfer"
+          ],
+          "properties": {
+            "ValidateTransfer": {
+              "type": "object",
+              "required": [
+                "capture",
+                "destination"
+              ],
+              "properties": {
+                "capture": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "destination": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Release an abandoned capture; an outstanding probe retains its admission permit.",
+          "type": "object",
+          "required": [
+            "ReleaseTransfer"
+          ],
+          "properties": {
+            "ReleaseTransfer": {
+              "type": "object",
+              "required": [
+                "capture"
+              ],
+              "properties": {
+                "capture": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "Capture the active chosen source without changing marks or cursor.",
           "type": "string",
@@ -10567,6 +10992,64 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "TransferDraft"
+          ],
+          "properties": {
+            "TransferDraft": {
+              "$ref": "#/definitions/TransferDraft"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "TransferValidation"
+          ],
+          "properties": {
+            "TransferValidation": {
+              "$ref": "#/definitions/TransferValidation"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "TransferConfirmation"
+          ],
+          "properties": {
+            "TransferConfirmation": {
+              "$ref": "#/definitions/TransferConfirmation"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "TransferReleased"
+          ],
+          "properties": {
+            "TransferReleased": {
+              "type": "object",
+              "required": [
+                "capture"
+              ],
+              "properties": {
+                "capture": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "Answers [`Query::ChosenScope`].",
           "type": "object",
@@ -13029,6 +13512,150 @@ expression: rendered
         "editor": {
           "description": "External editor executable path/name; empty means automatic resolution through `VISUAL`, `EDITOR`, then the supported platform default.",
           "type": "string"
+        }
+      }
+    },
+    "TransferConfirmation": {
+      "description": "A fresh confirmation probe and its accepted job, absent on typed refusal.",
+      "type": "object",
+      "required": [
+        "validation"
+      ],
+      "properties": {
+        "job": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "validation": {
+          "$ref": "#/definitions/TransferValidation"
+        }
+      }
+    },
+    "TransferDraft": {
+      "type": "object",
+      "required": [
+        "capture",
+        "count",
+        "destination",
+        "operation"
+      ],
+      "properties": {
+        "capture": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "destination": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/definitions/TransferOperation"
+        },
+        "total_bytes": {
+          "description": "None means Unknown; directories and symlinks are never sized recursively.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "TransferInterpretation": {
+      "type": "string",
+      "enum": [
+        "Directory",
+        "ExactPath"
+      ]
+    },
+    "TransferOperation": {
+      "description": "An additive preflight contract. Captures are workspace-owned and ephemeral; validation grants neither overwrite authority nor effective ACL permission.",
+      "type": "string",
+      "enum": [
+        "Copy",
+        "Move"
+      ]
+    },
+    "TransferRefusal": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "StaleCapture",
+            "Busy",
+            "InvalidPath",
+            "Unavailable",
+            "MissingDirectory",
+            "NotDirectory",
+            "UnsupportedDirectoryAlias",
+            "ReadOnly",
+            "UnsupportedSource",
+            "SameSource",
+            "Descendant",
+            "IdentityUnavailable"
+          ]
+        },
+        {
+          "description": "The destination now has a different meaning from the displayed probe.",
+          "type": "string",
+          "enum": [
+            "InterpretationChanged"
+          ]
+        }
+      ]
+    },
+    "TransferValidation": {
+      "type": "object",
+      "required": [
+        "capture",
+        "destination"
+      ],
+      "properties": {
+        "capture": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "destination": {
+          "description": "Echoed input identifies this answer; a frontend must discard obsolete answers.",
+          "type": "string"
+        },
+        "interpretation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TransferInterpretation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refusal": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TransferRefusal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolved_destination": {
+          "description": "Normalized logical destination (directory or exact path as interpreted).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },

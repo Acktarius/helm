@@ -90,6 +90,7 @@ mod selection_summary;
 mod session_persist;
 mod tab;
 mod terminal;
+mod transfer;
 mod view;
 
 pub mod commands;
@@ -125,6 +126,7 @@ pub use reconcile::{
 };
 pub use session_persist::{SessionTabRestoreFailure, WorkspaceRestoreReport};
 pub use tab::{FileTab, Tab, TabId};
+pub use transfer::{PreparedTransferValidation, TransferValidationOutcome};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -287,6 +289,7 @@ fn side_label(side: PaneSide) -> &'static str {
 /// side is active. The dispatch context navigation/tab/history/hotlist/
 /// filter commands run against (see [`commands::build_registry`]).
 pub struct Workspace {
+    transfer: transfer::TransferState,
     file_tools: file_tools::FileTools,
     /// Shared mounted facade — same interior table a frontend will pass to
     /// `Engine::open` via [`Self::mounted_provider`] / [`Self::vfs_provider`].
@@ -751,6 +754,7 @@ impl Workspace {
         let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
 
         Ok(Self {
+            transfer: transfer::TransferState::default(),
             file_tools: file_tools::FileTools::default(),
             left: PaneColumn::new(PaneSide::Left, left_tab),
             right: PaneColumn::new(PaneSide::Right, right_tab),

@@ -423,7 +423,7 @@ fn pause_resume_and_cancel_observe_states_and_the_cleanup_contract_holds() {
 /// The cross-process boundary task 3.3 built, proven at the CLI's own entry
 /// point: a later `QueueSession` — a fresh engine over the same durable
 /// journal, standing in for a second process — reports the parked job's
-/// durable facts (it is still `Queued`, unresumed) but answers its volatile
+/// durable facts (it is still `AwaitingDecision`, directly answerable) but answers its volatile
 /// session state as unavailable rather than zero or a fabricated split, and
 /// does not restart anything on its own.
 #[test]
@@ -437,9 +437,18 @@ fn a_reopened_queue_reports_volatile_detail_unavailable_without_resuming() {
     let mut later = QueueSession::open(Some(&queue)).expect("the queue must reopen");
     assert_eq!(
         state(&mut later, job),
-        JobState::Queued,
-        "a non-terminal job recovers as Queued and nothing here resumes it automatically"
+        JobState::AwaitingDecision,
+        "an unanswered collision recovers directly answerable without restarting work"
     );
+    let recovered = later.job(job).expect("the recovered job remains queryable");
+    assert!(!recovered.awaiting_resume);
+    assert!(recovered
+        .parked_on
+        .as_ref()
+        .expect("the durable collision remains")
+        .target
+        .as_str()
+        .ends_with("b.txt"));
 
     let detail = later
         .detail(job)

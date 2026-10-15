@@ -1644,6 +1644,12 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
             sources: source_summary(sources),
             destination: destination.display(),
         },
+        JobRequest::CopyTo { source, target } | JobRequest::MoveTo { source, target } => {
+            RouteSummary::Transfer {
+                sources: source_summary(std::slice::from_ref(source)),
+                destination: target.display(),
+            }
+        }
         JobRequest::Rename { from, to } => RouteSummary::Rename {
             from: from.display(),
             to: to.display(),
@@ -1698,9 +1704,11 @@ fn with_source_count(mut route: RouteSummary, count: Option<u64>) -> RouteSummar
 /// an oversight.
 fn work_unit(request: &JobRequest) -> WorkUnit {
     match request {
-        JobRequest::Copy { .. } | JobRequest::Move { .. } | JobRequest::Pack { .. } => {
-            WorkUnit::Bytes
-        }
+        JobRequest::Copy { .. }
+        | JobRequest::Move { .. }
+        | JobRequest::CopyTo { .. }
+        | JobRequest::MoveTo { .. }
+        | JobRequest::Pack { .. } => WorkUnit::Bytes,
         JobRequest::Delete { .. }
         | JobRequest::Trash { .. }
         | JobRequest::Rename { .. }
@@ -1979,6 +1987,12 @@ impl JobRecord {
     }
 }
 
+#[cfg(feature = "test-support")]
+struct TerminalFinalizationGate {
+    reached: std::sync::mpsc::Sender<JobId>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
 struct Shared {
     provider: Arc<dyn VfsProvider + Send + Sync>,
     provider_identity: Option<ProviderIdentity>,
@@ -2016,6 +2030,8 @@ struct Shared {
     /// Serializes durable collision publication/answers and cancellation without
     /// holding the jobs lock across journal I/O. Queries never acquire it.
     decision_lock: Mutex<()>,
+    #[cfg(feature = "test-support")]
+    before_terminal_undo: Mutex<Option<TerminalFinalizationGate>>,
     #[cfg(test)]
     before_stop_publication: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Bumped whenever any job's [`ActiveGroup`] changes — a job entering or
@@ -2240,8 +2256,8 @@ struct UndoCandidate {
 
 fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
     match request {
-        crate::JobRequest::Copy { .. } => Some(UndoOrigin::Copy),
-        crate::JobRequest::Move { .. } => Some(UndoOrigin::Move),
+        crate::JobRequest::Copy { .. } | crate::JobRequest::CopyTo { .. } => Some(UndoOrigin::Copy),
+        crate::JobRequest::Move { .. } | crate::JobRequest::MoveTo { .. } => Some(UndoOrigin::Move),
         crate::JobRequest::Delete { .. } => Some(UndoOrigin::PermanentDelete),
         crate::JobRequest::Trash { .. } => Some(UndoOrigin::Trash),
         crate::JobRequest::Rename { .. } => Some(UndoOrigin::Rename),
@@ -2861,6 +2877,8 @@ impl Engine {
                 undo_slot: Mutex::new(RecoveredUndo::Empty),
                 submission_lock: Mutex::new(()),
                 decision_lock: Mutex::new(()),
+                #[cfg(feature = "test-support")]
+                before_terminal_undo: Mutex::new(None),
                 #[cfg(test)]
                 before_stop_publication: Mutex::new(None),
                 order_generation: AtomicU64::new(0),
@@ -2965,6 +2983,8 @@ impl Engine {
                 undo_slot: Mutex::new(recovered.undo),
                 submission_lock: Mutex::new(()),
                 decision_lock: Mutex::new(()),
+                #[cfg(feature = "test-support")]
+                before_terminal_undo: Mutex::new(None),
                 #[cfg(test)]
                 before_stop_publication: Mutex::new(None),
                 order_generation: AtomicU64::new(0),
@@ -3137,6 +3157,24 @@ impl Engine {
             .map(|record| record.undo_facts.clone())
     }
 
+    /// Hold the next terminal worker after its job is visible but before undo
+    /// is armed. Test builds only; dropping the release sender also releases it.
+    #[cfg(feature = "test-support")]
+    pub fn hold_terminal_finalization(
+        &self,
+    ) -> (
+        std::sync::mpsc::Receiver<JobId>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *lock(&self.shared.before_terminal_undo) = Some(TerminalFinalizationGate {
+            reached: reached_tx,
+            release: release_rx,
+        });
+        (reached_rx, release_tx)
+    }
+
     /// Bounded global undo state. Any unfinished mutating job masks the slot as busy.
     pub fn undo_status(&self) -> EngineUndoStatus {
         if lock(&self.shared.jobs)
@@ -3306,14 +3344,16 @@ impl Engine {
     /// Planning uses the same bounded worker admission as execution; failures
     /// become job state.
     pub fn submit_deferred(&self, spec: JobSpec) -> Result<JobId> {
-        if !matches!(
-            &spec.request,
-            JobRequest::Copy { sources, .. }
-                | JobRequest::Move { sources, .. }
-                | JobRequest::Delete { targets: sources, .. }
-                | JobRequest::Trash { targets: sources }
-                if !sources.is_empty()
-        ) {
+        if !spec.request.has_exact_target()
+            && !matches!(
+                &spec.request,
+                JobRequest::Copy { sources, .. }
+                    | JobRequest::Move { sources, .. }
+                    | JobRequest::Delete { targets: sources, .. }
+                    | JobRequest::Trash { targets: sources }
+                    if !sources.is_empty()
+            )
+        {
             return Err(OpsError::InvalidRequest {
                 message: "deferred submission requires a nonempty copy, move, delete or trash"
                     .into(),
@@ -3323,6 +3363,10 @@ impl Engine {
     }
 
     fn submit_inner(&self, spec: JobSpec, needs_scan: bool) -> Result<JobId> {
+        if let JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } = &spec.request
+        {
+            crate::plan::validate_projection(&*self.shared.provider, target)?;
+        }
         let _submission = lock(&self.shared.submission_lock);
         let plan = if needs_scan {
             crate::Plan::default()
@@ -4042,7 +4086,15 @@ impl Engine {
                     .iter()
                     .any(|path| uses(path) || (*recursive && overlaps(path))),
                 JobRequest::Trash { targets } => targets.iter().any(overlaps),
-                JobRequest::Rename { from, to } => overlaps(from) || overlaps(to),
+                JobRequest::Rename { from, to }
+                | JobRequest::CopyTo {
+                    source: from,
+                    target: to,
+                }
+                | JobRequest::MoveTo {
+                    source: from,
+                    target: to,
+                } => overlaps(from) || overlaps(to),
                 JobRequest::MultiRename { pairs } => {
                     pairs.iter().any(|(a, b)| overlaps(a) || overlaps(b))
                 }
@@ -5695,8 +5747,10 @@ fn checkpoint_item(
             ));
         }
         Executed::Expanded(mut items) => {
-            if record.named_once == Some(index) {
-                crate::job::apply_named_target(&mut items, 0, item.target().clone());
+            if item.has_named_target() || record.named_once == Some(index) {
+                for child in &mut items {
+                    child.strict_target();
+                }
             }
             // A cross-device move's original `MoveEntry` item is file-shaped
             // and counted in `files_total` already; it expands into a
@@ -6539,6 +6593,14 @@ fn finish(shared: &Arc<Shared>, id: u64) {
         shared.touch(&mut jobs, id)
     };
     if settled.is_terminal() {
+        #[cfg(feature = "test-support")]
+        {
+            let gate = lock(&shared.before_terminal_undo).take();
+            if let Some(gate) = gate {
+                let _ = gate.reached.send(JobId::new(id));
+                let _ = gate.release.recv_timeout(Duration::from_secs(20));
+            }
+        }
         arm_terminal_job(shared, id);
         if let Some(record) = lock(&shared.jobs).get_mut(&id) {
             record.running = false;

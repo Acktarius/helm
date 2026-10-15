@@ -477,7 +477,15 @@ fn source_destination_pairs(request: &helm_ops::JobRequest) -> Vec<(&VPath, Land
                 .map(|target| (target, Landing::At(target)))
                 .collect()
         }
-        helm_ops::JobRequest::Rename { from, to } => vec![(from, Landing::At(to))],
+        helm_ops::JobRequest::Rename { from, to }
+        | helm_ops::JobRequest::CopyTo {
+            source: from,
+            target: to,
+        }
+        | helm_ops::JobRequest::MoveTo {
+            source: from,
+            target: to,
+        } => vec![(from, Landing::At(to))],
         // A multi-rename already IS the pairing, so it is taken verbatim.
         // Planning may park a source under a sibling temp when its
         // destination is still occupied, but the item that finally lands is
@@ -668,7 +676,10 @@ impl Workspace {
         &self,
         request: &helm_ops::JobRequest,
     ) -> Option<PendingCapture> {
-        let is_copy = matches!(request, helm_ops::JobRequest::Copy { .. });
+        let is_copy = matches!(
+            request,
+            helm_ops::JobRequest::Copy { .. } | helm_ops::JobRequest::CopyTo { .. }
+        );
         let pairs = source_destination_pairs(request);
         let parent = parent_of(pairs.first()?.0)?;
         let tab = self.tab_showing(&parent)?.file().ok()?;

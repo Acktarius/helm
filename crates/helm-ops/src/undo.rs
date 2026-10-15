@@ -195,6 +195,8 @@ impl EffectPath {
 struct EffectPathWire {
     provider: ProviderIdentity,
     segments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    native_segments: Vec<crate::native_path::NativeSegment>,
 }
 
 impl Serialize for EffectPath {
@@ -202,25 +204,12 @@ impl Serialize for EffectPath {
     where
         S: Serializer,
     {
-        let segments = self
-            .path
-            .segments()
-            .iter()
-            .map(|name| {
-                let text = name.display();
-                if VfsName::from(text.as_str()).as_os_str() == name.as_os_str() {
-                    Ok(text)
-                } else {
-                    Err(serde::ser::Error::custom(
-                        "undo receipt cannot serialize a non-UTF-8 VPath segment exactly",
-                    ))
-                }
-            })
-            .collect::<std::result::Result<Vec<_>, S::Error>>()?;
+        let segments = self.path.segments().iter().map(VfsName::display).collect();
 
         EffectPathWire {
             provider: self.provider.clone(),
             segments,
+            native_segments: crate::native_path::encode(self.path.segments()),
         }
         .serialize(serializer)
     }
@@ -244,10 +233,8 @@ impl<'de> Deserialize<'de> for EffectPath {
         Ok(Self {
             provider: wire.provider,
             path: VPath::from_segments(
-                wire.segments
-                    .into_iter()
-                    .map(|segment| VfsName::from(segment.as_str()))
-                    .collect(),
+                crate::native_path::decode(&wire.segments, &wire.native_segments)
+                    .map_err(serde::de::Error::custom)?,
             ),
         })
     }

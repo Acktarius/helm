@@ -37,6 +37,7 @@ mod engine;
 mod error;
 mod job;
 mod journal;
+mod native_path;
 mod plan;
 mod reverse;
 mod runner;

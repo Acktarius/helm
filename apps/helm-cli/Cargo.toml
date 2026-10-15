@@ -50,6 +50,7 @@ libc = "0.2"
 
 [dev-dependencies]
 insta = { workspace = true }
+helm-ops = { path = "../../crates/helm-ops", features = ["test-support"] }
 
 [lints]
 workspace = true

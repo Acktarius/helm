@@ -389,6 +389,17 @@ pub(crate) fn execute_item(
     if ctx.control.interrupted() {
         return Executed::Interrupted;
     }
+    if item.has_named_target() {
+        match ctx.provider.project_os_path(item.target()) {
+            Ok(_) | Err(VfsError::Unsupported { .. }) => {}
+            Err(error) => {
+                return Executed::RetryableFailed {
+                    error,
+                    proof: crate::RetryProof::BeforeMutation,
+                }
+            }
+        }
+    }
     if recovered_in_flight {
         if let Some(done) = already_removed(item, ctx) {
             return done;
@@ -1797,7 +1808,17 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 return Executed::Failed(error);
             }
             match crate::plan::expand_move(ctx.provider, source, &target) {
-                Ok(items) => Executed::Expanded(items),
+                Ok(mut items) => {
+                    if item.has_named_target() {
+                        if let Err(error) = crate::plan::strict_targets(ctx.provider, &mut items) {
+                            return Executed::RetryableFailed {
+                                error: VfsError::InvalidInput { message: error.to_string() },
+                                proof: crate::RetryProof::BeforeMutation,
+                            };
+                        }
+                    }
+                    Executed::Expanded(items)
+                },
                 // A derived alternative exists only in this attempt. Its
                 // destination is not the durable plan item's target, so a
                 // retry could select a different alternative after reopening.

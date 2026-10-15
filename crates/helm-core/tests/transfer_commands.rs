@@ -1,0 +1,551 @@
+//! Shared API answers and confirmed submission execute through production dispatch.
+#![allow(clippy::expect_used, clippy::panic)]
+use helm_api::{Command, Query};
+use helm_core::{
+    build_registry, default_keymap, handle_command, handle_query, PaneSide, Workspace,
+};
+use helm_testkit::FakeVfs;
+use helm_vfs::{MountTable, VPath, VfsProvider};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+fn path(s: &str) -> VPath {
+    VPath::parse(s).expect("fixture path")
+}
+fn fixture(
+    directory: bool,
+) -> (
+    Workspace,
+    Arc<FakeVfs>,
+    Arc<helm_ops::Engine>,
+    tempfile::TempDir,
+) {
+    let b = FakeVfs::builder().dir("/src").dir("/out");
+    let vfs = Arc::new(
+        if directory {
+            b.dir("/src/tree")
+                .file_with_content("/src/tree/leaf", b"tree bytes")
+        } else {
+            b.file_with_content("/src/a", b"actual bytes")
+        }
+        .build(),
+    );
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), vfs.clone());
+    let mut ws = Workspace::new(mounts, path("/src"), path("/out")).expect("workspace");
+    while !ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session()
+        .is_complete()
+    {
+        std::thread::yield_now();
+    }
+    ws.select_all().expect("selection");
+    let tmp = tempfile::tempdir().expect("queue");
+    let engine = Arc::new(
+        helm_ops::Engine::open_with_provider_identity(
+            vfs.clone(),
+            helm_ops::ProviderIdentity::new("fake:transfer-commands"),
+            helm_ops::Journal::open(tmp.path().join("queue.jsonl")).expect("journal"),
+            ws.job_event_sink(),
+        )
+        .expect("engine"),
+    );
+    ws.attach_engine(engine.clone());
+    (ws, vfs, engine, tmp)
+}
+fn query(ws: &mut Workspace, q: Value) -> Value {
+    serde_json::to_value(
+        handle_query(
+            Some(ws),
+            &build_registry().expect("registry"),
+            &default_keymap().expect("keymap"),
+            serde_json::from_value::<Query>(q).expect("query"),
+        )
+        .expect("query runs"),
+    )
+    .expect("serialized")
+}
+fn command(
+    ws: &mut Workspace,
+    c: Value,
+) -> Result<Option<helm_api::QueryResult>, helm_api::ApiError> {
+    handle_command(
+        ws,
+        &build_registry().expect("registry"),
+        serde_json::from_value::<Command>(c).expect("command exists"),
+    )
+}
+fn settle(engine: &helm_ops::Engine, id: helm_api::JobId) -> helm_ops::JobSummary {
+    for _ in 0..100_000 {
+        let j = engine.job(id).expect("job");
+        if j.state.is_terminal() || j.state == helm_api::JobState::AwaitingDecision {
+            return j;
+        }
+        std::thread::yield_now();
+    }
+    panic!("worker did not settle")
+}
+#[test]
+fn confirmed_copy_move_use_one_exact_job_and_consume_capture() {
+    for (operation, directory, destination, interpretation) in [
+        ("Copy", false, "/out/renamed", "ExactPath"),
+        ("Move", false, "/out/moved", "ExactPath"),
+        ("Copy", true, "/out/newtree", "ExactPath"),
+        ("Move", true, "/out/newtree", "ExactPath"),
+        ("Copy", false, "/out", "Directory"),
+        ("Move", true, "/out", "Directory"),
+    ] {
+        let (mut ws, vfs, engine, _tmp) = fixture(directory);
+        let draft = query(&mut ws, json!({"PrepareTransfer":{"operation":operation}}))
+            ["TransferDraft"]
+            .clone();
+        let c = json!({"ConfirmTransfer":{"capture":draft["capture"],"destination":destination,"interpretation":interpretation}});
+        let result =
+            serde_json::to_value(command(&mut ws, c.clone()).expect("confirm")).expect("result");
+        let id = helm_api::JobId::new(
+            result["TransferConfirmation"]["job"]
+                .as_u64()
+                .expect("real queued job"),
+        );
+        let j = settle(&engine, id);
+        assert_eq!(j.verb, operation.to_ascii_lowercase());
+        assert_eq!(j.state, helm_api::JobState::Completed);
+        let target = if interpretation == "Directory" {
+            format!(
+                "{destination}/{}",
+                if directory { "tree/leaf" } else { "a" }
+            )
+        } else if directory {
+            format!("{destination}/leaf")
+        } else {
+            destination.into()
+        };
+        let bytes = vfs
+            .read(&path(&target))
+            .expect("actual destination")
+            .read_to_end()
+            .expect("bytes");
+        assert_eq!(
+            bytes,
+            if directory {
+                b"tree bytes".as_slice()
+            } else {
+                b"actual bytes".as_slice()
+            }
+        );
+        if operation == "Move" {
+            assert!(vfs
+                .metadata(&path(if directory { "/src/tree" } else { "/src/a" }))
+                .is_err());
+        }
+        let again =
+            serde_json::to_value(command(&mut ws, c).expect("stale refusal")).expect("result");
+        assert_eq!(
+            again["TransferConfirmation"]["validation"]["refusal"],
+            "StaleCapture"
+        );
+        assert_eq!(engine.jobs().len(), 1);
+    }
+}
+#[test]
+fn confirmation_refuses_changed_interpretation_invalid_and_released_without_jobs() {
+    let (mut ws, _, engine, _tmp) = fixture(false);
+    let draft =
+        query(&mut ws, json!({"PrepareTransfer":{"operation":"Copy"}}))["TransferDraft"].clone();
+    for (destination, interpretation) in [("/out", "ExactPath"), ("/missing/", "Directory")] {
+        let r=serde_json::to_value(command(&mut ws,json!({"ConfirmTransfer":{"capture":draft["capture"],"destination":destination,"interpretation":interpretation}})).expect("typed refusal")).expect("result");
+        assert!(r["TransferConfirmation"]["job"].is_null());
+        assert!(!r["TransferConfirmation"]["validation"]["refusal"].is_null());
+    }
+    query(
+        &mut ws,
+        json!({"ReleaseTransfer":{"capture":draft["capture"]}}),
+    );
+    command(&mut ws,json!({"ConfirmTransfer":{"capture":draft["capture"],"destination":"/out/new","interpretation":"ExactPath"}})).expect("released refuses");
+    assert!(engine.jobs().is_empty());
+}
+#[test]
+fn named_api_answer_uses_displayed_generation_and_reparks_occupied_name() {
+    let (mut ws, vfs, engine, _tmp) = fixture(false);
+    let create = |p: &str| {
+        let mut w = vfs
+            .write(&path(p), helm_vfs::WriteOptions::default())
+            .expect("fixture write");
+        w.write_all(b"occupant").expect("fixture bytes");
+        w.finish().expect("fixture publish");
+    };
+    create("/out/a");
+    create("/out/b");
+    let r=command(&mut ws,json!({"SubmitJob":{"submission":{"Copy":{"sources":["/src/a"],"destination":"/out"}},"conflict":"Ask","error":"Ask"}})).expect("submit");
+    let Some(helm_api::QueryResult::JobQueued(id)) = r else {
+        panic!("job")
+    };
+    let j = settle(&engine, id);
+    let info = query(&mut ws, json!({"Job":{"job":id}}))["Job"].clone();
+    assert_eq!(info["decisions"]["Collision"]["supplied_name"], "Available");
+    assert!(info["parked_failure"].is_null());
+    let answer = |generation, name: &str| json!({"ResolveConflictNamed":{"job":id,"name":name,"expected_generation":generation}});
+    assert!(command(&mut ws, answer(j.generation + 1, "free")).is_err());
+    assert_eq!(engine.job(id).expect("unchanged").generation, j.generation);
+    command(&mut ws, answer(j.generation, "b")).expect("named answer");
+    let second = settle(&engine, id);
+    assert_eq!(second.state, helm_api::JobState::AwaitingDecision);
+    assert_eq!(second.parked_on.expect("collision").target, "/out/b");
+    command(&mut ws, answer(second.generation, "final")).expect("fresh answer");
+    assert_eq!(
+        settle(&engine, id).state,
+        helm_api::JobState::Completed,
+        "{:?}",
+        engine.failures(id, 0, 10)
+    );
+    assert!(vfs.metadata(&path("/out/final")).is_ok());
+    for (name, expected) in [
+        ("/out/a", b"occupant".as_slice()),
+        ("/out/b", b"occupant".as_slice()),
+        ("/out/final", b"actual bytes".as_slice()),
+        ("/src/a", b"actual bytes".as_slice()),
+    ] {
+        assert_eq!(
+            vfs.read(&path(name))
+                .expect("retained content")
+                .read_to_end()
+                .expect("bytes"),
+            expected
+        );
+    }
+}
+
+#[test]
+fn failure_api_answers_skip_and_refuses_unsafe_cleanup() {
+    use helm_testkit::{FaultRule, OpKind};
+    use helm_vfs::VfsError;
+    for answer in ["Retry", "Skip"] {
+        let (mut ws, vfs, engine, tmp) = fixture(false);
+        // A planned missing source is a scan failure, whose Retry is unavailable.
+        let id = engine
+            .submit(
+                helm_ops::JobSpec::new(
+                    helm_ops::JobRequest::Copy {
+                        sources: vec![path("/src/missing")],
+                        destination: path("/out"),
+                    },
+                    helm_api::ConflictPolicy::Ask,
+                )
+                .with_error_policy(helm_api::ErrorPolicy::Ask),
+            )
+            .expect("job");
+        let j = settle(&engine, id);
+        let info = query(&mut ws, json!({"Job":{"job":id}}))["Job"].clone();
+        assert!(info["parked_on"].is_null());
+        assert_eq!(info["parked_failure"]["origin"], "Scan");
+        assert_eq!(info["failure_count"], 0);
+        assert_eq!(info["pending_failure_count"], 1);
+        let before = std::fs::read(tmp.path().join("queue.jsonl")).expect("journal");
+        assert!(command(&mut ws,json!({"ResolveFailure":{"job":id,"decision":"Retry","expected_generation":j.generation}})).is_err());
+        assert_eq!(
+            before,
+            std::fs::read(tmp.path().join("queue.jsonl")).expect("unchanged")
+        );
+        command(&mut ws,json!({"ResolveFailure":{"job":id,"decision":"Skip","expected_generation":j.generation}})).expect("skip scan");
+        assert_eq!(settle(&engine, id).failure_count, 1);
+
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::Rename,
+                VfsError::CrossDevice {
+                    from: "/src/a".into(),
+                    to: "/out/a".into(),
+                },
+            )
+            .on_path(&path("/src/a")),
+        );
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::Delete,
+                VfsError::Other {
+                    message: "cleanup may have mutated".into(),
+                },
+            )
+            .on_path(&path("/src/a")),
+        );
+        let id = engine
+            .submit(
+                helm_ops::JobSpec::new(
+                    helm_ops::JobRequest::MoveTo {
+                        source: path("/src/a"),
+                        target: path("/out/moved"),
+                    },
+                    helm_api::ConflictPolicy::Ask,
+                )
+                .with_error_policy(helm_api::ErrorPolicy::Ask),
+            )
+            .expect("move");
+        let j = settle(&engine, id);
+        let info = query(&mut ws, json!({"Job":{"job":id}}))["Job"].clone();
+        assert_eq!(info["parked_failure"]["origin"], "Item");
+        assert_eq!(info["parked_failure"]["target"], "/src/a");
+        assert!(info["decisions"]["Failure"]["retry"]["Unavailable"]["reason"].is_string());
+        assert!(command(
+            &mut ws,
+            json!({"ResolveConflictNamed":{"job":id,"name":"wrong"}})
+        )
+        .is_err());
+        assert!(command(&mut ws,json!({"ResolveFailure":{"job":id,"decision":"SkipAll","expected_generation":j.generation+1}})).is_err());
+        let before = std::fs::read(tmp.path().join("queue.jsonl")).expect("journal");
+        assert!(command(&mut ws,json!({"ResolveFailure":{"job":id,"decision":"Retry","expected_generation":j.generation}})).is_err());
+        assert_eq!(
+            before,
+            std::fs::read(tmp.path().join("queue.jsonl")).expect("unchanged")
+        );
+        command(&mut ws,json!({"ResolveFailure":{"job":id,"decision":if answer=="Retry" {"Abort"}else{"Skip"},"expected_generation":j.generation}})).expect("safe answer");
+        let settled = settle(&engine, id);
+        assert_eq!(settled.failure_count, 1);
+        assert_eq!(
+            vfs.read(&path("/out/moved"))
+                .expect("landed copy")
+                .read_to_end()
+                .expect("bytes"),
+            b"actual bytes"
+        );
+        assert!(vfs.metadata(&path("/src/a")).is_ok());
+    }
+}
+
+struct OneRead {
+    inner: Arc<FakeVfs>,
+    fail: std::sync::atomic::AtomicBool,
+}
+impl VfsProvider for OneRead {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.inner.capabilities()
+    }
+    fn list(
+        &self,
+        p: &VPath,
+        o: helm_vfs::ListOptions,
+    ) -> helm_vfs::Result<helm_vfs::ListingStream> {
+        self.inner.list(p, o)
+    }
+    fn metadata(&self, p: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+        self.inner.metadata(p)
+    }
+    fn read(&self, p: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+        if self.fail.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            return Err(helm_vfs::VfsError::Other {
+                message: "one source-open refusal".into(),
+            });
+        }
+        self.inner.read(p)
+    }
+    fn write(
+        &self,
+        p: &VPath,
+        o: helm_vfs::WriteOptions,
+    ) -> helm_vfs::Result<helm_vfs::WriteHandle> {
+        self.inner.write(p, o)
+    }
+}
+#[test]
+fn failure_api_retry_completes_the_same_item_without_finalizing_a_failure() {
+    let (mut ws, vfs, _old, tmp) = fixture(false);
+    let engine = Arc::new(
+        helm_ops::Engine::open_with_provider_identity(
+            Arc::new(OneRead {
+                inner: vfs.clone(),
+                fail: std::sync::atomic::AtomicBool::new(true),
+            }),
+            helm_ops::ProviderIdentity::new("fake:read"),
+            helm_ops::Journal::open(tmp.path().join("retry.jsonl")).expect("journal"),
+            ws.job_event_sink(),
+        )
+        .expect("engine"),
+    );
+    ws.attach_engine(engine.clone());
+    let Some(helm_api::QueryResult::JobQueued(id))=command(&mut ws,json!({"SubmitJob":{"submission":{"CopyTo":{"source":"/src/a","target":"/out/retried"}},"conflict":"Ask","error":"Ask"}})).expect("submit") else{panic!("job")};
+    let parked = settle(&engine, id);
+    let info = query(&mut ws, json!({"Job":{"job":id}}))["Job"].clone();
+    assert_eq!(info["decisions"]["Failure"]["retry"], "Available");
+    assert_eq!(info["failure_count"], 0);
+    assert_eq!(info["pending_failure_count"], 1);
+    assert_eq!(info["parked_failure"]["source"], "/src/a");
+    assert_eq!(info["parked_failure"]["target"], "/out/retried");
+    command(&mut ws,json!({"ResolveFailure":{"job":id,"decision":"Retry","expected_generation":parked.generation}})).expect("retry");
+    let final_job = settle(&engine, id);
+    assert_eq!(final_job.state, helm_api::JobState::Completed);
+    assert_eq!(final_job.failure_count, 0);
+    assert_eq!(final_job.pending_failure_count, 0);
+    assert_eq!(final_job.progress.items_done, 1);
+    assert_eq!(final_job.progress.bytes_done, b"actual bytes".len() as u64);
+    assert_eq!(
+        vfs.read(&path("/out/retried"))
+            .expect("landed")
+            .read_to_end()
+            .expect("bytes"),
+        b"actual bytes"
+    );
+}
+
+#[test]
+fn confirmation_outcomes_are_fenced_by_new_edits_release_and_nested_routing() {
+    for action in ["edit", "release", "mount"] {
+        let (mut ws, _, engine, _tmp) = fixture(false);
+        let draft = ws
+            .prepare_transfer(helm_api::TransferOperation::Copy)
+            .expect("capture");
+        let prepared = ws.prepare_transfer_validation(draft.capture, "/out/exact".into());
+        let outcome = prepared.perform();
+        match action {
+            "edit" => {
+                let _newer = ws.prepare_transfer_validation(draft.capture, "/out/other".into());
+            }
+            "release" => ws.release_transfer(draft.capture),
+            _ => {
+                ws.mounted_provider().mount(
+                    path("/src/a"),
+                    Arc::new(FakeVfs::builder().file("/x", 1).build()),
+                );
+            }
+        }
+        let result = ws
+            .finish_transfer_confirmation(outcome, helm_api::TransferInterpretation::ExactPath)
+            .expect("typed refusal");
+        assert_eq!(
+            result.validation.refusal,
+            Some(helm_api::TransferRefusal::StaleCapture)
+        );
+        assert!(result.job.is_none());
+        assert!(engine.jobs().is_empty());
+    }
+}
+
+#[test]
+fn confirmation_uses_raw_captured_source_and_write_time_collision_authority() {
+    #[cfg(windows)]
+    let raw = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[b'a' as u16, 0xd800])
+    };
+    #[cfg(unix)]
+    let raw = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![b'a', 0xff])
+    };
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .dir("/out")
+            .file_named("/src", raw.clone(), 5)
+            .file_named("/src", raw.to_string_lossy().to_string(), 9)
+            .build(),
+    );
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), vfs.clone());
+    let mut ws = Workspace::new(mounts, path("/src"), path("/out")).expect("workspace");
+    while !ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session()
+        .is_complete()
+    {
+        std::thread::yield_now();
+    }
+    let entries = vfs.inspect(&path("/src")).expect("entries").published;
+    let index = entries
+        .iter()
+        .position(|e| e.name.as_os_str() == raw.as_os_str())
+        .expect("raw index");
+    ws.cursor_to(index as u64).expect("cursor");
+    let tmp = tempfile::tempdir().expect("queue");
+    let engine = Arc::new(
+        helm_ops::Engine::open_with_provider_identity(
+            vfs.clone(),
+            helm_ops::ProviderIdentity::new("fake:raw"),
+            helm_ops::Journal::open(tmp.path().join("queue.jsonl")).expect("journal"),
+            ws.job_event_sink(),
+        )
+        .expect("engine"),
+    );
+    ws.attach_engine(engine.clone());
+    let draft = ws
+        .prepare_transfer(helm_api::TransferOperation::Copy)
+        .expect("capture");
+    let outcome = ws
+        .prepare_transfer_validation(draft.capture, "/out/raw".into())
+        .perform();
+    let confirmation = ws
+        .finish_transfer_confirmation(outcome, helm_api::TransferInterpretation::ExactPath)
+        .expect("confirm");
+    let id = confirmation.job.expect("job");
+    assert_eq!(settle(&engine, id).state, helm_api::JobState::Completed);
+    assert_eq!(
+        vfs.read(&path("/out/raw"))
+            .expect("output")
+            .read_to_end()
+            .expect("bytes"),
+        vec![0; entries[index].metadata.size as usize]
+    );
+    let draft = ws
+        .prepare_transfer(helm_api::TransferOperation::Copy)
+        .expect("capture");
+    let outcome = ws
+        .prepare_transfer_validation(draft.capture, "/out/race".into())
+        .perform();
+    let mut writer = vfs
+        .write(&path("/out/race"), helm_vfs::WriteOptions::default())
+        .expect("competitor");
+    writer.write_all(b"competitor bytes").expect("bytes");
+    writer.finish().expect("publish");
+    let id = ws
+        .finish_transfer_confirmation(outcome, helm_api::TransferInterpretation::ExactPath)
+        .expect("confirm")
+        .job
+        .expect("job");
+    assert_eq!(
+        settle(&engine, id).state,
+        helm_api::JobState::AwaitingDecision
+    );
+    assert_eq!(
+        vfs.read(&path("/out/race"))
+            .expect("occupant")
+            .read_to_end()
+            .expect("bytes"),
+        b"competitor bytes"
+    );
+    ws.select_all().expect("both raw entries");
+    let draft = ws
+        .prepare_transfer(helm_api::TransferOperation::Copy)
+        .expect("capture two");
+    assert_eq!(draft.count, entries.len() as u64);
+    let outcome = ws
+        .prepare_transfer_validation(draft.capture, "/out".into())
+        .perform();
+    let id = ws
+        .finish_transfer_confirmation(outcome, helm_api::TransferInterpretation::Directory)
+        .expect("confirm directory")
+        .job
+        .expect("job");
+    assert_eq!(
+        settle(&engine, id).state,
+        helm_api::JobState::Completed,
+        "{:?}",
+        engine.failures(id, 0, 10)
+    );
+    for entry in entries {
+        let mut target = path("/out");
+        target.push(entry.name);
+        assert_eq!(
+            vfs.read(&target)
+                .expect("each captured raw output")
+                .read_to_end()
+                .expect("bytes")
+                .len(),
+            entry.metadata.size as usize
+        );
+    }
+}

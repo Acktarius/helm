@@ -29,6 +29,10 @@ pub enum JobRequest {
         sources: Vec<VPath>,
         destination: VPath,
     },
+    /// Copy one source to an exact target, including its directory descendants.
+    CopyTo { source: VPath, target: VPath },
+    /// Move one source to an exact target, retaining move queue/undo semantics.
+    MoveTo { source: VPath, target: VPath },
     /// Delete each target.
     ///
     /// `recursive` is the user's intent, not a per-call flag: the engine walks
@@ -87,8 +91,8 @@ impl JobRequest {
     /// A short, stable label for logs, journal records and error messages.
     pub fn verb(&self) -> &'static str {
         match self {
-            Self::Copy { .. } => "copy",
-            Self::Move { .. } => "move",
+            Self::Copy { .. } | Self::CopyTo { .. } => "copy",
+            Self::Move { .. } | Self::MoveTo { .. } => "move",
             Self::Delete { .. } => "delete",
             Self::Trash { .. } => "trash",
             Self::Rename { .. } => "rename",
@@ -98,6 +102,10 @@ impl JobRequest {
             Self::Pack { .. } => "pack",
             Self::Undo { .. } => "undo",
         }
+    }
+
+    pub(crate) fn has_exact_target(&self) -> bool {
+        matches!(self, Self::CopyTo { .. } | Self::MoveTo { .. })
     }
 }
 
@@ -440,6 +448,16 @@ impl PlanItem {
 
     pub(crate) fn has_named_target(&self) -> bool {
         self.named_target
+    }
+
+    pub(crate) fn strict_target(&mut self) {
+        if matches!(self.action, ItemAction::Remove | ItemAction::Trash) {
+            return;
+        }
+        self.named_target = true;
+        if self.action == ItemAction::EnsureDir {
+            self.action = ItemAction::CreateDir;
+        }
     }
 
     /// The item's contribution to the job's byte total.

@@ -38,12 +38,16 @@ struct Mount {
 #[derive(Default, Clone)]
 pub struct MountTable {
     mounts: Vec<Mount>,
+    revision: u64,
 }
 
 impl MountTable {
     /// Create an empty mount table.
     pub fn new() -> Self {
-        Self { mounts: Vec::new() }
+        Self {
+            mounts: Vec::new(),
+            revision: 0,
+        }
     }
 
     /// Register `provider` to serve paths under `at`.
@@ -53,6 +57,7 @@ impl MountTable {
     /// registration order.
     pub fn mount(&mut self, at: VPath, provider: Arc<dyn VfsProvider + Send + Sync>) {
         self.mounts.push(Mount { at, provider });
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Remove the mount registered at exactly `at`.
@@ -60,7 +65,11 @@ impl MountTable {
     /// Only an exact mount-point match is removed — this is not a subtree wipe
     /// of nested mounts under `at`. Unknown `at` is a no-op.
     pub fn unmount(&mut self, at: &VPath) {
+        let before = self.mounts.len();
         self.mounts.retain(|mount| &mount.at != at);
+        if self.mounts.len() != before {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     /// Resolve `path` to the mount with the longest matching prefix, returning
@@ -316,6 +325,12 @@ impl MountedProvider {
         }
     }
 
+    /// Cheap ownership fence for captured work. Any routing mutation, including
+    /// a nested overlay, invalidates an earlier revision. Shared handles agree.
+    pub fn routing_revision(&self) -> u64 {
+        self.with_table(|table| table.revision)
+    }
+
     /// `Arc<dyn VfsProvider>` over a shared handle — what `Engine::open` takes.
     pub fn as_provider(&self) -> Arc<dyn VfsProvider + Send + Sync> {
         Arc::new(self.share())
@@ -335,10 +350,14 @@ impl MountedProvider {
     /// Native mount mappings and archives under sibling locations remain intact.
     pub fn unmount_archives_under(&self, root: &VPath) {
         self.with_table_mut(|table| {
+            let before = table.mounts.len();
             table.mounts.retain(|mount| {
                 mount.provider.kind() != crate::ProviderKind::Archive
                     || !mount.at.segments().starts_with(root.segments())
-            })
+            });
+            if table.mounts.len() != before {
+                table.revision = table.revision.wrapping_add(1);
+            }
         });
     }
 
@@ -764,6 +783,42 @@ impl VfsProvider for MountedProvider {
 mod tests {
     use super::*;
     use crate::provider::Capabilities;
+
+    #[test]
+    fn routing_revision_fences_shared_mount_unmount_and_archive_removal() {
+        struct ArchiveStub;
+        impl VfsProvider for ArchiveStub {
+            fn capabilities(&self) -> Capabilities {
+                Capabilities::default()
+            }
+            fn kind(&self) -> crate::ProviderKind {
+                crate::ProviderKind::Archive
+            }
+        }
+        let mounted = MountedProvider::new(MountTable::new());
+        let shared = mounted.share();
+        let initial = mounted.routing_revision();
+        mounted.mount(vp("/"), stub());
+        assert_ne!(shared.routing_revision(), initial);
+        let root_only = shared.routing_revision();
+        mounted.mount(vp("/src/a"), stub());
+        assert_ne!(
+            shared.routing_revision(),
+            root_only,
+            "nested overlays change capture ownership"
+        );
+        let overlaid = shared.routing_revision();
+        shared.unmount(&vp("/src/a"));
+        assert_ne!(mounted.routing_revision(), overlaid);
+        mounted.mount(vp("/src/archive"), Arc::new(ArchiveStub));
+        let archive = mounted.routing_revision();
+        shared.unmount_archives_under(&vp("/src"));
+        assert_ne!(mounted.routing_revision(), archive);
+        let removed = mounted.routing_revision();
+        shared.unmount_archives_under(&vp("/src"));
+        shared.unmount(&vp("/absent"));
+        assert_eq!(mounted.routing_revision(), removed, "no route changed");
+    }
 
     /// Unit-struct stub implementing only `capabilities()` — avoids a
     /// helm-testkit dev-dependency cycle (helm-testkit depends on helm-vfs).

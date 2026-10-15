@@ -18,9 +18,9 @@
 
 ## 4. Expose the contracts and prove them headlessly
 
-- [ ] 4.1 Add the destination validation query with typed refusal reasons and no side effects; test that repeated validation changes no queue, filesystem or job state.
-- [ ] 4.2 Add the supplied-name and failure-decision commands to the shared API, regenerate the serialization snapshot and TypeScript bindings, and update every exhaustive consumer in the desktop, CLI and TUI.
-- [ ] 4.3 Extend the CLI so a headless caller can answer both a parked collision and a parked failure per the task 1.2 decision, with entry-point integration tests asserting real destination bytes and job outcomes.
+- [x] 4.1 Add the destination validation query with typed refusal reasons and no side effects; test that repeated validation changes no queue, filesystem or job state.
+- [x] 4.2 Add the supplied-name and failure-decision commands to the shared API, regenerate the serialization snapshot and TypeScript bindings, and update every exhaustive consumer in the desktop, CLI and TUI.
+- [x] 4.3 Extend the CLI so a headless caller can answer both a parked collision and a parked failure per the task 1.2 decision, with entry-point integration tests asserting real destination bytes and job outcomes.
 
 ## 5. Build the transfer request dialog
 

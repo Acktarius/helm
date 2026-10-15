@@ -1291,6 +1291,28 @@ impl ListingSession {
         ids: &[EntryId],
         cursor: Option<EntryId>,
     ) -> Result<Vec<VfsName>> {
+        self.resolve_captured_chosen_with(capture, ids, cursor, |name, _| name.clone())
+    }
+
+    /// Native identities and summary facts from the same fenced table read.
+    pub(crate) fn resolve_captured_chosen_rows(
+        &self,
+        capture: &helm_api::ChosenSource,
+        ids: &[EntryId],
+        cursor: Option<EntryId>,
+    ) -> Result<Vec<(VfsName, helm_api::Row)>> {
+        self.resolve_captured_chosen_with(capture, ids, cursor, |name, row| {
+            (name.clone(), row_from(row))
+        })
+    }
+
+    fn resolve_captured_chosen_with<T>(
+        &self,
+        capture: &helm_api::ChosenSource,
+        ids: &[EntryId],
+        cursor: Option<EntryId>,
+        mut project: impl FnMut(&VfsName, crate::listing::RowRef<'_>) -> T,
+    ) -> Result<Vec<T>> {
         self.run_view_resolve_interleave();
         let table = lock_or_recover(&self.shared.table);
         let helm_api::ChosenSource::Directory {
@@ -1325,14 +1347,20 @@ impl ListingSession {
             }
             return table
                 .raw_name(id)
-                .map(|name| vec![name.clone()])
+                .zip(table.get(id))
+                .map(|(name, row)| vec![project(name, row)])
                 .ok_or(CoreError::ContextScopeStale);
         }
         if cursor_token.is_some() {
             return Err(CoreError::ContextScopeStale);
         }
         ids.iter()
-            .map(|id| table.raw_name(*id).cloned())
+            .map(|id| {
+                table
+                    .raw_name(*id)
+                    .zip(table.get(*id))
+                    .map(|(name, row)| project(name, row))
+            })
             .collect::<Option<Vec<_>>>()
             .ok_or(CoreError::ContextScopeStale)
     }
@@ -4942,14 +4970,20 @@ mod tests {
                 wait_for_watch_events(&session, i + 1);
                 clock.advance(step);
                 elapsed += step;
-                if wait_for(|| session.generation() > generation, Duration::from_millis(50)) {
+                if wait_for(
+                    || session.generation() > generation,
+                    Duration::from_millis(50),
+                ) {
                     generation = session.generation();
                     flushed_at.push(elapsed);
                 }
             }
 
             assert!(flushed_at.len() >= 2, "flushes at {flushed_at:?}");
-            assert!(flushed_at[0] <= WATCH_MAX_BATCH_AGE + step, "{flushed_at:?}");
+            assert!(
+                flushed_at[0] <= WATCH_MAX_BATCH_AGE + step,
+                "{flushed_at:?}"
+            );
             for pair in flushed_at.windows(2) {
                 assert!(
                     pair[1] - pair[0] >= WATCH_SUSTAINED_BATCH_AGE,
