@@ -1,11 +1,10 @@
 ## 1. Settle the open questions and protect the safety contract
 
-- [ ] 1.1 Read the existing move cleanup, journal and temporary-file semantics and decide, per operation kind and per failure shape, where retry can be offered without double-applying a partial effect; record the answer as the source of truth for task 3.2 and close design open question 3.
-- [ ] 1.2 Decide the headless spelling of the new decisions for `helm-cli` and whether supplied names and apply-to-all are needed there, closing design open question 4.
-- [ ] 1.3 Add failing conformance tests that a caller-supplied name is re-checked at write time and never overwrites, extending the existing "no code path bypasses the check" suite rather than starting a parallel one.
-
+- [x] 1.1 Read the existing move cleanup, journal and temporary-file semantics and decide, per operation kind and per failure shape, where retry can be offered without double-applying a partial effect; record the answer as the source of truth for task 3.2 and close design open question 3.
+- [x] 1.2 Decide the headless spelling of the new decisions for `helm-cli` and whether supplied names and apply-to-all are needed there, closing design open question 4.
 ## 2. Carry supplied names through the engine
 
+- [ ] 1.3 Add failing conformance tests that a caller-supplied name is re-checked at write time and never overwrites, extending the existing "no code path bypasses the check" suite rather than starting a parallel one. Keep this RED-to-GREEN work in the same group as the engine change that satisfies it.
 - [ ] 2.1 Add a caller-supplied name to the conflict decision so that it is unrepresentable alongside apply-to-all and cannot be expressed as a submit-time policy; test both impossibilities at the type level.
 - [ ] 2.2 Resolve a parked collision using the supplied name through the same write-time collision check as any other destination, parking again when the supplied name is itself occupied; make the task 1.3 tests pass.
 - [ ] 2.3 Verify the supplied name survives the journal and a parked job that outlives its frontend, and that a supplied name never leaks into a later collision's resolution.

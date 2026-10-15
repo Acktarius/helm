@@ -1,8 +1,9 @@
 ## Why
 
 Helm is an orthodox file manager — dual pane, F5 Copy, F6 Move — but F5 does not
-behave like one. It dispatches `ImportFiles` immediately with the destination
-hard-wired to the other pane's directory, so there is no way to copy
+behave like one. Its F5/F6 registered `file.copy` / `file.move` commands execute
+immediately through the command gateway, defaulting to the other pane's
+directory, so there is no way to copy
 `report.docx` as `report-v2.docx`, no way to correct a mistargeted destination
 before bytes move, and no way to review what is about to happen. Every orthodox
 manager users arrive from — Total Commander, Krusader, Far, Midnight Commander,
@@ -34,9 +35,9 @@ network mounts are becoming a primary path.
 - Keep the existing non-blocking model. A parked job SHALL NOT block the queue,
   the window, or other jobs, which is already better than the modal prompts in
   Explorer and Finder, and is not up for renegotiation.
-- **BREAKING** (internal wire only, no released consumer): `ConflictDecision`
-  gains a user-supplied name variant, and a new decision type answers
-  non-conflict failures. `ErrorPolicy` gains an `Ask` member, so callers that
+- Add separate supplied-name and failure-resolution alternatives to the shared
+  command union; keep existing `ConflictDecision` and `ResolveConflict` working.
+  `ErrorPolicy` gains an `Ask` member, so callers that
   exhaustively match it must handle the new arm.
 
 Deliberately **not** in this change: queue reordering, "run now", pause-all or
@@ -75,16 +76,16 @@ cancel-all, a second clipboard model, or any change to what
   `helm-api` (types + schema snapshot), `helm-core` (dispatch, destination
   validation).
 - **Frontend**: a new overlay in `apps/helm-desktop/frontend/src/overlays/`
-  reusing the existing `shell-overlay` dialog system; the F5/F6 gateway in
-  `main.tsx`, which today dispatches `ImportFiles` directly; `ConflictCard.tsx`;
+  reusing the existing `shell-overlay` dialog system; the F5/F6 invocation route
+  through `keys/resolver.ts`, `coreCommandGateway.ts` and core registered
+  `file.copy` / `file.move` handlers in `workspace/commands.rs`; `ConflictCard.tsx`;
   `TransferDetails.tsx`'s Issues tab.
-- **Consumers**: `apps/helm-cli` and `apps/helm-tui` match `ConflictDecision`
-  and `ErrorPolicy` exhaustively and will not compile until updated. The CLI
+- **Consumers**: `apps/helm-cli` and `apps/helm-tui` consume the shared command
+  union and match `ErrorPolicy` exhaustively; update them together. The CLI
   needs a non-interactive way to express the new decisions.
 - **Keymap**: F5/F6 keep their bindings; the dialog adds no new global chord.
-  A modifier or setting to bypass the dialog is a design question, not a new
-  command.
-- **Interaction with `workspace-operations-redesign`**: that change owns the
-  band, drawer and details dialog and is mid-implementation. This change adds
-  routes to those surfaces and SHOULD land after it, to avoid two changes
-  editing the same components.
+  A modifier or setting to bypass the dialog is outside this change.
+- **Shipped predecessors**: `workspace-operations-redesign` was archived on
+  2026-09-09, favorites on 2026-10-07 and TUI on 2026-10-11. Extend their existing
+  band, drawer, details dialog and frontend consumers; there is no pending
+  predecessor implementation to wait for.

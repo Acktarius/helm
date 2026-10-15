@@ -1,0 +1,33 @@
+{
+  "change": "copy-move-dialog",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "transfer-request: editable, validated and confirmed F5/F6 destination",
+      "library": "Planned: helm-core transfer validation and submission; desktop transfer overlay",
+      "runtimeOwner": "Pending tasks 4.1 and 5.1: typed validation query and confirmed transfer command",
+      "writes": "No writes before confirmation; normal queued transfer writes only after confirmation",
+      "reads": "Captured source entries, proposed destination and provider capabilities",
+      "uiConsumer": "Desktop F5/F6 dialog; headless workspace query/command",
+      "evidence": "Pending task 4.3 CLI bytes/queue assertions and task 7.2 native product loop; no execution claimed"
+    },
+    {
+      "capability": "conflict-policy: one-shot supplied names and write-time collision recheck",
+      "library": "Planned: crates/helm-ops/src/engine.rs, runner.rs and journal.rs",
+      "runtimeOwner": "Pending tasks 2.2 and 4.2: ResolveConflictNamed dispatch to real operation engine",
+      "writes": "Only the exact named destination after write-time collision handling; durable resolution journal",
+      "reads": "Parked item identity, displayed generation, source and supplied basename",
+      "uiConsumer": "Desktop conflict card/details, CLI and TUI",
+      "evidence": "Pending existing conflicts conformance extensions, journal tests and CLI/native byte assertions; no execution claimed"
+    },
+    {
+      "capability": "conflict-policy: answerable non-conflict failures with safe per-item retry",
+      "library": "Planned: helm-ops failure-stage classification, pending decisions and recovery journal",
+      "runtimeOwner": "Pending tasks 3.1-3.3 and 4.2: ErrorPolicy::Ask execution and ResolveFailure dispatch",
+      "writes": "Durable parked failure; one-time final item outcomes and actual effects after an available decision",
+      "reads": "Exact unfinished item, failure stage/effect evidence, generation and retained backups",
+      "uiConsumer": "Desktop attention/drawer/details and CLI/TUI decision surfaces",
+      "evidence": "Pending FakeVfs fault tests and CLI/native retry/skip domain checks; no execution claimed"
+    }
+  ]
+}

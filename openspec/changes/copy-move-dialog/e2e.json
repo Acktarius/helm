@@ -1,0 +1,16 @@
+{
+  "change": "copy-move-dialog",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "CLI transfer and decision product loop (pending task 4.3 implementation)",
+      "cmd": "cargo test -p helm-cli --test copy_move_dialog -- --nocapture",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "Native transfer, conflict-name and retry/skip byte assertions (pending task 7.2 implementation)",
+      "cmd": "node design/workspace-refresh/evidence/copy-move-dialog/native-acceptance.cjs",
+      "timeoutMs": 300000
+    }
+  ]
+}
