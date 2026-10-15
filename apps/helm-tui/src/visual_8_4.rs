@@ -1,16 +1,15 @@
 //! Missing T02–T08 frames and the three paint fixes, through TestBackend.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use helm_api::{
-    Command, ConflictPolicy, ErrorPolicy, JobId, JobInfo, JobState, JobSubmission, Query,
-    QueryResult, ThemeChoice, VPathRepr,
+    Command, ConflictPolicy, ErrorPolicy, JobId, JobInfo, JobState, Query, QueryResult, ThemeChoice,
 };
-use helm_core::{handle_command, handle_query, Chord};
+use helm_core::{handle_query, Chord};
 use helm_ops::{Engine, JobRequest, JobSpec};
 use helm_testkit::{FakeVfs, FaultRule, HangGate, OpKind};
 use helm_vfs::{VPath, VfsError, VfsProvider};
@@ -155,33 +154,6 @@ fn wait_job(app: &App, id: JobId, pred: impl Fn(JobState) -> bool) -> JobInfo {
             info.state
         );
         std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn submit_copy(app: &App, source: &Path, destination: &Path) -> JobId {
-    let source = VPath::from_os_path(&std::fs::canonicalize(source).expect("source"))
-        .expect("source vpath")
-        .to_string();
-    let destination = VPath::from_os_path(&std::fs::canonicalize(destination).expect("dest"))
-        .expect("dest vpath")
-        .to_string();
-    let result = app.shell.with_workspace_mut(|ws, reg| {
-        handle_command(
-            ws,
-            reg,
-            Command::SubmitJob {
-                submission: JobSubmission::Copy {
-                    sources: vec![VPathRepr::from(source)],
-                    destination: VPathRepr::from(destination),
-                },
-                conflict: ConflictPolicy::Ask,
-                error: ErrorPolicy::Continue,
-            },
-        )
-    });
-    match result.expect("submit") {
-        Some(QueryResult::JobQueued(id)) => id,
-        other => panic!("expected JobQueued, got {other:?}"),
     }
 }
 
@@ -345,15 +317,17 @@ fn recovered_frame() -> Value {
     std::fs::create_dir(&destination).expect("dest");
     std::fs::write(&source, b"new").expect("source");
     std::fs::write(destination.join("copy-a.bin"), b"old").expect("existing");
-    {
-        let app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
-        let id = submit_copy(&app, &source, &destination);
-        assert_eq!(
-            wait_job(&app, id, |state| state == JobState::AwaitingDecision).state,
-            JobState::AwaitingDecision
-        );
-    }
+    super::queued_recovery_fixture::paused_copy_jobs(
+        &queue,
+        std::slice::from_ref(&source),
+        &destination,
+    );
     let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
+    assert_eq!(std::fs::read(&source).expect("unchanged source"), b"new");
+    assert_eq!(
+        std::fs::read(destination.join("copy-a.bin")).expect("unchanged target"),
+        b"old"
+    );
     open_jobs(&mut app);
     let (width, height, text) = render(&mut app, 120, 36);
     json!({

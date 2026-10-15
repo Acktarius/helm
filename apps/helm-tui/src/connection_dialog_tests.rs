@@ -554,10 +554,10 @@ impl helm_platform::opener::SystemOpener for HeldConnectionOs {
 fn connections_6_4_stop_waiting_cancels_exact_observer_and_late_mount_cannot_navigate() {
     use std::sync::{Arc, Mutex};
     let fixture = fixture();
-    let mut app = open_app(fixture.path());
     let remote = fixture.path().join("late-share");
     std::fs::create_dir(&remote).expect("owned late root");
     std::fs::write(remote.join("late.bin"), b"late mount truth").expect("marker");
+    let mut app = open_app(fixture.path());
     let drives = Arc::new(Mutex::new(Vec::new()));
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -576,6 +576,21 @@ fn connections_6_4_stop_waiting_cancels_exact_observer_and_late_mount_cannot_nav
     )
     .expect("record");
     app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !app.shell.with_workspace(|ws, _, _| {
+        [PaneSide::Left, PaneSide::Right].into_iter().all(|side| {
+            ws.column(side)
+                .active()
+                .file()
+                .is_ok_and(|file| file.session().is_complete())
+        })
+    }) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "baseline listings did not settle"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     let before = app.workspace_snapshot().expect("before");
     let begin = app.handle_key(KeyEvent::from(KeyCode::Char('c')));
     assert!(

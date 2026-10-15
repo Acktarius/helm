@@ -1,6 +1,8 @@
 import type { Command, FileDestination, PaneSide, QueryResult, WorkspaceSnapshot } from "./generated/api";
 import { sendCoreCommand } from "./coreCommandBridge";
 import { trackStarting } from "./queue/starting";
+import { query as queryCore } from "./api";
+import { TransferRequests, type TransferQuery } from "./transferRequest";
 
 export type CommandSender = (command: Command) => Promise<QueryResult | null>;
 export type AddressedOutcome = "published" | "superseded" | "stale";
@@ -44,7 +46,11 @@ export class CoreCommandGateway {
   #tokens: Record<PaneSide, number> = { left: 0, right: 0 };
   #issuedCommandCount = 0;
 
-  constructor(private readonly send: CommandSender) {}
+  readonly transfers: TransferRequests;
+
+  constructor(private readonly send: CommandSender, query: TransferQuery = queryCore) {
+    this.transfers = new TransferRequests(read => this.capture(read), query, command => this.send(command));
+  }
 
   /** Read-only count of commands that reached the serialized sender. */
   get issuedCommandCount(): number {
@@ -70,6 +76,9 @@ export class CoreCommandGateway {
   }
 
   execute(id: string, args?: Record<string, unknown>): Promise<QueryResult | null> {
+    if ((id === "file.copy" || id === "file.move") && args?.destination == null) {
+      return this.transfers.open(id === "file.copy" ? "Copy" : "Move");
+    }
     return trackStarting(id, this.dispatch({ Execute: { id, ...(args === undefined ? {} : { args }) } }));
   }
 

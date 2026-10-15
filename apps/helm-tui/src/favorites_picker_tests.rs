@@ -449,6 +449,13 @@ fn favorites_6_6_warm_search_does_not_call_the_target_provider() {
     wait_until(|| {
         counter.lists.load(Ordering::SeqCst) + counter.metadata.load(Ordering::SeqCst) > 0
     });
+    let expected_path = VPath::from_os_path(&std::fs::canonicalize(&dest).expect("favorite path"))
+        .expect("logical favorite path")
+        .display();
+    wait_until(|| {
+        pane_facts(&app, PaneSide::Left).path == expected_path
+            && right_or_left_has(&app, PaneSide::Left, "warm-file.txt")
+    });
     assert!(
         right_or_left_has(&app, PaneSide::Left, "warm-file.txt"),
         "opening the same favorite must still reach its folder"

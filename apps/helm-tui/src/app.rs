@@ -30,6 +30,16 @@ use crate::layout::{
 use crate::locations::LocationPickerState;
 
 #[cfg(test)]
+#[path = "queued_recovery_fixture.rs"]
+mod queued_recovery_fixture;
+#[path = "transfer_request.rs"]
+mod transfer_request;
+#[cfg(test)]
+#[path = "transfer_request_tests.rs"]
+mod transfer_request_tests;
+use transfer_request::{TransferDialog, TransferWorker};
+
+#[cfg(test)]
 #[path = "commands_screen_tests.rs"]
 mod commands_screen_tests;
 #[path = "connection_dialogs.rs"]
@@ -380,6 +390,9 @@ pub struct App {
     pending_chords: Vec<String>,
     name_prompt_input: String,
     name_dialog: Option<NameDialog>,
+    transfer_dialog: Option<TransferDialog>,
+    transfer_worker: Option<TransferWorker>,
+    transfer_owner: u64,
     safety_dialog: Option<SafetyDialog>,
     conflict_dialog: Option<ConflictDialog>,
     conflict_dismissed: HashSet<JobId>,
@@ -536,6 +549,9 @@ impl App {
             pending_chords: Vec::new(),
             name_prompt_input: String::new(),
             name_dialog: None,
+            transfer_dialog: None,
+            transfer_worker: None,
+            transfer_owner: 0,
             safety_dialog: None,
             conflict_dialog: None,
             conflict_dismissed: HashSet::new(),
@@ -917,7 +933,8 @@ impl App {
                     }),
                 };
             }
-            UiMode::NamePrompt { .. }
+            UiMode::TransferRequest
+            | UiMode::NamePrompt { .. }
             | UiMode::Conflict { .. }
             | UiMode::ConfirmDelete { .. }
             | UiMode::QuickFilter { .. }
@@ -967,6 +984,17 @@ impl App {
     }
 
     fn route_resolved_command(&mut self, id: String, args: serde_json::Value) -> FeedOutcome {
+        if matches!(id.as_str(), "file.copy" | "file.move")
+            && args
+                .get("destination")
+                .is_none_or(serde_json::Value::is_null)
+        {
+            return self.open_transfer(if id == "file.copy" {
+                helm_api::TransferOperation::Copy
+            } else {
+                helm_api::TransferOperation::Move
+            });
+        }
         if id == "ui.pane_details_open" {
             return match self
                 .dispatch_execute(&id, args)
@@ -2408,6 +2436,11 @@ impl App {
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
+        self.poll_transfer();
+        if matches!(self.mode, UiMode::TransferRequest) {
+            return self.handle_transfer_key(event);
+        }
+
         if self.viewer_input.is_some() {
             return self.handle_viewer_input_key(event);
         }
@@ -2492,6 +2525,7 @@ impl App {
         }
 
         match &self.mode {
+            UiMode::TransferRequest => return self.handle_transfer_key(event),
             UiMode::NamePrompt { .. } => return self.handle_name_prompt_key(event),
             UiMode::Conflict { .. } => return self.handle_conflict_key(event),
             UiMode::ConfirmDelete { .. } => return self.handle_confirm_delete_key(event),
@@ -6185,6 +6219,7 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
+        self.poll_transfer();
         self.rendered_issues = None;
         let area = frame.area();
         self.palette_size.set((area.width, area.height));
@@ -6699,6 +6734,7 @@ impl App {
     }
 
     fn draw_name_dialog(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        self.draw_transfer_dialog(frame, area, theme);
         let UiMode::NamePrompt { command_id } = &self.mode else {
             return;
         };
@@ -9640,6 +9676,9 @@ impl App {
         settings_error: Option<&str>,
     ) {
         let (text, style) = match &self.mode {
+            UiMode::TransferRequest => {
+                ("Transfer | Enter Confirm | Esc Cancel".into(), theme.muted)
+            }
             UiMode::NamePrompt { .. } => ("Name dialog | Up/Down inspect".into(), theme.muted),
             UiMode::Conflict { job } => {
                 (format!("Conflict #{} | Esc Keep", job.get()), theme.warning)
@@ -9831,7 +9870,8 @@ impl App {
         }
         if matches!(
             self.mode,
-            UiMode::NamePrompt { .. }
+            UiMode::TransferRequest
+                | UiMode::NamePrompt { .. }
                 | UiMode::ConfirmDelete { .. }
                 | UiMode::QuickFilter { .. }
                 | UiMode::Jobs { .. }
@@ -9891,6 +9931,7 @@ impl App {
                 self.mode,
                 UiMode::Normal
                     | UiMode::QuickFilter { .. }
+                    | UiMode::TransferRequest
                     | UiMode::NamePrompt { .. }
                     | UiMode::ConfirmDelete { .. }
                     | UiMode::Conflict { .. }
@@ -21184,6 +21225,7 @@ theme = \"dark\"
         use helm_api::ThemeChoice;
         use ratatui::style::Modifier;
 
+        let _guard = helm_testkit::env::env_lock();
         let fixture = tempfile::tempdir().expect("fixture");
         std::fs::write(fixture.path().join("alpha.txt"), b"a").expect("file");
         std::fs::create_dir(fixture.path().join("docs")).expect("directory");
@@ -21687,15 +21729,15 @@ theme = \"dark\"
         std::fs::create_dir_all(&destination).expect("destination");
         let app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
         let mut failures = Vec::new();
-        let mut unfinished = Vec::new();
+        let mut unfinished_sources = Vec::new();
         for index in 0..5 {
             let name = format!("activity-{index}.txt");
             let source = root.path().join(&name);
             std::fs::write(&source, format!("new-{index}")).expect("source");
             std::fs::write(destination.join(&name), format!("old-{index}")).expect("target");
-            let id = submit_copy_job(&app, &source, &destination);
-            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
             if index < 3 {
+                let id = submit_copy_job(&app, &source, &destination);
+                wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
                 app.shell
                     .dispatch_command(Command::ResolveConflict {
                         job: id,
@@ -21708,10 +21750,15 @@ theme = \"dark\"
                 assert!(failed.failure_count > 0);
                 failures.push(id);
             } else {
-                unfinished.push(id);
+                unfinished_sources.push(source);
             }
         }
         drop(app);
+        let unfinished = super::queued_recovery_fixture::paused_copy_jobs(
+            &queue,
+            &unfinished_sources,
+            &destination,
+        );
         let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
         app.refresh_queue_summary().expect("summary");
         let summary = app.queue_summary.clone().expect("summary");
@@ -25226,12 +25273,11 @@ theme = \"dark\"
         std::fs::write(&source, b"new").expect("source");
         std::fs::write(destination.join("recovered.txt"), b"existing").expect("target");
 
-        let id = {
-            let app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
-            let id = submit_copy_job(&app, &source, &destination);
-            wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
-            id
-        };
+        let id = super::queued_recovery_fixture::paused_copy_jobs(
+            &queue,
+            std::slice::from_ref(&source),
+            &destination,
+        )[0];
 
         let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
         let recovered = queried_job(&app, id);
@@ -25246,6 +25292,11 @@ theme = \"dark\"
         );
         let restarted = wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
         assert!(!restarted.awaiting_resume);
+        assert_eq!(std::fs::read(&source).expect("unchanged source"), b"new");
+        assert_eq!(
+            std::fs::read(destination.join("recovered.txt")).expect("unchanged target"),
+            b"existing"
+        );
     }
 
     #[test]
@@ -26796,10 +26847,37 @@ theme = \"dark\"
         let outcome = app.handle_chord(Chord::from_str("F5").expect("F5"));
         assert_eq!(
             outcome,
-            FeedOutcome::Executed {
+            FeedOutcome::NeedsConfirmation {
                 id: "file.copy".to_string()
             }
         );
+
+        assert!(app.shell.with_workspace(|ws, reg, km| matches!(
+            handle_query(Some(ws), reg, km, Query::Jobs),
+            Ok(QueryResult::Jobs(jobs)) if jobs.is_empty()
+        )));
+        assert!(!dst.join("a.txt").exists());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.transfer_worker.is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "transfer validation did not settle"
+            );
+            app.poll_transfer();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        while app.transfer_worker.is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "transfer confirmation did not settle"
+            );
+            app.poll_transfer();
+            std::thread::sleep(Duration::from_millis(1));
+        }
 
         wait_copy(&app, &dst, "a.txt", b"alpha");
         assert_eq!(

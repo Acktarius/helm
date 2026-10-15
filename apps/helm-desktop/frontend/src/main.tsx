@@ -76,6 +76,7 @@ import { ConfirmDeletePrompt } from "./keys/ConfirmDeletePrompt";
 import { ConfirmDeleteGate, type ConfirmDeleteRequest } from "./keys/confirmDelete";
 import { routeKeyDown } from "./keys/keyboardRoute";
 import { NamePrompt } from "./keys/NamePromptDialog";
+import { TransferRequestDialog } from "./keys/TransferRequestDialog";
 import { confirmedNameArgs, requiresInlineRename } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
 import { createSingleFlightTrailingRequest } from "./listingRefreshGate";
@@ -4823,6 +4824,7 @@ function App(props: AppProps) {
         fileToolOpen: fileToolPurpose() != null,
         contextMenuOpen: contextMenuIntent() != null,
         transferDetailsOpen: queue.detailsJobId() != null,
+        transferRequestOpen: coreCommands.transfers.state() != null,
       }),
       activeTab: activeTabId,
       gate: confirmDeleteGate,
@@ -5391,6 +5393,13 @@ function App(props: AppProps) {
             </div>
           </div>
         )}
+      </Show>
+      <Show when={coreCommands.transfers.state()?.owner} keyed>
+        {(owner) => {
+          void owner;
+          const side = resolveActiveSide();
+          return <TransferRequestDialog requests={coreCommands.transfers} restoreFocus={() => focusPaneRows(side)} />;
+        }}
       </Show>
       <Show when={namePromptId()}>
         {(id) => (

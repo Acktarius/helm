@@ -249,8 +249,8 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 | Chord | Action |
 | ----- | ------ |
 | **Ctrl+C / Ctrl+X / Ctrl+V** | Desktop file clipboard: Copy / Cut / Paste into the active directory |
-| **F5** | Copy selection (or cursor entry) to the other pane |
-| **F6** | Move to the other pane |
+| **F5** | Open Copy with the other pane as the proposed destination |
+| **F6** | Open Move with the other pane as the proposed destination |
 | **Shift+F6** | Rename in place |
 | **F7** | New directory |
 | **F8** / **Delete** | Send to OS trash (desktop asks for confirmation by default) |
@@ -259,6 +259,22 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 | **F4** | Open in your external editor (Settings → Tools, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open`) |
 | **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane |
 | **Ctrl+Z** | Undo the latest safely reversible file job, regardless of pane focus |
+
+On desktop and TUI, Copy and Move first show an editable full destination path,
+the chosen item count and total bytes, or **Unknown** for an undetermined total.
+For one item, an existing directory or a trailing separator means **Directory**;
+another final path segment means **Exact path**, the item's new name. Multiple
+items always keep their original names in a destination directory. The dialog
+states the current meaning before you confirm. Missing directories are refused;
+the dialog does not create them. A refusal leaves the path editable with its
+reason. Some directory transfers between providers are refused when their
+storage identities cannot be compared safely.
+
+**Enter** confirms once; **Escape** or **Cancel** abandons the request and returns
+focus to the invoking surface. No job starts before confirmation. In the TUI,
+use Left/Right, Home/End, Backspace/Delete to edit, and Ctrl+U to clear the path.
+Other jobs keep running while the request is open. Desktop drop and paste
+transfers retain their direct submission behavior.
 
 Both delete confirmations can be turned off independently in Settings → General
 ("Ask before sending to the trash" / "Ask before a permanent (non-trash)
@@ -269,8 +285,8 @@ permanently deleted instead when you confirm, and the prompt says so.
 On desktop, drag a rendered file or directory row to the opposite pane's current
 directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and
 Ctrl wins when both are held. An existing selection wins over the dragged row.
-When the selection is empty, the dragged row is used. F5/F6 remain the
-keyboard-equivalent paths.
+When the selection is empty, the dragged row is used. F5/F6 open the editable
+transfer request described above.
 
 A drop on a real child directory row targets that child; background or an
 ordinary file row targets the pane's current directory. The `..` parent row

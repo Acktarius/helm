@@ -24,10 +24,10 @@
 
 ## 5. Build the transfer request dialog
 
-- [ ] 5.1 Add the dialog to the F5/F6 gateway using the existing shell overlay system, pre-filled from the inactive pane, creating no job until confirmed and none at all when abandoned; leave drag-and-drop dispatching directly.
-- [ ] 5.2 Implement the single-item rename interpretation, always-a-directory behaviour for multiple items, and the visible statement of which interpretation applies before confirmation; test the ambiguous single-file case explicitly.
-- [ ] 5.3 Show the operation, item count and total size, reporting an unknown total as unknown; wire refusal from the task 4.1 query so an invalid destination keeps the dialog open and editable with its reason shown.
-- [ ] 5.4 Give the dialog keyboard-only operation, initial focus in the destination field, focus return on dismissal, and coordination with the existing overlay and focus-trap rules.
+- [x] 5.1 Add the dialog to the F5/F6 gateway using the existing shell overlay system, pre-filled from the inactive pane, creating no job until confirmed and none at all when abandoned; leave drag-and-drop dispatching directly.
+- [x] 5.2 Implement the single-item rename interpretation, always-a-directory behaviour for multiple items, and the visible statement of which interpretation applies before confirmation; test the ambiguous single-file case explicitly.
+- [x] 5.3 Show the operation, item count and total size, reporting an unknown total as unknown; wire refusal from the task 4.1 query so an invalid destination keeps the dialog open and editable with its reason shown.
+- [x] 5.4 Give the dialog keyboard-only operation, initial focus in the destination field, focus return on dismissal, and coordination with the existing overlay and focus-trap rules.
 
 ## 6. Extend the parked-job surfaces
 

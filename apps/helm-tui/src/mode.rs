@@ -8,6 +8,8 @@ pub enum UiMode {
     /// Dual-pane browse: keys feed the keymap resolver.
     #[default]
     Normal,
+    /// Captured hypothetical copy/move, before any job exists.
+    TransferRequest,
     /// Bounded name dialog; App retains the captured args, target and local error.
     NamePrompt { command_id: String },
     /// Inspect a captured parked conflict; App retains facts and local state.
