@@ -12,6 +12,7 @@ import { createSignal, type Accessor } from "solid-js";
 import type {
   Command,
   ConflictDecision,
+  FailureDecision,
   FileOutcomeWindow,
   JobErrorWindow,
   JobInfo,
@@ -123,6 +124,8 @@ export interface QueueStore {
     expectedGeneration?: number,
   ) => Promise<void>;
   dismissConflict: () => void;
+  resolveConflictNamed: (jobId: number, name: string, expectedGeneration: number) => Promise<void>;
+  resolveFailure: (jobId: number, decision: FailureDecision, expectedGeneration: number) => Promise<void>;
   reopenConflict: (jobId: number) => void;
 }
 
@@ -468,7 +471,23 @@ export function createQueueStore(deps: {
     expectedGeneration?: number,
   ): Promise<void> {
     await send(resolveConflictCommand(jobId, decision, applyToAll, expectedGeneration));
-    conflict.clearAfterResolve(jobId);
+    clearAnsweredQuestion(jobId, expectedGeneration);
+  }
+
+  function clearAnsweredQuestion(jobId: number, generation?: number): void {
+    if (generation === undefined || jobs().find((job) => job.id === jobId)?.generation === generation) {
+      conflict.clearAfterResolve(jobId);
+    }
+  }
+
+  async function resolveConflictNamed(jobId: number, name: string, expectedGeneration: number): Promise<void> {
+    await send({ ResolveConflictNamed: { job: jobId, name, expected_generation: expectedGeneration } });
+    clearAnsweredQuestion(jobId, expectedGeneration);
+  }
+
+  async function resolveFailure(jobId: number, decision: FailureDecision, expectedGeneration: number): Promise<void> {
+    await send({ ResolveFailure: { job: jobId, decision, expected_generation: expectedGeneration } });
+    clearAnsweredQuestion(jobId, expectedGeneration);
   }
 
   return {
@@ -522,6 +541,8 @@ export function createQueueStore(deps: {
     cancelJob: (id) => send({ CancelJob: { job: id } }),
     runJobAction,
     resolveConflict,
+    resolveConflictNamed,
+    resolveFailure,
     dismissConflict: () => conflict.dismiss(),
     reopenConflict: (jobId) => conflict.reopen(jobId),
   };

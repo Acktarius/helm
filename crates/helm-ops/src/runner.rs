@@ -386,6 +386,15 @@ pub(crate) fn execute_item(
     ctx: &ItemContext<'_>,
     recovered_in_flight: bool,
 ) -> Executed {
+    let outcome = execute_item_inner(item, ctx, recovered_in_flight);
+    capture_incoming(outcome, item, ctx.provider)
+}
+
+fn execute_item_inner(
+    item: &PlanItem,
+    ctx: &ItemContext<'_>,
+    recovered_in_flight: bool,
+) -> Executed {
     if ctx.control.interrupted() {
         return Executed::Interrupted;
     }
@@ -459,6 +468,14 @@ fn already_removed(item: &PlanItem, ctx: &ItemContext<'_>) -> Option<Executed> {
 /// after the full archive blob is ready — cancel/fail before that leaves the
 /// dest absent or with its pre-job bytes (provider staging abandon).
 pub(crate) fn execute_pack_members(items: &[PlanItem], ctx: &ItemContext<'_>) -> Executed {
+    let outcome = execute_pack_members_inner(items, ctx);
+    match items.first() {
+        Some(item) => capture_incoming(outcome, item, ctx.provider),
+        None => outcome,
+    }
+}
+
+fn execute_pack_members_inner(items: &[PlanItem], ctx: &ItemContext<'_>) -> Executed {
     if items.is_empty() {
         return Executed::Failed(VfsError::InvalidInput {
             message: "pack batch has no members".to_owned(),
@@ -831,7 +848,54 @@ fn occupant(provider: &dyn VfsProvider, path: &VPath) -> Option<Collision> {
     Some(Collision {
         existing: meta.file_type,
         size: meta.size,
+        observed: Some(Box::new(collision_facts(&meta))),
+        incoming: None,
     })
+}
+
+fn collision_facts(meta: &helm_vfs::Metadata) -> helm_api::CollisionFacts {
+    use helm_api::FileInformationKind as Kind;
+    helm_api::CollisionFacts {
+        kind: match meta.file_type {
+            FileType::File => Kind::File,
+            FileType::Dir => Kind::Directory,
+            FileType::Symlink { .. } => Kind::Symlink,
+        },
+        size: matches!(meta.file_type, FileType::File).then_some(meta.size),
+        modified: meta.mtime,
+    }
+}
+
+// This runs on the worker, before settlement takes the jobs lock. Never
+// rediscover these facts from a query or after recovering a parked question.
+fn capture_incoming(
+    mut outcome: Executed,
+    item: &PlanItem,
+    provider: &dyn VfsProvider,
+) -> Executed {
+    let Executed::Parked(collision) = &mut outcome else {
+        return outcome;
+    };
+    use helm_api::FileInformationKind as Kind;
+    collision.incoming = match item.action() {
+        ItemAction::CopyFile | ItemAction::MoveEntry => item
+            .source()
+            .and_then(|source| provider.metadata(source).ok())
+            .map(|meta| collision_facts(&meta)),
+        ItemAction::CreateDir | ItemAction::EnsureDir => Some(helm_api::CollisionFacts {
+            kind: Kind::Directory,
+            size: None,
+            modified: None,
+        }),
+        ItemAction::CreateFile | ItemAction::PackMember => Some(helm_api::CollisionFacts {
+            kind: Kind::File,
+            size: (item.action() == ItemAction::CreateFile).then_some(0),
+            modified: None,
+        }),
+        ItemAction::Remove | ItemAction::Trash => None,
+    }
+    .map(Box::new);
+    outcome
 }
 
 /// How a collision resolves under the job's policy.

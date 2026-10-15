@@ -229,7 +229,9 @@ function RowActionButton(props: {
         const resolvedAction = action();
         if (!resolvedAction || captured === undefined) return;
         const command = resolveActivation(captured, props.getCurrentJobId(), resolvedAction);
-        if (command) props.onJobAction(captured, resolvedAction);
+        if (command || (resolvedAction === "reopenConflict" && captured === props.getCurrentJobId())) {
+          props.onJobAction(captured, resolvedAction);
+        }
       }}
     >
       <Show

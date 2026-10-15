@@ -8,11 +8,13 @@
  */
 import { For, Index, Show, createEffect, createSignal, onMount } from "solid-js";
 
-import type { FileOutcomeWindow, JobErrorWindow, JobInfo, Observation, ProviderRecoveryRef } from "../generated/api";
+import type { FailureDecision, FileOutcomeWindow, JobErrorWindow, JobInfo, Observation, ProviderRecoveryRef } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { closeShellDialog } from "../overlays/dialog";
 import { Glyph } from "../overlays/Glyph";
 import { waitingRef } from "./bandText";
+import { CollisionComparison } from "./CollisionComparison";
+import { FailureQuestion } from "./FailureQuestion";
 import { controlsFor, type JobAction } from "./controls";
 import { jobActionBusy, type PendingAction } from "./store";
 import {
@@ -44,6 +46,7 @@ export interface TransferDetailsProps {
   jobErrors?: JobErrorWindow;
   onClose: () => void;
   onAction: (job: JobInfo, action: JobAction) => void;
+  onResolveFailure?: (decision: FailureDecision, observed: JobInfo) => Promise<void>;
   onLoadFileOutcomes: (jobId: number, offset: number, len: number) => void;
   onNeedJobErrors: (jobId: number) => void;
   onAcknowledgeIssues: (jobId: number, version: number) => void;
@@ -222,6 +225,8 @@ export function TransferDetails(props: TransferDetailsProps) {
       </header>
 
       <div class="transfer-details__body">
+        <FailureQuestion job={props.job} onResolve={props.onResolveFailure} />
+        <Show when={props.job.parked_on}>{(facts) => <CollisionComparison collision={facts()} />}</Show>
         <Show when={presented().from || presented().to}>
           <section class="transfer-details__route" aria-label="Route">
             <Show when={presented().from}>

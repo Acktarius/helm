@@ -139,6 +139,16 @@ fn under_ask_the_job_parks_and_overwrite_then_publishes_the_new_content() {
         Collision {
             existing: FileType::File,
             size: THEIRS.len() as u64,
+            incoming: Some(Box::new(helm_api::CollisionFacts {
+                kind: helm_api::FileInformationKind::File,
+                size: Some(MINE.len() as u64),
+                modified: None,
+            })),
+            observed: Some(Box::new(helm_api::CollisionFacts {
+                kind: helm_api::FileInformationKind::File,
+                size: Some(THEIRS.len() as u64),
+                modified: None,
+            })),
         },
         "the conflict details describe what appeared, not what was planned"
     );

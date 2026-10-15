@@ -110,6 +110,7 @@ export function waitingCopy(ref: ProviderRecoveryRef): WaitingCopy {
 
 /** "notes.txt already exists" — OPERATIONS.md's Awaiting decision example. */
 export function conflictReason(job: JobInfo): string | undefined {
+  if (job.parked_failure) return job.parked_failure.reason;
   const target = job.parked_on?.target;
   return target ? `${basename(target)} already exists` : undefined;
 }

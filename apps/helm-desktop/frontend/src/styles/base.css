@@ -4283,9 +4283,7 @@ img.row__icon {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  /* Mounts fresh via `<Show when={props.job} keyed>` for every new parked
-     job, so a plain mount-time entrance (no separate open/close state to
-     track) is all this needs. */
+  /* Mount once per observed question; identical polls retain the form. */
   animation: chrome-entrance var(--motion-slow) var(--ease-out);
 }
 
@@ -4320,6 +4318,58 @@ img.row__icon {
   gap: var(--space-2);
   font-size: var(--text-sm);
   color: var(--text-secondary);
+}
+
+.conflict-card__name {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.conflict-card__failure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.collision-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.collision-comparison h3 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.collision-comparison__path {
+  margin: 0 0 var(--space-2);
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}
+
+.collision-comparison dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+}
+
+.collision-comparison dd {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .collision-comparison { grid-template-columns: 1fr; }
 }
 
 .conflict-card__decisions {

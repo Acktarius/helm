@@ -30,6 +30,9 @@ use crate::layout::{
 use crate::locations::LocationPickerState;
 
 #[cfg(test)]
+#[path = "parked_work_tests.rs"]
+mod parked_work_tests;
+#[cfg(test)]
 #[path = "queued_recovery_fixture.rs"]
 mod queued_recovery_fixture;
 #[path = "transfer_request.rs"]
@@ -95,6 +98,52 @@ struct PaneDetails {
     max_scroll: usize,
 }
 
+fn collision_fact_lines(conflict: &helm_api::JobConflict) -> Vec<String> {
+    let mut lines = Vec::with_capacity(4);
+    for (label, facts) in [
+        ("Incoming", &conflict.incoming),
+        ("Existing", &conflict.existing),
+    ] {
+        let kind = facts.as_ref().map_or("object", |facts| match facts.kind {
+            helm_api::FileInformationKind::File => "file",
+            helm_api::FileInformationKind::Directory => "directory",
+            helm_api::FileInformationKind::Symlink => "symlink",
+            helm_api::FileInformationKind::Other => "object",
+        });
+        let size = facts
+            .as_ref()
+            .and_then(|facts| facts.size)
+            .map_or_else(|| "Unavailable".into(), |size| format!("{size} bytes"));
+        let time = facts
+            .as_ref()
+            .and_then(|facts| facts.modified)
+            .map(|seconds| {
+                let date = presentation::modified(Some(seconds));
+                if date == "-" {
+                    return "Unavailable".into();
+                }
+                let day = seconds.rem_euclid(86_400);
+                format!(
+                    "{date} {:02}:{:02}:{:02} UTC",
+                    day / 3600,
+                    day % 3600 / 60,
+                    day % 60
+                )
+            })
+            .unwrap_or_else(|| "Unavailable".into());
+        lines.push(format!("{label} {kind} size: {size}"));
+        lines.push(format!("{label} modified: {time}"));
+        if label == "Incoming"
+            && facts
+                .as_ref()
+                .is_some_and(|facts| facts.kind == helm_api::FileInformationKind::Symlink)
+        {
+            lines.push("Source symlink metadata; target payload size unavailable.".into());
+        }
+    }
+    lines
+}
+
 struct NameDialog {
     args: serde_json::Value,
     folder: helm_api::FolderTarget,
@@ -125,9 +174,35 @@ struct ConflictDialog {
     job: JobId,
     generation: u64,
     facts: helm_api::JobConflict,
+    decisions: Option<helm_api::ConflictDecisions>,
+    name: Option<String>,
     apply_to_all: bool,
     focus: usize,
     body: SafetyDialog,
+}
+
+impl ConflictDialog {
+    fn available(&self, decision: ConflictDecision) -> bool {
+        self.decisions.as_ref().is_none_or(|choices| {
+            let choice = match decision {
+                ConflictDecision::Overwrite => &choices.overwrite,
+                ConflictDecision::Skip => &choices.skip,
+                ConflictDecision::Rename => &choices.rename,
+                ConflictDecision::Fail => &choices.fail,
+            };
+            *choice == helm_api::DecisionAvailability::Available
+        })
+    }
+
+    fn focus_available(&self, focus: usize) -> bool {
+        match focus {
+            1 => self.available(ConflictDecision::Skip),
+            2 => self.available(ConflictDecision::Overwrite),
+            3 => self.available(ConflictDecision::Rename),
+            4 => self.available(ConflictDecision::Fail),
+            _ => true,
+        }
+    }
 }
 
 impl SafetyDialog {
@@ -395,7 +470,6 @@ pub struct App {
     transfer_owner: u64,
     safety_dialog: Option<SafetyDialog>,
     conflict_dialog: Option<ConflictDialog>,
-    conflict_dismissed: HashSet<JobId>,
     left_scroll: PaneScroll,
     right_scroll: PaneScroll,
     /// Travel hint for the next reveal: cursor commands declare how the
@@ -554,7 +628,6 @@ impl App {
             transfer_owner: 0,
             safety_dialog: None,
             conflict_dialog: None,
-            conflict_dismissed: HashSet::new(),
             left_scroll: PaneScroll::default(),
             right_scroll: PaneScroll::default(),
             active_side: std::cell::Cell::new(PaneSide::Left),
@@ -5583,7 +5656,8 @@ impl App {
             };
             return match self.query_job(id) {
                 Ok(Some(job))
-                    if job.state == JobState::AwaitingDecision && job.parked_on.is_some() =>
+                    if job.state == JobState::AwaitingDecision
+                        && (job.parked_on.is_some() || job.parked_failure.is_some()) =>
                 {
                     self.job_actions_body = Some(SafetyDialog::new(
                         serde_json::Value::Null,
@@ -5605,6 +5679,23 @@ impl App {
                     message: format_api_error(&error),
                 }),
             };
+        }
+
+        if event.code == KeyCode::Char('n')
+            && matches!(
+                self.mode,
+                UiMode::Jobs {
+                    view: JobPanelView::Actions,
+                    ..
+                }
+            )
+        {
+            if let Some(observed) = self.jobs_control_observation().cloned() {
+                if self.open_collision(observed) {
+                    return self.handle_conflict_key(event);
+                }
+            }
+            return FeedOutcome::Ignored;
         }
 
         if matches!(
@@ -5708,6 +5799,19 @@ impl App {
             }
         }
         if event.code == KeyCode::Enter {
+            if matches!(
+                self.mode,
+                UiMode::Jobs {
+                    view: JobPanelView::Actions,
+                    ..
+                }
+            ) {
+                if let Some(observed) = self.jobs_control_observation().cloned() {
+                    if self.open_collision(observed) {
+                        return FeedOutcome::Ignored;
+                    }
+                }
+            }
             self.inspected_job = self.jobs_control_observation().cloned();
             self.job_actions_body = self
                 .inspected_job
@@ -5742,7 +5846,9 @@ impl App {
                 self.run_job_command(command, "job.control")
             });
         }
-        if let KeyCode::Char(key @ ('o' | 's' | 'r' | 'f' | '1' | '2' | '3' | '4')) = event.code {
+        if let KeyCode::Char(key @ ('o' | 's' | 'r' | 'f' | 'a' | 'x' | '1' | '2' | '3' | '4')) =
+            event.code
+        {
             let command = self
                 .jobs_control_observation()
                 .and_then(|job| conflict_job_command(job, key));
@@ -6015,9 +6121,42 @@ impl App {
             _ => return FeedOutcome::Ignored,
         };
 
+        if self
+            .conflict_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.name.is_some())
+        {
+            if event.kind != crossterm::event::KeyEventKind::Press {
+                return FeedOutcome::Ignored;
+            }
+            match event.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => return self.resolve_conflict_name(job),
+                KeyCode::Backspace => {
+                    self.conflict_dialog
+                        .as_mut()
+                        .and_then(|d| d.name.as_mut())
+                        .map(|name| name.pop());
+                    return FeedOutcome::Ignored;
+                }
+                KeyCode::Char(ch)
+                    if !event.modifiers.intersects(
+                        crossterm::event::KeyModifiers::CONTROL
+                            | crossterm::event::KeyModifiers::ALT,
+                    ) =>
+                {
+                    if let Some(name) = self.conflict_dialog.as_mut().and_then(|d| d.name.as_mut())
+                    {
+                        name.push(ch);
+                    }
+                    return FeedOutcome::Ignored;
+                }
+                _ => return FeedOutcome::Ignored,
+            }
+        }
+
         match event.code {
             KeyCode::Esc => {
-                self.conflict_dismissed.insert(job);
                 self.mode = UiMode::Normal;
                 self.conflict_dialog = None;
                 FeedOutcome::ConflictDismissed { job }
@@ -6025,6 +6164,18 @@ impl App {
             KeyCode::Char('a') => {
                 if let Some(dialog) = &mut self.conflict_dialog {
                     dialog.apply_to_all = !dialog.apply_to_all;
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::Char('n') => {
+                if let Some(dialog) = &mut self.conflict_dialog {
+                    if dialog.decisions.as_ref().is_some_and(|choices| {
+                        choices.supplied_name == helm_api::DecisionAvailability::Available
+                    }) {
+                        dialog.name = Some(String::new());
+                        dialog.apply_to_all = false;
+                        dialog.body.error = None;
+                    }
                 }
                 FeedOutcome::Ignored
             }
@@ -6038,6 +6189,13 @@ impl App {
                         if let Some(facts) = info.parked_on {
                             dialog.generation = info.generation;
                             dialog.facts = facts;
+                            dialog.decisions = match info.decisions {
+                                Some(helm_api::ParkedDecisions::Collision(choices)) => {
+                                    Some(choices)
+                                }
+                                _ => None,
+                            };
+                            dialog.name = None;
                             dialog.focus = 0;
                             dialog.apply_to_all = false;
                             dialog.body.error = None;
@@ -6060,8 +6218,13 @@ impl App {
             }
             KeyCode::Tab | KeyCode::BackTab => {
                 if let Some(dialog) = &mut self.conflict_dialog {
-                    dialog.focus =
-                        (dialog.focus + if event.code == KeyCode::Tab { 1 } else { 4 }) % 5;
+                    for _ in 0..5 {
+                        dialog.focus =
+                            (dialog.focus + if event.code == KeyCode::Tab { 1 } else { 4 }) % 5;
+                        if dialog.focus_available(dialog.focus) {
+                            break;
+                        }
+                    }
                 }
                 FeedOutcome::Ignored
             }
@@ -6159,6 +6322,9 @@ impl App {
             .conflict_dialog
             .as_ref()
             .filter(|dialog| dialog.job == job);
+        if captured.is_some_and(|dialog| !dialog.available(decision)) {
+            return FeedOutcome::Ignored;
+        }
         let expected_generation = captured.map(|dialog| dialog.generation);
         let apply_to_all = captured.is_some_and(|dialog| dialog.apply_to_all);
         match self
@@ -6177,7 +6343,6 @@ impl App {
                 Ok(())
             }) {
             Ok(()) => {
-                self.conflict_dismissed.remove(&job);
                 if matches!(self.mode, UiMode::Conflict { job: focused } if focused == job) {
                     self.mode = UiMode::Normal;
                     self.conflict_dialog = None;
@@ -6186,6 +6351,59 @@ impl App {
             }
             Err(err) => {
                 let message = format_typed_api_error(&err);
+                if let Some(dialog) = &mut self.conflict_dialog {
+                    dialog.body.error = Some(message.clone());
+                    dialog.body.scroll = usize::MAX;
+                }
+                FeedOutcome::Failed { message }
+            }
+        }
+    }
+
+    fn open_collision(&mut self, info: JobInfo) -> bool {
+        if info.state != JobState::AwaitingDecision {
+            return false;
+        }
+        let Some(facts) = info.parked_on else {
+            return false;
+        };
+        self.conflict_dialog = Some(ConflictDialog {
+            job: info.id,
+            generation: info.generation,
+            facts,
+            decisions: match info.decisions {
+                Some(helm_api::ParkedDecisions::Collision(choices)) => Some(choices),
+                _ => None,
+            },
+            name: None,
+            apply_to_all: false,
+            focus: 0,
+            body: SafetyDialog::new(serde_json::Value::Null, Some(info.id), String::new()),
+        });
+        self.mode = UiMode::Conflict { job: info.id };
+        true
+    }
+
+    fn resolve_conflict_name(&mut self, job: JobId) -> FeedOutcome {
+        let Some(dialog) = self.conflict_dialog.as_ref().filter(|d| d.job == job) else {
+            return FeedOutcome::Ignored;
+        };
+        let Some(name) = dialog.name.as_ref().filter(|name| !name.is_empty()) else {
+            return FeedOutcome::Ignored;
+        };
+        let command = Command::ResolveConflictNamed(helm_api::NamedConflictResolution {
+            job,
+            name: name.clone(),
+            expected_generation: Some(dialog.generation),
+        });
+        match self.shell.dispatch_command(command) {
+            Ok(_) => {
+                self.conflict_dialog = None;
+                self.mode = UiMode::Normal;
+                self.record_outcome(FeedOutcome::ConflictResolved { job })
+            }
+            Err(error) => {
+                let message = format_typed_api_error(&error);
                 if let Some(dialog) = &mut self.conflict_dialog {
                     dialog.body.error = Some(message.clone());
                     dialog.body.scroll = usize::MAX;
@@ -6550,19 +6768,39 @@ impl App {
             .as_ref()
             .map(|p| p.as_str())
             .unwrap_or("unavailable (no source)");
-        let kind = if dialog.facts.existing_is_dir {
-            "directory"
-        } else {
-            "file"
-        };
-        let fields = [
-            format!("Job #{}",dialog.job.get()),
+        let mut fields = vec![
+            format!("Job #{}", dialog.job.get()),
             format!("Source: {source}"),
-            format!("Destination: {}",dialog.facts.target.as_str()),
-            format!("Existing: {kind}, {} bytes",dialog.facts.existing_size),
-            "Overwrite requests replacement; the engine may refuse it. Skip keeps the destination. Rename asks the engine for another name. Fail records this item's failure. Apply to all affects later conflicts in this job only.".into(),
-            "Source size and source/destination modified times: unavailable.".into(),
+            format!("Destination: {}", dialog.facts.target.as_str()),
         ];
+        fields.extend(collision_fact_lines(&dialog.facts));
+        if let Some(choices) = &dialog.decisions {
+            for (label, choice) in [
+                ("Overwrite", &choices.overwrite),
+                ("Skip", &choices.skip),
+                ("Rename", &choices.rename),
+                ("Fail", &choices.fail),
+                ("Supplied name", &choices.supplied_name),
+            ] {
+                if let helm_api::DecisionAvailability::Unavailable { reason } = choice {
+                    fields.push(format!(
+                        "{label} unavailable: {}",
+                        presentation::escape(reason)
+                    ));
+                }
+            }
+            if choices.supplied_name == helm_api::DecisionAvailability::Available
+                && dialog.name.is_none()
+            {
+                fields.push("n Name: supply a replacement name for this item only.".into());
+            }
+        }
+        if let Some(name) = &dialog.name {
+            fields.push(format!("Replacement name: {}", presentation::escape(name)));
+        }
+        if dialog.name.is_none() {
+            fields.push("Overwrite requests replacement; the engine may refuse it. Skip keeps the destination. Rename asks the engine for another name. Fail records this item's failure. Apply to all affects later conflicts in this job only.".into());
+        }
         let mut lines = fields
             .iter()
             .flat_map(|field| presentation::wrap(field, usize::from(width)))
@@ -6590,8 +6828,17 @@ impl App {
             body,
         );
         let all = if dialog.apply_to_all { "on" } else { "off" };
-        let options = if width >= 40 {
-            format!("a Apply to all: {all} | Tab actions | v Review")
+        let name_hint = if dialog.decisions.as_ref().is_some_and(|choices| {
+            choices.supplied_name == helm_api::DecisionAvailability::Available
+        }) {
+            " | n Name"
+        } else {
+            ""
+        };
+        let options = if dialog.name.is_some() {
+            "Replacement name | Enter Use name | Esc Keep".into()
+        } else if width >= 40 {
+            format!("a Apply to all: {all} | Tab | v Review{name_hint}")
         } else {
             format!("a All: {all} Tab v Review")
         };
@@ -6599,7 +6846,13 @@ impl App {
             Paragraph::new(options).style(theme.muted),
             Rect::new(outer.x, outer.bottom() - 3, width, 1),
         );
+        if dialog.name.is_some() {
+            return;
+        }
         let choice = |focus, wide: &str, compact: &str| {
+            if !dialog.focus_available(focus) {
+                return Span::raw("");
+            }
             let text = if width >= 40 { wide } else { compact };
             if dialog.focus == focus {
                 Span::styled(format!("[{text}]"), theme.cursor)
@@ -9428,19 +9681,84 @@ impl App {
                     } else {
                         "c: Cancel unavailable (terminal)"
                     };
-                    let conflict =
-                        if job.state == JobState::AwaitingDecision && job.parked_on.is_some() {
-                            "o/s/r/f: Overwrite / Skip / Rename / Fail | v Review"
-                        } else {
-                            "o/s/r/f: No parked conflict"
-                        };
                     let observed = self.inspected_job.as_ref().unwrap_or(job);
-                    let facts = observed.parked_on.as_ref().map_or(String::new(), |facts| format!(
-                        "\nObserved conflict, generation {}\nSource: {}\nDestination: {}\nExisting: {} ({} bytes)",
-                        observed.generation,
-                        presentation::escape(facts.source.as_ref().map_or("Unavailable", |path| path.as_str())),
-                        presentation::escape(facts.target.as_str()),
-                        if facts.existing_is_dir { "Directory" } else { "File" }, facts.existing_size));
+                    let failure_controls = failure_controls(observed);
+                    let wide_collision_controls = collision_controls(observed, false);
+                    let conflict = if observed.parked_failure.is_some() {
+                        failure_controls.as_str()
+                    } else if job.state == JobState::AwaitingDecision && job.parked_on.is_some() {
+                        wide_collision_controls.as_str()
+                    } else {
+                        "o/s/r/f: No parked conflict"
+                    };
+                    let mut facts = observed.parked_on.as_ref().map_or(String::new(), |facts| {
+                        format!(
+                            "\nObserved conflict, generation {}\nSource: {}\nDestination: {}\n{}",
+                            observed.generation,
+                            presentation::escape(
+                                facts
+                                    .source
+                                    .as_ref()
+                                    .map_or("Unavailable", |path| path.as_str())
+                            ),
+                            presentation::escape(facts.target.as_str()),
+                            collision_fact_lines(facts).join("\n")
+                        )
+                    });
+                    if let Some(helm_api::ParkedDecisions::Collision(choices)) = &observed.decisions
+                    {
+                        for (label, choice) in [
+                            ("Overwrite", &choices.overwrite),
+                            ("Skip", &choices.skip),
+                            ("Rename", &choices.rename),
+                            ("Fail", &choices.fail),
+                            ("Supplied name", &choices.supplied_name),
+                        ] {
+                            if let helm_api::DecisionAvailability::Unavailable { reason } = choice {
+                                facts.push_str(&format!(
+                                    "\n{label} unavailable: {}",
+                                    presentation::escape(reason)
+                                ));
+                            }
+                        }
+                        if choices.supplied_name == helm_api::DecisionAvailability::Available {
+                            facts.push_str("\nEnter Answer form | n Name (this item only)");
+                        }
+                    }
+                    if let Some(failure) = &observed.parked_failure {
+                        facts.push_str(&format!(
+                            "\nFailure, generation {}\nSource: {}\nDestination: {}\nReason: {}",
+                            observed.generation,
+                            presentation::escape(
+                                failure
+                                    .source
+                                    .as_ref()
+                                    .map_or("Unavailable", |p| p.as_str())
+                            ),
+                            presentation::escape(failure.target.as_str()),
+                            presentation::escape(&failure.reason)
+                        ));
+                        if let Some(helm_api::ParkedDecisions::Failure(choices)) =
+                            &observed.decisions
+                        {
+                            facts.push_str("\nSkip all records remaining failures in this job only. Abort keeps completed work.");
+                            for (label, choice) in [
+                                ("Retry", &choices.retry),
+                                ("Skip", &choices.skip),
+                                ("Skip remaining failures", &choices.skip_all),
+                                ("Abort", &choices.abort),
+                            ] {
+                                if let helm_api::DecisionAvailability::Unavailable { reason } =
+                                    choice
+                                {
+                                    facts.push_str(&format!(
+                                        "\n{label} unavailable: {}",
+                                        presentation::escape(reason)
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     let changed =
                         if observed.generation != job.generation && observed.parked_on.is_some() {
                             "\nConflict changed since review. v Review before choosing."
@@ -9455,7 +9773,15 @@ impl App {
                     let inner = block.inner(area);
                     frame.render_widget(Clear, area);
                     frame.render_widget(block, area);
-                    let footer_height = inner.height.min(3);
+                    let failure_footer = observed
+                        .parked_failure
+                        .as_ref()
+                        .map(|_| format!("{failure_controls}\nv Review | Esc Back"));
+                    let footer_height = inner.height.min(
+                        failure_footer
+                            .as_ref()
+                            .map_or(3, |text| text.lines().count() as u16),
+                    );
                     let body = Rect::new(
                         inner.x,
                         inner.y,
@@ -9493,7 +9819,9 @@ impl App {
                         .style(theme.primary),
                         body,
                     );
-                    let controls = if inner.width < 60 {
+                    let controls = if let Some(controls) = failure_footer {
+                        controls
+                    } else if inner.width < 60 {
                         let primary = if job.awaiting_resume && !job.state.is_terminal() {
                             "p: Resume recovered"
                         } else {
@@ -9508,14 +9836,17 @@ impl App {
                         } else {
                             "No cancel | Esc: Back"
                         };
-                        let conflict =
-                            if job.state == JobState::AwaitingDecision && job.parked_on.is_some() {
-                                "o/s/r/f | v: Review"
-                            } else if job_errors_eligible(job) {
-                                "e: Errors"
-                            } else {
-                                "No conflict"
-                            };
+                        let compact_collision_controls = collision_controls(observed, true);
+                        let conflict = if observed.parked_failure.is_some() {
+                            failure_controls.as_str()
+                        } else if job.state == JobState::AwaitingDecision && job.parked_on.is_some()
+                        {
+                            compact_collision_controls.as_str()
+                        } else if job_errors_eligible(job) {
+                            "e: Errors"
+                        } else {
+                            "No conflict"
+                        };
                         format!("{primary}\n{cancel}\n{conflict}")
                     } else {
                         format!("{primary}\n{cancel}\n{conflict} | Esc: Back")
@@ -9866,58 +10197,9 @@ impl App {
                     }
                 }
             }
-            return;
         }
-        if matches!(
-            self.mode,
-            UiMode::TransferRequest
-                | UiMode::NamePrompt { .. }
-                | UiMode::ConfirmDelete { .. }
-                | UiMode::QuickFilter { .. }
-                | UiMode::Jobs { .. }
-                | UiMode::Viewer
-                | UiMode::ViewerGoto
-                | UiMode::Search
-                | UiMode::Palette
-                | UiMode::Connections
-                | UiMode::Locations
-                | UiMode::PaneDetails
-        ) {
-            return;
-        }
-
-        let Ok(window) = self.query_queue_window(QueueView::Active, 0, 2) else {
-            return;
-        };
-
-        let parked: Vec<&JobInfo> = window
-            .jobs
-            .iter()
-            .filter(|j| j.state == JobState::AwaitingDecision)
-            .collect();
-
-        self.conflict_dismissed
-            .retain(|id| parked.iter().any(|j| j.id == *id));
-
-        if matches!(self.mode, UiMode::Normal) {
-            if let Some(info) = parked
-                .iter()
-                .find(|j| !self.conflict_dismissed.contains(&j.id) && j.parked_on.is_some())
-            {
-                let Some(facts) = info.parked_on.clone() else {
-                    return;
-                };
-                self.conflict_dialog = Some(ConflictDialog {
-                    job: info.id,
-                    generation: info.generation,
-                    facts,
-                    apply_to_all: false,
-                    focus: 0,
-                    body: SafetyDialog::new(serde_json::Value::Null, Some(info.id), String::new()),
-                });
-                self.mode = UiMode::Conflict { job: info.id };
-            }
-        }
+        // Automatic attention stays in the ordinary queue band. Only an
+        // explicit Actions review may give this answer form keyboard focus.
     }
 
     fn queue_surface_visible(&self) -> bool {
@@ -10796,6 +11078,53 @@ fn job_state_marker(job: &JobInfo) -> &'static str {
 
 fn job_errors_eligible(job: &JobInfo) -> bool {
     job.failure_count > 0 || matches!(job.state, JobState::Failed | JobState::CompletedWithErrors)
+}
+
+fn collision_controls(job: &JobInfo, compact: bool) -> String {
+    let actions = [
+        ('o', "Overwrite"),
+        ('s', "Skip"),
+        ('r', "Rename"),
+        ('f', "Fail"),
+    ]
+    .into_iter()
+    .filter(|(key, _)| conflict_job_command(job, *key).is_some())
+    .collect::<Vec<_>>();
+    let keys = actions
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    if compact {
+        format!("{keys} | v: Review")
+    } else {
+        format!(
+            "{keys}: {} | v Review",
+            actions
+                .iter()
+                .map(|(_, label)| *label)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        )
+    }
+}
+
+fn failure_controls(job: &JobInfo) -> String {
+    let Some(helm_api::ParkedDecisions::Failure(choices)) = &job.decisions else {
+        return "Decisions unavailable | v Review".into();
+    };
+    [
+        ("r Retry", &choices.retry),
+        ("s Skip", &choices.skip),
+        ("a Skip all", &choices.skip_all),
+        ("x Abort", &choices.abort),
+    ]
+    .into_iter()
+    .filter_map(|(label, choice)| {
+        (*choice == helm_api::DecisionAvailability::Available).then_some(label)
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 fn job_detail_text(job: &JobInfo) -> String {
@@ -18736,6 +19065,17 @@ theme = \"dark\"
         terminal.backend().buffer().clone()
     }
 
+    fn open_conflict_on(app: &mut App, id: JobId) {
+        use crossterm::event::{KeyCode, KeyEvent};
+        open_panel_on(app, id);
+        render_buffer(app, 120, 36);
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        render_buffer(app, 120, 36);
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        render_buffer(app, 120, 36);
+        assert_eq!(app.mode(), &UiMode::Conflict { job: id });
+    }
+
     #[test]
     fn workspace_symlinks_have_ascii_text_meaning_in_narrow_and_extended_columns() {
         let theme = TuiTheme::from_choice(ThemeChoice::System);
@@ -21560,7 +21900,6 @@ theme = \"dark\"
         assert_eq!(app.query_counts().jobs, 0, "Jobs must use a bounded page");
         assert!(app.query_counts().queue_rows_requested <= 128 * 4);
         app.mode = UiMode::Normal;
-        app.conflict_dismissed.extend(ids.iter().copied());
         app.handle_chord(Chord::from_str("Ctrl+Q").expect("quick view"));
         app.reset_query_counts();
         render_buffer(&mut app, 80, 24);
@@ -21852,7 +22191,6 @@ theme = \"dark\"
             );
         }
         app.mode = UiMode::Normal;
-        app.conflict_dismissed.extend(ids.iter().copied());
         let compact = buffer_text(&render_buffer(&mut app, 80, 24));
         assert!(
             compact.contains("+1 unfinished"),
@@ -22766,7 +23104,8 @@ theme = \"dark\"
         assert_eq!(read(&sibling_paths[1]), sibling_target);
 
         render_buffer(&mut app, 120, 36);
-        for _ in 0..2 {
+        for parked in [id, sibling] {
+            open_conflict_on(&mut app, parked);
             assert!(matches!(app.mode(), UiMode::Conflict { .. }));
             app.handle_key(KeyEvent::from(KeyCode::Esc));
             render_buffer(&mut app, 120, 36);
@@ -22803,7 +23142,7 @@ theme = \"dark\"
             "Observed conflict, generation {}",
             parked.generation
         )));
-        assert!(wide.contains(&format!("Existing: File ({} bytes)", target_bytes.len())));
+        assert!(wide.contains(&format!("Existing file size: {} bytes", target_bytes.len())));
 
         for (width, height) in [(80, 24), (60, 20), (24, 10), (120, 36)] {
             app.handle_resize(width, height);
@@ -22855,7 +23194,7 @@ theme = \"dark\"
                 &source_field,
                 &target_field,
                 &format!("Observed conflict, generation {}", parked.generation),
-                &format!("Existing: File ({} bytes)", target_bytes.len()),
+                &format!("Existing file size: {} bytes", target_bytes.len()),
             ] {
                 let expected = presentation::wrap(field, usize::from(width - 2))
                     .iter()
@@ -22988,8 +23327,9 @@ theme = \"dark\"
             let sibling_before =
                 wait_for_job(&app, sibling, |state| state == JobState::AwaitingDecision);
             render_buffer(&mut app, 120, 36);
-            // Ordinary browse paint opens parked-conflict dialogs; dismiss both first.
-            for _ in 0..2 {
+            // Explicitly inspect and dismiss both questions before the consent test.
+            for parked in [id, sibling] {
+                open_conflict_on(&mut app, parked);
                 assert!(matches!(app.mode(), UiMode::Conflict { .. }));
                 app.handle_key(KeyEvent::from(KeyCode::Esc));
                 render_buffer(&mut app, 120, 36);
@@ -23031,7 +23371,8 @@ theme = \"dark\"
                             "Observed conflict, generation {}",
                             first.generation
                         ))
-                        && painted_b.contains(&format!("File ({} bytes)", targets[0].len())),
+                        && painted_b
+                            .contains(&format!("Existing file size: {} bytes", targets[0].len())),
                     "complete painted b: {painted_b}"
                 );
             } else {
@@ -23110,7 +23451,7 @@ theme = \"dark\"
                 !errors.contains(&format!(
                     "Observed conflict, generation {}",
                     second.generation
-                )) && !errors.contains(&format!("File ({} bytes)", targets[1].len())),
+                )) && !errors.contains(&format!("Existing file size: {} bytes", targets[1].len())),
                 "Errors omits current collision generation/kind/size: {errors}"
             );
             eprintln!(
@@ -23138,7 +23479,7 @@ theme = \"dark\"
                     ));
                 }
                 assert!(
-                    !resized.contains(&format!("File ({} bytes)", targets[1].len())),
+                    !resized.contains(&format!("Existing file size: {} bytes", targets[1].len())),
                     "no full c context at {width}x{height}: {resized}"
                 );
                 if width == 24 {
@@ -23224,7 +23565,8 @@ theme = \"dark\"
                         "Observed conflict, generation {}",
                         second.generation
                     ))
-                    && reviewed.contains(&format!("File ({} bytes)", targets[1].len())),
+                    && reviewed
+                        .contains(&format!("Existing file size: {} bytes", targets[1].len())),
                 "explicit same-ID full facts: {reviewed}"
             );
             assert!(matches!(
@@ -24427,7 +24769,8 @@ theme = \"dark\"
             let sibling_before =
                 wait_for_job(&app, sibling, |state| state == JobState::AwaitingDecision);
             render_buffer(&mut app, 120, 36);
-            for _ in 0..2 {
+            for parked in [id, sibling] {
+                open_conflict_on(&mut app, parked);
                 assert!(matches!(app.mode(), UiMode::Conflict { .. }));
                 app.handle_key(KeyEvent::from(KeyCode::Esc));
                 render_buffer(&mut app, 120, 36);
@@ -24456,7 +24799,8 @@ theme = \"dark\"
                     reviewed_b.contains(&format!(
                         "Observed conflict, generation {}",
                         first.generation
-                    )) && reviewed_b.contains(&format!("File ({} bytes)", targets[0].len())),
+                    )) && reviewed_b
+                        .contains(&format!("Existing file size: {} bytes", targets[0].len())),
                     "complete b before own Skip: {reviewed_b}"
                 );
                 app.job_command_interleave = Some(|app, id| {
@@ -24520,7 +24864,8 @@ theme = \"dark\"
                 !repainted.contains(&format!(
                     "Observed conflict, generation {}",
                     second.generation
-                )) && !repainted.contains(&format!("File ({} bytes)", targets[1].len())),
+                )) && !repainted
+                    .contains(&format!("Existing file size: {} bytes", targets[1].len())),
                 "List lacks complete c review: {repainted}"
             );
             assert_eq!(app.query_counts().jobs, 0);
@@ -24604,7 +24949,8 @@ theme = \"dark\"
                         "Observed conflict, generation {}",
                         second.generation
                     ))
-                    && reviewed.contains(&format!("File ({} bytes)", targets[1].len())),
+                    && reviewed
+                        .contains(&format!("Existing file size: {} bytes", targets[1].len())),
                 "explicit full c facts: {reviewed}"
             );
             assert!(matches!(
@@ -26924,6 +27270,7 @@ theme = \"dark\"
             let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
             let id = submit_copy_job(&app, &source, &destination);
             wait_for_job(&app, id, |s| s == JobState::AwaitingDecision);
+            open_conflict_on(&mut app, id);
             render_buffer(&mut app, 80, 24);
             let captured = app
                 .conflict_dialog
@@ -26995,6 +27342,7 @@ theme = \"dark\"
         let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
         let id = submit_copy_job(&app, &source, &destination);
         wait_for_job(&app, id, |s| s == JobState::AwaitingDecision);
+        open_conflict_on(&mut app, id);
         render_buffer(&mut app, 80, 24);
         let facts = app.conflict_dialog.as_ref().expect("dialog").facts.clone();
         app.handle_key(KeyEvent::from(KeyCode::Char('a')));
@@ -27045,6 +27393,47 @@ theme = \"dark\"
     }
 
     #[test]
+    fn collision_facts_6_1_tui_renders_real_observation() {
+        let root = tempfile::tempdir().expect("root");
+        let destination = root.path().join("destination");
+        std::fs::create_dir_all(&destination).expect("destination");
+        let source = root.path().join("facts.txt");
+        let payload = b"incoming real file";
+        let occupant = b"larger existing destination payload";
+        std::fs::write(&source, payload).expect("source");
+        std::fs::write(destination.join("facts.txt"), occupant).expect("occupant");
+        let mut app = crate::test_support::open_isolated_app_with_queue(
+            root.path(),
+            &root.path().join("queue"),
+        );
+        let id = submit_copy_job(&app, &source, &destination);
+        let observed = wait_for_job(&app, id, |s| s == JobState::AwaitingDecision);
+        open_conflict_on(&mut app, id);
+        let text = buffer_text(&render_buffer(&mut app, 120, 36));
+        assert!(
+            text.contains(&format!("Incoming file size: {} bytes", payload.len())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("Existing file size: {} bytes", occupant.len())),
+            "{text}"
+        );
+        assert!(!text.contains("modified times: unavailable"), "{text}");
+        assert!(
+            text.contains("Incoming modified:") && text.contains("Existing modified:"),
+            "{text}"
+        );
+        assert_eq!(
+            app.conflict_dialog.as_ref().unwrap().generation,
+            observed.generation
+        );
+        assert_eq!(
+            std::fs::read(destination.join("facts.txt")).unwrap(),
+            occupant
+        );
+    }
+
+    #[test]
     fn conflict_dialog_body_actions_resize_and_input_ownership() {
         use crossterm::event::{KeyCode, KeyEvent};
         let root = tempfile::tempdir().expect("root");
@@ -27061,11 +27450,31 @@ theme = \"dark\"
         let source = source_dir.join("inspect.txt");
         let target = destination.join("inspect.txt");
         std::fs::write(&source, b"source payload").expect("source");
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .expect("source handle")
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH - std::time::Duration::from_secs(86_401)),
+            )
+            .expect("pre-epoch source time");
         let original = b"different existing destination";
         std::fs::write(&target, original).expect("target");
         let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
         let id = submit_copy_job(&app, &source, &destination);
         let facts = wait_for_job(&app, id, |s| s == JobState::AwaitingDecision).parked_on;
+        open_conflict_on(&mut app, id);
+        assert_eq!(
+            facts
+                .as_ref()
+                .expect("collision")
+                .incoming
+                .as_ref()
+                .expect("source facts")
+                .modified,
+            None
+        );
         for (width, height) in [(120, 36), (80, 24), (60, 20), (24, 6)] {
             app.reset_query_counts();
             let text = buffer_text(&render_buffer(&mut app, width, height));
@@ -27108,9 +27517,34 @@ theme = \"dark\"
             assert_eq!(std::fs::read(&target).expect("retained"), original);
         }
         app.handle_key(KeyEvent::from(KeyCode::End));
-        let text = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert_eq!(
+            app.conflict_dialog.as_ref().expect("end").body.scroll,
+            app.conflict_dialog.as_ref().expect("end").body.max_scroll
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Home));
+        let mut text = String::new();
+        loop {
+            let buffer = render_buffer(&mut app, 24, 6);
+            for y in 1..3 {
+                let row = (0..24)
+                    .map(|x| buffer.cell((x, y)).expect("body cell").symbol())
+                    .collect::<String>();
+                text.push_str(row.trim_end());
+            }
+            let body = &app.conflict_dialog.as_ref().expect("observed body").body;
+            if body.scroll == body.max_scroll {
+                break;
+            }
+            let before = body.scroll;
+            app.handle_key(KeyEvent::from(KeyCode::PageDown));
+            assert!(app.conflict_dialog.as_ref().expect("paged").body.scroll > before);
+        }
         assert!(
-            text.contains("unavailable"),
+            text.chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_ascii_lowercase()
+                .contains("unavailable"),
             "honest absent facts inspectable: {text}"
         );
         app.reset_query_counts();
@@ -27136,8 +27570,18 @@ theme = \"dark\"
                 "/{}TARGET_END",
                 "界-e\u{301}-😀-\u{1b}[31m-\t-path/".repeat(20)
             )),
-            existing_is_dir: true,
+            existing_is_dir: false,
             existing_size: 123,
+            incoming: Some(helm_api::CollisionFacts {
+                kind: helm_api::FileInformationKind::Directory,
+                size: None,
+                modified: None,
+            }),
+            existing: Some(helm_api::CollisionFacts {
+                kind: helm_api::FileInformationKind::File,
+                size: Some(123),
+                modified: None,
+            }),
         };
         app.mode = UiMode::Conflict {
             job: JobId::new(u64::MAX),
@@ -27146,6 +27590,8 @@ theme = \"dark\"
             job: JobId::new(u64::MAX),
             generation: 7,
             facts: facts.clone(),
+            decisions: None,
+            name: None,
             apply_to_all: true,
             focus: 0,
             body: SafetyDialog::new(serde_json::Value::Null, None, String::new()),
@@ -27285,6 +27731,7 @@ theme = \"dark\"
             other => panic!("job: {other:?}"),
         };
         wait_for_job(&app, id, |s| s == JobState::AwaitingDecision);
+        open_conflict_on(&mut app, id);
         render_buffer(&mut app, 80, 24);
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Enter)),
@@ -27327,6 +27774,7 @@ theme = \"dark\"
         let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
         let live = submit_copy_job(&app, &source, &destination);
         let live_info = wait_for_job(&app, live, |s| s == JobState::AwaitingDecision);
+        open_conflict_on(&mut app, live);
         render_buffer(&mut app, 80, 24);
         // Inject only an unavailable addressed ID; the query and refusal are
         // real, and a distinct actual parked job must never become a fallback.
@@ -27417,6 +27865,7 @@ theme = \"dark\"
             other => panic!("expected job: {other:?}"),
         };
         let first = wait_for_job(&app, id, |state| state == JobState::AwaitingDecision);
+        open_conflict_on(&mut app, id);
         render_buffer(&mut app, 80, 24);
         assert_eq!(app.mode(), &UiMode::Conflict { job: id });
         // A second ordinary consumer answers the displayed question. The worker
@@ -27594,7 +28043,7 @@ theme = \"dark\"
 
         let conflict_id = submit_copy(&app, &src.join("conflict.txt"), &dst, ConflictPolicy::Ask);
         wait_job(&app, conflict_id, |s| s == JobState::AwaitingDecision);
-
+        open_conflict_on(&mut app, conflict_id);
         render_buffer(&mut app, 120, 24);
         assert!(matches!(app.mode(), UiMode::Conflict { .. }));
 
@@ -27705,7 +28154,7 @@ theme = \"dark\"
         let mut app = open_with_queue(&src, &queue);
         let conflict_id = submit_copy(&app, &src.join("park.txt"), &dst, ConflictPolicy::Ask);
         wait_job(&app, conflict_id, |s| s == JobState::AwaitingDecision);
-
+        open_conflict_on(&mut app, conflict_id);
         render_buffer(&mut app, 120, 24);
         assert!(matches!(app.mode(), UiMode::Conflict { .. }));
 

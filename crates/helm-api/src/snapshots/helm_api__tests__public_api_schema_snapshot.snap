@@ -1962,6 +1962,33 @@ expression: rendered
         }
       ]
     },
+    "CollisionFacts": {
+      "description": "Facts captured for one side of a collision. None means unavailable. Size describes a regular file's payload, never a directory tree or link target. Modification time is signed Unix epoch seconds, as reported by the provider.",
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/FileInformationKind"
+        },
+        "modified": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "Command": {
       "description": "Imperative frontend commands (fire-and-forget or await).\n\nEvery variant other than [`Command::Execute`] acts on the workspace's currently active pane's active tab — the same \"current context\" a keybinding acts on. A frontend that wants to act on a specific, possibly-inactive tab first switches to it (`Execute` with a tab/pane-switching command id), then dispatches.",
       "oneOf": [
@@ -8162,6 +8189,18 @@ expression: rendered
         "target"
       ],
       "properties": {
+        "existing": {
+          "description": "Observed destination facts. Old records retain known regular-file size, with modification time unavailable.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CollisionFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "existing_is_dir": {
           "description": "Whether what is in the way is a directory — replacing a file and replacing a directory are not the same decision.",
           "type": "boolean"
@@ -8171,6 +8210,18 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "incoming": {
+          "description": "Incoming item facts: source metadata, or known output facts for creation/pack. Absent on old records.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CollisionFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "source": {
           "description": "The plan item's source path, when the action has one (copy/move). Absent for mkdir-style parks that have no source.",

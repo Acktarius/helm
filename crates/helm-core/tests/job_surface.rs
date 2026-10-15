@@ -44,6 +44,51 @@ fn rp(path: &str) -> VPathRepr {
     VPathRepr::from(path)
 }
 
+#[test]
+fn collision_facts_6_1_public_query_preserves_observation_without_provider_work() {
+    let vfs = three_collisions();
+    let reported_times = (-1, 86_401);
+    let provider = Arc::new(GatedProvider {
+        inner: vfs.clone(),
+        gate: Gate::new(u64::MAX),
+        reported_times: Some(reported_times),
+    });
+    let mut wire = Wire::with_engine(&vfs, provider);
+    let id = wire.submit(copy_three(), ConflictPolicy::Ask);
+    until("collision facts question", || {
+        wire.state(id) == JobState::AwaitingDecision
+    });
+    let first = wire.job(id);
+    let source = read(&vfs, "/a.txt");
+    let existing = read(&vfs, "/dst/a.txt");
+    let encoded = serde_json::to_value(first.parked_on.as_ref().unwrap()).unwrap();
+    assert_eq!(encoded["incoming"]["size"], source.len() as u64);
+    assert_eq!(encoded["existing"]["size"], existing.len() as u64);
+    assert_eq!(encoded["incoming"]["kind"], "File");
+    assert_eq!(encoded["incoming"]["modified"], reported_times.0);
+    assert_eq!(encoded["existing"]["modified"], reported_times.1);
+    vfs.schedule(helm_testkit::FaultRule::delay(
+        helm_testkit::OpKind::Metadata,
+        Duration::ZERO,
+    ));
+    for _ in 0..3 {
+        assert_eq!(wire.job(id).parked_on, first.parked_on);
+    }
+    assert!(vfs
+        .fault_reports()
+        .iter()
+        .all(|report| report.calls_seen == 0));
+    wire.send(Command::ResolveConflict {
+        job: id,
+        decision: ConflictDecision::Skip,
+        apply_to_all: true,
+        expected_generation: Some(first.generation),
+    })
+    .unwrap();
+    until("actual skip", || wire.state(id).is_terminal());
+    assert_eq!(read(&vfs, "/dst/a.txt"), existing);
+}
+
 /// A mount table serving `vfs` at the root.
 fn mounts(vfs: Arc<dyn VfsProvider + Send + Sync>) -> MountTable {
     let mut table = MountTable::new();
@@ -276,6 +321,7 @@ impl Gate {
 struct GatedProvider {
     inner: Arc<FakeVfs>,
     gate: Arc<Gate>,
+    reported_times: Option<(i64, i64)>,
 }
 
 impl VfsProvider for GatedProvider {
@@ -284,7 +330,15 @@ impl VfsProvider for GatedProvider {
     }
 
     fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
-        self.inner.metadata(path)
+        let mut meta = self.inner.metadata(path)?;
+        if let Some((source, destination)) = self.reported_times {
+            meta.mtime = match path.display().as_str() {
+                "/a.txt" => Some(source),
+                "/dst/a.txt" => Some(destination),
+                _ => meta.mtime,
+            };
+        }
+        Ok(meta)
     }
 
     fn list(&self, path: &VPath, opts: ListOptions) -> Result<helm_vfs::ListingStream, VfsError> {
@@ -331,6 +385,7 @@ fn gated(vfs: &Arc<FakeVfs>, allow: u64) -> (Arc<dyn VfsProvider + Send + Sync>,
     let provider = Arc::new(GatedProvider {
         inner: Arc::clone(vfs),
         gate: Arc::clone(&gate),
+        reported_times: None,
     });
     (provider as Arc<dyn VfsProvider + Send + Sync>, gate)
 }
@@ -559,6 +614,54 @@ fn an_unknown_job_id_answers_none_for_the_query_and_fails_for_the_commands() {
     }
 }
 
+fn paused_copy_before_reopen(
+    provider: Arc<dyn VfsProvider + Send + Sync>,
+    directory: &std::path::Path,
+) -> JobId {
+    let (arrived, arrivals) = std::sync::mpsc::channel();
+    let (release, releases) = std::sync::mpsc::channel();
+    let releases = Mutex::new(releases);
+    let journal = helm_ops::Journal::open(directory.join("queue.jsonl")).expect("journal");
+    let engine = Arc::new(
+        helm_ops::Engine::open(provider, journal, move |event| {
+            if event.generation == 1 {
+                arrived.send(event.job).expect("initial event");
+                releases
+                    .lock()
+                    .expect("gate")
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("release");
+            }
+        })
+        .expect("engine"),
+    );
+    let submitter = engine.clone();
+    let thread = std::thread::spawn(move || {
+        submitter.submit(helm_ops::JobSpec::new(
+            helm_ops::JobRequest::Copy {
+                sources: vec![vp("/a.txt")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Ask,
+        ))
+    });
+    let id = arrivals
+        .recv_timeout(Duration::from_secs(30))
+        .expect("submission boundary");
+    engine.pause(id).expect("pause before worker admission");
+    release.send(()).expect("release submission");
+    assert_eq!(thread.join().expect("submitter").expect("submit"), id);
+    until("paused producer", || {
+        engine.job(id).unwrap().state == JobState::Paused
+    });
+    let paused = engine.job(id).expect("paused job");
+    assert!(paused.parked_on.is_none());
+    assert!(paused.parked_failure.is_none());
+    assert_eq!(paused.progress.items_done, 0);
+    drop(engine);
+    id
+}
+
 /// Recovered work is `Queued`, not `Paused`: `ResumeJob` must refuse it, and
 /// only `ResumeRecovered` may start it — the frontend-api / FINDING-7 wire.
 ///
@@ -577,26 +680,7 @@ fn a_recovered_queued_job_resumes_only_via_resume_recovered() {
     );
     let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
 
-    let id = {
-        let journal = helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("journal");
-        let engine =
-            helm_ops::Engine::open(Arc::clone(&provider), journal, |_| {}).expect("engine");
-        let id = engine
-            .submit(helm_ops::JobSpec::new(
-                helm_ops::JobRequest::Copy {
-                    sources: vec![vp("/a.txt")],
-                    destination: vp("/dst"),
-                },
-                ConflictPolicy::Ask,
-            ))
-            .expect("submit");
-        assert_eq!(
-            engine.wait(id),
-            Some(JobState::AwaitingDecision),
-            "the first process parks so the journal holds unfinished work"
-        );
-        id
-    };
+    let id = paused_copy_before_reopen(provider.clone(), dir.path());
 
     let mut wire = Wire::with_reopened_engine(&vfs, provider, dir.path());
     assert_eq!(
@@ -663,26 +747,7 @@ fn execute_queue_resume_recovered_starts_the_named_recovered_job() {
     );
     let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
 
-    let id = {
-        let journal = helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("journal");
-        let engine =
-            helm_ops::Engine::open(Arc::clone(&provider), journal, |_| {}).expect("engine");
-        let id = engine
-            .submit(helm_ops::JobSpec::new(
-                helm_ops::JobRequest::Copy {
-                    sources: vec![vp("/a.txt")],
-                    destination: vp("/dst"),
-                },
-                ConflictPolicy::Ask,
-            ))
-            .expect("submit");
-        assert_eq!(
-            engine.wait(id),
-            Some(JobState::AwaitingDecision),
-            "the first process parks so the journal holds unfinished work"
-        );
-        id
-    };
+    let id = paused_copy_before_reopen(provider.clone(), dir.path());
 
     let mut wire = Wire::with_reopened_engine(&vfs, provider, dir.path());
     assert_eq!(wire.state(id), JobState::Queued);
@@ -728,22 +793,7 @@ fn execute_queue_resume_recovered_without_job_id_is_refused() {
     );
     let provider = Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>;
 
-    let id = {
-        let journal = helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("journal");
-        let engine =
-            helm_ops::Engine::open(Arc::clone(&provider), journal, |_| {}).expect("engine");
-        let id = engine
-            .submit(helm_ops::JobSpec::new(
-                helm_ops::JobRequest::Copy {
-                    sources: vec![vp("/a.txt")],
-                    destination: vp("/dst"),
-                },
-                ConflictPolicy::Ask,
-            ))
-            .expect("submit");
-        assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
-        id
-    };
+    let id = paused_copy_before_reopen(provider.clone(), dir.path());
 
     let mut wire = Wire::with_reopened_engine(&vfs, provider, dir.path());
     assert_eq!(wire.state(id), JobState::Queued);

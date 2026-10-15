@@ -26,9 +26,9 @@ export function formatConflictBody(collision: JobConflict | null | undefined): s
   const kind = collision.existing_is_dir ? " (directory)" : "";
   const dest = `destination ${collision.target}${kind}`;
   if (collision.source) {
-    return `Source ${collision.source} collides with ${dest} — ${collision.existing_size} bytes.`;
+    return `Source ${collision.source} collides with ${dest}.`;
   }
-  return `Destination ${collision.target}${kind} already exists — ${collision.existing_size} bytes.`;
+  return `Destination ${collision.target}${kind} already exists.`;
 }
 
 export function createConflictFocus(): ConflictFocus {

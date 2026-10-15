@@ -3152,22 +3152,17 @@ fn to_api_job_progress(progress: helm_ops::Progress) -> JobProgress {
 
 /// Map the engine's [`helm_ops::ParkedConflict`] onto the wire's [`JobConflict`].
 ///
-/// The wire narrows [`FileType`] to one bool on purpose — replacing a file and
-/// replacing a directory are not the same decision, and that is the only
-/// distinction a conflict prompt acts on. `FileType::Dir` is the only kind
-/// mapped to `true`, matching [`helm_vfs::Metadata::is_dir`], which documents
-/// the same choice: a symlink pointing at a directory is not a directory. So a
-/// symlink in the way reports `existing_is_dir: false` — true as far as it
-/// goes (it is not a directory, and removing it destroys no contents), but it
-/// is not distinguishable on the wire from an ordinary file. Recorded here
-/// rather than fixed by inventing a third state: the wire shape is pinned by
-/// the v3 snapshot, and widening it is a change with its own argument to make.
+/// Keep the legacy directory/size fields while mapping the bounded captured
+/// facts. This performs no provider work; symlink and directory sizes are not
+/// regular-file payload sizes, and old records have no incoming/time facts.
 fn to_api_job_conflict(parked: &helm_ops::ParkedConflict) -> JobConflict {
     JobConflict {
         source: parked.source.as_deref().map(VPathRepr::from),
         target: VPathRepr::from(parked.target.as_str()),
         existing_is_dir: matches!(parked.collision.existing, FileType::Dir),
         existing_size: parked.collision.size,
+        incoming: parked.collision.incoming.as_deref().cloned(),
+        existing: parked.collision.observed.as_deref().cloned(),
     }
 }
 

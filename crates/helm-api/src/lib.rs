@@ -4994,6 +4994,16 @@ pub struct JobProgress {
     pub bytes_total: u64,
 }
 
+/// Facts captured for one side of a collision. None means unavailable.
+/// Size describes a regular file's payload, never a directory tree or link target.
+/// Modification time is signed Unix epoch seconds, as reported by the provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CollisionFacts {
+    pub kind: FileInformationKind,
+    pub size: Option<u64>,
+    pub modified: Option<i64>,
+}
+
 /// The collision a job is parked on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobConflict {
@@ -5007,6 +5017,14 @@ pub struct JobConflict {
     pub existing_is_dir: bool,
     /// Its size, so a frontend can show what is about to be lost.
     pub existing_size: u64,
+    /// Incoming item facts: source metadata, or known output facts for creation/pack.
+    /// Absent on old records.
+    #[serde(default)]
+    pub incoming: Option<CollisionFacts>,
+    /// Observed destination facts. Old records retain known regular-file size,
+    /// with modification time unavailable.
+    #[serde(default)]
+    pub existing: Option<CollisionFacts>,
 }
 
 /// Everything a caller can learn about one job in a bounded payload.
@@ -7493,6 +7511,8 @@ mod tests {
                     target: VPathRepr::from("/dst/a.txt"),
                     existing_is_dir: false,
                     existing_size: 12,
+                    incoming: None,
+                    existing: None,
                 }),
                 parked_failure: None,
                 decisions: None,
@@ -8305,6 +8325,8 @@ mod tests {
                 target: VPathRepr::from("/dst/a.txt"),
                 existing_is_dir: false,
                 existing_size: 9,
+                incoming: None,
+                existing: None,
             }),
             awaiting_resume: false,
             parked_failure: None,

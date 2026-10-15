@@ -334,6 +334,8 @@ fn look_for_collision(provider: &dyn VfsProvider, path: &VPath) -> Option<Collis
     Some(Collision {
         existing: meta.file_type,
         size: meta.size,
+        incoming: None,
+        observed: None,
     })
 }
 
@@ -617,6 +619,8 @@ impl KnownEntries {
                         let collision = Collision {
                             existing: meta.file_type,
                             size: meta.size,
+                            incoming: None,
+                            observed: None,
                         };
                         (name, collision)
                     })

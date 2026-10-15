@@ -8,9 +8,9 @@ export function QueueConflictCard(props: { job: JobInfo | null | undefined; queu
     <ConflictCard
       job={props.job}
       onDismiss={() => props.queue.dismissConflict()}
-      onResolve={(decision, applyToAll, observed) => {
-        void props.queue.resolveConflict(observed.id, decision, applyToAll, observed.generation);
-      }}
+      onResolve={(decision, applyToAll, observed) => props.queue.resolveConflict(observed.id, decision, applyToAll, observed.generation)}
+      onResolveNamed={(name, observed) => props.queue.resolveConflictNamed(observed.id, name, observed.generation)}
+      onResolveFailure={(decision, observed) => props.queue.resolveFailure(observed.id, decision, observed.generation)}
     />
   );
 }

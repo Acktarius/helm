@@ -212,6 +212,9 @@ pub struct Collision {
     pub existing: FileType,
     /// Its size, for a frontend that wants to show what is about to be lost.
     pub size: u64,
+    /// Facts observed by the worker for this exact question, absent on old journals.
+    pub observed: Option<Box<helm_api::CollisionFacts>>,
+    pub incoming: Option<Box<helm_api::CollisionFacts>>,
 }
 
 /// The collision a job is parked on, with both sides of the conflict named.
@@ -797,6 +800,8 @@ mod tests {
         let collision = Collision {
             existing: FileType::File,
             size: 7,
+            incoming: None,
+            observed: None,
         };
         let plan = Plan::new(
             vec![

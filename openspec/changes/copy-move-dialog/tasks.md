@@ -31,10 +31,10 @@
 
 ## 6. Extend the parked-job surfaces
 
-- [ ] 6.1 Present both sides of a collision with size and, where reported, modification time, showing an unreportable field as unavailable.
-- [ ] 6.2 Add the typed-name resolution to the conflict presentation without offering apply-to-all alongside it.
-- [ ] 6.3 Present a job parked on a failure with the same prominence as a collision — attention count, drawer link, details dialog — offering only the decisions the engine reports as available.
-- [ ] 6.4 Prove that presenting or dismissing either kind of parked job leaves the workspace usable and the job resolvable.
+- [x] 6.1 Present both sides of a collision with size and, where reported, modification time, showing an unreportable field as unavailable.
+- [x] 6.2 Add the typed-name resolution to the conflict presentation without offering apply-to-all alongside it.
+- [x] 6.3 Present a job parked on a failure with the same prominence as a collision — attention count, drawer link, details dialog — offering only the decisions the engine reports as available.
+- [x] 6.4 Prove that presenting or dismissing either kind of parked job leaves the workspace usable and the job resolvable.
 
 ## 7. Verify the whole path
 

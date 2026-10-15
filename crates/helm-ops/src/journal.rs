@@ -302,6 +302,10 @@ enum Record {
         target: PathRecord,
         existing: ExistingRecord,
         size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        incoming: Option<helm_api::CollisionFacts>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observed: Option<helm_api::CollisionFacts>,
     },
     /// A supplied destination for one exact item, durable before execution.
     NamedResolved {
@@ -1348,6 +1352,8 @@ impl Journal {
             target: PathRecord::of(item.target()),
             existing: ExistingRecord::of(collision.existing),
             size: collision.size,
+            incoming: collision.incoming.as_deref().cloned(),
+            observed: collision.observed.as_deref().cloned(),
         })
     }
 
@@ -2297,6 +2303,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                 target,
                 existing,
                 size,
+                incoming,
+                observed,
                 ..
             } => {
                 if let Some(entry) = jobs.get_mut(&job) {
@@ -2319,6 +2327,30 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 collision: crate::Collision {
                                     existing: existing.to_kind(),
                                     size,
+                                    incoming: incoming.map(Box::new),
+                                    observed: observed
+                                        .or_else(|| {
+                                            Some(helm_api::CollisionFacts {
+                                                kind: match existing.to_kind() {
+                                                    helm_vfs::FileType::File => {
+                                                        helm_api::FileInformationKind::File
+                                                    }
+                                                    helm_vfs::FileType::Dir => {
+                                                        helm_api::FileInformationKind::Directory
+                                                    }
+                                                    helm_vfs::FileType::Symlink { .. } => {
+                                                        helm_api::FileInformationKind::Symlink
+                                                    }
+                                                },
+                                                size: matches!(
+                                                    existing.to_kind(),
+                                                    helm_vfs::FileType::File
+                                                )
+                                                .then_some(size),
+                                                modified: None,
+                                            })
+                                        })
+                                        .map(Box::new),
                                 },
                             },
                         ));
@@ -3044,6 +3076,8 @@ mod tests {
                 &crate::Collision {
                     existing: helm_vfs::FileType::File,
                     size: 17,
+                    incoming: None,
+                    observed: None,
                 },
             )
             .expect("park");
@@ -3060,6 +3094,8 @@ mod tests {
                 &crate::Collision {
                     existing: helm_vfs::FileType::Dir,
                     size: 29,
+                    incoming: None,
+                    observed: None,
                 },
             )
             .expect("repark after swap");

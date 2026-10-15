@@ -5708,6 +5708,7 @@ function App(props: AppProps) {
                   onAction={(target, action) => {
                     void queue.runJobAction(target, action);
                   }}
+                  onResolveFailure={(decision, observed) => queue.resolveFailure(observed.id, decision, observed.generation)}
                   onLoadFileOutcomes={(id, offset, len) => {
                     void queue.refreshFileOutcomeWindow(id, offset, len).catch(() => {
                       // Best-effort: the dialog keeps the last honest page.

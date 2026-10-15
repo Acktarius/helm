@@ -16,6 +16,25 @@ pub(crate) fn can_cancel_job(job: &JobInfo) -> bool {
 }
 
 pub(crate) fn conflict_job_command(job: &JobInfo, key: char) -> Option<Command> {
+    if job.state == JobState::AwaitingDecision && job.parked_failure.is_some() {
+        let Some(helm_api::ParkedDecisions::Failure(choices)) = &job.decisions else {
+            return None;
+        };
+        let (decision, available) = match key {
+            'r' => (helm_api::FailureDecision::Retry, &choices.retry),
+            's' => (helm_api::FailureDecision::Skip, &choices.skip),
+            'a' => (helm_api::FailureDecision::SkipAll, &choices.skip_all),
+            'x' => (helm_api::FailureDecision::Abort, &choices.abort),
+            _ => return None,
+        };
+        return (*available == helm_api::DecisionAvailability::Available).then_some(
+            Command::ResolveFailure {
+                job: job.id,
+                decision,
+                expected_generation: Some(job.generation),
+            },
+        );
+    }
     if job.state != JobState::AwaitingDecision || job.parked_on.is_none() {
         return None;
     }
@@ -26,6 +45,17 @@ pub(crate) fn conflict_job_command(job: &JobInfo, key: char) -> Option<Command> 
         'f' | '4' => ConflictDecision::Fail,
         _ => return None,
     };
+    if let Some(helm_api::ParkedDecisions::Collision(choices)) = &job.decisions {
+        let available = match decision {
+            ConflictDecision::Overwrite => &choices.overwrite,
+            ConflictDecision::Skip => &choices.skip,
+            ConflictDecision::Rename => &choices.rename,
+            ConflictDecision::Fail => &choices.fail,
+        };
+        if *available != helm_api::DecisionAvailability::Available {
+            return None;
+        }
+    }
     Some(Command::ResolveConflict {
         job: job.id,
         decision,
@@ -558,6 +588,8 @@ mod tests {
             target: VPathRepr::from("/target.txt"),
             existing_is_dir: false,
             existing_size: 5,
+            incoming: None,
+            existing: None,
         });
         for (key, decision) in [
             ('o', ConflictDecision::Overwrite),
