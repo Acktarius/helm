@@ -89,3 +89,7 @@ cancel-all, a second clipboard model, or any change to what
   2026-09-09, favorites on 2026-10-07 and TUI on 2026-10-11. Extend their existing
   band, drawer, details dialog and frontend consumers; there is no pending
   predecessor implementation to wait for.
+
+## Decision record
+
+This change is recorded as [ADR-0122](../../../../docs/adr/0122-parked-answers-require-durable-identity-and-retry-proof.md), covering durable parked answers and positive retry proof, and [ADR-0123](../../../../docs/adr/0123-core-owns-confirmed-transfer-intents.md), covering core-owned captured transfer confirmation.

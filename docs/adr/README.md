@@ -125,3 +125,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0119 | Favorites use stable typed identity and serialized v2 transactions | Accepted | 2026-10-07 |
 | 0120 | Core owns bounded folder navigation and captured intents | Accepted | 2026-10-07 |
 | 0121 | The terminal workspace is a cell composition of the shared core | Accepted | 2026-10-11 |
+| 0122 | Parked answers require durable identity and positive retry proof | Accepted | 2026-10-16 |
+| 0123 | Core owns confirmed transfer intents | Accepted | 2026-10-16 |
