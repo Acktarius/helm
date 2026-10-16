@@ -1,3 +1,20 @@
+## MODIFIED Requirements
+
+### Requirement: Name-requiring file commands prompt before dispatch
+The desktop SHALL request a name before dispatching make-directory or rename. It MUST dispatch no file command and create no job when the prompt is cancelled or escaped. A confirmed non-empty name SHALL be passed as structured command arguments. Copy and move invoked without an explicit destination SHALL use the transfer request confirmation; direct transfers with an explicit destination SHALL retain their existing submission behavior. Permanent delete SHALL dispatch without a name prompt.
+
+#### Scenario: Make directory receives its confirmed name
+- **WHEN** the user invokes make-directory, enters a non-empty name, and confirms
+- **THEN** the desktop dispatches the registered make-directory command with that name
+
+#### Scenario: Rename cancellation has no side effect
+- **WHEN** the user invokes rename and presses Escape
+- **THEN** the prompt closes, no rename command is dispatched, and no job is created
+
+#### Scenario: Copy does not ask for a name
+- **WHEN** the user invokes copy with a valid source selection and destination pane without supplying an explicit destination
+- **THEN** the transfer request opens with an editable destination rather than a separate name prompt, and no copy job is submitted until confirmation
+
 ## ADDED Requirements
 
 ### Requirement: A collision presents both sides before the user decides

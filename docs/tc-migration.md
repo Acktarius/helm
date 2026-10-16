@@ -18,8 +18,8 @@ helm-cli keymap list
 | Shift+F4 | New file + edit | **Create empty file only** (no editor) |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / Cut / Paste | Desktop file clipboard; text fields keep text shortcuts |
 | Ctrl+F4 | Sort by extension | Sort by the Ext column |
-| F5 | Copy | Copy to other pane (queued) |
-| F6 | Move / rename | Move to other pane (queued) |
+| F5 | Copy | Confirm Copy with an editable destination, initially the other pane; one item can receive a new name |
+| F6 | Move / rename | Confirm Move with an editable destination, initially the other pane; one item can receive a new name |
 | Shift+F6 | Rename | Rename in place |
 | F7 | Mkdir | New directory |
 | F8 / Del | Delete | Trash (OS recycle, confirm by default) |

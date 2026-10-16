@@ -44,5 +44,5 @@
 
 ## 8. Document and finish
 
-- [ ] 8.1 Document the destination path interpretation, the new decisions and their availability rules, and the CLI spellings, in the user guide and core guide.
+- [x] 8.1 Document the destination path interpretation, the new decisions and their availability rules, and the CLI spellings, in the user guide and core guide.
 - [ ] 8.2 Review the complete change, resolve findings, and archive only after the required tests and product loops pass.

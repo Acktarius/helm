@@ -183,6 +183,59 @@ and non-UTF-8 names render lossily; see `handle_query`'s doc comment.
 updating `crates/helm-api/src/snapshots/` in the same change — that is the
 P2 regression contract, not an inconvenience.
 
+### Captured Copy and Move requests
+
+`Query::PrepareTransfer { operation }` returns `TransferDraft { capture,
+operation, count, total_bytes, destination }`. The default destination is the
+inactive pane's directory. `total_bytes: None` means Unknown: directories and
+symlinks are not recursively sized, and an overflowing sum is not a known total.
+The workspace retains raw `VPath` sources and `ChosenScope`; display names never
+reconstruct the chosen set. Directory scope fences pane/tab, source identity,
+listing generation/epoch and selection revision (or the cursor token). Find
+scope captures one stable hit. Mount routing changes also invalidate the request.
+
+`Query::ValidateTransfer { capture, destination }` returns `TransferValidation`
+with echoed capture/input, optional `interpretation`, `resolved_destination`
+and typed `refusal`. It creates no job and performs no writes. One source uses
+`Directory` for an existing directory or a trailing separator; otherwise it
+uses `ExactPath`. Multiple sources always use `Directory`. The receiving
+directory or exact target's parent must exist; no implicit mkdir occurs.
+Validation checks provider capabilities, self/descendant relationships and
+available storage identity. It grants neither overwrite authority nor effective
+ACL permission. Directory symlink destinations refuse, and cross-provider
+directory transfers with insufficient identity evidence return
+`IdentityUnavailable` rather than assuming separate storage.
+
+Transfer text accepts absolute logical paths and, on Windows, drive-rooted
+native paths. `/` is a separator; Windows also accepts `\`. Dot components are
+normalized and `..` cannot leave the root. Relative paths, `~`, URI and native
+UNC syntax are not accepted; environment variables are not expanded. Input is
+bounded to 1,024 UTF-8 bytes and excludes control characters. The selected
+provider owns native filename restrictions. An inactive directory that cannot
+round-trip as editable text refuses preparation; raw source names remain intact.
+
+Send `Command::ConfirmTransfer { capture, destination, interpretation }` using
+the displayed interpretation. `TransferConfirmation { validation, job }` has
+`job: None` on refusal. Confirmation makes a fresh probe, rechecks the captured
+scope and routing under the submission lock, then creates one deferred job with
+both `ConflictPolicy::Ask` and `ErrorPolicy::Ask`. A changed interpretation
+returns `InterpretationChanged`; the caller displays it and needs a separate
+explicit confirmation. Accepted confirmation consumes the capture, so repeated
+activation cannot submit twice. `Query::ReleaseTransfer { capture }` abandons
+it without submitting. Exact targets use `JobSubmission::CopyTo { source,
+target }` / `MoveTo { source, target }`; legacy Copy/Move remain directory-based.
+
+Lock-owning adapters use `prepare_transfer_validation` under the workspace lock,
+`PreparedTransferValidation::perform` outside it, then
+`finish_transfer_validation` or `finish_transfer_confirmation` under it. Desktop
+and TUI schedule admitted provider work away from their UI loop. One permit per
+workspace bounds outstanding probes, including a blocked syscall after dialog
+cancellation; another probe returns `Busy`. Input revisions reject obsolete
+results, and callers also discard replies for an older capture/input. There is
+one retained capture, replaced by Prepare and removed by Release, acceptance or
+workspace drop; a running probe may retain its old owned input until it returns.
+There is no persisted capture or timeout cache.
+
 ### Watching for changes
 
 ```rust
@@ -371,6 +424,68 @@ Use `FakeVfs` for copy accounting and the injected clock for timing
 freshness. Progress events still follow existing item/byte thresholds — no
 timer per job and no event per file-list row. A second process reading the
 journal reports volatile samples unavailable; there is no daemon.
+
+#### Parked questions and safe answers
+
+`Query::Job` reports collision-only `JobInfo.parked_on`, non-collision
+`parked_failure: Option<JobFailure>`, `decisions: Option<ParkedDecisions>` and
+`pending_failure_count`. `JobFailure` carries source, target, reason and
+`FailureOrigin::{Scan, Item}`. Unanswered attempts are pending, not finalized
+failures. `ParkedDecisions::{Collision, Failure}` carries per-choice
+`DecisionAvailability::Available` or `Unavailable { reason }`; `None` means no
+question. Frontends must use those choices, rather than infer safety from an
+error string. Collision facts describe the recorded incoming/existing objects;
+missing kind/size/mtime facts stay unavailable after recovery, without metadata
+reads to invent historical values.
+
+`ResolveConflictNamed(NamedConflictResolution { job, name,
+expected_generation })` supplies one raw basename. It has no apply-to-all or
+policy conversion. Names are not trimmed; empty names, `.` / `..`, slash,
+backslash, NUL and provider-invalid native geometry refuse. The engine durably
+retargets the item (and planned descendants where applicable) before execution
+and repeats ordinary write-time collision checks. An occupied supplied name
+parks again without overwriting. Ordinary `ResolveConflict` and its
+`apply_to_all` remain separate; derived Rename and supplied-name availability
+are distinct. For example, derived Rename cannot retarget a directory's planned
+descendants, and overwrite cannot replace an existing directory.
+
+`ResolveFailure { job, decision, expected_generation }` accepts `Retry`, `Skip`,
+`SkipAll` or `Abort` only for the current failure. Skip finalizes it as failed;
+SkipAll also makes later failures in this job continue without parking. Abort
+ends Cancelled while retaining completed effects and truthful counts. Retry
+requires positive evidence for the exact attempt and plan range: `RetryProof`
+is `BeforeMutation`, `SourceUnopened`, `AtomicStagingAbandoned` or
+`ExactOverwriteRestored`, rather than `Unknown`. Effects and unavailable-reason
+lists must be empty and source/target/range must match. Copy/CreateFile and pack
+have their own shape checks; MoveEntry, directory creation and Trash require
+BeforeMutation. Initial Scan failures and Remove, including source cleanup after
+a landed Move copy, have no safe Retry. Missing older proof defaults to Unknown.
+Public decision annotations are recomputed, never trusted as replay permission.
+
+The journal syncs `PendingFailure` and `FailureResolved` before exposing the
+corresponding state/count change. Complete scan coverage is recorded after all
+planned Items: a synced `ScanCoverage` record commits that plan even if the
+following `Planned` record is torn, preserving accepted scan answers instead of
+rescanning skipped sources. Answers consume exact failure identities so replay
+does not count them twice. An accepted Retry recovered as Queued work still
+requires `ResumeRecovered`; querying or answering another job does not start it.
+Format 6 carries the new decisions/exact requests and optional lossless native
+path overlays; malformed, foreign or pre-format-6 overlays refuse recovery.
+
+All three answer commands can carry the displayed `expected_generation`.
+Stale, wrong-kind or unavailable answers refuse without silently obtaining a
+new observation. Omission answers the current question. Generation belongs to
+one engine lifetime; it is not a cross-process restart comparison token. Cards
+can be dismissed without answering because the durable job owns the question.
+CLI answers are `helm-cli queue resolve-named` and `queue resolve-failure`;
+their flags and live stdin examples are in
+[running-helm.md](running-helm.md#the-operation-queue).
+
+The [copy/move acceptance report](../design/workspace-refresh/evidence/copy-move-dialog/native-loop-report.md)
+records the 2026-10-16 gate: nine CLI tests and Windows WebView2 native acceptance
+with 610 checks and 61 captures. Positive native Retry used the generic copy
+path with a real source-read sharing failure; it does not prove default native
+fast-copy Retry safety or Linux GUI/macOS acceptance.
 
 ### Fault injection
 

@@ -267,7 +267,7 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli copy [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Copy paths into a directory, as a job |
 | `helm-cli move [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Move paths into a directory, as a job |
 | `helm-cli queue list --queue DIR` | One line per job, with state and progress |
-| `helm-cli queue show <JOB> --queue DIR` | One job: state/progress, a folded `detail` line (`Query::TransferDetail`), parked collision, and a bounded failure window. Same subcommand as before — there is no `queue files` (or similar) |
+| `helm-cli queue show <JOB> --queue DIR` | One job: state/progress, a folded `detail` line (`Query::TransferDetail`), parked collision or failure with available decisions, and a bounded failure window. Same subcommand as before — there is no `queue files` (or similar) |
 | `helm-cli queue pause \| resume \| cancel <JOB> --queue DIR` | Control one job |
 | `helm-cli queue resolve <JOB> --decision D [--all] --queue DIR` | Settle a parked collision |
 | `helm-cli queue resolve-named <JOB> --name NAME [--generation N] --queue DIR` | Answer one collision with the exact supplied basename; no `--all` |
@@ -286,6 +286,57 @@ by an earlier process is not a restart CAS token. Live workspace scripts can
 send the generation from their own `query-api` response. An already accepted
 Retry recovered as queued work still requires explicit `ResumeRecovered`
 (or `queue recover --resume`); querying or answering another job does not start it.
+
+For example, after inspecting a parked job (replace `7` with its actual id):
+
+```bash
+helm-cli queue show 7 --queue /tmp/demo-queue
+helm-cli queue resolve-named 7 --name 'report-v2.txt' --queue /tmp/demo-queue
+# For a parked failure instead, choose one available answer:
+helm-cli queue resolve-failure 7 --decision retry --queue /tmp/demo-queue
+```
+
+A typed name is one basename, not a path, and is never an unattended policy.
+If that name is occupied, the job parks again without replacing either
+occupant. Ordinary `resolve --decision rename` still derives a name;
+`resolve --decision skip --all` still applies only to later collisions in that
+job. Failure `skip` records a failed item, `skip-all` continues past remaining
+failures in that job (not all remaining files), and `abort` retains completed
+effects and their counts. A Move whose copy landed but source removal failed
+has no safe item Retry. A stale displayed answer is refused; inspect the new
+question before answering again.
+
+To inspect and answer in one engine lifetime, keep `helm-cli workspace --root
+/tmp/src --queue /tmp/demo-queue` running and use its stdin directives. With
+real source `/tmp/src/a.txt` and existing destination directory `/tmp/dst`, this
+submits a job that asks about both collisions and failures:
+
+```text
+command-nowait {"SubmitJob":{"submission":{"Copy":{"sources":["/tmp/src/a.txt"],"destination":"/tmp/dst"}},"conflict":"Ask","error":"Ask"}}
+```
+
+If the returned `JobQueued` id is `1`, query it with the following. Substitute
+the returned id otherwise:
+
+```text
+query-api {"Job":{"job":1}}
+```
+
+When it is AwaitingDecision, inspect `parked_on` / `parked_failure` and
+`decisions`. If that response's generation is `4`, these are alternative
+answers for an available supplied-name collision or available failure Retry;
+use the actual displayed generation and matching question kind:
+
+```text
+command-nowait {"ResolveConflictNamed":{"job":1,"name":"report-v2.txt","expected_generation":4}}
+command-nowait {"ResolveFailure":{"job":1,"decision":"Retry","expected_generation":4}}
+```
+
+`command-nowait` dispatches without waiting for background jobs; `query-api`
+observes their real state. Use `command` when the script should settle the
+operation before its next directive. The one-shot `copy` / `move` commands
+have no Ask error-policy flag; typed `SubmitJob.error` is the live workspace
+surface for that policy. Continue and Stop retain their existing API meaning.
 
 `mkdir`, `new-file`, `delete`, `trash` and `rename` take `--queue`/`--wait` too. Every invocation
 that worked before still works and still behaves identically: without `--queue`, the job runs on
@@ -590,7 +641,7 @@ Pass the returned destination unchanged to `command {"ImportFiles":{"destination
 `Move` starts only when submitted; both intents use the normal queue, conflict decisions, progress and supported undo. Sources are native absolute paths, never URLs or shell text. On Windows use JSON-escaped absolute drive paths.
 
 Exports and imports accept at most 16,384 entries and an 8 MiB encoded UTF-8 payload; split larger batches. Names that cannot cross the text API exactly are refused. Native exports require an OS path for every entry; the text export above may return `os_path: null` for remote providers.
-File imports scan storage on the queue's bounded workers, so a stalled source does not hold the workspace lock. Accepted requests survive restart even if planning was unfinished. Queue journals now use format 3; opening a v1/v2 journal appends a durable version transition before new records. Older Helm binaries refuse upgraded queues instead of interpreting pending plans as completed empty jobs.
+File imports scan storage on the queue's bounded workers, so a stalled source does not hold the workspace lock. Accepted requests survive restart even if planning was unfinished. Deferred imports introduced journal format 3; the newer decision/exact-path records use format 6 (see [the core guide](core-guide.md#parked-questions-and-safe-answers)). A durable version transition precedes new record shapes. Older Helm binaries refuse upgraded queues instead of interpreting pending plans as completed empty jobs.
 For rendered-row handoffs, use `query-api` with `ExportFiles` and the pane/tab plus `source_id` and `generation` from `ListWindow`, optional `fallback_index`, and explicit `require_native`. The source identity distinguishes replaced listings/searches even when their generation numbers match; legacy windows with no identity cannot authorize exports. Find-result exports use the hit's full path. Imports refuse a changed destination tab/path and do not target search-result overlays.
 
 For held Trash/permanent-delete confirmations, `query-api "ChosenScope"` returns a bounded `ChosenScope` result. Send that scope unchanged as `capture` on the ordinary `exec file.trash` or `exec file.delete_permanent`, first unconfirmed to obtain core's exact target/reason, then with `confirmed:true`. Directory scopes bind pane/tab/source, listing generation/epoch and selection revision, with one cursor object token only when no marks are chosen. A fed-Find scope binds its search source and stable hit, never the underlying directory marks. Changed ownership returns a typed stale/generation refusal and queues nothing. Cancel and reopen to refresh; do not recreate old marks. Core still lists at most five confirmation paths and otherwise summarizes count/common folder. This captures request creation, not later physical filesystem path changes. Existing null/empty/confirmed-only callers that omit `capture` retain current-selection semantics; supplied null/malformed captures are refused. The terminal retains stale prompts locally and offers fixed y/n actions with scrollable full core text.
@@ -2255,10 +2306,22 @@ printf 'exec cursor.to {"index":1}\nexec nav.enter\nexec panel.switch\nexec curs
 
 ### Pressing F5 from a shell
 
-The session attaches an operation queue of its own, so the six `file.*` commands (§4) dispatch
-here like any other. This is the only place the *keystroke* path runs end to end: `helm-cli copy`
-(§2) reaches the same engine, but it is handed its sources and its destination, whereas `F5`
-works out both from the selection and from where the other pane is standing.
+The session attaches an operation queue of its own, so the six `file.*` commands
+(§4) dispatch here like any other. Desktop and TUI intercept the resolved F5/F6
+copy/move invocation to prepare an editable transfer request; the CLI's direct
+`exec file.copy` / `exec file.move` calls still submit using the chosen set and
+other pane. One-shot `helm-cli copy` (§2) receives explicit source/destination
+arguments instead.
+
+To drive the confirmed request protocol in a live workspace, use
+`query-api {"PrepareTransfer":{"operation":"Copy"}}`, then
+`query-api {"ValidateTransfer":{"capture":1,"destination":"/tmp/out/copy.txt"}}`,
+substituting the returned capture and your destination. Confirm with
+`command-nowait {"ConfirmTransfer":{"capture":1,"destination":"/tmp/out/copy.txt","interpretation":"ExactPath"}}`
+only if that is the displayed interpretation. `TransferConfirmation.job` is
+`null` on a typed refusal. `query-api {"ReleaseTransfer":{"capture":1}}` abandons
+the request with no job. The capture/validation/confirmation fields and path
+grammar are documented in [core-guide.md](core-guide.md#captured-copy-and-move-requests).
 
 ```bash
 mkdir -p /tmp/helm-fileops-demo/inbox /tmp/helm-fileops-demo/outbox
@@ -2600,8 +2663,9 @@ filtering preserves separate legacy same-target aliases that FolderSearch merges
   completion. It restores the typed setting before the pane grid renders; a write failure stays
   visible in the status area without collapsing or disabling the live panes
 - Live refresh: change a directory underneath and the panel updates without being asked
-- **File operations and the queue UI:** `F5`/`F6`/`Shift+F6`/`F7`/`Shift+F4`/`F8`/`Delete`/`Shift+Delete`
-  submit through the attached engine; `F8`/`Delete` trash, `Shift+Delete` deletes permanently,
+- **File operations and the queue UI:** `F5`/`F6` open Copy/Move requests; confirmation submits
+  through the attached engine. `Shift+F6`/`F7`/`Shift+F4`/`F8`/`Delete`/`Shift+Delete` also use
+  that engine; `F8`/`Delete` trash, `Shift+Delete` deletes permanently,
   `Shift+F4` creates an empty file (`file.create`, Fail on collide). One global activity band sits
   outside both panes above the function-key bar: idle, one detailed row, two compact rows, or a
   featured row plus state counts. Idle labels the disclosure **History**; with unfinished work it
@@ -2846,8 +2910,11 @@ file, recorded only when `[find] record_recent_searches = true` in `settings.tom
 - Terminal keymap variant layered on the TC map (`helm-core` `terminal.toml` — F2 resolves to
   the `queue.panel_open` entry point; F3–F8, Tab, Enter, and Backspace stay unchanged;
   `Num +`/`Num −` are also bound to `+`/`-`; `Ctrl+Z` reaches the same global `file.undo` command)
-- `Tab` switches panes; `F5`/`F6`/`F7`/`F8` submit copy/move/mkdir/trash through the attached
-  engine (`ConflictPolicy::Ask`)
+- `Tab` switches panes; `F5`/`F6` open editable Copy/Move requests, initially targeting the
+  inactive directory. The input receives focus; Enter confirms once and Esc abandons with
+  no job. Directory/Exact path, count, known bytes or Unknown, refusals and changed-meaning
+  confirmation follow [the user guide](user-guide.md#file-operations). Left/Right, Home/End,
+  Backspace/Delete and Ctrl+U edit the path. `F7`/`F8` use the attached engine for mkdir/trash
 - `F7` and `Shift+F6` open a bounded **name dialog** with captured folder/rename ownership,
   scrollable target and local errors, and fixed name input/actions. Enter submits the retained
   draft; Esc cancels. Resize preserves the draft and target; stale ownership refuses locally
@@ -2855,13 +2922,21 @@ file, recorded only when `[find] record_recent_searches = true` in `settings.tom
 - Parked conflicts show a bounded, scrollable decision dialog (`o`/`s`/`r`/`f` or `1`–`4` to resolve, Esc to
   dismiss without resolving)
 - The conflict dialog captures one exact job's source, destination, existing kind/size and
-  observed generation. Missing source facts/times are labelled unavailable. PgUp/PgDn inspect
+  observed generation. Incoming/existing kind, size and modification time are captured facts;
+  missing facts are labelled unavailable. PgUp/PgDn inspect
   the full text; Tab/Shift+Tab move between fixed actions, initial Enter keeps work parked,
   and `a` toggles apply-to-all for later conflicts in this job only. Resize retains the
   captured facts and choice. Background changes produce a local refusal instead of carrying
   an old choice to a new collision; `v Review` explicitly reads the same job's current conflict
   and resets action/apply-to-all focus. Missing or finished jobs refuse review. Escape
   dismisses the dialog and leaves the job alone.
+- Available `n Name` opens a replacement-basename form; Enter sends its raw text once and
+  Esc leaves the question unanswered. Naming clears apply-to-all and offers no all-item
+  answer. Derived Rename remains separate and appears only when available. A failure's
+  Actions review offers available `r` Retry, `s` Skip, `a` Skip remaining failures in this
+  job and `x` Abort. Unavailable reasons remain readable, including unsafe Retry after
+  Move source cleanup. Skip records failure; Abort retains completed work. Review captures
+  the displayed generation; a repaint cannot authorize a newer question.
 - The activity band uses fixed `QueueSummary` counts and only the displayed featured jobs'
   `Job` / `TransferDetail` observations. One job has its own row; two get separate rows at
   28+ terminal rows, otherwise the priority job and remaining unfinished count appear.
@@ -2908,8 +2983,9 @@ file, recorded only when `[find] record_recent_searches = true` in `settings.tom
   Lower job-observation generations and different captured IDs are refused; provider-local
   attempt numbers/generations are disclosed without imposing a global ordering. Completed/Failed/Cancelled remain
   terminal even if a provider still reports retry activity. Ordinary Cancel stays captured
-  and job-scoped, leaving sibling work and the shared provider retry independent. No
-  failure Retry or provider Stop action is added here; connection controls stay in Locations.
+  and job-scoped, leaving sibling work and the shared provider retry independent.
+  Item-failure Retry is answered through Actions as described above; provider connection
+  controls stay in Locations.
   Minimum Jobs geometry is 24x10; smaller geometry retains Escape/quit without content reads.
 - `F3` opens the cursor file in a full-screen bounded viewer. Up/Down and PgUp/PgDn scroll;
   Left/Right clip; Home resets; `t`, `h`, `i`, and `a` select text, hex, image metadata, or

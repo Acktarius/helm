@@ -270,8 +270,23 @@ the dialog does not create them. A refusal leaves the path editable with its
 reason. Some directory transfers between providers are refused when their
 storage identities cannot be compared safely.
 
+Use an absolute Helm path, or on Windows a drive-rooted path such as
+`C:\Work\report-copy.txt`. Relative paths, `~`, remote URI spellings such as
+`sftp://host/folder`, and Windows UNC spellings are not accepted in this field;
+environment variables are not expanded. Use the path of an already mounted
+location. Directory symlink destinations are refused rather than followed.
+
+The request captures the chosen files when it opens. A changed selection,
+source listing or mount can make that capture stale; cancel and reopen to
+choose again. If the destination's meaning changes after it was checked, from
+**Exact path** to **Directory** or the reverse, the first confirmation refuses
+without creating a job and shows the new meaning. Review it, then confirm again
+explicitly to use that meaning.
+
 **Enter** confirms once; **Escape** or **Cancel** abandons the request and returns
-focus to the invoking surface. No job starts before confirmation. In the TUI,
+focus to the invoking surface. Initial focus is in the destination field; Tab
+and Shift+Tab reach the actions. Confirmation creates exactly one job; Escape
+leaves no job, queue entry or partial destination. In the TUI,
 use Left/Right, Home/End, Backspace/Delete to edit, and Ctrl+U to clear the path.
 Other jobs keep running while the request is open. Desktop drop and paste
 transfers retain their direct submission behavior.
@@ -414,8 +429,47 @@ tabs. The drawer replaces the band while it is open.
 
 **Details** is a separate dialog for that job — route, overall and current-file
 progress, timing, and bounded Files / Issues tabs. Close or Escape leaves the
-job running. Review still opens the existing conflict card; it does not stack a
-second modal.
+job running. **Review** reopens that job's collision or failure card; a parked
+failure can also be answered in **Details**.
+
+Collision and failure cards leave the panes usable and other jobs running.
+**Dismiss**, or Escape while the card has focus, leaves the question unanswered.
+Reopen it from the activity band's **Review**, or open **Queue**, find the job
+on **Active**, and choose **Review** or **Details**. A parked failure counts as
+awaiting a decision, even when its card is closed.
+
+A collision shows the incoming and existing paths, kinds, sizes and modification
+times when reported. Missing facts read **Unavailable**; directories are not
+recursively sized. Only the choices available for that item appear. **Rename**
+uses a derived name such as `report (2).txt`; **Use another name** lets you type
+one replacement basename, preserving its spaces. It must be a name, not a path:
+empty names, `.` / `..`, separators and provider-invalid names are refused.
+Choose **Use name** to answer this collision only. There is no apply-to-all for
+a typed name, and an occupied alternative parks again without overwriting
+either occupant. The ordinary **Apply to all remaining in this job** applies
+only to later collisions in that job.
+
+For an item failure, Helm shows its reason and source/destination, with these
+choices when available:
+
+- **Retry this item** repeats only the failed work when Helm can prove it will
+  not repeat a partial effect. An unavailable Retry has a reason instead of a
+  button. A Move whose copy landed but source removal failed cannot be retried
+  this way.
+- **Skip this item** records the failure and continues; it does not turn that
+  item into a successful copy.
+- **Skip remaining failures in this job** records the current and later failures
+  without asking again. It still processes the other files, and affects no
+  other job.
+- **Abort job** stops this job. Completed files and their actual progress remain;
+  Abort does not roll them back.
+
+If a displayed question has changed before an answer arrives, the answer is
+refused. Review the current question before choosing again; Helm does not
+silently apply the old answer to a newer item.
+
+For scripts, `helm-cli queue resolve-named` and `helm-cli queue resolve-failure`
+provide these answers; see the [queue command reference](running-helm.md#the-operation-queue).
 
 These limits are fixed product bounds, not Settings:
 

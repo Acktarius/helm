@@ -1,3 +1,7 @@
+## Purpose
+
+Let users review and edit a proposed copy or move destination before a job exists, with shared validation and explicit confirmation across frontends.
+
 ## ADDED Requirements
 
 ### Requirement: A copy or move invoked from the function keys is confirmed before it starts
