@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import type { TauriPage } from "@srsholmes/tauri-playwright";
+import type { Page } from "@playwright/test";
 
 import { expect } from "../fixtures.ts";
 import type { SmokeFixture } from "./fixture.ts";
@@ -197,6 +198,16 @@ export async function selectNames(page: TauriPage, names: string[]): Promise<voi
 
 export async function startCopy(page: TauriPage): Promise<void> {
   await page.locator('[data-testid="fnbar-file-copy"]').click();
+  await confirmTransferRequest(page);
+}
+
+/** Confirm the real preflight added to the function-key Copy/Move route. */
+export async function confirmTransferRequest(page: TauriPage | Page): Promise<void> {
+  const dialog = page.locator("dialog.transfer-request");
+  await expect(dialog).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+  await expect(dialog.locator(".name-prompt__btn--primary")).toBeEnabled({ timeout: ASSERT_TIMEOUT_MS });
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
 }
 
 /**

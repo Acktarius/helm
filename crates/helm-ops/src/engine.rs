@@ -7313,7 +7313,10 @@ mod decision_durability_tests {
         assert!(engine
             .resolve_conflict_named_observed(id, "unasked", None)
             .is_err());
-        let text = std::fs::read_to_string(&path).expect("journal bytes");
+        let text = lock(&engine.shared.journal)
+            .as_ref()
+            .expect("journal")
+            .read_text_for_test();
         assert!(!text.contains("\"Parked\""));
         assert_eq!(
             text.contains("\"StartedBatch\""),
@@ -7391,7 +7394,10 @@ mod decision_durability_tests {
             .resolve_conflict_named_observed(id, "chosen", None)
             .expect("answer");
         assert_eq!(engine.wait(id), Some(JobState::Paused));
-        let text = std::fs::read_to_string(&path).expect("journal bytes");
+        let text = lock(&engine.shared.journal)
+            .as_ref()
+            .expect("journal")
+            .read_text_for_test();
         assert!(
             text.find("\"Parked\"").expect("park")
                 < text.find("\"NamedResolved\"").expect("answer")
@@ -7557,8 +7563,10 @@ mod decision_durability_tests {
         let job = replay.jobs.iter().find(|j| j.id == id).expect("job");
         assert_eq!(job.state, JobState::Cancelled);
         assert_eq!(job.items[0].target(), &vp("/out/accepted"));
-        assert!(!std::fs::read_to_string(&path)
+        assert!(!lock(&engine.shared.journal)
+            .as_ref()
             .expect("journal")
+            .read_text_for_test()
             .contains("refused"));
         assert_eq!(
             vfs.read(&vp("/out/a"))

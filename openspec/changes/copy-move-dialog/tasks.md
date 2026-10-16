@@ -38,9 +38,9 @@
 
 ## 7. Verify the whole path
 
-- [ ] 7.1 Run the affected engine, API, CLI and TUI suites plus the frontend tests and build, with scoped Clippy and formatting.
-- [ ] 7.2 Drive the real desktop harness through a renamed copy, a collision answered with a typed name, and a failure answered with retry and with skip, asserting real destination bytes and job outcomes on the instrumented binary.
-- [ ] 7.3 Capture the transfer request dialog and both parked-job presentations at the supported viewports in the supported themes, and check them against this change's own design intent.
+- [x] 7.1 Run the affected engine, API, CLI and TUI suites plus the frontend tests and build, with scoped Clippy and formatting.
+- [x] 7.2 Drive the real desktop harness through a renamed copy, a collision answered with a typed name, and a failure answered with retry and with skip, asserting real destination bytes and job outcomes on the instrumented binary.
+- [x] 7.3 Capture the transfer request dialog and both parked-job presentations at the supported viewports in the supported themes, and check them against this change's own design intent.
 
 ## 8. Document and finish
 

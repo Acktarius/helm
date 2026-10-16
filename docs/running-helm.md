@@ -2616,7 +2616,8 @@ filtering preserves separate legacy same-target aliases that FolderSearch merges
 - **File drag and drop:** drag a rendered file or directory row to the opposite pane's current
   directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and Ctrl wins when
   both are held. An existing selection wins over the dragged row. When the selection is empty,
-  the dragged row is used. F5/F6 remain the keyboard-equivalent paths. A drop on a real child
+  the dragged row is used. F5/F6 open an editable transfer request dialog and start only after
+  confirmation. Drag and drop submit directly without opening that dialog. A drop on a real child
   directory row targets that child; background or an ordinary file row targets the pane's current
   directory. The `..` parent row refuses, and a target that changed before the drop refuses
   instead of falling back to the pane. Native sources are captured once when the drag begins;

@@ -40,7 +40,7 @@ import {
   type RegionVerdict,
 } from "./helpers/foundationCompare.ts";
 import { waitForIconsSettled } from "./helpers/iconSettle.ts";
-import { activateControl, closeQueue, openQueue } from "./helpers/operations.ts";
+import { activateControl, closeQueue, confirmTransferRequest, openQueue } from "./helpers/operations.ts";
 import {
   EVIDENCE_DIR,
   REPO_ROOT,
@@ -2350,6 +2350,7 @@ test.describe("foundation region evidence", () => {
 
     // Copy through the shipped command, from the bar the user clicks.
     await page.locator('[data-testid="fnbar-file-copy"]').click();
+    await confirmTransferRequest(page);
     await expect(page.getByRole("dialog", { name: "Conflict decision" })).toBeVisible({
       timeout: 30_000,
     });

@@ -6,7 +6,7 @@
  */
 import { createSignal, type Accessor } from "solid-js";
 
-import type { Command, ConflictDecision, JobConflict, JobInfo, JobState } from "../generated/api";
+import type { Command, ConflictDecision, JobConflict, JobInfo } from "../generated/api";
 
 export interface ConflictFocus {
   focusedId: Accessor<number | null>;
@@ -34,26 +34,29 @@ export function formatConflictBody(collision: JobConflict | null | undefined): s
 export function createConflictFocus(): ConflictFocus {
   const [focusedId, setFocusedId] = createSignal<number | null>(null);
   const dismissed = new Set<number>();
-  const prevState = new Map<number, JobState>();
+  const parkedGeneration = new Map<number, number>();
 
   function observe(jobs: readonly JobInfo[]): void {
     const parkedIds = new Set<number>();
     const newlyParked: number[] = [];
 
     for (const job of jobs) {
-      const prev = prevState.get(job.id);
       if (job.state === "AwaitingDecision") {
         parkedIds.add(job.id);
-        if (prev !== "AwaitingDecision") {
+        // An answer can park on a new question before a poll sees Running.
+        if (parkedGeneration.get(job.id) !== job.generation) {
           newlyParked.push(job.id);
+          dismissed.delete(job.id);
         }
+        parkedGeneration.set(job.id, job.generation);
+      } else {
+        parkedGeneration.delete(job.id);
       }
-      prevState.set(job.id, job.state);
     }
 
-    for (const id of [...prevState.keys()]) {
+    for (const id of [...parkedGeneration.keys()]) {
       if (!jobs.some((j) => j.id === id)) {
-        prevState.delete(id);
+        parkedGeneration.delete(id);
         dismissed.delete(id);
       }
     }

@@ -10,7 +10,7 @@ import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./hel
 import type { SmokeFixture } from "./helpers/fixture.ts";
 import { dragInApp } from "./helpers/drag.ts";
 import { nativeDragInput, nativeKeyInput } from "./helpers/nativeInput.ts";
-import { nativeClickSelector, waitForMainWindow } from "./helpers/operations.ts";
+import { confirmTransferRequest, nativeClickSelector, waitForMainWindow } from "./helpers/operations.ts";
 
 const evidence = fileURLToPath(new URL("../../../../docs/reports/pane-audit-2026-09-09/verification/operation-reconciliation/", import.meta.url));
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
@@ -154,6 +154,7 @@ test.describe("native operation reconciliation", () => {
     await attach(tauriPage);
     await mark("bravo.txt", "zulu.txt");
     await nativeKeyInput({ key: "F5" });
+    await confirmTransferRequest(page!);
     await expect(page!.locator(".conflict-card")).toBeVisible({ timeout: 30_000 });
     await chosen(["bravo.txt", "zulu.txt"]);
     await capture("parked");
@@ -268,6 +269,7 @@ test.describe("native operation reconciliation", () => {
     await attach(tauriPage);
     await mark("bravo.txt", "delta.txt");
     await nativeKeyInput({ key: "F5" });
+    await confirmTransferRequest(page!);
     for (const name of ["bravo.txt", "delta.txt"]) await file(join(fixture.destination, name), name);
     await idle();
     await chosen([]);
@@ -288,6 +290,7 @@ test.describe("native operation reconciliation", () => {
     await attach(tauriPage);
     await mark("bravo.txt", "zulu.txt");
     await nativeKeyInput({ key: "F5" });
+    await confirmTransferRequest(page!);
     await expect(page!.locator(".conflict-card")).toBeVisible({ timeout: 30_000 });
     await nativeClickSelector(page!, `${left("echo.txt")} .row__check`);
     await nativeClickSelector(page!, left("delta.txt"));
@@ -302,6 +305,7 @@ test.describe("native operation reconciliation", () => {
     await current("echo.txt");
     await capture("newer-marks-and-cursor-preserved");
     await nativeKeyInput({ key: "F5" });
+    await confirmTransferRequest(page!);
     await expect(page!.locator(".conflict-card")).toBeVisible({ timeout: 30_000 });
     await nativeKeyInput({ key: "BackSpace" });
     await expect(page!.locator('[data-testid="pane-left-breadcrumbs"] [aria-current="location"]')).toHaveAttribute("data-target", fixture.root);

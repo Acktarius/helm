@@ -625,7 +625,7 @@ function JobPanelOpen(props: JobPanelProps) {
 
       <Show when={props.remainingParked > 0}>
         <p class="job-panel__badge" role="status">
-          {props.remainingParked} parked conflict{props.remainingParked === 1 ? "" : "s"}
+          {props.remainingParked} awaiting decision
         </p>
       </Show>
 

@@ -756,6 +756,12 @@ impl Journal {
     pub(crate) fn make_read_only_for_test(&mut self) {
         self.file = File::open(&self.path).expect("reopen journal read-only");
     }
+
+    #[cfg(test)]
+    pub(crate) fn read_text_for_test(&self) -> String {
+        std::fs::read_to_string(&self.path).expect("journal bytes")
+    }
+
     /// Open (creating if needed) the journal at `path`, replaying whatever a
     /// previous run left there.
     ///

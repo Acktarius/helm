@@ -19,6 +19,7 @@ import {
   activateControl,
   clearSelection,
   closeQueue,
+  confirmTransferRequest,
   copySmallFileAndWait,
   countFiles,
   createOperationsFixture,
@@ -112,6 +113,7 @@ test.describe("operations controls — pause, resume, cancel, completed copy", (
     await selectNames(page, [second.name]);
     await row(page, "left", second.name).click();
     await page.keyboard.press("F5");
+    await confirmTransferRequest(page);
     await waitUntilFileEquals(join(fixture.destDir, second.name), second.contents);
     await waitForIdleBand(page);
     expect(await readFile(join(fixture.destDir, second.name))).toEqual(second.contents);

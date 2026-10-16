@@ -21,7 +21,12 @@ describe("in-app drag-and-drop documentation", () => {
       expect(guide).toContain("Ctrl wins when both are held");
       expect(guide).toContain("existing selection wins over the dragged row");
       expect(guide).toContain("When the selection is empty, the dragged row is used");
-      expect(guide).toContain("F5/F6 remain the keyboard-equivalent paths");
+      expect(guide).toContain(
+        "F5/F6 open an editable transfer request dialog and start only after confirmation",
+      );
+      expect(guide).toContain(
+        "Drag and drop submit directly without opening that dialog",
+      );
       expect(guide).toContain(
         "A drop on a real child directory row targets that child; background or an ordinary file row targets the pane's current directory",
       );

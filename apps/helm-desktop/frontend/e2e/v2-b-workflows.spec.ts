@@ -15,6 +15,7 @@ import {
   readPaletteRegistry,
 } from "./helpers/help.ts";
 import { expect, test } from "./fixtures.ts";
+import { confirmTransferRequest } from "./helpers/operations.ts";
 
 const ASSERT_TIMEOUT_MS = 30_000;
 const WINDOW_TIMEOUT_MS = 60_000;
@@ -123,6 +124,7 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
     await expect(await row(page, "left", fixture.payloadName)).toHaveClass(/row--selected/);
 
     await page.getByTestId("fnbar-file-copy").click();
+    await confirmTransferRequest(page);
     const copiedPath = join(fixture.destinationDir, fixture.payloadName);
     await expectBytes(copiedPath, fixture.payloadBytes);
     await expect(await row(page, "right", fixture.payloadName)).toBeVisible({
@@ -219,6 +221,7 @@ test.describe("V2-b complete discoverability workflows in packaged WebKit", () =
     await page.keyboard.press("Insert");
     await expect(await row(page, "left", fixture.payloadName)).toHaveClass(/row--selected/);
     await page.keyboard.press("F5");
+    await confirmTransferRequest(page);
     await expectBytes(join(fixture.destinationDir, fixture.payloadName), fixture.payloadBytes);
 
     await page.keyboard.press("Tab");

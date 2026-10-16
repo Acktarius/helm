@@ -49,7 +49,7 @@ import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
 
 import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
-import { activateControl, closeQueue, openQueue } from "./helpers/operations.ts";
+import { activateControl, closeQueue, confirmTransferRequest, openQueue } from "./helpers/operations.ts";
 import { waitForIconsSettled } from "./helpers/iconSettle.ts";
 import { clampedIconPx, rowHeightPx } from "./helpers/rowGeometry.ts";
 import { REPO_ROOT, collectEnvironment, verifyBinaryFrontendAssets } from "./helpers/visualCapture.ts";
@@ -78,7 +78,7 @@ const BULK_FILE_COUNT = 9000;
 const BULK_DIR_NAME = "bulk";
 /** A folder whose copy really does finish with errors: one readable file and
  *  one the process genuinely cannot read (mode 000). No mock, no injection —
- *  the default `ErrorPolicy::Continue` turns that into `CompletedWithErrors`. */
+ *  explicitly Skip the parked failure to reach `CompletedWithErrors`. */
 const ERRORED_DIR_NAME = "errored";
 const UNREADABLE_NAME = "unreadable.bin";
 
@@ -965,6 +965,7 @@ test.describe("shell redesign supplemental acceptance", () => {
     await page.keyboard.press("Insert");
     await expect(leftRow(BULK_DIR_NAME)).toHaveClass(/row--selected/, { timeout: ASSERT_TIMEOUT_MS });
     await page.locator('[data-testid="fnbar-file-copy"]').click();
+    await confirmTransferRequest(page);
 
     let running: StripState | undefined;
     await expect(async () => {
@@ -1006,6 +1007,7 @@ test.describe("shell redesign supplemental acceptance", () => {
     await expect(leftRow("project")).toHaveClass(/row--cursor/, { timeout: ASSERT_TIMEOUT_MS });
     await page.keyboard.press("Insert");
     await page.locator('[data-testid="fnbar-file-copy"]').click();
+    await confirmTransferRequest(page);
     let many: StripState | undefined;
     await expect(async () => {
       const strip = await readStrip(page);
@@ -1058,6 +1060,7 @@ test.describe("shell redesign supplemental acceptance", () => {
     await expect(leftRow(collision)).toHaveClass(/row--cursor/, { timeout: ASSERT_TIMEOUT_MS });
     await page.keyboard.press("Insert");
     await page.locator('[data-testid="fnbar-file-copy"]').click();
+    await confirmTransferRequest(page);
     await expect(page.getByRole("dialog", { name: "Conflict decision" })).toBeVisible({ timeout: 60_000 });
     await page.locator(".conflict-card__dismiss").click();
     await expect(page.getByRole("dialog", { name: "Conflict decision" })).toHaveCount(0, {
@@ -1160,8 +1163,8 @@ test.describe("shell redesign supplemental acceptance", () => {
 
     // ---- errored (a real copy that really fails on a real file) -----------
     // `errored/` holds one readable file and one this process genuinely
-    // cannot read (mode 000). With the default ErrorPolicy::Continue the job
-    // finishes as `CompletedWithErrors`, which the strip now addresses.
+    // cannot read (mode 000). F5 asks about the failure; explicitly skipping
+    // that item finishes as `CompletedWithErrors`, which the strip addresses.
     const leftRow = (name: string) =>
       page.getByTestId("pane-left-rows").locator(`.row[aria-label=${JSON.stringify(name)}]`).first();
     await expect(async () => {
@@ -1212,10 +1215,18 @@ test.describe("shell redesign supplemental acceptance", () => {
     await page.keyboard.press("Insert");
     await expect(leftRow(ERRORED_DIR_NAME)).toHaveClass(/row--selected/, { timeout: ASSERT_TIMEOUT_MS });
     await page.locator('[data-testid="fnbar-file-copy"]').click();
+    await confirmTransferRequest(page);
 
     let errored: StripState | undefined;
     let erroredReached = true;
+    let skippedFailure = false;
     try {
+      const failure = page.getByRole("dialog", { name: "Failure decision" });
+      await expect(failure).toBeVisible({ timeout: 60_000 });
+      const skip = failure.getByRole("button", { name: "Skip this item", exact: true });
+      await expect(skip).toBeEnabled();
+      await skip.click();
+      skippedFailure = true;
       await expect(async () => {
         const strip = await readStrip(page);
         errored = strip;
@@ -1226,6 +1237,18 @@ test.describe("shell redesign supplemental acceptance", () => {
       }).toPass({ timeout: 120_000, intervals: [250, 500] });
     } catch {
       erroredReached = false;
+    }
+    if (skippedFailure) {
+      const verifiedFixture = fixture;
+      if (!verifiedFixture) throw new Error("the skipped failure fixture is unavailable");
+      const payload = Buffer.alloc(2048, 0x68);
+      expect(await readFile(join(verifiedFixture.backupDir, ERRORED_DIR_NAME, "readable.bin"))).toEqual(payload);
+      expect(await readFile(join(verifiedFixture.root, ERRORED_DIR_NAME, "readable.bin"))).toEqual(payload);
+      await expect(readFile(join(verifiedFixture.backupDir, ERRORED_DIR_NAME, UNREADABLE_NAME))).rejects.toMatchObject({ code: "ENOENT" });
+      const unreadableSource = join(verifiedFixture.root, ERRORED_DIR_NAME, UNREADABLE_NAME);
+      await chmod(unreadableSource, 0o600);
+      try { expect(await readFile(unreadableSource)).toEqual(payload); }
+      finally { await chmod(unreadableSource, 0o000); }
     }
     await page.screenshot({ path: join(SUPPLEMENTAL_DIR, "activity-errored.png"), type: "png" });
     states.failed = erroredReached

@@ -594,10 +594,10 @@ fn replay_names_the_items_a_kill_left_in_flight_by_index() {
 }
 
 /// The dangerous case recognition cannot rule out: the destination held an
-/// identical file **before** the job. The item parks on it under Ask (the
-/// planned collision is not journaled), so it is left in flight; the process
-/// then goes away and the job is resumed. It is recognised as done — and undo
-/// must not delete a file the user had before the job.
+/// identical file **before** the job. A durable Ask question stays unanswered
+/// after reopen. A kill before that question's record leaves only an in-flight
+/// item (the planned collision is not journaled), which recovery recognises as
+/// done — and undo must not delete a file the user had before the job.
 #[test]
 fn an_identical_file_the_user_had_before_the_job_survives_undo() {
     let path = source(2).display();
@@ -624,6 +624,18 @@ fn an_identical_file_the_user_had_before_the_job_survives_undo() {
     assert_eq!(parked.target, target(2).display());
     let before = proof(&vfs, 2);
     drop(engine);
+    let full_text = std::fs::read_to_string(&journal).expect("read full journal");
+    let before_park = full_text
+        .lines()
+        .position(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .expect("journal record")
+                .get("Parked")
+                .is_some()
+        })
+        .expect("the real run durably parked");
+    let predurable_journal = dir.path().join("before-question.jsonl");
+    write_prefix(&journal, &predurable_journal, before_park);
     let in_flight = helm_ops::replay(&journal).expect("replay").in_flight_items;
     assert_eq!(
         in_flight.get(&JOB_ID),
@@ -631,13 +643,58 @@ fn an_identical_file_the_user_had_before_the_job_survives_undo() {
         "the parked item is left in flight: {in_flight:?}"
     );
 
+    // The full modern journal retains an unanswered question. ResumeRecovered
+    // cannot answer it, publish another item, or touch the user's occupant.
+    let sources_before = tree(&*vfs, &vp("/src"));
+    let destinations_before = tree(&*vfs, &vp("/dst"));
+    let sibling_proofs = [proof(&vfs, 0), proof(&vfs, 1)];
     let engine = open_engine(Arc::clone(&vfs) as Arc<_>, &journal);
+    let summary = engine.job(id).expect("reopened job");
+    assert_eq!(summary.state, JobState::AwaitingDecision);
+    assert!(!summary.awaiting_resume);
+    assert_eq!(
+        summary.parked_on.expect("durable question").target,
+        parked.target
+    );
+    engine.resume_recovered();
+    assert_eq!(engine.wait(id), Some(JobState::AwaitingDecision));
+    let summary = engine.job(id).expect("unanswered job");
+    assert_eq!(
+        summary.parked_on.expect("still unanswered").target,
+        parked.target
+    );
+    assert!(!summary.awaiting_resume);
+    assert_eq!((summary.skipped, summary.failure_count), (0, 0));
+    assert_eq!(proof(&vfs, 2), before, "the user's file was not rewritten");
+    assert_eq!(read(&vfs, &target(2)), theirs, "the user's bytes remain");
+    assert_eq!(tree(&*vfs, &vp("/src")), sources_before);
+    assert_eq!(tree(&*vfs, &vp("/dst")), destinations_before);
+    drop(engine);
+    assert_eq!(
+        std::fs::read_to_string(&journal).expect("full journal after resume"),
+        full_text,
+        "ResumeRecovered did not append an answer"
+    );
+
+    // A separate honest prefix ends immediately before Parked. It preserves
+    // every earlier start/completion and the same medium, including the user's
+    // pre-existing file; only this crash boundary permits recognition.
+    let recovered = helm_ops::replay(&predurable_journal).expect("replay prefix");
+    assert_eq!(
+        recovered.in_flight_items.get(&JOB_ID),
+        Some(&BTreeSet::from([2]))
+    );
+    assert!(recovered.jobs.iter().all(|entry| entry.parked.is_none()));
+    let engine = open_engine(Arc::clone(&vfs) as Arc<_>, &predurable_journal);
     engine.resume_recovered();
     assert_eq!(engine.wait(id), Some(JobState::Completed));
     let summary = engine.job(id).expect("job");
     assert!(summary.parked_on.is_none());
     assert_eq!((summary.skipped, summary.failure_count), (0, 0));
     assert_eq!(proof(&vfs, 2), before, "the user's file was not rewritten");
+    assert_eq!(tree(&*vfs, &vp("/src")), sources_before);
+    assert_eq!(tree(&*vfs, &vp("/dst")), sources_before);
+    assert_eq!([proof(&vfs, 0), proof(&vfs, 1)], sibling_proofs);
 
     assert_recognised_without_undo(&engine, &vfs, &BTreeSet::from([2]), "pre-existing file");
     assert_eq!(

@@ -8,9 +8,9 @@
       "timeoutMs": 300000
     },
     {
-      "name": "Native transfer, conflict-name and retry/skip byte assertions (pending task 7.2 implementation)",
+      "name": "Native confirmed transfers, occupied-name repark, Retry/Skip bytes and 61 visual captures",
       "cmd": "node design/workspace-refresh/evidence/copy-move-dialog/native-acceptance.cjs",
-      "timeoutMs": 300000
+      "timeoutMs": 900000
     }
   ]
 }
