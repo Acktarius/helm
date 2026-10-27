@@ -52,6 +52,26 @@ dialog.favorites-picker::backdrop { background: transparent; }
 .panel__favorites-chevron { width: calc(var(--chrome-icon) * 0.6); height: calc(var(--chrome-icon) * 0.6); }
 .favorites-picker .shell-overlay__error { margin: var(--space-2) var(--space-4); overflow-wrap: anywhere; }
 
+.transfer-request__suggestions {
+  --destination-row-height: calc(var(--row-height) * 2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: calc(var(--destination-row-height) * 8);
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+.transfer-request__suggestions .favorites-picker__row {
+  height: var(--destination-row-height);
+  box-sizing: border-box;
+  min-height: 0;
+}
+.transfer-request__suggestions .favorites-picker__badges > span {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.transfer-request__suggestions [aria-disabled="true"] { cursor: default; }
+
 dialog.favorites-manager { width: min(54rem, calc(100vw - var(--space-4))); height: min(44rem, calc(100vh - var(--space-4))); animation: none; }
 .favorites-manager__body { display: grid; grid-template-columns: minmax(12rem, 0.85fr) minmax(0, 1.5fr); min-height: 0; flex: 1; }
 .favorites-manager__list { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; min-height: 0; padding: var(--space-3); border-right: 1px solid var(--border-subtle); background: var(--surface-chrome); }

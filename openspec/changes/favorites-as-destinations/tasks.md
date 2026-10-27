@@ -66,7 +66,7 @@
 
 ## 5. Desktop destination field
 
-- [ ] 5.1 Add favorite suggestions to the transfer request's destination field:
+- [x] 5.1 Add favorite suggestions to the transfer request's destination field:
   - suggestions only for plain text;
   - no initial highlight;
   - Down moves into the list, and Enter on a highlighted row or a pointer choice fills the field without confirming;
@@ -76,7 +76,7 @@
   - stale replies are ignored.
 
   Verify with frontend unit tests for each key path and for the rename regression from 1.4.
-- [ ] 5.2 Show label, distinguishing path, group and availability in bounded rows (8 visible, window of 20, total/more). Keep the combobox/listbox semantics and the screen-reader announcement. Verify with frontend tests, and check that the dialog states the into-directory interpretation after a choice.
+- [x] 5.2 Show label, distinguishing path, group and availability in bounded rows (8 visible, window of 20, total/more). Keep the combobox/listbox semantics and the screen-reader announcement. Verify with frontend tests, and check that the dialog states the into-directory interpretation after a choice.
 
 ## 6. Desktop picker actions
 

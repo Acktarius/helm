@@ -1,8 +1,10 @@
-import { createEffect, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import type { FolderSearchRow } from "../generated/api";
 import type { TransferRequests } from "../transferRequest";
 import { closeShellDialog } from "../overlays/dialog";
 import { transferRefusal, transferSummary } from "../transferRequestText";
 import { trapTabFocus } from "../overlays/focusTrap";
+import "../styles/favorites.css";
 
 export function TransferRequestDialog(props: { requests: TransferRequests; restoreFocus?: () => void }) {
   let dialog: HTMLDialogElement | undefined;
@@ -11,6 +13,9 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   const state = props.requests.state;
   const owner = state()!.owner;
+  const listId = `transfer-destinations-${owner}`;
+  const [highlight, setHighlight] = createSignal(-1);
+  createEffect(on(() => state()?.suggestions, () => setHighlight(-1)));
   const detach = props.requests.attachDialog(owner, () => closeShellDialog(dialog));
   onCleanup(detach);
   onMount(() => dialog?.showModal());
@@ -35,21 +40,66 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
   }
   function keydown(event: KeyboardEvent) {
     if (trapTabFocus(dialog, event)) { event.stopPropagation(); return; }
+    if (event.key === "Escape" && state()?.suggestions) {
+      event.preventDefault(); event.stopPropagation(); props.requests.closeSuggestions(); return;
+    }
+    if (event.target === input && state()?.suggestions && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault(); event.stopPropagation();
+      const last = state()!.suggestions!.rows.length - 1;
+      setHighlight(current => event.key === "ArrowDown" ? Math.min(last, current + 1) : Math.max(-1, current - 1));
+      dialog?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
     if (event.key !== "Enter") return;
     if (event.isComposing || event.keyCode === 229 || event.repeat) { event.preventDefault(); event.stopPropagation(); return; }
     if (event.target instanceof HTMLButtonElement) return;
     event.preventDefault(); event.stopPropagation();
+    const row = state()?.suggestions?.rows[highlight()];
+    if (event.target === input && row) { void choose(row); return; }
     void props.requests.confirm();
   }
+  async function choose(row: FolderSearchRow) {
+    const filled = await props.requests.chooseSuggestion(row);
+    if (filled && state()?.owner === owner && dialog?.open) input?.focus();
+  }
+  function reason(row: FolderSearchRow): string {
+    const availability = row.destination?.availability;
+    switch (availability?.kind) {
+      case "available": return "Available";
+      case "not_connected": return "Not connected. Open this favorite first.";
+      case "needs_repair": case "unsupported": return availability.reason;
+      case "not_representable": return "This path cannot be used in the destination field.";
+      default: return "This favorite is unavailable.";
+    }
+  }
   return <dialog ref={dialog} class="shell-overlay transfer-request" aria-labelledby="transfer-request-title"
-    onKeyDown={keydown} onClose={closed}>
+    onKeyDown={keydown} onCancel={event => { if (state()?.suggestions) { event.preventDefault(); props.requests.closeSuggestions(); } }} onClose={closed}>
     <div class="name-prompt">
       <header class="name-prompt__header"><h2 id="transfer-request-title" class="name-prompt__title">{state()?.operation === "Move" ? "Move" : "Copy"}</h2></header>
       <p class="shell-overlay__hint">{state()?.draft ? transferSummary(state()!.draft!) : "Preparing selection…"}</p>
       <label class="name-prompt__field"><span class="name-prompt__label">Destination</span>
-        <input ref={input} class="name-prompt__input" aria-describedby="transfer-request-meaning transfer-request-refusal" value={state()?.destination ?? ""} disabled={!state()?.draft || state()?.confirming}
+        <input ref={input} class="name-prompt__input" role="combobox" aria-autocomplete="list"
+          aria-expanded={!!state()?.suggestions} aria-controls={state()?.suggestions ? listId : undefined}
+          aria-activedescendant={state()?.suggestions && highlight() >= 0 ? `${listId}-${highlight()}` : undefined}
+          aria-busy={!!state()?.resolvingSuggestion}
+          aria-describedby="transfer-request-meaning transfer-request-refusal transfer-destination-results" value={state()?.destination ?? ""} disabled={!state()?.draft || state()?.confirming}
           onInput={e => props.requests.edit(e.currentTarget.value)} autocomplete="off" spellcheck={false} />
       </label>
+      <Show when={state()?.suggestions}>{window => <ul id={listId} class="transfer-request__suggestions" role="listbox" aria-label="Favorite destinations">
+        <For each={window().rows}>{(row, index) => <li id={`${listId}-${index()}`} role="option" aria-selected={highlight() === index()}
+          class="favorites-picker__row" classList={{ "favorites-picker__row--selected": highlight() === index() }}
+          aria-disabled={row.destination?.availability.kind !== "available"}
+          onPointerDown={event => event.preventDefault()} onClick={() => void choose(row)}>
+          <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span>
+            <span class="favorites-picker__path" title={row.path}>{row.path}</span></span>
+          <span class="favorites-picker__badges"><Show when={row.group}><span>{row.group}</span></Show>
+            <span title={reason(row)}>{reason(row)}</span></span>
+        </li>}</For>
+      </ul>}</Show>
+      <p id="transfer-destination-results" class="shell-overlay__hint" aria-live="polite" data-destination-results>{state()?.resolvingSuggestion
+        ? "Checking favorite destination…"
+        : state()?.suggestions ? `${state()!.suggestions!.rows.length} of ${state()!.suggestions!.total} favorite destinations.${state()!.suggestions!.more ? " More matches: refine your text." : ""} Down selects; Enter fills the field.` : ""}</p>
+      <Show when={state()?.suggestionsError}><p class="shell-overlay__error" role="status">{state()?.suggestionsError}</p></Show>
       <p id="transfer-request-meaning" class="shell-overlay__hint" aria-live="polite">{state()?.validation?.interpretation === "Directory"
         ? "Directory: items keep their original names."
         : state()?.validation?.interpretation === "ExactPath" ? "Exact path: use the last part as the item's new name."
@@ -59,7 +109,7 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
       <div class="name-prompt__actions">
         <button type="button" class="name-prompt__btn" onClick={() => closeShellDialog(dialog)}>Cancel</button>
         <button type="button" class="name-prompt__btn name-prompt__btn--primary"
-          disabled={!state()?.validation?.interpretation || (state()?.validation?.refusal != null && state()?.validation?.refusal !== "InterpretationChanged") || state()?.confirming}
+          disabled={!state()?.validation?.interpretation || (state()?.validation?.refusal != null && state()?.validation?.refusal !== "InterpretationChanged") || state()?.confirming || state()?.resolvingSuggestion}
           onClick={() => void props.requests.confirm()}>{state()?.operation === "Move" ? "Move" : "Copy"}</button>
       </div>
     </div>

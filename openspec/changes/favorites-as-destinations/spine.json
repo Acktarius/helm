@@ -8,7 +8,7 @@
       "runtimeOwner": "dispatch::handle_query: FolderSearch to Workspace::folder_search; ResolveTransferDestination to Workspace::resolve_transfer_destination; existing helm-cli workspace query-api transport",
       "writes": "Bounded serialized destination observations, no workspace or provider effects",
       "reads": "In-memory favorites, cached OS SMB identity/access and current SFTP mount identity",
-      "uiConsumer": "Desktop field task5.1 and TUI task8.1 consumers are registered open runtime deferrals",
+      "uiConsumer": "Desktop TransferRequestDialog and TransferRequests issue typed destination-mode search/resolution; TUI remains registered pending task8",
       "evidence": "Core folder_destination_search.rs and folder_destination_resolution.rs plus Forge tasks2.1/2.2 ledgers; actual CLI favorite_destinations.rs proves connected/disconnected/repair observations and unchanged live snapshots. UI/native acceptance remains pending."
     },
     {

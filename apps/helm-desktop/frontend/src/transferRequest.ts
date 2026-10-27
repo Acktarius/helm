@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import type { Command, Query, QueryResult, TransferDraft, TransferOperation, TransferValidation } from "./generated/api";
+import type { Command, FolderSearchArgs, FolderSearchRow, FolderSearchWindow, Query, QueryResult, TransferDraft, TransferOperation, TransferValidation } from "./generated/api";
 import { trackStarting } from "./queue/starting";
 
 export type TransferQuery = (query: Query) => Promise<QueryResult>;
@@ -13,6 +13,9 @@ export interface TransferRequestState {
   confirming: boolean;
   error?: string;
   accepted: boolean;
+  suggestions?: FolderSearchWindow;
+  suggestionsError?: string;
+  resolvingSuggestion?: boolean;
 }
 
 /** One workspace owner survives component dismissal, including an outstanding probe. */
@@ -24,6 +27,7 @@ export class TransferRequests {
   #dirty = false;
   #retry: ReturnType<typeof setTimeout> | undefined;
   #dialog: { owner: number; close: () => void } | undefined;
+  #suggestionGeneration = 0;
 
   constructor(
     private readonly capture: <T>(read: () => Promise<T>) => Promise<T>,
@@ -62,6 +66,7 @@ export class TransferRequests {
   dismiss(owner = this.state()?.owner): void {
     const s = this.state();
     if (!s || s.owner !== owner) return;
+    this.closeSuggestions();
     if (this.#dialog?.owner === owner) { this.#dialog.close(); return; }
     clearTimeout(this.#retry);
     this.#set(null);
@@ -76,15 +81,80 @@ export class TransferRequests {
   }
 
   edit(destination: string): void {
-    this.#set(s => s && !s.confirming ? { ...s, destination, revision: s.revision + 1, validation: undefined, error: undefined } : s);
+    this.#edit(destination, true);
+  }
+
+  #edit(destination: string, suggest: boolean): void {
+    const s = this.state();
+    if (!s?.draft || s.confirming || s.accepted) return;
+    this.closeSuggestions();
+    this.#set({ ...s, destination, revision: s.revision + 1, validation: undefined, error: undefined, suggestions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
     this.#dirty = true;
     void this.#validate();
+    if (suggest && destination.trim()) void this.#searchDestinations();
+  }
+
+  closeSuggestions(): void {
+    ++this.#suggestionGeneration;
+    this.#set(s => s && { ...s, suggestions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
+  }
+
+  async #searchDestinations(): Promise<void> {
+    const s = this.state();
+    if (!s?.draft) return;
+    const generation = ++this.#suggestionGeneration;
+    const query: FolderSearchArgs = { text: s.destination, source: "favorites", mode: "destination", generation, offset: 0, len: 20 };
+    try {
+      const result = await this.query({ FolderSearch: { query } });
+      if (!this.#currentSuggestion(s, generation)) return;
+      if (typeof result === "string" || !("FolderSearch" in result)) throw new Error("Favorite suggestions did not return a result.");
+      const window = result.FolderSearch;
+      if (window.generation !== generation || window.text !== s.destination || window.mode !== "destination" || window.source !== "favorites") return;
+      if (!window.path_input && window.rows.length) this.#set(current => current && { ...current, suggestions: window });
+    } catch (error) {
+      if (this.#currentSuggestion(s, generation)) this.#set(current => current && { ...current, suggestionsError: String(error) });
+    }
+  }
+
+  #currentSuggestion(s: TransferRequestState, generation: number): boolean {
+    const current = this.state();
+    return current?.owner === s.owner && current.draft?.capture === s.draft?.capture && current.revision === s.revision
+      && !current.confirming && !current.accepted && this.#suggestionGeneration === generation;
+  }
+
+  async chooseSuggestion(row: FolderSearchRow): Promise<boolean> {
+    const s = this.state();
+    if (!s?.suggestions?.rows.includes(row) || s.confirming || s.accepted || s.resolvingSuggestion || row.destination?.availability.kind !== "available") return false;
+    const generation = ++this.#suggestionGeneration;
+    this.#set({ ...s, resolvingSuggestion: true });
+    const query: FolderSearchArgs = { text: s.destination, source: "favorites", mode: "destination", generation, offset: 0, len: 20 };
+    try {
+      const result = await this.query({ ResolveTransferDestination: { query: { generation,
+        input: { kind: "search_result", id: row.id, query, revision: s.suggestions.revision },
+      } } });
+      if (!this.#currentSuggestion(s, generation)) return false;
+      if (typeof result === "string" || !("TransferDestination" in result)) throw new Error("Favorite destination did not return a result.");
+      const resolved = result.TransferDestination;
+      if (resolved.generation !== generation || resolved.result_id !== row.id || resolved.favorite_id !== row.favorite_id) return false;
+      const destination = resolved.destination;
+      if (destination.availability.kind !== "available" || !destination.editable_text) {
+        this.#set(current => current && { ...current, suggestionsError: "This favorite is no longer available. Open it first or enter a full path." });
+        return false;
+      }
+      this.#edit(destination.editable_text, false);
+      return true;
+    } catch (error) {
+      if (this.#currentSuggestion(s, generation)) this.#set(current => current && { ...current, suggestionsError: String(error) });
+      return false;
+    } finally {
+      if (this.#currentSuggestion(s, generation)) this.#set(current => current && { ...current, resolvingSuggestion: false });
+    }
   }
 
   async confirm(): Promise<void> {
     const s = this.state();
     // A changed meaning is acknowledged by another explicit, freshly checked confirmation.
-    if (!s?.draft || s.confirming || s.accepted || this.#probe || (s.validation?.refusal != null && s.validation.refusal !== "InterpretationChanged") || !s.validation?.interpretation) return;
+    if (!s?.draft || s.confirming || s.accepted || s.resolvingSuggestion || this.#probe || (s.validation?.refusal != null && s.validation.refusal !== "InterpretationChanged") || !s.validation?.interpretation) return;
     this.#probe = true;
     this.#set({ ...s, confirming: true, error: undefined });
     try {
