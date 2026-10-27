@@ -1124,13 +1124,13 @@ impl FindSession {
     }
 
     /// Resolve a rendered hit without ever using its lossy display label.
-    pub(crate) fn export_path(
+    pub(crate) fn export_hit(
         &self,
         source_id: u64,
         generation: u64,
         index: usize,
         clamp_cursor: bool,
-    ) -> Result<VPath> {
+    ) -> Result<FindHit> {
         let hits = lock_or_recover(&self.shared.hits);
         if source_id == 0 || source_id != self.shared.source_id {
             return Err(CoreError::InvalidArguments {
@@ -1150,9 +1150,7 @@ impl FindSession {
         } else {
             index
         };
-        hits.get(index)
-            .map(|hit| hit.path.clone())
-            .ok_or(CoreError::NothingChosen)
+        hits.get(index).cloned().ok_or(CoreError::NothingChosen)
     }
 
     pub fn generation(&self) -> u64 {

@@ -37,9 +37,9 @@
 
 ## 3. Recorded sources, submission and dropped-folder Add
 
-- [ ] 3.1 Record picker and drop sources through `Query::ExportFiles` (or the `drag_prepare` export), or validated dropped OS paths. Enforce the 16,384-entry and 8 MiB bounds with a typed limit error. Verify with core tests for an inactive-pane source, a stale identity refusal, a set that is empty or only the synthetic parent, and zero metadata I/O.
-- [ ] 3.2 Carry the recorded set through `copy-move-dialog`'s confirmed submission, with the optional field if 1.3 froze one. Verify with tests that a job transfers exactly the recorded entries when the source listing changed after recording, and that conflict `Ask`, the error policy and undo behave exactly as they do for F5/F6.
-- [ ] 3.3 Implement Add for exactly one dropped folder:
+- [x] 3.1 Record picker and drop sources through `Query::ExportFiles` (or the `drag_prepare` export), or validated dropped OS paths. Enforce the 16,384-entry and 8 MiB bounds with a typed limit error. Verify with core tests for an inactive-pane source, a stale identity refusal, a set that is empty or only the synthetic parent, and zero metadata I/O.
+- [x] 3.2 Carry the recorded set through `copy-move-dialog`'s confirmed submission, with the optional field if 1.3 froze one. Verify with tests that a job transfers exactly the recorded entries when the source listing changed after recording, and that conflict `Ask`, the error policy and undo behave exactly as they do for F5/F6.
+- [x] 3.3 Implement Add for exactly one dropped folder:
   - a Helm row's kind is read from its listed row, with no I/O;
   - an external path gets one metadata read off the workspace lock;
   - then the 8b Add rules apply: existing-target reveal, remote save-connection, unsupported refusal.

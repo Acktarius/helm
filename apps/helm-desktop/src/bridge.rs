@@ -256,6 +256,20 @@ pub(crate) fn observe_favorites(state: &ShellState) -> bool {
 
 /// Answer one [`Query`] against the workspace.
 pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult> {
+    if let Query::PrepareDroppedFavorite { source, intent } = query {
+        let prepared = state.with_workspace(|workspace, _, _| {
+            workspace
+                .prepare_dropped_favorite(source, intent)
+                .map_err(ApiError::from)
+        })?;
+        let outcome = prepared.perform();
+        return state.with_workspace(|workspace, _, _| {
+            workspace
+                .finish_dropped_favorite(outcome)
+                .map(QueryResult::DroppedFavoriteDraft)
+                .map_err(ApiError::from)
+        });
+    }
     if let Query::ValidateTransfer {
         capture,
         destination,
@@ -329,6 +343,38 @@ pub async fn run_query(state: State<'_, ShellState>, query: Query) -> BridgeResu
 /// Admit provider work under the short workspace lock before scheduling it.
 /// Busy/invalid requests never spawn a worker; the core permit bounds the pool.
 pub(crate) async fn ask_async(state: &ShellState, query: Query) -> BridgeResult<QueryResult> {
+    if let Query::PrepareDroppedFavorite { source, intent } = query {
+        let prepared = state.with_workspace(|workspace, _, _| {
+            workspace
+                .prepare_dropped_favorite(source, intent)
+                .map_err(ApiError::from)
+        })?;
+        let token = prepared.token();
+        let outcome = if prepared.requires_provider_work() {
+            match tauri::async_runtime::spawn_blocking(move || prepared.perform()).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    state.with_workspace(|workspace, _, _| {
+                        workspace.release_dropped_favorite(token)
+                    });
+                    return Err(ApiError {
+                        kind: helm_api::ApiErrorKind::Ops,
+                        target: None,
+                        reason: format!("Dropped-folder inspection worker failed: {error}"),
+                        action: Some("Drop the folder again".into()),
+                    });
+                }
+            }
+        } else {
+            prepared.perform()
+        };
+        return state.with_workspace(|workspace, _, _| {
+            workspace
+                .finish_dropped_favorite(outcome)
+                .map(QueryResult::DroppedFavoriteDraft)
+                .map_err(ApiError::from)
+        });
+    }
     if let Query::ValidateTransfer {
         capture,
         destination,
@@ -372,6 +418,10 @@ pub async fn config_diagnostics(state: State<'_, ShellState>) -> BridgeResult<Co
 #[cfg(test)]
 #[path = "transfer_validation_tests.rs"]
 mod transfer_validation_tests;
+
+#[cfg(test)]
+#[path = "dropped_favorite_tests.rs"]
+mod dropped_favorite_tests;
 
 #[cfg(test)]
 #[path = "transfer_confirmation_tests.rs"]

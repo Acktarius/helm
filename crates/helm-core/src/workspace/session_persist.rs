@@ -269,6 +269,8 @@ impl Workspace {
 
         let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
         let mut ws = Self {
+            dropped_favorite: None,
+            dropped_inspection: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             transfer: super::transfer::TransferState::default(),
             file_tools: super::file_tools::FileTools::default(),
             left,

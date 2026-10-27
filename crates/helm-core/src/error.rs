@@ -224,6 +224,12 @@ pub enum CoreError {
     /// selection, or a token that is no longer current.
     #[error("the context-menu target or selection is no longer current")]
     ContextScopeStale,
+    #[error("recorded transfer exceeds the {field} limit ({max}); choose a smaller batch or use ordinary F5/F6")]
+    TransferCaptureLimit { field: String, max: u64 },
+    #[error("a transfer request already owns the captured sources; finish or cancel it first")]
+    TransferCaptureBusy,
+    #[error("cannot record transfer sources: {reason}")]
+    TransferSourceInvalid { reason: String },
     /// `file.rename` was handed a destination basename that cannot name one
     /// entry: empty, whitespace-only, containing a path separator, or one of
     /// the `.`/`..` traversal segments.
@@ -1256,6 +1262,26 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::ContextScopeStale,
             None,
             Some("close the menu and choose the files again"),
+        ),
+        CoreError::TransferCaptureLimit { field, max } => (
+            Kind::TransferCaptureLimit {
+                field: field.clone(),
+                max: *max,
+            },
+            None,
+            Some("choose a smaller batch or use ordinary F5/F6"),
+        ),
+        CoreError::TransferCaptureBusy => (
+            Kind::TransferCaptureBusy,
+            None,
+            Some("finish or cancel the open transfer request"),
+        ),
+        CoreError::TransferSourceInvalid { reason } => (
+            Kind::TransferSourceInvalid {
+                reason: sanitize_display_text(reason),
+            },
+            None,
+            Some("choose absolute native file paths supported by this workspace"),
         ),
         CoreError::InvalidName { name } => (
             Kind::InvalidPath,

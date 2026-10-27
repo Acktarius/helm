@@ -3,8 +3,9 @@
 use super::Workspace;
 use crate::{CoreError, Result};
 use helm_api::{
-    ChosenScope, ChosenSource, TransferDraft, TransferInterpretation as Interpretation,
-    TransferOperation, TransferRefusal as Refusal, TransferValidation,
+    ChosenScope, ChosenSource, RecordedTransferSource, TransferDraft,
+    TransferInterpretation as Interpretation, TransferOperation, TransferRefusal as Refusal,
+    TransferSourceOrigin, TransferValidation,
 };
 use helm_vfs::{FileType, MountedProvider, TargetKind, VPath, VfsError, VfsName, VfsProvider};
 use std::collections::HashMap;
@@ -19,15 +20,25 @@ const MAX_PATH_BYTES: usize = 1024;
 
 struct Source {
     path: VPath,
+    facts: Option<SourceFacts>,
+}
+
+struct SourceFacts {
     directory: bool,
     symlink: bool,
     size: u64,
 }
 
+enum CaptureMode {
+    Scoped(ChosenScope),
+    Recorded,
+}
+
 struct Capture {
     draft: TransferDraft,
-    scope: ChosenScope,
-    sources: Vec<Source>,
+    mode: CaptureMode,
+    sources: Arc<[Source]>,
+    recorded_prepared: bool,
     routing_revision: u64,
 }
 
@@ -64,6 +75,36 @@ pub struct TransferValidationOutcome {
 }
 
 impl Workspace {
+    /// Borrow listed facts without taking ownership of an existing transfer.
+    pub(super) fn retained_favorite_folder(&self, token: u64) -> Result<VPath> {
+        let capture = self
+            .transfer
+            .capture
+            .as_ref()
+            .filter(|capture| {
+                capture.draft.capture == token
+                    && matches!(capture.mode, CaptureMode::Recorded)
+                    && self.transfer_current(capture)
+            })
+            .ok_or(CoreError::ContextScopeStale)?;
+        if capture.recorded_prepared {
+            return Err(CoreError::TransferCaptureBusy);
+        }
+        if capture.sources.len() != 1
+            || !capture.sources[0]
+                .facts
+                .as_ref()
+                .is_some_and(|facts| facts.directory && !facts.symlink)
+        {
+            return Err(crate::favorites::invalid(
+                "source",
+                "Drop a single folder to save it, or drop on a favorite to copy",
+            )
+            .into());
+        }
+        Ok(capture.sources[0].path.clone())
+    }
+
     pub fn prepare_transfer(&mut self, operation: TransferOperation) -> Result<TransferDraft> {
         let routing_revision = self.mounts.routing_revision();
         let scope = self.capture_chosen_scope()?;
@@ -79,9 +120,11 @@ impl Workspace {
                         path.push(name);
                         Source {
                             path,
-                            directory: row.is_dir,
-                            symlink: row.is_symlink,
-                            size: row.size,
+                            facts: Some(SourceFacts {
+                                directory: row.is_dir,
+                                symlink: row.is_symlink,
+                                size: row.size,
+                            }),
                         }
                     })
                     .collect::<Vec<_>>()
@@ -95,9 +138,11 @@ impl Workspace {
                     .ok_or(CoreError::ContextScopeStale)?;
                 vec![Source {
                     path: hit.path,
-                    directory: hit.is_dir,
-                    symlink: hit.is_symlink,
-                    size: hit.size,
+                    facts: Some(SourceFacts {
+                        directory: hit.is_dir,
+                        symlink: hit.is_symlink,
+                        size: hit.size,
+                    }),
                 }]
             }
         };
@@ -117,8 +162,9 @@ impl Workspace {
             });
         }
         let total_bytes = sources.iter().try_fold(0_u64, |total, source| {
-            (!source.directory && !source.symlink)
-                .then_some(source.size)
+            let facts = source.facts.as_ref()?;
+            (!facts.directory && !facts.symlink)
+                .then_some(facts.size)
                 .and_then(|size| total.checked_add(size))
         });
         if self.capture_chosen_scope()? != scope
@@ -132,11 +178,163 @@ impl Workspace {
             count: sources.len() as u64,
             total_bytes,
             destination: destination.display(),
+            origin: TransferSourceOrigin::Pane { pane: scope.pane },
         };
         self.transfer.capture = Some(Arc::new(Capture {
             draft: draft.clone(),
-            scope,
-            sources,
+            mode: CaptureMode::Scoped(scope),
+            sources: sources.into(),
+            recorded_prepared: true,
+            routing_revision,
+        }));
+        self.transfer.revision = self.transfer.revision.wrapping_add(1);
+        Ok(draft)
+    }
+
+    /// Freeze an addressed source once. No metadata or existence probes occur here.
+    pub fn prepare_recorded_transfer(
+        &mut self,
+        mut operation: TransferOperation,
+        source: RecordedTransferSource,
+        destination: String,
+    ) -> Result<TransferDraft> {
+        if destination.len() > MAX_PATH_BYTES || destination.chars().any(char::is_control) {
+            return Err(CoreError::TransferSourceInvalid {
+                reason: "The destination exceeds the text limit or contains control characters"
+                    .into(),
+            });
+        }
+        if let RecordedTransferSource::Retained { capture } = source {
+            let owned = self
+                .transfer
+                .capture
+                .as_ref()
+                .filter(|owned| {
+                    owned.draft.capture == capture
+                        && matches!(owned.mode, CaptureMode::Recorded)
+                        && self.transfer_current(owned)
+                })
+                .ok_or(CoreError::ContextScopeStale)?;
+            if owned.recorded_prepared {
+                return Err(CoreError::TransferCaptureBusy);
+            }
+            if destination.is_empty() {
+                return Err(CoreError::TransferSourceInvalid {
+                    reason: "A retained transfer needs a destination".into(),
+                });
+            }
+            let mut draft = owned.draft.clone();
+            draft.operation = if draft.origin == TransferSourceOrigin::Dropped {
+                TransferOperation::Copy
+            } else {
+                operation
+            };
+            draft.destination = destination;
+            self.transfer.capture = Some(Arc::new(Capture {
+                draft: draft.clone(),
+                mode: CaptureMode::Recorded,
+                sources: owned.sources.clone(),
+                recorded_prepared: true,
+                routing_revision: owned.routing_revision,
+            }));
+            self.transfer.revision = self.transfer.revision.wrapping_add(1);
+            return Ok(draft);
+        }
+        if self.transfer.capture.is_some() {
+            return Err(CoreError::TransferCaptureBusy);
+        }
+        let routing_revision = self.mounts.routing_revision();
+        let (sources, origin) = match source {
+            RecordedTransferSource::Pane { source } => {
+                let (_, rows) = self
+                    .capture_file_export(
+                        source.source_id,
+                        source.pane,
+                        source.tab,
+                        source.generation,
+                        source.fallback_index,
+                        false,
+                    )
+                    .map_err(|error| match error {
+                        CoreError::CursorGenerationMismatch { .. } => CoreError::ContextScopeStale,
+                        CoreError::InvalidArguments { id, message }
+                            if id == "file.export" || id == "file.handoff" =>
+                        {
+                            // Identity is checked explicitly below; remaining lexical refusals are invalid input.
+                            let tab = self.column(source.pane).active();
+                            if tab.id() != source.tab
+                                || tab.file().is_ok_and(|file| {
+                                    file.session().source_id() != source.source_id
+                                })
+                            {
+                                CoreError::ContextScopeStale
+                            } else {
+                                CoreError::TransferSourceInvalid { reason: message }
+                            }
+                        }
+                        CoreError::NotFileRoute | CoreError::UnavailableRoute { .. } => {
+                            CoreError::NothingChosen
+                        }
+                        other => other,
+                    })?;
+                let sources = rows
+                    .into_iter()
+                    .map(|row| Source {
+                        path: row.path,
+                        facts: Some(SourceFacts {
+                            directory: row.directory,
+                            symlink: row.symlink,
+                            size: row.size,
+                        }),
+                    })
+                    .collect::<Vec<_>>();
+                (sources, TransferSourceOrigin::Pane { pane: source.pane })
+            }
+            RecordedTransferSource::External { paths } => {
+                super::interchange::capture_count(paths.len())?;
+                let mut bytes = 256;
+                let mut sources = Vec::with_capacity(paths.len());
+                for text in paths {
+                    super::interchange::capture_bytes(
+                        &mut bytes,
+                        super::interchange::text_bytes(&text).saturating_add(1),
+                    )?;
+                    let path = self.native_import_path(&text).map_err(|reason| {
+                        CoreError::TransferSourceInvalid {
+                            reason: reason.into(),
+                        }
+                    })?;
+                    sources.push(Source { path, facts: None });
+                }
+                sources.sort_by(|a, b| a.path.segments().cmp(b.path.segments()));
+                sources.dedup_by(|a, b| a.path == b.path);
+                operation = TransferOperation::Copy;
+                (sources, TransferSourceOrigin::Dropped)
+            }
+            RecordedTransferSource::Retained { .. } => return Err(CoreError::ContextScopeStale),
+        };
+        if self.mounts.routing_revision() != routing_revision {
+            return Err(CoreError::ContextScopeStale);
+        }
+        let total_bytes = sources.iter().try_fold(0_u64, |total, source| {
+            let facts = source.facts.as_ref()?;
+            (!facts.directory && !facts.symlink)
+                .then_some(facts.size)
+                .and_then(|size| total.checked_add(size))
+        });
+        let draft = TransferDraft {
+            capture: NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed),
+            operation,
+            count: sources.len() as u64,
+            total_bytes,
+            destination,
+            origin,
+        };
+        self.transfer.capture = Some(Arc::new(Capture {
+            draft: draft.clone(),
+            mode: CaptureMode::Recorded,
+            sources: sources.into(),
+            recorded_prepared: !draft.destination.is_empty(),
             routing_revision,
         }));
         self.transfer.revision = self.transfer.revision.wrapping_add(1);
@@ -161,9 +359,12 @@ impl Workspace {
             .as_ref()
             .is_some_and(|c| c.draft.capture == capture.draft.capture)
             && self.mounts.routing_revision() == capture.routing_revision
-            && self
-                .capture_chosen_scope()
-                .is_ok_and(|scope| scope == capture.scope)
+            && match &capture.mode {
+                CaptureMode::Recorded => true,
+                CaptureMode::Scoped(expected) => self
+                    .capture_chosen_scope()
+                    .is_ok_and(|scope| scope == *expected),
+            }
     }
 
     pub fn prepare_transfer_validation(
@@ -191,6 +392,9 @@ impl Workspace {
             result.refusal = Some(Refusal::InvalidPath);
             // Do not echo unbounded malicious input in a response.
             result.destination.clear();
+            None
+        } else if owned.as_ref().is_some_and(|c| !c.recorded_prepared) {
+            result.refusal = Some(Refusal::InvalidPath);
             None
         } else if owned.is_none() {
             result.refusal = Some(Refusal::StaleCapture);
@@ -434,7 +638,7 @@ fn validate(
         .map_err(|_| Refusal::Unavailable)?;
     let mut source_capabilities = HashMap::new();
     let mut namespaces = HashMap::new();
-    for source in &capture.sources {
+    for source in capture.sources.iter() {
         let mut target = destination.clone();
         if directory_intent {
             target.push(
@@ -455,6 +659,22 @@ fn validate(
         let (source_provider, source_relative) = mounts
             .resolve(&source.path)
             .map_err(|_| Refusal::Unavailable)?;
+        // External recording is lexical only. Acquire its kind here, on the
+        // same off-lock path as destination and storage evidence.
+        let mut observed = if source.facts.is_none() {
+            metadata(source_provider.as_ref(), &source_relative)?
+        } else {
+            None
+        };
+        // A vanished external leaf has no listed kind. Keep directory-safe
+        // capability checks; its typed absence is handled after parent proof.
+        let source_directory = source.facts.as_ref().map_or_else(
+            || observed.as_ref().is_none_or(|m| m.is_dir()),
+            |facts| facts.directory,
+        );
+        // Recorded paths survive listing changes, including a file becoming a
+        // directory. Containment cannot use the frozen summary's file kind.
+        let possible_directory = source_directory || matches!(capture.mode, CaptureMode::Recorded);
         let source_parent = parent(&source_relative).ok_or(Refusal::UnsupportedSource)?;
         let provider_key = Arc::as_ptr(&source_provider) as *const () as usize;
         let source_caps = match source_capabilities.get(&provider_key) {
@@ -477,7 +697,7 @@ fn validate(
             {
                 return Err(Refusal::UnsupportedSource);
             }
-            if !capabilities.write || (source.directory && !capabilities.mkdir) {
+            if !capabilities.write || (source_directory && !capabilities.mkdir) {
                 return Err(Refusal::ReadOnly);
             }
         }
@@ -487,10 +707,38 @@ fn validate(
             || provider_namespace(&source_provider, &mut namespaces)
                 .zip(provider_namespace(&target_provider, &mut namespaces))
                 .is_some_and(|(source, target)| source == target);
-        if source.directory
-            && !same_namespace
-            && (source_parent_native.is_none() || receiving_native.is_none())
-        {
+        let uncertain_storage =
+            !same_namespace && (source_parent_native.is_none() || receiving_native.is_none());
+        let directory_needs_identity =
+            if uncertain_storage && matches!(capture.mode, CaptureMode::Recorded) {
+                // Only this unproven cross-namespace case needs fresh pane kinds.
+                // Captured file facts cannot exempt a replacement directory, and
+                // assuming every source is a directory would refuse valid files.
+                if source.facts.is_some() {
+                    observed = metadata(source_provider.as_ref(), &source_relative)?;
+                }
+                match observed.as_ref().map(|m| m.file_type) {
+                    Some(FileType::Symlink {
+                        target: Some(TargetKind::Dir),
+                    }) => {
+                        return Err(Refusal::UnsupportedSource);
+                    }
+                    Some(
+                        FileType::File
+                        | FileType::Symlink {
+                            target: Some(TargetKind::File),
+                        },
+                    ) => false,
+                    // Only a typed final-leaf NotFound becomes None. There is no
+                    // present directory to compare; proven parents still apply,
+                    // and the retained leaf reaches the engine's failure decision.
+                    None => false,
+                    _ => true,
+                }
+            } else {
+                source_directory
+            };
+        if directory_needs_identity && uncertain_storage {
             // Distinct handles and missing/differing keys do not prove disjoint
             // storage. There is no remote canonical-path proof in this trait.
             return Err(Refusal::IdentityUnavailable);
@@ -501,26 +749,35 @@ fn validate(
             if prefix && source_relative.segments().len() == target_relative.segments().len() {
                 return Err(Refusal::SameSource);
             }
-            if prefix && source.directory {
+            if prefix && possible_directory {
                 return Err(Refusal::Descendant);
             }
             if same_provider && capture.sources.len() == 1 {
-                let source_meta = metadata(source_provider.as_ref(), &source_relative)?
-                    .ok_or(Refusal::UnsupportedSource)?;
-                if matches!(
-                    source_meta.file_type,
-                    FileType::Symlink {
-                        target: Some(TargetKind::Dir)
-                    }
-                ) {
+                let source_meta = if source.facts.is_none() {
+                    observed
+                } else {
+                    metadata(source_provider.as_ref(), &source_relative)?
+                };
+                if source_meta.is_none() && matches!(capture.mode, CaptureMode::Scoped(_)) {
+                    return Err(Refusal::UnsupportedSource);
+                }
+                if source_meta.as_ref().is_some_and(|m| {
+                    matches!(
+                        m.file_type,
+                        FileType::Symlink {
+                            target: Some(TargetKind::Dir)
+                        }
+                    )
+                }) {
                     return Err(Refusal::UnsupportedSource);
                 }
                 let target_meta = metadata(target_provider.as_ref(), &target_relative)?;
-                if source_meta.object_identity.is_some()
-                    && target_meta
-                        .as_ref()
-                        .is_some_and(|m| m.object_identity == source_meta.object_identity)
-                {
+                if source_meta.as_ref().is_some_and(|source_meta| {
+                    source_meta.object_identity.is_some()
+                        && target_meta
+                            .as_ref()
+                            .is_some_and(|m| m.object_identity == source_meta.object_identity)
+                }) {
                     return Err(Refusal::SameSource);
                 }
             }
@@ -547,8 +804,13 @@ fn validate(
             // marked directory selection, shared canonical parents plus raw
             // native leaves prove containment without N source stats per edit.
             if capture.sources.len() == 1 {
-                source_native = std::fs::canonicalize(source_native)
-                    .map_err(|_| Refusal::IdentityUnavailable)?;
+                match std::fs::canonicalize(&source_native) {
+                    Ok(path) => source_native = path,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && matches!(capture.mode, CaptureMode::Recorded) => {}
+                    Err(_) => return Err(Refusal::IdentityUnavailable),
+                }
                 match std::fs::canonicalize(&target_native) {
                     Ok(path) => target_native = path,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -558,7 +820,7 @@ fn validate(
             if source_native == target_native {
                 return Err(Refusal::SameSource);
             }
-            if source.directory && target_native.starts_with(source_native) {
+            if possible_directory && target_native.starts_with(source_native) {
                 return Err(Refusal::Descendant);
             }
         }

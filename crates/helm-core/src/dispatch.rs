@@ -975,9 +975,36 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
+        Query::PrepareDroppedFavorite { source, intent } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let prepared = workspace.prepare_dropped_favorite(source, intent)?;
+            workspace
+                .finish_dropped_favorite(prepared.perform())
+                .map(QueryResult::DroppedFavoriteDraft)
+        }
+        Query::CancelDroppedFavorite { intent } => {
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .cancel_dropped_favorite(&intent)?;
+            Ok(QueryResult::DroppedFavoriteCancelled { intent })
+        }
+        Query::ReleaseDroppedFavorite { token } => {
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .release_dropped_favorite(token);
+            Ok(QueryResult::DroppedFavoriteReleased { token })
+        }
         Query::PrepareTransfer { operation } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .prepare_transfer(operation)
+            .map(QueryResult::TransferDraft),
+        Query::PrepareRecordedTransfer {
+            operation,
+            source,
+            destination,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .prepare_recorded_transfer(operation, source, destination)
             .map(QueryResult::TransferDraft),
         Query::ValidateTransfer {
             capture,

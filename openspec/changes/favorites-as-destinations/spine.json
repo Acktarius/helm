@@ -12,22 +12,22 @@
       "evidence": "crates/helm-core/tests/folder_destination_search.rs; folder_destination_resolution.rs; tasks2.1/2.2 Forge TDD ledgers. Full CLI product loop remains registered task4.2."
     },
     {
-      "capability": "Confirmed frozen-source picker and favorite-drop transfers (planned)",
+      "capability": "Confirmed frozen-source picker and favorite-drop transfers",
       "library": "crates/helm-core/src/workspace/transfer.rs and interchange.rs",
-      "runtimeOwner": "Core recorded preparation and ConfirmTransfer dispatch through existing operation engine",
+      "runtimeOwner": "handle_query PrepareRecordedTransfer and ValidateTransfer; handle_command ConfirmTransfer through the existing operation engine",
       "writes": "One confirmed copy/move job and exact destination bytes, zero jobs before confirmation",
       "reads": "Captured invoking-pane entries or validated dropped paths and destination text",
-      "uiConsumer": "Desktop transfer dialog above picker, toolbar drop menu and TUI confirmation",
-      "evidence": "Planned CLI favorite_destinations integration, native desktop and release PTY acceptance"
+      "uiConsumer": "Desktop picker/drop and TUI consumers remain registered open deferrals 6.1, 7.3 and 8.1",
+      "evidence": "recorded_transfer.rs and recorded_transfer_confirmation.rs assert exact bytes, source presence, Ask, durable Undo and recorded-kind containment; Forge tasks3.1/3.2 ledgers and coordinator group71-test receipt after KF3 correction. CLI4.2 and native/release PTY product loops remain pending."
     },
     {
-      "capability": "One dropped folder offers an ordinary persisted favorite Add (planned)",
-      "library": "crates/helm-core/src/workspace/folder_navigation.rs and favorites persistence",
-      "runtimeOwner": "Shared dropped-folder preparation and existing favorite Add transaction",
+      "capability": "One dropped folder offers an ordinary persisted favorite Add",
+      "library": "crates/helm-core/src/workspace/dropped_favorites.rs and hotlist.rs",
+      "runtimeOwner": "handle_query PrepareDroppedFavorite, CancelDroppedFavorite and ReleaseDroppedFavorite; default desktop bridge ask/ask_async off-lock adapters; hotlist.add FavoriteWrite transaction",
       "writes": "hotlist.toml only after explicit Save, unchanged on refusal/cancel",
       "reads": "Captured listed folder kind or one external metadata read off workspace lock",
-      "uiConsumer": "Toolbar dropped-folder save offer and persisted favorites after restart",
-      "evidence": "Planned CLI dropped-folder refusal/save tests and native restart acceptance"
+      "uiConsumer": "Toolbar save offer remains registered open deferral7.4; persisted restart acceptance is pending task9.2",
+      "evidence": "dropped_favorite_folder.rs10 tests and default desktop dropped_favorite_tests.rs2 tests prove persisted Add, duplicate, Undo, refusal, retry, blocked metadata cancellation and newer ownership. Forge task3.3 ledger plus coordinator executed group receipts. CLI4.3/native restart remain pending."
     }
   ]
 }

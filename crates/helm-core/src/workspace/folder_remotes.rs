@@ -37,10 +37,32 @@ impl Workspace {
             .tab(index)
             .ok_or(CoreError::FolderTargetStale)?;
         let path = tab.file()?.path();
+        let draft = self.path_favorite_draft(path)?;
+        Ok(helm_api::FolderFavoriteDraft {
+            source,
+            name: draft.name,
+            saved_id: draft.saved_id,
+            target: draft.target,
+            connection: draft.connection,
+        })
+    }
+
+    pub(super) fn path_favorite_draft(
+        &self,
+        path: &VPath,
+    ) -> Result<helm_api::DroppedFavoriteDraft> {
         let name = super::hotlist::default_label(path);
-        if let Some(target) = self.cached_folder_target(tab) {
-            return Ok(helm_api::FolderFavoriteDraft {
-                source,
+        let target = self.saved_folder_target_at(path).or_else(|| {
+            (self
+                .mounts
+                .provider_kind_at(path)
+                .is_ok_and(|kind| kind == helm_vfs::ProviderKind::Local)
+                && self.remote_identity_at(path).is_none())
+            .then(|| crate::favorites::favorite_local_target(path))
+        });
+        if let Some(target) = target {
+            return Ok(helm_api::DroppedFavoriteDraft {
+                token: 0,
                 name,
                 saved_id: self
                     .hotlist
@@ -96,8 +118,8 @@ impl Workspace {
                 relative_path,
             },
         };
-        Ok(helm_api::FolderFavoriteDraft {
-            source,
+        Ok(helm_api::DroppedFavoriteDraft {
+            token: 0,
             name,
             saved_id: None,
             target: None,

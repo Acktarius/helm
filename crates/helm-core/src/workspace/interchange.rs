@@ -400,7 +400,7 @@ fn check_count(count: usize) -> Result<()> {
 }
 
 /// JSON string length, including escaping and quotes, without allocating.
-fn text_bytes(text: &str) -> usize {
+pub(super) fn text_bytes(text: &str) -> usize {
     text.bytes().fold(2usize, |sum, byte| {
         sum.saturating_add(match byte {
             b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
@@ -418,6 +418,49 @@ fn add_bytes(bytes: &mut usize, extra: usize) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+pub(super) fn capture_count(count: usize) -> Result<()> {
+    if count == 0 {
+        return Err(CoreError::NothingChosen);
+    }
+    if count > MAX_FILE_HANDOFF_ENTRIES {
+        return Err(CoreError::TransferCaptureLimit {
+            field: "entries".into(),
+            max: MAX_FILE_HANDOFF_ENTRIES as u64,
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn capture_bytes(bytes: &mut usize, extra: usize) -> Result<()> {
+    *bytes = bytes.saturating_add(extra);
+    if *bytes > MAX_FILE_HANDOFF_BYTES {
+        return Err(CoreError::TransferCaptureLimit {
+            field: "bytes".into(),
+            max: MAX_FILE_HANDOFF_BYTES as u64,
+        });
+    }
+    Ok(())
+}
+
+fn legacy_export_error(error: CoreError) -> CoreError {
+    match error {
+        CoreError::TransferCaptureLimit { field, .. } => {
+            let noun = if field == "entries" { "entry" } else { "byte" };
+            refused(format!(
+                "File handoff exceeds the {noun} limit; choose a smaller batch"
+            ))
+        }
+        other => other,
+    }
+}
+
+pub(super) struct ExportSource {
+    pub path: VPath,
+    pub directory: bool,
+    pub symlink: bool,
+    pub size: u64,
 }
 
 fn exact_path(path: &VPath) -> Result<VPathRepr> {
@@ -695,6 +738,27 @@ impl Workspace {
         fallback_index: Option<u64>,
         require_native: bool,
     ) -> Result<FileExport> {
+        self.capture_file_export(
+            source_id,
+            pane,
+            tab_id,
+            generation,
+            fallback_index,
+            require_native,
+        )
+        .map(|(export, _)| export)
+        .map_err(legacy_export_error)
+    }
+
+    pub(super) fn capture_file_export(
+        &self,
+        source_id: u64,
+        pane: PaneSide,
+        tab_id: TabId,
+        generation: u64,
+        fallback_index: Option<u64>,
+        require_native: bool,
+    ) -> Result<(FileExport, Vec<ExportSource>)> {
         let tab = self.column(pane).active();
         if tab.id() != tab_id {
             return Err(refused("The source tab changed; select the files again"));
@@ -706,15 +770,15 @@ impl Workspace {
                 .transpose()
                 .map_err(|_| CoreError::NothingChosen)?
                 .unwrap_or(view.cursor);
-            let path =
-                session.export_path(source_id, generation, index, fallback_index.is_none())?;
+            let hit = session.export_hit(source_id, generation, index, fallback_index.is_none())?;
+            let path = hit.path;
             let name = path
                 .segments()
                 .last()
                 .cloned()
                 .ok_or(CoreError::NothingChosen)?;
             let base = VPath::from_segments(path.segments()[..path.segments().len() - 1].to_vec());
-            (base, vec![name])
+            (base, vec![(name, (hit.is_dir, hit.is_symlink, hit.size))])
         } else {
             // Bound the chosen set BEFORE collecting its ids or names.
             let count = if tab.file()?.selection().is_empty() {
@@ -722,7 +786,7 @@ impl Workspace {
             } else {
                 tab.file()?.selection().len()
             };
-            check_count(count)?;
+            capture_count(count)?;
             let ids: Vec<_> = if !tab.file()?.selection().is_empty() {
                 tab.file()?.selection().iter().copied().collect()
             } else if fallback_index.is_none() {
@@ -730,19 +794,23 @@ impl Workspace {
             } else {
                 Vec::new()
             };
-            let mut names =
-                tab.file()?
-                    .export_names(source_id, generation, &ids, fallback_index)?;
-            names.sort();
+            let mut names = tab
+                .file()?
+                .export_rows(source_id, generation, &ids, fallback_index)?
+                .into_iter()
+                .map(|(name, row)| (name, (row.is_dir, row.is_symlink, row.size)))
+                .collect::<Vec<_>>();
+            names.sort_by(|(a, _), (b, _)| a.cmp(b));
             (tab.file()?.path().clone(), names)
         };
         let directory = exact_path(tab.file()?.path())?;
         // Includes envelope, scalar fields and punctuation. Every repeated path
         // and escaped name is charged below, before retaining another entry.
         let mut bytes = 256;
-        add_bytes(&mut bytes, text_bytes(directory.as_str()))?;
+        capture_bytes(&mut bytes, text_bytes(directory.as_str()))?;
         let mut entries = Vec::with_capacity(names.len());
-        for name in names {
+        let mut sources = Vec::with_capacity(names.len());
+        for (name, (directory, symlink, size)) in names {
             let mut path = base.clone();
             path.push(name.clone());
             let text = name
@@ -763,25 +831,36 @@ impl Workspace {
                     })
                 })
                 .transpose()?;
-            add_bytes(&mut bytes, 64)?;
-            add_bytes(&mut bytes, text_bytes(text))?;
-            add_bytes(&mut bytes, text_bytes(repr.as_str()))?;
-            add_bytes(&mut bytes, os_path.map_or(4, text_bytes))?;
+            capture_bytes(&mut bytes, 64)?;
+            capture_bytes(&mut bytes, text_bytes(text))?;
+            capture_bytes(&mut bytes, text_bytes(repr.as_str()))?;
+            capture_bytes(&mut bytes, os_path.map_or(4, text_bytes))?;
             entries.push(FileExportEntry {
                 name: text.into(),
                 path: repr,
                 os_path: os_path.map(str::to_owned),
             });
+            // Do not clone the full directory prefix for every source until
+            // its encoded payload has passed the byte bound.
+            sources.push(ExportSource {
+                path,
+                directory,
+                symlink,
+                size,
+            });
         }
-        Ok(FileExport {
-            cut_offer: None,
-            source_id,
-            pane,
-            tab: tab_id,
-            generation,
-            directory,
-            entries,
-        })
+        Ok((
+            FileExport {
+                cut_offer: None,
+                source_id,
+                pane,
+                tab: tab_id,
+                generation,
+                directory,
+                entries,
+            },
+            sources,
+        ))
     }
 
     /// The captured folder itself as a one-entry export — what background
@@ -936,23 +1015,7 @@ impl Workspace {
         let mut paths = Vec::with_capacity(sources.len());
         for source in sources {
             add_bytes(&mut bytes, text_bytes(&source).saturating_add(1))?;
-            if source.contains('\0') {
-                return Err(refused("Native file paths must not contain NUL"));
-            }
-            let native = std::path::Path::new(&source);
-            let path = VPath::from_os_path(native).map_err(|_| {
-                refused("Supply absolute native file paths, without URLs or '.'/'..' components")
-            })?;
-            // Verify the inverse mapping: a virtual mount or fixture root must
-            // never reinterpret an incoming physical path as another file.
-            let mapped = self.mounts.project_os_path(&path).map_err(|_| {
-                refused("The imported path is not accessible through a native provider")
-            })?;
-            if !VPath::from_os_path(&mapped).is_ok_and(|physical| physical == path) {
-                return Err(refused(
-                    "The imported native path maps to a different file in this workspace",
-                ));
-            }
+            let path = self.native_import_path(&source).map_err(refused)?;
             paths.push(path);
         }
         paths.sort_by(|a, b| a.segments().cmp(b.segments()));
@@ -982,5 +1045,36 @@ impl Workspace {
                 destination: dest_dir,
             },
         })
+    }
+
+    /// Pure projection and inverse checks shared by paste and recorded drops.
+    pub(super) fn native_import_path(
+        &self,
+        source: &str,
+    ) -> std::result::Result<VPath, &'static str> {
+        if source.contains('\0') {
+            return Err("Native file paths must not contain NUL");
+        }
+        let native = std::path::Path::new(source);
+        // Path::components normalizes interior `.` away, so refuse the raw
+        // spelling before conversion can erase that evidence.
+        if !native.is_absolute()
+            || source
+                .split(std::path::is_separator)
+                .any(|part| part == "." || part == "..")
+        {
+            return Err("Supply absolute native file paths, without URLs or '.'/'..' components");
+        }
+        let path = VPath::from_os_path(native).map_err(|_| {
+            "Supply absolute native file paths, without URLs or '.'/'..' components"
+        })?;
+        let mapped = self
+            .mounts
+            .project_os_path(&path)
+            .map_err(|_| "The imported path is not accessible through a native provider")?;
+        if !VPath::from_os_path(&mapped).is_ok_and(|physical| physical == path) {
+            return Err("The imported native path maps to a different file in this workspace");
+        }
+        Ok(path)
     }
 }

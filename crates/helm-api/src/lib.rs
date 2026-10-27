@@ -336,10 +336,10 @@ pub use catalogue::{
     DiscoveryStatusSnapshot, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
 };
 pub use favorites::{
-    CapturedFolderPane, FavoriteCommandContracts, FavoriteGroup, FavoriteMutation,
-    FavoriteMutationArgs, FavoriteMutationResult, FavoritePathSegment, FavoriteQuickKey,
-    FavoriteRecord, FavoriteTarget, FolderAvailability, FolderCancelArgs, FolderCompletionArgs,
-    FolderCompletionRow, FolderCompletionWindow, FolderDestinationArgs,
+    CapturedFolderPane, DroppedFavoriteDraft, FavoriteCommandContracts, FavoriteGroup,
+    FavoriteMutation, FavoriteMutationArgs, FavoriteMutationResult, FavoritePathSegment,
+    FavoriteQuickKey, FavoriteRecord, FavoriteTarget, FolderAvailability, FolderCancelArgs,
+    FolderCompletionArgs, FolderCompletionRow, FolderCompletionWindow, FolderDestinationArgs,
     FolderDestinationAvailability, FolderDestinationInput, FolderDestinationResolution,
     FolderExistingTab, FolderFavoriteDraft, FolderOpenArgs, FolderOpenContext, FolderOpenMode,
     FolderOpenResult, FolderPickerBindings, FolderRemoteDraft, FolderResolveArgs, FolderSearchArgs,
@@ -1110,6 +1110,29 @@ pub enum TransferOperation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RecordedTransferSource {
+    Pane { source: FileSource },
+    Retained { capture: u64 },
+    External { paths: Vec<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransferSourceOrigin {
+    Pane { pane: PaneSide },
+    Dropped,
+}
+
+impl Default for TransferSourceOrigin {
+    fn default() -> Self {
+        Self::Pane {
+            pane: PaneSide::Left,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TransferDraft {
     pub capture: u64,
     pub operation: TransferOperation,
@@ -1117,6 +1140,8 @@ pub struct TransferDraft {
     /// None means Unknown; directories and symlinks are never sized recursively.
     pub total_bytes: Option<u64>,
     pub destination: String,
+    #[serde(default)]
+    pub origin: TransferSourceOrigin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1161,6 +1186,12 @@ pub enum Query {
     PrepareTransfer {
         operation: TransferOperation,
     },
+    /// Freeze a bounded addressed or external source, without provider I/O.
+    PrepareRecordedTransfer {
+        operation: TransferOperation,
+        source: RecordedTransferSource,
+        destination: String,
+    },
     /// Read-only provider preflight; lock-owning callers use core's prepared seam.
     ValidateTransfer {
         capture: u64,
@@ -1174,6 +1205,17 @@ pub enum Query {
     ChosenScope,
     FolderFavoriteDraft {
         source: CapturedFolderPane,
+    },
+    /// Classify one dropped folder; external metadata runs through prepared off-lock work.
+    PrepareDroppedFavorite {
+        source: RecordedTransferSource,
+        intent: String,
+    },
+    CancelDroppedFavorite {
+        intent: String,
+    },
+    ReleaseDroppedFavorite {
+        token: u64,
     },
     FolderOpen {
         intent: String,
@@ -1823,6 +1865,13 @@ pub enum QueryResult {
     /// Answers [`Query::ChosenScope`].
     ChosenScope(ChosenScope),
     FolderFavoriteDraft(FolderFavoriteDraft),
+    DroppedFavoriteDraft(DroppedFavoriteDraft),
+    DroppedFavoriteCancelled {
+        intent: String,
+    },
+    DroppedFavoriteReleased {
+        token: u64,
+    },
     FolderDestination(ResolvedFolderDestination),
     TransferDestination(FolderDestinationResolution),
     FolderOpen(FolderOpenResult),
@@ -5896,6 +5945,14 @@ pub enum ApiErrorKind {
     /// A context-menu scope token no longer matches the live listing or
     /// selection, or prepare named a replaced source identity.
     ContextScopeStale,
+    TransferCaptureLimit {
+        field: String,
+        max: u64,
+    },
+    TransferCaptureBusy,
+    TransferSourceInvalid {
+        reason: String,
+    },
     /// A workspace-scoped query (`Query::ListWindow`/`Workspace`/`Hotlist`/
     /// `Locations`/`TabHistory`) was dispatched with no live workspace —
     /// `Query::Commands`/`ResolveChord` need none, but the rest do.
@@ -7166,6 +7223,8 @@ mod tests {
         let surface = PublicApiSurface {
             favorite_commands: FavoriteCommandContracts {
                 add: HotlistAddArgs::Fields(Box::new(HotlistAddFields {
+                    dropped_folder: None,
+                    saved_connection_id: None,
                     folder_context: None,
                     source: Some(context.source.clone()),
                     record: None,

@@ -70,6 +70,7 @@ pub use keymap::{
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use selection::{is_synthetic_parent, summarize_selection_entries, SelectionEntryInput};
+pub use workspace::{DroppedFavoriteOutcome, PreparedDroppedFavorite};
 pub use workspace::{FavoriteWrite, FavoriteWriteFailure, FavoriteWriteOutcome};
 pub use workspace::{PreparedTransferValidation, TransferValidationOutcome};
 // F77 diagnosis (group 1): dev/test-only size accessors — no cost, no

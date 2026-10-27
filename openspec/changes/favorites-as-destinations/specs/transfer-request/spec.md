@@ -33,7 +33,7 @@ No suggestion SHALL be highlighted when the list appears. The user SHALL move in
 
 #### Scenario: Rename-on-copy text is not hijacked
 - **WHEN** one file is selected, the user types `report-v2.docx`, and no favorite matches that text directly
-- **THEN** no suggestion list appears and Enter confirms a copy under the new name `report-v2.docx`
+- **THEN** no suggestion list appears, the literal text `report-v2.docx` is preserved, and Enter follows the dialog's normal destination validation without substituting a favorite's path
 
 #### Scenario: Path text shows no favorite suggestions
 - **WHEN** the field holds the prefilled inactive-pane directory or any explicit path the user typed

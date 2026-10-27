@@ -327,6 +327,12 @@ pub enum HotlistAddArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HotlistAddFields {
+    /// Classified dropped-folder offer. Save uses its core-owned target and revision.
+    #[serde(default)]
+    pub dropped_folder: Option<u64>,
+    /// Completed shared Save connection flow for an unsaved remote offer.
+    #[serde(default)]
+    pub saved_connection_id: Option<String>,
     /// Existing folder-context token; core revalidates it when preparing the write.
     #[serde(default)]
     pub folder_context: Option<u64>,
@@ -414,6 +420,17 @@ pub struct FolderRemoteDraft {
     pub remote_root: Option<String>,
     pub share: Option<String>,
     pub relative_path: String,
+}
+
+/// A dropped-folder offer has no pane identity. Save remains explicit hotlist.add.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DroppedFavoriteDraft {
+    pub token: u64,
+    pub name: String,
+    pub saved_id: Option<String>,
+    pub target: Option<FavoriteTarget>,
+    pub connection: Option<FolderRemoteDraft>,
 }
 
 /// One caller-owned completion stream; increasing generations supersede it.

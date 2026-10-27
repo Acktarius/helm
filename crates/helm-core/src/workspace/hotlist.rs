@@ -231,13 +231,14 @@ impl Workspace {
     }
 
     pub fn prepare_hotlist_add(&self, args: HotlistAddArgs) -> Result<FavoriteWrite> {
-        let fields = match args {
+        let mut fields = match args {
             HotlistAddArgs::Fields(fields) => *fields,
             HotlistAddArgs::NoArgs(()) => HotlistAddFields::default(),
         };
         if usize::from(fields.record.is_some())
             + usize::from(fields.source.is_some())
             + usize::from(fields.folder_context.is_some())
+            + usize::from(fields.dropped_folder.is_some())
             > 1
         {
             return Err(invalid(
@@ -245,6 +246,21 @@ impl Workspace {
                 "Choose a captured folder or an explicit favorite record",
             )
             .into());
+        }
+        if fields.saved_connection_id.is_some() && fields.dropped_folder.is_none() {
+            return Err(invalid(
+                "saved_connection_id",
+                "A saved connection requires a dropped-folder offer",
+            )
+            .into());
+        }
+        if let Some(token) = fields.dropped_folder {
+            let (record, revision) =
+                self.dropped_favorite_record(token, fields.saved_connection_id.as_deref())?;
+            fields.record = Some(record);
+            if fields.expected_revision.is_none() {
+                fields.expected_revision = Some(revision);
+            }
         }
         if let Some(token) = fields.folder_context {
             self.validate_context_scope(token)?;

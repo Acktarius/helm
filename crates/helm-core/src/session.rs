@@ -1199,6 +1199,8 @@ impl ListingSession {
 
     /// Export exact basenames from one source, epoch and rendered generation.
     /// The caller bounds the id count; this accessor bounds bytes before cloning.
+    /// Names and listed facts are copied under the same identity-checked lock.
+    #[cfg(test)]
     pub(crate) fn export_names(
         &self,
         expected_epoch: u64,
@@ -1207,6 +1209,24 @@ impl ListingSession {
         ids: &[EntryId],
         fallback_index: Option<u64>,
     ) -> Result<Vec<helm_vfs::VfsName>> {
+        self.export_rows(
+            expected_epoch,
+            source_id,
+            expected_generation,
+            ids,
+            fallback_index,
+        )
+        .map(|rows| rows.into_iter().map(|(name, _)| name).collect())
+    }
+
+    pub(crate) fn export_rows(
+        &self,
+        expected_epoch: u64,
+        source_id: u64,
+        expected_generation: u64,
+        ids: &[EntryId],
+        fallback_index: Option<u64>,
+    ) -> Result<Vec<(helm_vfs::VfsName, helm_api::Row)>> {
         let table = lock_or_recover(&self.shared.table);
         if source_id == 0 || source_id != self.shared.source_id {
             return Err(CoreError::InvalidArguments {
@@ -1248,12 +1268,18 @@ impl ListingSession {
                 })?;
             bytes = bytes.saturating_add(text.len());
             if bytes > helm_api::MAX_FILE_HANDOFF_BYTES {
-                return Err(CoreError::InvalidArguments {
-                    id: "file.export".into(),
-                    message: "File handoff exceeds the byte limit; choose a smaller batch".into(),
+                return Err(CoreError::TransferCaptureLimit {
+                    field: "bytes".into(),
+                    max: helm_api::MAX_FILE_HANDOFF_BYTES as u64,
                 });
             }
-            names.push(name.clone());
+            let row = table.get(*id).ok_or(CoreError::NothingChosen)?;
+            if !crate::is_synthetic_parent(row.name(), None) {
+                names.push((name.clone(), row_from(row)));
+            }
+        }
+        if names.is_empty() {
+            return Err(CoreError::NothingChosen);
         }
         Ok(names)
     }

@@ -64,6 +64,7 @@ mod chrome;
 mod connection_attempts;
 mod connections;
 mod cursor;
+mod dropped_favorites;
 mod edit;
 mod events;
 mod file_properties;
@@ -107,6 +108,7 @@ pub use connection_attempts::{
     MAX_ATTEMPT_WINDOW, MAX_PENDING_ATTEMPTS, MAX_RETAINED_ATTEMPTS, ROUTED_ATTEMPT_BASE,
 };
 pub use connections::{AutoReconnectOptions, AutoReconnectReport};
+pub use dropped_favorites::{DroppedFavoriteOutcome, PreparedDroppedFavorite};
 pub use events::{EventBus, EventSubscription, TaggedEvent, WorkspaceEvent};
 pub use history::History;
 pub use hotlist::{FavoriteWrite, FavoriteWriteFailure, FavoriteWriteOutcome};
@@ -289,6 +291,8 @@ fn side_label(side: PaneSide) -> &'static str {
 /// side is active. The dispatch context navigation/tab/history/hotlist/
 /// filter commands run against (see [`commands::build_registry`]).
 pub struct Workspace {
+    dropped_favorite: Option<dropped_favorites::PendingDroppedFavorite>,
+    dropped_inspection: Arc<std::sync::atomic::AtomicBool>,
     transfer: transfer::TransferState,
     file_tools: file_tools::FileTools,
     /// Shared mounted facade — same interior table a frontend will pass to
@@ -754,6 +758,8 @@ impl Workspace {
         let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
 
         Ok(Self {
+            dropped_favorite: None,
+            dropped_inspection: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             transfer: transfer::TransferState::default(),
             file_tools: file_tools::FileTools::default(),
             left: PaneColumn::new(PaneSide::Left, left_tab),

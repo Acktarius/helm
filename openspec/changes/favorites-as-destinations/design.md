@@ -140,6 +140,8 @@ An empty destination is allowed **only as a capture-only preparation**, for nati
 
 Internally replace `Capture.scope` with `CaptureMode::Scoped(ChosenScope) | Recorded` and retain its raw VPaths, source facts, origin and routing revision. Ordinary `prepare_transfer` creates Scoped; preserve its current chosen-scope and routing checks and unrestricted F5/F6 capture size. Recorded is an explicit destination-route exception: `transfer_current` checks owned capture identity, input/probe revision, routing revision and the existing admission/confirmation fences, but does **not** compare current selection, listing generation, active tab or pane. Those identities are checked once while recording, before any dialog. Do not remove common routing, ownership, fresh-probe, interpretation, read/write/capability, same-source, alias/containment or positive-storage-identity refusals.
 
+**Recorded kind safety reconciliation (KF3).** Captured paths and the displayed count/size summary remain immutable, but a listed file can become a directory before confirmation. Recorded containment therefore treats every source as a possible directory when comparing logical paths and native paths composed from proven parents. This adds no per-source metadata or canonicalization loop to the common shared-namespace/native-parent path. Only when namespaces differ and either native parent proof is unavailable does directory storage safety need fresh kind metadata for each Recorded source, acquired in the existing off-lock probe and reused rather than read twice. Actual files can still transfer between local and remote providers; a current directory or unresolved kind cannot bypass the positive storage-identity refusal. Directory symlinks keep the existing unsupported-source refusal. A fresh typed NotFound for the final leaf establishes that no directory is present and permits only that directory-kind identity exemption, for pane and external recordings alike; the retained source reaches the job's normal Error Ask outcome. Source/receiving parents, capabilities, routing and conservative containment checks remain required. Permission/unavailable errors and unresolved symlinks are not absence. This exceptional work is bounded by the existing 16,384-entry/8 MiB capture contract, with no additional source-count cap. Tests count one necessary kind read per uncertain source and zero leaf reads across three probes of 2,000 sources in a shared namespace; Scoped F5/F6's existing shared-folder work bound remains unchanged.
+
 Keep one capture per workspace. New Pane/External recording refuses `TransferCaptureBusy` while a capture already exists; Retained must identify that workspace's live Recorded capture or returns `ContextScopeStale`. A private `recorded_prepared: bool` is false only for capture-only preparation; attaching a nonempty destination sets it true, and another Retained preparation refuses Busy. Retained updates destination/operation and invalidates older probe/input revisions; share the immutable source allocation with `Arc<[Source]>` so that update does not copy the source vector. Native drag failure, cancellation, unavailable target and a direct pane drop release its unused recorded token; favorite-drop acceptance hands ownership to the request and drag-end must not release it. Request cancel releases; successful confirmation consumes once. Starting a native drag cannot replace an ordinary open F5/F6 capture. Frontend opening/open gates coalesce repeated activation; no repeated activation may reprepare/replace the owned request. A stale release must never release a newer capture.
 
 External recording checks the entry bound before collecting, then charges UTF-8/JSON-escaped path bytes and envelope against the existing conservative 8 MiB handoff accounting **before retaining each path**. Reuse `import_files_request`'s pure native input rules: absolute path, no URL/NUL/dot traversal, VPath conversion, native-provider projection and exact inverse mapping; no provider metadata calls or existence checks. Keep raw VPaths in core, sort/deduplicate before freezing the displayed count, and never truncate. New preparation errors are `CoreError`/`ApiErrorKind::TransferCaptureLimit { field: String, max: u64 }` (`entries` = 16,384 or `bytes` = 8,388,608, actionable message names ordinary F5/F6), `TransferCaptureBusy`, and `TransferSourceInvalid { reason: String }`; empty/synthetic/non-file sources retain `NothingChosen`, stale pane identity is `ContextScopeStale`. Normalize export-helper limit/stale failures into those typed preparation errors rather than relying on an interchange message string. NoWorkspace applies to preparation too.
@@ -151,6 +153,33 @@ External sources have **unknown** listed kind/size: store optional source facts 
 **Owners and follow-through.** Core dispatch owns FolderSearch/ResolveTransferDestination/PrepareRecordedTransfer and existing ConfirmTransfer; desktop `TransferRequests`, folder-picker actions and native/pointer drop controllers and TUI `open_transfer`/favorites actions consume them. `helm-cli workspace query-api` and `command` prove preparation leaves the queue empty and confirmation transfers the frozen bytes. TUI's existing editable destination makes suggestions mandatory. API snapshot/generated TypeScript and exhaustive CLI/TUI/desktop matches must include the additions. At archive judgment amend/supersede ADR-0123 explicitly for Recorded scope lifetime and favorite-drop confirmation, retaining ordinary F5/F6 fences and direct visible-pane drops. This is a docs-only freeze: no production behavior, snapshot, test result or product-loop completion is claimed here.
 
 ## Goals / Non-Goals
+
+### Dropped-folder Add integration (task 3.3)
+
+`Query::PrepareDroppedFavorite { source: RecordedTransferSource, intent: String }` returns
+`QueryResult::DroppedFavoriteDraft { token, name, saved_id, target, connection }`.
+This draft has no invented pane identity. `ReleaseDroppedFavorite { token }`
+cancels a returned offer; `CancelDroppedFavorite { intent }` cancels in-flight
+inspection using a caller-known fresh intent (1–128 bytes, no control characters).
+Stale releases/cancellations cannot cancel a newer owner. Exactly one pending dropped-folder owner exists independently of the
+transfer capture. Pane input uses the same bounded listed-row capture as export;
+Retained borrows one live recorded source with listed folder facts without
+attaching, replacing or releasing the transfer. External input passes existing
+handoff bounds and exact native inverse validation, then one metadata read in
+`PreparedDroppedFavorite::perform`, outside the workspace lock. Finishing rejects
+cancelled ownership and changed routing before an offer can appear.
+
+Explicit Save is ordinary `hotlist.add` with optional `dropped_folder: token` and,
+only after the existing shared save-connection flow, `saved_connection_id`.
+The token owns the classified path, captured favorite revision and durable draft.
+Save revalidates routing and connection identity, then uses the existing
+`prepare_hotlist_add` / `FavoriteWrite::perform` / `finish_favorite_write`
+transaction, duplicate reveal and Undo. It does not inspect metadata again.
+The existing `FolderFavoriteDraft` and this draft share path-based derivation.
+No new favorite writer, store format, setting or dependency is introduced.
+Headless core dispatch is the production owner reachable through CLI workspace
+query-api/command. Desktop's lock-releasing query adapter is a required consumer
+in the later desktop wiring task; the prepared public seam exists for it.
 
 **Goals:**
 - Every favorites-as-destination route reaches a job only through a confirmed transfer request.
