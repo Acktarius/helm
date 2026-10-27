@@ -18,7 +18,7 @@ export function fixture(count = 1, total: number | null = 19, validate?: (v: {ca
   const sent: Command[] = [];
   const probes: {capture: number; destination: string}[] = [];
   let capture = 0;
-  const draft: Omit<TransferDraft, "capture" | "operation"> = { count, total_bytes: total, destination: "/out" };
+  const draft: Omit<TransferDraft, "capture" | "operation"> = { count, total_bytes: total, destination: "/out", origin: { kind: "pane", pane: "left" } };
   const query = async (q: Query): Promise<QueryResult> => {
     if (typeof q !== "string" && "PrepareTransfer" in q) return { TransferDraft: { ...draft, capture: ++capture, operation: q.PrepareTransfer.operation } };
     if (typeof q !== "string" && "ValidateTransfer" in q) {

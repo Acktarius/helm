@@ -30,7 +30,7 @@ function fixture(options: { probe?: (v: {capture: number; destination: string}) 
     return null;
   }, async q => {
     queries.push(q);
-    if (typeof q !== "string" && "PrepareTransfer" in q) return { TransferDraft: { capture: ++capture, operation: q.PrepareTransfer.operation, count: 1, total_bytes: 13, destination: "/out" } };
+    if (typeof q !== "string" && "PrepareTransfer" in q) return { TransferDraft: { capture: ++capture, operation: q.PrepareTransfer.operation, count: 1, total_bytes: 13, destination: "/out", origin: { kind: "pane", pane: "left" } } };
     if (typeof q !== "string" && "ValidateTransfer" in q) { const v = q.ValidateTransfer; return { TransferValidation: options.probe ? await options.probe(v) : valid(v.capture, v.destination) }; }
     return { TransferReleased: { capture } };
   });

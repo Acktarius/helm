@@ -25,6 +25,7 @@ export function fixture() {
     queries.push(q);
     if (typeof q !== "string" && "PrepareTransfer" in q) return { TransferDraft: {
       capture: ++capture, operation: q.PrepareTransfer.operation, count: 1, total_bytes: 12, destination: "/other",
+      origin: { kind: "pane", pane: "left" },
     } };
     if (typeof q !== "string" && "ValidateTransfer" in q) return { TransferValidation: {
       ...q.ValidateTransfer, interpretation: "Directory", resolved_destination: q.ValidateTransfer.destination, refusal: null,

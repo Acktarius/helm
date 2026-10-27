@@ -48,8 +48,8 @@
 
 ## 4. API, snapshots and the headless product loop
 
-- [ ] 4.1 Add the destination-search, resolution, recorded-source and dropped-folder shapes to `helm-api`, with typed errors and `NoWorkspace`. Regenerate the schema snapshot and the TypeScript bindings. Update the exhaustive CLI and TUI consumers. Verify with `cargo test -p helm-api` and a reviewed `cargo insta` diff.
-- [ ] 4.2 Drive the product loop through `helm-cli workspace` with `query-api` and `command`:
+- [x] 4.1 Add the destination-search, resolution, recorded-source and dropped-folder shapes to `helm-api`, with typed errors and `NoWorkspace`. Regenerate the schema snapshot and the TypeScript bindings. Update the exhaustive CLI and TUI consumers. Verify with `cargo test -p helm-api` and a reviewed `cargo insta` diff.
+- [x] 4.2 Drive the product loop through `helm-cli workspace` with `query-api` and `command`:
   - resolve a favorite;
   - record the left pane's chosen set;
   - assert that the queue is empty;
@@ -57,7 +57,7 @@
   - assert the recorded bytes in the favorite's folder and the source intact (copy) or absent (move).
 
   Verify with a `cargo test -p helm-cli` integration target.
-- [ ] 4.3 Extend the CLI loop to:
+- [x] 4.3 Extend the CLI loop to:
   - an SFTP-fixture favorite, connected and disconnected;
   - a favorite that needs repair;
   - a stale capture, the handoff limit, and a dropped-file Add refusal.

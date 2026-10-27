@@ -33,7 +33,7 @@ fn transfer_commands_results_and_question_facts_roundtrip_without_internal_autho
         );
     }
     for result in [
-        json!({"TransferDraft":{"capture":7,"operation":"Copy","count":1,"total_bytes":null,"destination":"/out"}}),
+        json!({"TransferDraft":{"capture":7,"operation":"Copy","count":1,"total_bytes":null,"destination":"/out","origin":{"kind":"pane","pane":"left"}}}),
         json!({"TransferValidation":{"capture":7,"destination":"/out/a","interpretation":"ExactPath","resolved_destination":"/out/a","refusal":null}}),
         json!({"TransferConfirmation":{"validation":{"capture":7,"destination":"/out/a","interpretation":"ExactPath","resolved_destination":"/out/a","refusal":null},"job":3}}),
     ] {

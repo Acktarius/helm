@@ -10,6 +10,23 @@
 //! no process-local references (ADR-0004) — see the
 //! `public_api_surface_round_trips_through_json` test.
 //!
+//! # Favorites as transfer destinations
+//!
+//! Destination-mode folder search, destination resolution, recorded transfer
+//! sources and dropped-folder Add extend the existing v2 contract. Older search
+//! requests still default to Browse and generation zero. Existing transfer
+//! requests keep their scoped source checks; recorded requests explicitly retain
+//! their source set until confirmation. Neither preparation nor destination
+//! observation submits an operation.
+//!
+//! New responses include typed availability and the actual source origin.
+//! Older readers can ignore these added fields. A newly generated reader requires
+//! the updated paired core: [`TransferDraft::origin`] is required, because a
+//! legacy response without attribution cannot identify which pane supplied it.
+//! New query variants likewise require the updated core; no legacy request
+//! variant is removed or renamed. Schema snapshots, generated desktop types and
+//! CLI/TUI consumers are updated together within this v2 surface.
+//!
 //! # Route union compatibility (workspace-network-browser)
 //!
 //! A pane tab used to be a directory path. It is now a [`PaneRoute`] union —
@@ -1124,14 +1141,6 @@ pub enum TransferSourceOrigin {
     Dropped,
 }
 
-impl Default for TransferSourceOrigin {
-    fn default() -> Self {
-        Self::Pane {
-            pane: PaneSide::Left,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TransferDraft {
     pub capture: u64,
@@ -1140,7 +1149,7 @@ pub struct TransferDraft {
     /// None means Unknown; directories and symlinks are never sized recursively.
     pub total_bytes: Option<u64>,
     pub destination: String,
-    #[serde(default)]
+    /// Actual captured source; absent legacy attribution must not invent a pane.
     pub origin: TransferSourceOrigin,
 }
 
