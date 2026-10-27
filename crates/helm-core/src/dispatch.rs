@@ -1015,6 +1015,10 @@ fn handle_query_core(
             .ok_or(CoreError::NoWorkspace)?
             .folder_search(query)
             .map(QueryResult::FolderSearch),
+        Query::ResolveTransferDestination { query } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .resolve_transfer_destination(query)
+            .map(QueryResult::TransferDestination),
         Query::FolderContext { pane } => Ok(QueryResult::FolderContext(
             workspace
                 .ok_or(CoreError::NoWorkspace)?

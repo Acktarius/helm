@@ -1,6 +1,6 @@
 ## Context
 
-The motivation is in proposal.md (Why). This design rests on two contracts that are still in flight. It extends them and does not restate them.
+The motivation is in proposal.md (Why). The dependencies are archived and synced: `2026-10-07-workspace-favorites-navigation`, `2026-10-11-workspace-tui-redesign` and `2026-10-16-copy-move-dialog`. The reconciliation below records their shipped contracts and the extensions still needed here.
 
 - **8b `workspace-favorites-navigation`** provides:
   - stable favorite IDs and one-level groups;
@@ -24,7 +24,131 @@ What exists in code today:
   - GTK completes the drop with `drag_finish(accepted, del = false, …)`. A drop over the toolbar resolves to no target today.
 - **Toolbar.** The toolbar Favorites control (`toolbar-hotlist-go`, star, `hotlist.go`) opens today's list picker.
 - **Test harness.** The Linux harness drives real GTK drags with XTest (`e2e/helpers/nativeInput.ts`, `nativePointer.py`) and a foreign GTK source (`e2e_drag_source`). A gesture is `begin` → `over` → `drop`/`end` at one target point. Windows OLE and macOS drag code has no automated harness.
-- **TUI.** The TUI dispatches `file.copy` on F5 directly. Order 9 gives it the terminal favorites picker and a consistent confirmation-dialog family.
+- **TUI.** Order 9 shipped the terminal favorites picker. `copy-move-dialog` also shipped an editable terminal transfer request in `apps/helm-tui/src/transfer_request.rs`; F5/F6 prepare it before any job exists. Favorite suggestions in task 8.2 therefore apply.
+
+### Dependency reconciliation (2026-10-27, task 1.1)
+
+All three named archive directories exist and their task files contain no unchecked tasks. The synced main specs were opened directly: `openspec/specs/folder-navigation/spec.md` contains full-collection bounded search and pick-only resolution; `openspec/specs/transfer-request/spec.md` contains editable confirmation, interpretation, refusal and direct-drop requirements; `openspec/specs/helm-tui/spec.md` contains the shared terminal favorites picker and recovery requirements. Archive status establishes the dependency baseline; the source gaps below remain work for this change.
+
+**Folder search and pick-only resolution.** `crates/helm-api/src/favorites.rs` defines `FolderSearchArgs { text, source, offset, len, expected_revision }` with defaults empty text, `All`, 0, 50 and `None`. Sources are `all`, `favorites`, `recent` and `open_tabs`. `Query::FolderSearch` dispatches to `Workspace::folder_search` in `workspace/folders.rs`: maximum 200 rows, 1,024 UTF-8 query bytes, whole-collection ranking before paging, and fuzzy fallback only when no direct match exists. `FolderSearchWindow` carries `revision`, `store_revision`, `offset`, `total`, `more`, echoed text/source, rows, quick keys, diagnostics and bindings. An expected-revision mismatch is `FavoriteConflict`; query/window limits are `FavoriteLimit { field, max }`. There is no destination mode, path-input marker or explicit query-generation field yet. Search also calls `record_successful_folder_visits`; the new destination observation must avoid that mutation to meet its unchanged-recents requirement.
+
+Pick-only is the registered `Command::Execute { id: "folders.resolve", args: FolderResolveArgs }`, not a dedicated query variant. `dispatch.rs` calls `Workspace::resolve_folder_destination` in `workspace/folder_navigation.rs` and returns `QueryResult::FolderDestination(ResolvedFolderDestination { target, path, source })`. Arguments choose exactly one `favorite_id`, typed `target`, or explicit `path`, plus source and optional captured `FolderOpenContext`. A folder result is passed as its typed target/favorite ID; the resolver does not accept a search-result ID/revision token. Relative paths validate `context.source` through `captured_folder_index`; ordinary search words are not explicit paths. `is_explicit_folder_path` is the existing parser classification seam. The result contains durable `FavoriteTarget::SavedConnection { connection_id, relative_path }` even when disconnected; it does not contain editable mounted text or destination availability. Resolution performs no provider I/O, connection admission or recent observation.
+
+Existing typed errors come through `CoreError`/`ApiErrorKind` (`crates/helm-core/src/error.rs`): `FavoriteNotFound`, `FavoriteValidation { field }`, `FavoriteLimit { field, max }`, `FolderTargetStale`, and `ConnectionsIdNotFound` for a missing saved connection. Store failures retain `HotlistSyntax`, `HotlistUnsupportedVersion` and `HotlistIo`; generic argument decoding retains `InvalidArguments`, and dispatch without a workspace returns `NoWorkspace`. Unresolved legacy targets currently fail validation rather than returning repair availability. Search rows expose only `FolderAvailability::{Ready, ConnectionRequired, Repair { reason }}`. The new destination availability must distinguish not-connected identity/label, repair, nonrepresentable text and unsupported targets without relabeling successful durable pick-only resolution as connection failure.
+
+`workspace/folder_remotes.rs` already provides `cached_saved_folder_connection`, `cached_folder_availability` and `mounted_saved_folder`. The latter maps cached saved endpoint identity to registered SFTP runtime locations or cached SMB drives and refuses ambiguous matching mounts. It is not an existing mount table keyed directly by saved ID; reuse this cache-only mapping and preserve its ambiguity refusal. Display URLs from `folder_target_display` are not editable transfer destinations: transfer validation parses logical mounted paths, so the new resolver must return exact mounted path text with a trailing platform separator.
+
+**Scoped bindings.** `FolderSearchWindow.bindings` is `FolderPickerBindings { open, new_tab, other, quick_key_modifier }`, defaulting to Enter, Ctrl+Enter, Alt+Enter and Alt. `Workspace::folder_search` currently returns `FolderPickerBindings::default()`. It has no Copy/Move fields or configurable scoped-binding resolution. The desktop consumes this metadata in its picker presentation; terminal `favorites.rs::ACTION_HINT` and `app.rs::handle_favorites_key` currently hardcode terminal-safe Ctrl+N/Ctrl+O/Ctrl+E/Ctrl+1/Ctrl+I and F2. Thus live rebindings, transfer-action metadata, conflict auditing and terminal metadata consumption must be implemented here; they are not supplied by the shipped predecessor.
+
+**Transfer capture, validation and submission.** `crates/helm-api/src/lib.rs` exposes `Query::PrepareTransfer { operation }`, `Query::ValidateTransfer { capture, destination }`, `Query::ReleaseTransfer { capture }` and `Command::ConfirmTransfer { capture, destination, interpretation }`. Preparation returns `TransferDraft { capture, operation, count, total_bytes, destination }`. The opaque workspace-owned capture already retains raw source VPaths, listed kind/size and chosen scope (`workspace/transfer.rs::Capture`); no source vector crosses confirmation today. `prepare_transfer` captures the active pane and defaults the destination from the other pane. It cannot prepare an inactive invoking pane or external dropped entries.
+
+Validation returns `TransferValidation { capture, destination, interpretation, resolved_destination, refusal }`. Refusals are `InterpretationChanged`, `StaleCapture`, `Busy`, `InvalidPath`, `Unavailable`, `MissingDirectory`, `NotDirectory`, `UnsupportedDirectoryAlias`, `ReadOnly`, `UnsupportedSource`, `SameSource`, `Descendant` and `IdentityUnavailable`. Validation may perform read-only provider/native work; it is separate from the cache-only folder observations. Lock-owning callers use `prepare_transfer_validation` -> `PreparedTransferValidation::perform` off-lock -> `finish_transfer_validation`/`finish_transfer_confirmation`, with one outstanding provider probe per workspace. Confirmation probes afresh, checks the displayed Directory/ExactPath interpretation and returns `TransferConfirmation { validation, job }`; refusal has no job and retains the editable request. It submits existing Copy/Move/CopyTo/MoveTo jobs with both `ConflictPolicy::Ask` and `ErrorPolicy::Ask`, records operation reconciliation and consumes the accepted capture. Those policies and undo path must remain shared.
+
+There is a substantive source-lifetime mismatch: `transfer_current` rechecks `capture_chosen_scope() == capture.scope` and mount-routing revision throughout validation/confirmation. A later selection, listing or active-pane change can therefore refuse the existing capture. F1 requires a recorded set to survive later listing/selection changes and to support inactive-pane and external sources. Task 1.3 must freeze an explicit recorded-source preparation/capture distinction, then task 3.2 must validate and confirm its retained entries without substituting current selection. Merely adding entries to `ConfirmTransfer` would not provide an editable validation/summary capture. Preserve F5/F6's existing chosen-scope fences. [ADR-0123](../../../docs/adr/0123-core-owns-confirmed-transfer-intents.md) records those fences and the direct-drop rule; this extension needs an explicit amendment/decision at archive judgment rather than an unnoticed relaxation.
+
+`Query::ExportFiles` already addresses pane/tab/source-ID/generation/fallback-index and works for an inactive pane's active tab (`workspace/interchange.rs::export_files`). It refuses stale rendered identities and non-UTF-8 exports without metadata I/O. Its `FileExportEntry { name, path, os_path }` contains exact VPath text but no listed kind or size; preparing recorded summary/kind checks must use the captured row seam rather than inventing metadata or probing providers. Existing handoff limits are 16,384 entries and 8 MiB of encoded payload, refused before retaining excessive data. F5/F6 preparation currently has its own capture and is not subject to that handoff limit.
+
+**Production consumers and terminal applicability.** Desktop `frontend/src/transferRequest.ts::TransferRequests` calls Prepare/Validate/Confirm/Release; `src/bridge.rs` runs prepared validation/confirmation outside its workspace lock. TUI `transfer_request.rs::{open_transfer,start_transfer_probe,poll_transfer,handle_transfer_key}` uses the same prepared core seam, has cursor-aware insertion/deletion and Ctrl+U for its editable destination, and performs fresh confirmation on Enter. Task 8.2 is required, not N/A. `dismiss_transfer` currently returns to Normal, so picker suspension/return must be added. TUI favorites runtime callers are `app.rs::{query_folder_search,handle_favorites_key,activate_favorite}` and `favorites.rs::FavoritesPicker`; desktop search/activation is `overlays/folderPicker.ts::FolderPickerController`. Headless `helm-cli workspace` query-api/command routes reach core dispatch, which owns FolderSearch, folders.resolve, PrepareTransfer, ValidateTransfer and ConfirmTransfer; preserve those real entry points for the product loop.
+
+The synced direct-drop requirement is now present and still unqualified. Task 1.2 must add its MODIFIED narrowing for visible pane targets before favorite-drop confirmation is implemented. No production behavior or API shape is changed by this reconciliation; task 1.3 owns the new frozen shapes.
+
+**Literal destination validation.** The shipped `workspace/transfer.rs::parse_destination` accepts absolute slash-rooted paths and native absolute Windows drive paths. A bare word such as `archive` or `report-v2.docx` is `InvalidPath`; F1 does not add relative transfer paths. Enter without a highlighted suggestion preserves that literal text and the existing validation result. Native acceptance for bare text must prove that no favorite is substituted, the validation refusal remains visible and no job or filesystem change occurs. Successful rename-on-copy still uses an edited full destination path. Component tests that supply a valid mocked response for a bare string prove literal input forwarding, not a new core path grammar.
+
+### Frozen additive contracts (2026-10-27, task 1.3)
+
+These are implementation contracts, grounded in the source paths in the reconciliation above; they take precedence over the earlier proposal sketches below. They extend the shipped API; they do not replace pick-only `folders.resolve`, ordinary `PrepareTransfer`, direct pane drops, or their safety rules. Public structs/enums below live in `helm-api`; new structs reject unknown fields, enums use `#[serde(tag = "kind", rename_all = "snake_case")]`, and optional additions to existing structs default when decoding older payloads. Existing externally tagged `Query`/`QueryResult` conventions remain unchanged.
+
+**Destination search.** Extend `FolderSearchArgs` with `mode: FolderSearchMode` (default `Browse`) and `generation: u64` (default 0). `FolderSearchMode` is the string enum `Browse | Destination` (`browse`/`destination`). Extend `FolderSearchWindow` with echoed `mode`, `generation` and `path_input: bool`; extend `FolderSearchRow` with `destination: Option<FolderTransferDestination>` (None in Browse). Existing `FolderAvailability` stays unchanged for navigation consumers. Destination callers send `source: Favorites`, `len: 20`, their current field generation, and optional `expected_revision`; other sources in Destination are `FavoriteValidation { field: "source" }`, not silently rewritten. The existing default length 50 remains correct for Browse; callers must explicitly request at most 20 for Destination.
+
+`Workspace::folder_search` branches before `record_successful_folder_visits` for Destination: favorites across all groups only, existing direct-ranking helpers only, no fuzzy branch, rank the entire collection before slicing. Empty/whitespace text returns no suggestions; `is_explicit_folder_path(text.trim())` returns no rows with `path_input: true` (including remote-address syntax). Other empty results have `path_input: false`. Preserve `offset`, `total`, `more`, `text`, `source`, diagnostics and store revision. Enforce 1,024 UTF-8 query bytes and 20 rows before allocating candidates/window storage. Use `FavoriteLimit { field: "query", max: 1024 }` / `{ field: "window", max: 20 }`; retain Browse's 200-row limit.
+
+The destination revision hashes the favorite store revision, query text/source/mode and cached connection/mount identity including `mounts.routing_revision()`; it does not depend on observing recent visits. Generation is caller-owned, echoed unchanged and excluded from the revision. An expected-revision mismatch remains `FavoriteConflict`. Each field/controller increments generation on every edit, dismissal, capture replacement and fresh invocation, and accepts a reply only when generation, echoed text, mode and owning transfer capture still match. There is no workspace generation registry or new asynchronous worker for these synchronous observations.
+
+**Destination resolution.** Add these exact shapes:
+
+```rust
+pub enum FolderDestinationInput {
+    Favorite { id: String },
+    SearchResult { id: String, query: FolderSearchArgs, revision: String },
+    Target { target: FavoriteTarget, source: FolderSearchSource },
+    Path { text: String },
+}
+pub struct FolderDestinationArgs {
+    pub input: FolderDestinationInput,
+    pub context: Option<FolderOpenContext>,
+    pub generation: u64,
+}
+pub enum FolderDestinationAvailability {
+    Available,
+    NotConnected { connection_id: String, label: String },
+    NeedsRepair { reason: String },
+    NotRepresentable,
+    Unsupported { reason: String },
+}
+pub struct FolderTransferDestination {
+    pub target: FavoriteTarget,
+    pub display: String,
+    pub editable_text: Option<String>,
+    pub availability: FolderDestinationAvailability,
+}
+pub struct FolderDestinationResolution {
+    pub generation: u64,
+    pub favorite_id: Option<String>,
+    pub result_id: Option<String>,
+    pub destination: FolderTransferDestination,
+}
+Query::ResolveTransferDestination { query: FolderDestinationArgs }
+QueryResult::TransferDestination(FolderDestinationResolution)
+Workspace::resolve_transfer_destination(&self, args: FolderDestinationArgs)
+    -> Result<FolderDestinationResolution>
+```
+
+`Favorite` looks up the current stable ID (`FavoriteNotFound` for an unknown ID). `SearchResult` accepts either Browse or Destination results: recompute the query's current revision without observing visits, require both the supplied revision and any `query.expected_revision` to agree, then locate `id` in that query's complete ranked candidates, independent of its page. A changed revision or missing result is `FolderTargetStale`; do not accept a caller-supplied replacement target. This requires extracting the cached candidate/revision calculation from `folder_search`; ordinary Browse can retain its existing visit observation before using it. `Target` supports already typed picker/explicit-folder clients without pretending to carry a stale-result guarantee. `Path` reuses explicit classification, normalization and captured-context checks from `parse_folder_path`; relative local paths require valid `context.source`. Echo the outer generation; a SearchResult query's generation must equal it, otherwise `FolderTargetStale`. Resolution does not retain result tokens or mutate workspace state.
+
+Every result retains its durable typed target and display even when unavailable. `editable_text` is Some **only** for Available. Local text must encode the original native path losslessly; no display replacement characters, home shortening, URI spelling or percent decoding into editable text. Append exactly one platform separator unless already present, including roots. Refuse control characters or text exceeding the transfer parser's 1,024-byte bound as NotRepresentable. Prove the text round-trips through the same pure parser used by transfer validation to the exact VPath; do not merely compare display strings.
+
+For a saved remote, first require `cached_saved_folder_connection(connection_id)`, then reuse `mounted_saved_folder(saved, relative_path)`. Missing saved identity and UnresolvedLegacy return NeedsRepair, no matching *currently registered* mount returns NotConnected with the saved ID/nickname, and the helper's ambiguous-mount refusal becomes NeedsRepair with its reason. Never reconstruct a mount from an old saved spelling or cached disconnected record. A current mount produces its logical mounted VPath, encoded as transfer-parser-accepted absolute text plus separator. On Windows, a logical mount without a drive remains slash-rooted; do not project it into an unrelated host-native path or pass an `sftp://` display URL to `parse_destination`. For an explicit mounted native/logical path, recover its cached durable remote target before applying local-target restrictions, so a projected remote mount is not rejected as a fake Local target. Routes without a supported durable target (for example archive folders) return Unsupported. The same cache-only helper populates destination search rows and the drop-menu availability records.
+
+Dispatch requires a workspace for both observations (`NoWorkspace`). Existing argument decoding, `FavoriteValidation { field }`, `FavoriteLimit`, `FolderTargetStale`, `FavoriteNotFound`, and `HotlistSyntax`/`HotlistUnsupportedVersion`/`HotlistIo` remain typed errors; availability is successful data, not a connection error. Neither observation calls provider methods, store refresh/load/write, folder workers, connection admission or recent observation. Store diagnostics/failures already held by the workspace keep their existing typed reporting; observations do not refresh the store to manufacture freshness.
+
+**Recorded preparation and confirmation authority.** `ConfirmTransfer { capture, destination, interpretation }` already carries the authoritative recorded set through its opaque core-owned capture. **Add no recorded-source field to confirmation.** Add a separate preparation query and use the existing draft/result, validation, release and confirmation surfaces:
+
+```rust
+pub enum RecordedTransferSource {
+    Pane { source: FileSource },
+    Retained { capture: u64 },
+    External { paths: Vec<String> },
+}
+pub enum TransferSourceOrigin { Pane { pane: PaneSide }, Dropped }
+// Add to TransferDraft: pub origin: TransferSourceOrigin
+Query::PrepareRecordedTransfer {
+    operation: TransferOperation,
+    source: RecordedTransferSource,
+    destination: String,
+}
+Workspace::prepare_recorded_transfer(
+    &mut self, operation: TransferOperation,
+    source: RecordedTransferSource, destination: String,
+) -> Result<TransferDraft>
+// QueryResult::TransferDraft, ValidateTransfer, ReleaseTransfer,
+// ConfirmTransfer and TransferConfirmation are reused unchanged.
+```
+
+Pane recording uses the addressed `FileSource` (including inactive pane) and the **same bounded export/row snapshot** behind `Query::ExportFiles`: chosen set first, fallback row/cursor otherwise, exact VPaths, and listed directory/symlink/size facts under the same listing identity/lock. Share the capture helper rather than doing ExportFiles followed by an independently raced row lookup. Returned `FileExportEntry` values remain `{ name, path, os_path }`; do not accept wire exports as authority or invent kind/size fields. Pointer provider drags record at drop. Native `drag_prepare` records at drag start, alongside its existing native export, retains the opaque transfer token in `drag_drop.rs::Source`, and keeps only OS paths needed by the OS drag plus that token; the frontend does not retain a second VPath vector. At a favorite drop use Retained to attach the selected destination and final Copy/Move operation without rereading the listing or allocating another source vector. Expose the token on that drag's event/bridge handoff, bound to the native drag ID; `withinHelm` or echoed native paths alone do not confer retained-capture authority.
+
+An empty destination is allowed **only as a capture-only preparation**, for native drag start. It cannot pass validation or open a dialog. At an available favorite drop, Retained returns the draft with the resolved editable destination, operation, original count/bytes and origin. All other destination routes prepare with that text immediately. A nonempty preparation destination must satisfy the same text bounds/control-character checks as validation; preparation does not probe existence, validate Directory/ExactPath meaning or enqueue anything. UI opens only after a successful populated draft, displaying Copy/Move, left/right pane or dropped items, count and known bytes/Unknown. External always forces Copy, regardless of requested operation/modifiers.
+
+Internally replace `Capture.scope` with `CaptureMode::Scoped(ChosenScope) | Recorded` and retain its raw VPaths, source facts, origin and routing revision. Ordinary `prepare_transfer` creates Scoped; preserve its current chosen-scope and routing checks and unrestricted F5/F6 capture size. Recorded is an explicit destination-route exception: `transfer_current` checks owned capture identity, input/probe revision, routing revision and the existing admission/confirmation fences, but does **not** compare current selection, listing generation, active tab or pane. Those identities are checked once while recording, before any dialog. Do not remove common routing, ownership, fresh-probe, interpretation, read/write/capability, same-source, alias/containment or positive-storage-identity refusals.
+
+Keep one capture per workspace. New Pane/External recording refuses `TransferCaptureBusy` while a capture already exists; Retained must identify that workspace's live Recorded capture or returns `ContextScopeStale`. A private `recorded_prepared: bool` is false only for capture-only preparation; attaching a nonempty destination sets it true, and another Retained preparation refuses Busy. Retained updates destination/operation and invalidates older probe/input revisions; share the immutable source allocation with `Arc<[Source]>` so that update does not copy the source vector. Native drag failure, cancellation, unavailable target and a direct pane drop release its unused recorded token; favorite-drop acceptance hands ownership to the request and drag-end must not release it. Request cancel releases; successful confirmation consumes once. Starting a native drag cannot replace an ordinary open F5/F6 capture. Frontend opening/open gates coalesce repeated activation; no repeated activation may reprepare/replace the owned request. A stale release must never release a newer capture.
+
+External recording checks the entry bound before collecting, then charges UTF-8/JSON-escaped path bytes and envelope against the existing conservative 8 MiB handoff accounting **before retaining each path**. Reuse `import_files_request`'s pure native input rules: absolute path, no URL/NUL/dot traversal, VPath conversion, native-provider projection and exact inverse mapping; no provider metadata calls or existence checks. Keep raw VPaths in core, sort/deduplicate before freezing the displayed count, and never truncate. New preparation errors are `CoreError`/`ApiErrorKind::TransferCaptureLimit { field: String, max: u64 }` (`entries` = 16,384 or `bytes` = 8,388,608, actionable message names ordinary F5/F6), `TransferCaptureBusy`, and `TransferSourceInvalid { reason: String }`; empty/synthetic/non-file sources retain `NothingChosen`, stale pane identity is `ContextScopeStale`. Normalize export-helper limit/stale failures into those typed preparation errors rather than relying on an interchange message string. NoWorkspace applies to preparation too.
+
+External sources have **unknown** listed kind/size: store optional source facts and return `total_bytes: None`. Required kind/alias/containment evidence is acquired only in `PreparedTransferValidation::perform` off-lock, with the existing single-probe permit. Unknown is never asserted to be a file; absent kind evidence is conservatively treated as potentially directory for safety checks. For Recorded sources, NotFound of a source leaf after capture is not a new selection or a silently removed entry: retain it for the job's normal per-item failure decision. This requires the recorded-only missing-leaf handling in validation; preserve positive parent/storage evidence and all other safety refusals, and leave Scoped F5/F6 behavior unchanged. A source metadata error other than NotFound remains a typed validation refusal. The separate dropped-folder Add route uses retained listed kind for Helm and exactly one metadata read off-lock for an external candidate; it must not put that read into recording/search/resolution.
+
+**Scoped-binding compatibility boundary.** Task 6.2 adds `copy_here` and `move_here` to `FolderPickerBindings` as `Option<String>` (default Some("F5") / Some("F6"), None means unbound). Scoped action IDs are `folders.copy_here` and `folders.move_here`; shared metadata must resolve them for the picker and expose the same live chords to desktop menu/help and terminal. Reuse existing `UserOverrides` binding/unbind documents, `Binding`/`Chord`, composition and conflict audit; no setting, new store or persisted schema field. These IDs must be classified as picker-only so their override entries are excluded from the workspace resolver, including prefix/displacement checks; apply those entries over the picker defaults in its scoped resolver. An explicit user binding to either action replaces its default in that scope, and masks remove scoped defaults. Audit against all picker actions and reserved editing/navigation/Escape chords, including prefixes; visible actions survive an unbound/conflicting shortcut. Existing global `file.copy`/`file.move` F5/F6 remain unchanged. Desktop consumes F5 before the webview default; terminal uses the same returned transfer-action metadata rather than hardcoded hints. This filtering/composition is new work, not an assumed shipped seam; keymap loading for these scopes must use already supplied in-memory layers, not read stores during destination observation.
+
+**Owners and follow-through.** Core dispatch owns FolderSearch/ResolveTransferDestination/PrepareRecordedTransfer and existing ConfirmTransfer; desktop `TransferRequests`, folder-picker actions and native/pointer drop controllers and TUI `open_transfer`/favorites actions consume them. `helm-cli workspace query-api` and `command` prove preparation leaves the queue empty and confirmation transfers the frozen bytes. TUI's existing editable destination makes suggestions mandatory. API snapshot/generated TypeScript and exhaustive CLI/TUI/desktop matches must include the additions. At archive judgment amend/supersede ADR-0123 explicitly for Recorded scope lifetime and favorite-drop confirmation, retaining ordinary F5/F6 fences and direct visible-pane drops. This is a docs-only freeze: no production behavior, snapshot, test result or product-loop completion is claimed here.
 
 ## Goals / Non-Goals
 
@@ -49,7 +173,7 @@ What exists in code today:
 
 Every behavior is written as an ADDED requirement on the capability that owns it: `transfer-request`, `folder-navigation`, `frontend-api`, `command-registry`, `desktop-overlays`, `file-interchange` and `helm-tui`.
 
-One rule conflicts. `copy-move-dialog` says drops "SHALL continue to submit without opening the transfer request dialog". F1 needs a drop onto a favorite to open the dialog. That rule is not in `openspec/specs/` yet, so it cannot be MODIFIED here. Task 1.1 therefore runs once `copy-move-dialog` has synced and adds a MODIFIED copy of that requirement to this change. The copy scopes it to drops whose target is visible in a pane. The main spec then never holds two contradicting requirements. The copy-move-dialog owner is told of the narrowing.
+One rule conflicts. The synced `transfer-request` requirement says drops "SHALL continue to submit without opening the transfer request dialog". F1 needs a drop onto a favorite to open the dialog. Task 1.2 adds a MODIFIED copy scoped to drops whose target is visible in a pane. The main spec then never holds two contradicting requirements.
 
 *Alternative:* MODIFY now against the in-flight text. Rejected: validation and archive would target a requirement that does not exist, and the edit would change another change's in-flight contract.
 
@@ -81,7 +205,7 @@ After a choice, the text is ordinary text. The user can append `2026/` or a new 
 ### 4. Remote favorites are destinations only while mounted
 
 Destination resolution extends pick-only resolution:
-- A remote favorite whose saved connection is mounted in this workspace maps, through the connection coordinator's in-memory mount table keyed by saved-connection ID, to that mount's folder, written in the text form a pane path bar accepts. After a reconnect under a changed mount identity, the favorite maps to the new mount.
+- A remote favorite whose saved connection is mounted in this workspace maps through `mounted_saved_folder`'s cached endpoint identity matching to that mount's folder, written in the text form a pane path bar accepts. After a reconnect under a changed mount identity, the favorite maps to the new mount.
 - An unmounted remote favorite is `not connected`, with the connection's ID and label.
 - Forgotten connections and unresolved legacy targets are `needs repair`.
 
@@ -108,7 +232,7 @@ None of these routes connects. Disabled rows say "open it first". 8b's Open → 
 
 ### 6. Submission reuses copy-move-dialog's confirmed request
 
-Validation (`copy-move-dialog`'s query) runs against the recorded set and the edited destination. Confirmation goes through `copy-move-dialog`'s submission. If that submission can only express "the active pane's chosen set", F1 adds one optional recorded-source field. The field carries the export's entries as VPaths, not OS strings, so remote and archive sources keep working.
+Validation (`copy-move-dialog`'s query) runs against the recorded set and the edited destination. Confirmation goes through `copy-move-dialog`'s existing opaque capture submission with no added source field. Recorded preparation retains the export's exact VPaths in core, so remote and archive sources keep working without accepting arbitrary paths at confirmation.
 
 No new operation kind, queue path or undo rule is added. The conflict policy stays `Ask`, and the error policy is whatever `copy-move-dialog` chose for F5/F6.
 
@@ -189,7 +313,7 @@ It asserts that no job exists before confirmation and that bytes land after it. 
 
 ## Risks / Trade-offs
 
-- [Two dependency contracts are still in flight: 8b pick-only and copy-move-dialog submission] → Task 1.1 freezes both before any code. F1 adds only destination mode, destination resolution and one optional recorded-source field.
+- [Dependency source contracts differ from the original proposal] → Tasks 1.1 and 1.3 reconcile and freeze destination mode, destination resolution and recorded preparation before wiring; confirmation keeps its existing capture authority.
 - [The main spec could contradict itself on direct drops] → The MODIFIED conversion in task 1.1, and a note to the copy-move-dialog owner.
 - [Native drag on Windows and macOS is not automated, and Windows is the primary development platform] → Hit-testing, the spring state and the handshake choice are pure modules with stepped-clock unit tests. Linux XTest proves real GTK behavior. A recorded manual Windows check (build, date, steps, outcome) gates archiving the drop-menu slice.
 - [A remote mount path goes stale between choice and confirmation] → `copy-move-dialog` validation refuses at confirmation, and the field stays editable.

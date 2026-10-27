@@ -87,6 +87,78 @@ pub enum FolderSearchSource {
     OpenTabs,
 }
 
+/// Folder navigation or direct-match-only transfer destination suggestions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderSearchMode {
+    #[default]
+    Browse,
+    Destination,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FolderDestinationAvailability {
+    Available,
+    NotConnected {
+        connection_id: String,
+        label: String,
+    },
+    NeedsRepair {
+        reason: String,
+    },
+    NotRepresentable,
+    Unsupported {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FolderTransferDestination {
+    pub target: FavoriteTarget,
+    pub display: String,
+    pub editable_text: Option<String>,
+    pub availability: FolderDestinationAvailability,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FolderDestinationInput {
+    Favorite {
+        id: String,
+    },
+    SearchResult {
+        id: String,
+        query: FolderSearchArgs,
+        revision: String,
+    },
+    Target {
+        target: FavoriteTarget,
+        source: FolderSearchSource,
+    },
+    Path {
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FolderDestinationArgs {
+    pub input: FolderDestinationInput,
+    pub context: Option<FolderOpenContext>,
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FolderDestinationResolution {
+    pub generation: u64,
+    pub favorite_id: Option<String>,
+    pub result_id: Option<String>,
+    pub destination: FolderTransferDestination,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderExistingTab {
     pub pane: PaneSide,
@@ -96,6 +168,8 @@ pub struct FolderExistingTab {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchRow {
+    #[serde(default)]
+    pub destination: Option<FolderTransferDestination>,
     pub availability: FolderAvailability,
     pub id: String,
     pub name: String,
@@ -120,6 +194,8 @@ pub enum FolderAvailability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct FolderSearchArgs {
+    pub mode: FolderSearchMode,
+    pub generation: u64,
     pub text: String,
     pub source: FolderSearchSource,
     pub offset: u64,
@@ -130,6 +206,8 @@ pub struct FolderSearchArgs {
 impl Default for FolderSearchArgs {
     fn default() -> Self {
         Self {
+            mode: FolderSearchMode::Browse,
+            generation: 0,
             text: String::new(),
             source: FolderSearchSource::All,
             offset: 0,
@@ -179,6 +257,12 @@ impl Default for FolderPickerBindings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchWindow {
+    #[serde(default)]
+    pub mode: FolderSearchMode,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default)]
+    pub path_input: bool,
     /// Scoped dialog actions; these reserve no workspace chords.
     #[serde(default)]
     pub bindings: FolderPickerBindings,

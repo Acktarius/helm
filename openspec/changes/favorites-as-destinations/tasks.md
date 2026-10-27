@@ -1,6 +1,6 @@
 ## 1. Reconcile dependencies and freeze contracts
 
-- [ ] 1.1 Confirm that 8b (`workspace-favorites-navigation`), order 9 (`workspace-tui-redesign`) and `copy-move-dialog` are complete and synced. Record their final contracts in this change's design notes, specifically:
+- [x] 1.1 Confirm that 8b (`workspace-favorites-navigation`), order 9 (`workspace-tui-redesign`) and `copy-move-dialog` are complete and synced. Record their final contracts in this change's design notes, specifically:
   - pick-only resolution and its typed errors;
   - the folder-query parameters;
   - the scoped binding metadata;
@@ -8,19 +8,19 @@
   - whether the terminal has an editable destination.
 
   Verify by opening each synced main spec: `folder-navigation`, `transfer-request` and `helm-tui`.
-- [ ] 1.2 Add a `## MODIFIED Requirements` copy of the synced `transfer-request` requirement "Routes other than the function keys keep their existing behaviour" to `specs/transfer-request/spec.md`. The copy scopes the direct-submit rule to drops whose target is visible in a pane, so it no longer contradicts the ADDED favorite-drop requirement. Verify with `openspec validate favorites-as-destinations --strict`.
-- [ ] 1.3 Freeze the destination-mode parameters, the destination-resolution result and availability shape, and the optional recorded-source field on the confirmed submission (VPath entries from `Query::ExportFiles`). Add no field if `copy-move-dialog` already carries a recorded source set. Verify by writing the frozen shapes to the design notes before any wiring.
+- [x] 1.2 Add a `## MODIFIED Requirements` copy of the synced `transfer-request` requirement "Routes other than the function keys keep their existing behaviour" to `specs/transfer-request/spec.md`. The copy scopes the direct-submit rule to drops whose target is visible in a pane, so it no longer contradicts the ADDED favorite-drop requirement. Verify with `openspec validate favorites-as-destinations --strict`.
+- [x] 1.3 Freeze the destination-mode parameters, the destination-resolution result and availability shape, and the optional recorded-source field on the confirmed submission (VPath entries from `Query::ExportFiles`). Add no field if `copy-move-dialog` already carries a recorded source set. Verify by writing the frozen shapes to the design notes before any wiring.
 - [ ] 1.4 Add failing regressions for:
   - a drop over the toolbar Favorites control, which today resolves to no target;
   - a picker opened from the inactive pane, whose Copy source must be that pane;
   - a rename text such as `report-v2.docx`, which must never be replaced by a suggestion.
 
   Verify that the regressions fail for the stated reason.
-- [ ] 1.5 Inventory the Linux native harness. Specify the one extension it needs: a gesture that begins, pauses over waypoint A for a set time, moves to waypoint B, then drops or ends, in `nativeInput.ts`/`nativePointer.py`/`drag.ts`. List everything it cannot prove (Windows OLE, macOS) before building anything. Verify that the list is recorded in the evidence README.
+- [x] 1.5 Inventory the Linux native harness. Specify the one extension it needs: a gesture that begins, pauses over waypoint A for a set time, moves to waypoint B, then drops or ends, in `nativeInput.ts`/`nativePointer.py`/`drag.ts`. List everything it cannot prove (Windows OLE, macOS) before building anything. Verify that the list is recorded in the evidence README.
 
 ## 2. Core destination mode and resolution
 
-- [ ] 2.1 Test first, then implement, the folder-query destination mode:
+- [x] 2.1 Test first, then implement, the folder-query destination mode:
   - favorites only, across all groups;
   - direct matches only, with no fuzzy fallback;
   - windows of at most 20 and query text of at most 1,024 bytes;
@@ -28,7 +28,7 @@
   - identification of superseded generations.
 
   Verify with `cargo test -p helm-core`, including the match for favorite 999 of 1,000 and counted provider calls equal to zero.
-- [ ] 2.2 Test first, then implement, destination resolution on top of pick-only resolution:
+- [x] 2.2 Test first, then implement, destination resolution on top of pick-only resolution:
   - exact lossless text with the platform separator;
   - a mounted remote mapped through the in-memory mount table, including after a reconnect with a changed mount identity;
   - not connected, needs repair, not representable and unsupported.

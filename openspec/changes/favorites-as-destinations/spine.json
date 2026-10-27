@@ -1,0 +1,33 @@
+{
+  "change": "favorites-as-destinations",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Cache-only favorite destination search and resolution",
+      "library": "crates/helm-core/src/workspace/folders.rs and folder_navigation.rs",
+      "runtimeOwner": "dispatch::handle_query: FolderSearch to Workspace::folder_search; ResolveTransferDestination to Workspace::resolve_transfer_destination; existing helm-cli workspace query-api transport",
+      "writes": "Bounded serialized destination observations, no workspace or provider effects",
+      "reads": "In-memory favorites, cached OS SMB identity/access and current SFTP mount identity",
+      "uiConsumer": "Desktop field task5.1 and TUI task8.1 consumers are registered open runtime deferrals",
+      "evidence": "crates/helm-core/tests/folder_destination_search.rs; folder_destination_resolution.rs; tasks2.1/2.2 Forge TDD ledgers. Full CLI product loop remains registered task4.2."
+    },
+    {
+      "capability": "Confirmed frozen-source picker and favorite-drop transfers (planned)",
+      "library": "crates/helm-core/src/workspace/transfer.rs and interchange.rs",
+      "runtimeOwner": "Core recorded preparation and ConfirmTransfer dispatch through existing operation engine",
+      "writes": "One confirmed copy/move job and exact destination bytes, zero jobs before confirmation",
+      "reads": "Captured invoking-pane entries or validated dropped paths and destination text",
+      "uiConsumer": "Desktop transfer dialog above picker, toolbar drop menu and TUI confirmation",
+      "evidence": "Planned CLI favorite_destinations integration, native desktop and release PTY acceptance"
+    },
+    {
+      "capability": "One dropped folder offers an ordinary persisted favorite Add (planned)",
+      "library": "crates/helm-core/src/workspace/folder_navigation.rs and favorites persistence",
+      "runtimeOwner": "Shared dropped-folder preparation and existing favorite Add transaction",
+      "writes": "hotlist.toml only after explicit Save, unchanged on refusal/cancel",
+      "reads": "Captured listed folder kind or one external metadata read off workspace lock",
+      "uiConsumer": "Toolbar dropped-folder save offer and persisted favorites after restart",
+      "evidence": "Planned CLI dropped-folder refusal/save tests and native restart acceptance"
+    }
+  ]
+}

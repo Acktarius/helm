@@ -4,8 +4,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use helm_api::{
-    FavoriteQuickKey, FavoriteTarget, FolderExistingTab, FolderSearchArgs, FolderSearchRow,
-    FolderSearchSource, FolderSearchWindow, PaneSide, TabId,
+    FavoriteQuickKey, FavoriteTarget, FolderExistingTab, FolderSearchArgs, FolderSearchMode,
+    FolderSearchRow, FolderSearchSource, FolderSearchWindow, PaneSide, TabId,
 };
 
 use super::{Tab, Workspace};
@@ -68,6 +68,7 @@ impl Candidate {
             fields: vec![name.to_lowercase(), path.to_lowercase()],
             order,
             row: FolderSearchRow {
+                destination: None,
                 availability: helm_api::FolderAvailability::Ready,
                 id,
                 name,
@@ -168,15 +169,37 @@ impl Workspace {
     }
 
     pub fn folder_search(&self, query: FolderSearchArgs) -> Result<FolderSearchWindow> {
-        if query.text.len() > 1024 {
-            return Err(limit("query", 1024).into());
+        validate_search_args(&query)?;
+        if query.mode == FolderSearchMode::Browse {
+            self.record_successful_folder_visits();
         }
-        if query.len > 200 {
-            return Err(limit("window", 200).into());
-        }
-        self.record_successful_folder_visits();
+        self.cached_folder_search(query)
+    }
+
+    /// Pure cached calculation, shared with result resolution without observing visits.
+    pub(super) fn cached_folder_search(
+        &self,
+        query: FolderSearchArgs,
+    ) -> Result<FolderSearchWindow> {
+        self.cached_folder_search_result(query, None)
+            .map(|(window, _)| window)
+    }
+
+    /// Rank once, resolving an optional ID before applying the caller's page.
+    pub(super) fn cached_folder_search_result(
+        &self,
+        query: FolderSearchArgs,
+        result_id: Option<&str>,
+    ) -> Result<(FolderSearchWindow, Option<FolderSearchRow>)> {
+        let destination = query.mode == FolderSearchMode::Destination;
+        let path_input =
+            destination && super::folder_navigation::is_explicit_folder_path(query.text.trim());
         let visits = self.folder_state.visits();
-        let recent = visits.recent.clone();
+        let recent = if destination {
+            VecDeque::new()
+        } else {
+            visits.recent.clone()
+        };
         let recent_revision = visits.revision;
         drop(visits);
         let groups: HashMap<_, _> = self
@@ -242,7 +265,10 @@ impl Workspace {
             candidates[index].row.recent = true;
         }
         let mut tabs = Vec::new();
-        for side in [PaneSide::Left, PaneSide::Right] {
+        for side in [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .filter(|_| !destination)
+        {
             for tab in self.column(side).tabs() {
                 let Some(target) = self.cached_folder_target(tab) else {
                     continue;
@@ -279,7 +305,13 @@ impl Workspace {
         }
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         store_revision.hash(&mut hash);
-        recent_revision.hash(&mut hash);
+        if !destination {
+            recent_revision.hash(&mut hash);
+        }
+        if destination {
+            (query.mode as u8).hash(&mut hash);
+        }
+        self.mounts.routing_revision().hash(&mut hash);
         query.text.hash(&mut hash);
         (query.source as u8).hash(&mut hash);
         for saved in self
@@ -290,6 +322,7 @@ impl Workspace {
             .iter()
         {
             saved.id.hash(&mut hash);
+            saved.kind.hash(&mut hash);
             saved.nickname.hash(&mut hash);
             saved.host.hash(&mut hash);
             saved.port.hash(&mut hash);
@@ -297,12 +330,17 @@ impl Workspace {
             saved.remote_root.hash(&mut hash);
             saved.share.hash(&mut hash);
         }
-        let mut locations = self.cached_drive_locations();
-        locations.extend(self.remote_locations.values().cloned());
-        locations.sort_by(|a, b| a.id.cmp(&b.id));
-        for location in locations {
+        let mut locations = self.cached_locations_with_access();
+        locations.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+        for (location, access) in locations {
             location.id.hash(&mut hash);
             location.root.hash(&mut hash);
+            access.hash(&mut hash);
+            location
+                .smb_identity
+                .as_ref()
+                .map(|smb| (&smb.host, &smb.share))
+                .hash(&mut hash);
             if let Ok(path) = helm_vfs::VPath::from_os_path(&location.root) {
                 self.mounts.provider_kind_at(&path).ok().hash(&mut hash);
             }
@@ -364,13 +402,17 @@ impl Workspace {
         }
         let text = query.text.trim().to_lowercase();
         let words: Vec<_> = text.split_whitespace().collect();
-        let direct_exists = words.is_empty()
+        let direct_exists = destination
+            || words.is_empty()
             || candidates
                 .iter()
                 .any(|candidate| direct_rank(candidate, &text, &words).is_some());
         let mut ranked: Vec<_> = candidates
             .into_iter()
             .filter_map(|candidate| {
+                if destination && (words.is_empty() || path_input) {
+                    return None;
+                }
                 let rank = if words.is_empty() {
                     Some(0)
                 } else if direct_exists {
@@ -401,6 +443,12 @@ impl Workspace {
             .collect();
         ranked.sort_by(|a, b| (a.0, a.1, a.2, &a.3.id).cmp(&(b.0, b.1, b.2, &b.3.id)));
         let total = ranked.len() as u64;
+        let resolved = result_id.and_then(|id| {
+            ranked
+                .iter()
+                .find(|row| row.3.id == id)
+                .map(|row| row.3.clone())
+        });
         let rows: Vec<_> = ranked
             .into_iter()
             .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
@@ -408,23 +456,53 @@ impl Workspace {
             .map(|ranked| {
                 let mut row = ranked.3;
                 row.availability = self.cached_folder_availability(&row.target);
+                if destination {
+                    row.destination = Some(self.cached_transfer_destination(&row.target));
+                }
                 row
             })
             .collect();
-        Ok(FolderSearchWindow {
-            bindings: helm_api::FolderPickerBindings::default(),
-            revision,
-            store_revision,
-            offset: query.offset,
-            total,
-            more: query.offset.saturating_add(rows.len() as u64) < total,
-            rows,
-            text: query.text,
-            source: query.source,
-            quick_keys,
-            diagnostic: self.favorite_diagnostic(),
-        })
+        Ok((
+            FolderSearchWindow {
+                mode: query.mode,
+                generation: query.generation,
+                path_input,
+                bindings: helm_api::FolderPickerBindings::default(),
+                revision,
+                store_revision,
+                offset: query.offset,
+                total,
+                more: query.offset.saturating_add(rows.len() as u64) < total,
+                rows,
+                text: query.text,
+                source: query.source,
+                quick_keys,
+                diagnostic: self.favorite_diagnostic(),
+            },
+            resolved,
+        ))
     }
+}
+
+pub(super) fn validate_search_args(query: &FolderSearchArgs) -> Result<()> {
+    if query.text.len() > 1024 {
+        return Err(limit("query", 1024).into());
+    }
+    let max = if query.mode == FolderSearchMode::Destination {
+        20
+    } else {
+        200
+    };
+    if query.len > max {
+        return Err(limit("window", max as usize).into());
+    }
+    if query.mode == FolderSearchMode::Destination && query.source != FolderSearchSource::Favorites
+    {
+        return Err(
+            crate::favorites::invalid("source", "Destination search requires favorites").into(),
+        );
+    }
+    Ok(())
 }
 
 fn target_id(prefix: &str, target: &FavoriteTarget) -> String {
@@ -470,4 +548,817 @@ fn subsequence(needle: &str, haystack: &str) -> bool {
     needle
         .chars()
         .all(|wanted| chars.by_ref().any(|found| found == wanted))
+}
+
+#[cfg(test)]
+mod destination_tests {
+    use super::*;
+    use helm_testkit::FakeVfs;
+    use helm_vfs::{MountTable, VPath};
+    use std::sync::Arc;
+
+    fn resolution(
+        workspace: &mut Workspace,
+        input: serde_json::Value,
+    ) -> std::result::Result<helm_api::QueryResult, helm_api::ApiError> {
+        let query = serde_json::from_value(serde_json::json!({"ResolveTransferDestination":{"query":{"input":input,"context":null,"generation":7}}})).expect("runtime decoder");
+        crate::handle_query(
+            Some(workspace),
+            &crate::build_registry().expect("registry"),
+            &crate::default_keymap().expect("keymap"),
+            query,
+        )
+    }
+
+    fn smb_workspace() -> (Workspace, crate::SavedConnection, Arc<FakeVfs>) {
+        let local = Arc::new(
+            FakeVfs::builder()
+                .dir("/active")
+                .build()
+                .with_kind(helm_vfs::ProviderKind::Local),
+        );
+        let mut mounts = MountTable::new();
+        mounts.mount(VPath::root(), local.clone());
+        let workspace = Workspace::new(
+            mounts,
+            VPath::parse("/active").expect("path"),
+            VPath::root(),
+        )
+        .expect("workspace");
+        let saved = crate::SavedConnection {
+            id: "saved".into(),
+            nickname: "Team".into(),
+            kind: crate::ConnectionKind::Smb,
+            host: "nas.example".into(),
+            port: 22,
+            username: String::new(),
+            remote_root: None,
+            share: Some("Team".into()),
+            auto_reconnect: false,
+        };
+        workspace
+            .folder_work
+            .connections
+            .lock()
+            .expect("cache")
+            .push(saved.clone());
+        for side in [PaneSide::Left, PaneSide::Right] {
+            let session = workspace
+                .column(side)
+                .active()
+                .file()
+                .expect("file")
+                .session();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !session.is_complete() && std::time::Instant::now() < until {
+                std::thread::yield_now();
+            }
+            assert!(session.is_complete());
+        }
+        for op in [
+            helm_testkit::OpKind::List,
+            helm_testkit::OpKind::Metadata,
+            helm_testkit::OpKind::Read,
+        ] {
+            local.schedule(helm_testkit::FaultRule::delay(
+                op,
+                std::time::Duration::ZERO,
+            ));
+        }
+        (workspace, saved, local)
+    }
+
+    fn seed_destination(workspace: &mut Workspace, target: FavoriteTarget) {
+        workspace.hotlist.favorite.push(helm_api::FavoriteRecord {
+            id: "favorite".into(),
+            name: "Team".into(),
+            target,
+            group_id: None,
+            alias: None,
+            quick_key: None,
+        });
+    }
+
+    #[test]
+    fn destination_resolution_rejects_same_kind_shadowing_of_saved_remote_folder() {
+        let (mut workspace, mut saved, _) = smb_workspace();
+        saved.kind = crate::ConnectionKind::Sftp;
+        saved.username = "user".into();
+        saved.remote_root = Some("/".into());
+        workspace.folder_work.connections.lock().expect("cache")[0] = saved.clone();
+        let target = FavoriteTarget::SavedConnection {
+            connection_id: saved.id.clone(),
+            relative_path: "deep".into(),
+        };
+        let original = Arc::new(
+            FakeVfs::builder()
+                .build()
+                .with_kind(helm_vfs::ProviderKind::Sftp),
+        );
+        let shadow = Arc::new(
+            FakeVfs::builder()
+                .build()
+                .with_kind(helm_vfs::ProviderKind::Sftp),
+        );
+        let mut other = saved.clone();
+        other.host = "different.example".into();
+        for (id, root, identity, provider) in [
+            ("original", "/r", &saved, &original),
+            ("shadow", "/r/deep", &other, &shadow),
+        ] {
+            workspace
+                .register_remote(
+                    crate::Location {
+                        id: id.into(),
+                        label: "Team".into(),
+                        kind: crate::LocationKind::Remote,
+                        root: root.into(),
+                        total_bytes: None,
+                        available_bytes: None,
+                        smb_identity: None,
+                    },
+                    provider.clone(),
+                )
+                .expect("register");
+            workspace.remote_route_identities.insert(
+                id.into(),
+                super::super::folder_remotes::saved_identity(identity, String::new()),
+            );
+            for op in [
+                helm_testkit::OpKind::List,
+                helm_testkit::OpKind::Metadata,
+                helm_testkit::OpKind::Read,
+            ] {
+                provider.schedule(helm_testkit::FaultRule::delay(
+                    op,
+                    std::time::Duration::ZERO,
+                ));
+            }
+        }
+        let result = serde_json::to_value(
+            resolution(
+                &mut workspace,
+                serde_json::json!({"kind":"target","target":target,"source":"favorites"}),
+            )
+            .expect("resolution"),
+        )
+        .expect("wire");
+        let destination = &result["TransferDestination"]["destination"];
+        assert_eq!(
+            destination["availability"]["kind"], "needs_repair",
+            "the text must not send this favorite to the different endpoint under /r/deep"
+        );
+        assert_eq!(
+            destination["target"],
+            serde_json::to_value(&target).expect("target")
+        );
+        assert!(destination["editable_text"].is_null());
+        assert!(original
+            .fault_reports()
+            .iter()
+            .chain(shadow.fault_reports().iter())
+            .all(|report| report.calls_seen == 0));
+        assert_eq!(workspace.connection_attempts().retained_count(), 0);
+    }
+
+    #[test]
+    fn destination_resolution_current_sftp_mount_survives_reconnect_but_rejects_archives() {
+        let (mut workspace, mut saved, local) = smb_workspace();
+        saved.kind = crate::ConnectionKind::Sftp;
+        saved.username = "user".into();
+        saved.remote_root = Some("/".into());
+        workspace.folder_work.connections.lock().expect("cache")[0] = saved.clone();
+        let target = FavoriteTarget::SavedConnection {
+            connection_id: saved.id.clone(),
+            relative_path: "deep".into(),
+        };
+        seed_destination(&mut workspace, target.clone());
+        let remote = Arc::new(
+            FakeVfs::builder()
+                .build()
+                .with_kind(helm_vfs::ProviderKind::Sftp),
+        );
+        for op in [
+            helm_testkit::OpKind::List,
+            helm_testkit::OpKind::Metadata,
+            helm_testkit::OpKind::Read,
+        ] {
+            remote.schedule(helm_testkit::FaultRule::delay(
+                op,
+                std::time::Duration::ZERO,
+            ));
+        }
+        let query = FolderSearchArgs {
+            source: FolderSearchSource::Favorites,
+            text: "Team".into(),
+            generation: 7,
+            ..Default::default()
+        };
+        for root in ["/r", "/reconnected"] {
+            let before = workspace
+                .cached_folder_search(query.clone())
+                .expect("before");
+            if let Some(previous) = workspace.remote_locations.remove("live") {
+                workspace
+                    .mounts
+                    .unmount(&VPath::from_os_path(&previous.root).expect("root"));
+            }
+            workspace
+                .register_remote(
+                    crate::Location {
+                        id: "live".into(),
+                        label: "Team".into(),
+                        kind: crate::LocationKind::Remote,
+                        root: root.into(),
+                        total_bytes: None,
+                        available_bytes: None,
+                        smb_identity: None,
+                    },
+                    remote.clone(),
+                )
+                .expect("register");
+            workspace.remote_route_identities.insert(
+                "live".into(),
+                super::super::folder_remotes::saved_identity(&saved, String::new()),
+            );
+            assert!(matches!(
+                workspace.resolve_transfer_destination(helm_api::FolderDestinationArgs {
+                    input: helm_api::FolderDestinationInput::SearchResult {
+                        id: "favorite".into(),
+                        query: query.clone(),
+                        revision: before.revision
+                    },
+                    context: None,
+                    generation: 7
+                }),
+                Err(crate::CoreError::FolderTargetStale)
+            ));
+            for input in [
+                serde_json::json!({"kind":"favorite","id":"favorite"}),
+                serde_json::json!({"kind":"path","text":format!("{root}/deep")}),
+            ] {
+                let result =
+                    serde_json::to_value(resolution(&mut workspace, input).expect("resolve"))
+                        .expect("wire");
+                let destination = &result["TransferDestination"]["destination"];
+                assert_eq!(
+                    destination["target"],
+                    serde_json::to_value(&target).expect("target")
+                );
+                let text = destination["editable_text"].as_str().expect("editable");
+                assert_eq!(text, format!("{root}/deep{}", std::path::MAIN_SEPARATOR));
+                assert_eq!(
+                    super::super::transfer::parse_destination(text)
+                        .expect("inverse")
+                        .0,
+                    VPath::parse(&format!("{root}/deep")).expect("path")
+                );
+            }
+        }
+        workspace.mounts.mount(
+            VPath::parse("/reconnected/deep").expect("path"),
+            Arc::new(
+                FakeVfs::builder()
+                    .build()
+                    .with_kind(helm_vfs::ProviderKind::Archive),
+            ),
+        );
+        for input in [
+            serde_json::json!({"kind":"favorite","id":"favorite"}),
+            serde_json::json!({"kind":"path","text":"/reconnected/deep"}),
+        ] {
+            let result = serde_json::to_value(resolution(&mut workspace, input).expect("resolve"))
+                .expect("wire");
+            assert_eq!(
+                result["TransferDestination"]["destination"]["availability"]["kind"], "unsupported",
+                "an archive under a saved remote is still an unsupported transfer folder"
+            );
+        }
+        assert!(local
+            .fault_reports()
+            .iter()
+            .all(|report| report.calls_seen == 0));
+        assert!(remote
+            .fault_reports()
+            .iter()
+            .all(|report| report.calls_seen == 0));
+        assert_eq!(workspace.connection_attempts().retained_count(), 0);
+    }
+
+    #[test]
+    fn destination_resolution_smb_ambiguous_or_unrouted_mounts_fail_closed() {
+        use helm_api::FolderDestinationAvailability as Availability;
+        use helm_platform::drives::{DriveAccess, DriveCache, DriveProbe, DriveSnapshot};
+        let (mut workspace, saved, _) = smb_workspace();
+        let target = FavoriteTarget::SavedConnection {
+            connection_id: saved.id.clone(),
+            relative_path: "deep".into(),
+        };
+        cache_smb(
+            &mut workspace,
+            "/mounted",
+            &saved.host,
+            DriveAccess::Reachable,
+        );
+        let mut snapshot = workspace.drives.read_cached().expect("snapshot");
+        let mut second = snapshot.entries[0].clone();
+        second.root = "/other-mount".into();
+        snapshot.entries.push(second);
+        struct Fixed(DriveSnapshot);
+        impl DriveProbe for Fixed {
+            fn probe(&self) -> DriveSnapshot {
+                self.0.clone()
+            }
+        }
+        let cache = DriveCache::new(Box::new(Fixed(snapshot)));
+        cache.read();
+        workspace.set_drive_cache(cache);
+        assert!(
+            matches!(workspace.cached_transfer_destination(&target).availability,Availability::NeedsRepair {reason} if reason.contains("multiple mounts"))
+        );
+        workspace.mounts.unmount(&VPath::root());
+        assert!(matches!(
+            workspace.cached_transfer_destination(&target).availability,
+            Availability::NotConnected { .. }
+        ));
+        assert_eq!(workspace.connection_attempts().retained_count(), 0);
+    }
+
+    #[test]
+    fn destination_resolution_native_local_text_round_trips_without_display_substitution() {
+        let (mut workspace, _, _) = smb_workspace();
+        let text = if cfg!(windows) {
+            "C:\\exact %25\\Archive"
+        } else {
+            "/exact %25/Archive"
+        };
+        let path = VPath::from_os_path(std::path::Path::new(text)).expect("native path");
+        let target = favorite_local_target(&path);
+        let result = serde_json::to_value(
+            resolution(
+                &mut workspace,
+                serde_json::json!({"kind":"target","target":target,"source":"favorites"}),
+            )
+            .expect("resolve"),
+        )
+        .expect("wire");
+        let editable = result["TransferDestination"]["destination"]["editable_text"]
+            .as_str()
+            .expect("editable");
+        assert_eq!(editable, format!("{text}{}", std::path::MAIN_SEPARATOR));
+        assert_eq!(
+            super::super::transfer::parse_destination(editable)
+                .expect("inverse")
+                .0,
+            path
+        );
+    }
+
+    fn cache_smb(
+        workspace: &mut Workspace,
+        root: &str,
+        host: &str,
+        access: helm_platform::drives::DriveAccess,
+    ) {
+        use helm_platform::drives::{
+            DriveCache, DriveEntry, DriveProbe, DriveSnapshot, SmbIdentity, VolumeKind,
+        };
+        struct Fixed(DriveSnapshot);
+        impl DriveProbe for Fixed {
+            fn probe(&self) -> DriveSnapshot {
+                self.0.clone()
+            }
+        }
+        let drives = DriveCache::new(Box::new(Fixed(DriveSnapshot {
+            entries: vec![DriveEntry {
+                root: root.into(),
+                label: "Team".into(),
+                kind: VolumeKind::Network,
+                access,
+                total_bytes: None,
+                available_bytes: None,
+                smb_identity: SmbIdentity::new(host, "Team"),
+            }],
+            errors: vec![],
+        })));
+        drives.read();
+        workspace.set_drive_cache(drives);
+    }
+
+    #[test]
+    fn destination_resolution_smb_uses_current_os_mount_and_rejects_unavailable_cache() {
+        use helm_api::FolderDestinationAvailability as Availability;
+        use helm_platform::drives::DriveAccess;
+        let (mut workspace, saved, local) = smb_workspace();
+        let target = FavoriteTarget::SavedConnection {
+            connection_id: saved.id.clone(),
+            relative_path: "deep".into(),
+        };
+        for (root, access, available) in [
+            ("/mounted", DriveAccess::Reachable, true),
+            ("/mounted", DriveAccess::Unavailable, false),
+            ("/reconnected", DriveAccess::Reachable, true),
+            ("/reconnected", DriveAccess::Unknown, true),
+        ] {
+            cache_smb(&mut workspace, root, &saved.host, access);
+            let result = resolution(
+                &mut workspace,
+                serde_json::json!({"kind":"target","target":target,"source":"favorites"}),
+            )
+            .expect("resolution");
+            let result = serde_json::to_value(result).expect("wire");
+            let destination: helm_api::FolderTransferDestination =
+                serde_json::from_value(result["TransferDestination"]["destination"].clone())
+                    .expect("typed destination");
+            assert_eq!(destination.target, target);
+            if available {
+                assert_eq!(destination.availability, Availability::Available);
+                let text = destination.editable_text.expect("text");
+                assert_eq!(text, format!("{root}/deep{}", std::path::MAIN_SEPARATOR));
+                assert_eq!(
+                    super::super::transfer::parse_destination(&text)
+                        .expect("inverse")
+                        .0,
+                    VPath::parse(&format!("{root}/deep")).expect("path")
+                );
+            } else {
+                assert_eq!(
+                    destination.availability,
+                    Availability::NotConnected {
+                        connection_id: saved.id.clone(),
+                        label: saved.nickname.clone()
+                    }
+                );
+                assert_eq!(destination.editable_text, None);
+            }
+        }
+        assert!(local
+            .fault_reports()
+            .iter()
+            .all(|report| report.calls_seen == 0));
+        assert_eq!(workspace.connection_attempts().retained_count(), 0);
+    }
+
+    #[test]
+    fn destination_resolution_smb_endpoint_and_access_changes_stale_both_search_modes() {
+        use helm_platform::drives::DriveAccess;
+        let (mut workspace, saved, _) = smb_workspace();
+        seed_destination(
+            &mut workspace,
+            FavoriteTarget::SavedConnection {
+                connection_id: saved.id.clone(),
+                relative_path: "deep".into(),
+            },
+        );
+        for mode in [FolderSearchMode::Browse, FolderSearchMode::Destination] {
+            cache_smb(
+                &mut workspace,
+                "/mounted",
+                &saved.host,
+                DriveAccess::Reachable,
+            );
+            let query = FolderSearchArgs {
+                mode,
+                source: FolderSearchSource::Favorites,
+                text: "Team".into(),
+                len: 20,
+                generation: 7,
+                ..Default::default()
+            };
+            let before = workspace
+                .cached_folder_search(query.clone())
+                .expect("before");
+            let routing = workspace.mounts.routing_revision();
+            cache_smb(
+                &mut workspace,
+                "/mounted",
+                "other.example",
+                DriveAccess::Reachable,
+            );
+            assert_eq!(routing, workspace.mounts.routing_revision());
+            assert_ne!(
+                before.revision,
+                workspace
+                    .cached_folder_search(query.clone())
+                    .expect("changed endpoint")
+                    .revision,
+                "cached SMB endpoint is part of result identity"
+            );
+            let request = helm_api::FolderDestinationArgs {
+                input: helm_api::FolderDestinationInput::SearchResult {
+                    id: before.rows[0].id.clone(),
+                    query: query.clone(),
+                    revision: before.revision.clone(),
+                },
+                context: None,
+                generation: query.generation,
+            };
+            assert!(matches!(
+                workspace.resolve_transfer_destination(request.clone()),
+                Err(crate::CoreError::FolderTargetStale)
+            ));
+            cache_smb(
+                &mut workspace,
+                "/mounted",
+                &saved.host,
+                DriveAccess::Unavailable,
+            );
+            assert_ne!(
+                before.revision,
+                workspace
+                    .cached_folder_search(query)
+                    .expect("changed availability")
+                    .revision,
+                "retained unavailable entries cannot retain an available result token"
+            );
+            assert!(matches!(
+                workspace.resolve_transfer_destination(request),
+                Err(crate::CoreError::FolderTargetStale)
+            ));
+        }
+    }
+
+    #[test]
+    fn destination_resolution_keeps_pending_recents_and_rejects_archive_and_raw_names() {
+        let (mut workspace, _, _) = smb_workspace();
+        let session = workspace
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !session.is_complete() && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
+        assert!(session.is_complete());
+        workspace.note_folder_navigation(PaneSide::Left, 0);
+        let visits = workspace.folder_state.visits();
+        let pending = visits.pending.len();
+        let revision = visits.revision;
+        let recent = visits.recent.clone();
+        assert!(pending > 0);
+        drop(visits);
+        workspace.mounts.mount(
+            VPath::parse("/archive").expect("path"),
+            Arc::new(
+                FakeVfs::builder()
+                    .build()
+                    .with_kind(helm_vfs::ProviderKind::Archive),
+            ),
+        );
+        seed_destination(
+            &mut workspace,
+            favorite_local_target(&VPath::parse("/active").expect("path")),
+        );
+        let state = workspace.session_snapshot();
+        let connections = workspace
+            .folder_work
+            .connections
+            .lock()
+            .expect("cache")
+            .clone();
+        for mode in [FolderSearchMode::Browse, FolderSearchMode::Destination] {
+            let query = FolderSearchArgs {
+                mode,
+                source: FolderSearchSource::Favorites,
+                text: "Team".into(),
+                generation: 7,
+                offset: u64::MAX,
+                len: 0,
+                ..Default::default()
+            };
+            let page = workspace
+                .cached_folder_search(query.clone())
+                .expect("cached revision");
+            let result=resolution(&mut workspace, serde_json::json!({"kind":"search_result","id":"favorite","query":query,"revision":page.revision})).expect("pure result resolution");
+            let result = serde_json::to_value(result).expect("wire");
+            assert_eq!(result["TransferDestination"]["favorite_id"], "favorite");
+        }
+        let result = resolution(
+            &mut workspace,
+            serde_json::json!({"kind":"path","text":"/archive/folder"}),
+        )
+        .expect("unsupported data");
+        let result = serde_json::to_value(result).expect("wire");
+        assert_eq!(
+            result["TransferDestination"]["destination"]["availability"]["kind"],
+            "unsupported"
+        );
+        let raw = if cfg!(windows) {
+            helm_api::FavoritePathSegment::Native {
+                encoding: "windows-utf16le".into(),
+                hex: "00d8".into(),
+            }
+        } else {
+            helm_api::FavoritePathSegment::Native {
+                encoding: "unix-bytes".into(),
+                hex: "ff".into(),
+            }
+        };
+        let target = FavoriteTarget::Local {
+            segments: vec![raw],
+        };
+        let result = resolution(
+            &mut workspace,
+            serde_json::json!({"kind":"target","target":target,"source":"favorites"}),
+        )
+        .expect("native target");
+        let result = serde_json::to_value(result).expect("wire");
+        assert_eq!(
+            result["TransferDestination"]["destination"]["availability"]["kind"],
+            "not_representable"
+        );
+        assert_eq!(
+            result["TransferDestination"]["destination"]["target"],
+            serde_json::to_value(&target).expect("native identity")
+        );
+        assert!(result["TransferDestination"]["destination"]["editable_text"].is_null());
+        assert_eq!(workspace.session_snapshot(), state);
+        assert_eq!(
+            *workspace.folder_work.connections.lock().expect("cache"),
+            connections
+        );
+        let visits = workspace.folder_state.visits();
+        assert_eq!(visits.pending.len(), pending);
+        assert_eq!(visits.revision, revision);
+        assert_eq!(visits.recent, recent);
+    }
+
+    #[test]
+    fn destination_search_does_not_observe_pending_visits() {
+        let mut mounts = MountTable::new();
+        mounts.mount(
+            VPath::root(),
+            Arc::new(
+                FakeVfs::builder()
+                    .dir("/active")
+                    .build()
+                    .with_kind(helm_vfs::ProviderKind::Local),
+            ),
+        );
+        let workspace = Workspace::new(
+            mounts,
+            VPath::parse("/active").expect("path"),
+            VPath::root(),
+        )
+        .expect("workspace");
+        let tab = workspace.column(PaneSide::Left).active();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !tab.file().expect("file").session().is_complete()
+            && std::time::Instant::now() < until
+        {
+            std::thread::yield_now();
+        }
+        assert!(tab.file().expect("file").session().is_complete());
+        workspace.note_folder_navigation(PaneSide::Left, 0);
+        let before = workspace.folder_state.visits();
+        let pending = before.pending.len();
+        let revision = before.revision;
+        assert!(pending > 0);
+        assert!(before.recent.is_empty());
+        drop(before);
+        workspace
+            .folder_search(FolderSearchArgs {
+                mode: FolderSearchMode::Destination,
+                source: FolderSearchSource::Favorites,
+                text: "active".into(),
+                len: 20,
+                ..Default::default()
+            })
+            .expect("destination observation");
+        let after = workspace.folder_state.visits();
+        assert_eq!(
+            after.pending.len(),
+            pending,
+            "completed visit must remain unobserved"
+        );
+        assert_eq!(after.revision, revision);
+        assert!(after.recent.is_empty());
+    }
+
+    #[test]
+    fn destination_remote_logical_mount_stays_absolute_and_uses_current_cached_mount() {
+        use crate::{ConnectionKind, Location, LocationKind, SavedConnection};
+        use helm_api::FolderDestinationAvailability as Availability;
+        let mut mounts = MountTable::new();
+        mounts.mount(
+            VPath::root(),
+            Arc::new(
+                FakeVfs::builder()
+                    .dir("/active")
+                    .build()
+                    .with_kind(helm_vfs::ProviderKind::Local),
+            ),
+        );
+        let mut workspace = Workspace::new(
+            mounts,
+            VPath::parse("/active").expect("path"),
+            VPath::root(),
+        )
+        .expect("workspace");
+        let saved = SavedConnection {
+            id: "saved".into(),
+            nickname: "Team".into(),
+            kind: ConnectionKind::Sftp,
+            host: "server.example".into(),
+            port: 22,
+            username: "user".into(),
+            remote_root: Some("/".into()),
+            share: Some("Team".into()),
+            auto_reconnect: false,
+        };
+        workspace
+            .folder_work
+            .connections
+            .lock()
+            .expect("cache")
+            .push(saved.clone());
+        let target = FavoriteTarget::SavedConnection {
+            connection_id: saved.id.clone(),
+            relative_path: "deep".into(),
+        };
+        let disconnected = workspace.cached_transfer_destination(&target);
+        assert_eq!(
+            disconnected.availability,
+            Availability::NotConnected {
+                connection_id: saved.id.clone(),
+                label: saved.nickname.clone()
+            }
+        );
+        assert_eq!(disconnected.editable_text, None);
+        let remote = Arc::new(
+            FakeVfs::builder()
+                .dir("/deep")
+                .build()
+                .with_kind(helm_vfs::ProviderKind::Sftp),
+        );
+        for root in ["/r", "/reconnected"] {
+            if let Some(previous) = workspace.remote_locations.remove("live") {
+                workspace
+                    .mounts
+                    .unmount(&VPath::from_os_path(&previous.root).expect("old root"));
+            }
+            workspace
+                .register_remote(
+                    Location {
+                        id: "live".into(),
+                        label: "Team".into(),
+                        kind: LocationKind::Remote,
+                        root: root.into(),
+                        total_bytes: None,
+                        available_bytes: None,
+                        smb_identity: None,
+                    },
+                    remote.clone(),
+                )
+                .expect("register cached fixture");
+            workspace.remote_route_identities.insert(
+                "live".into(),
+                super::super::folder_remotes::saved_identity(&saved, String::new()),
+            );
+            let destination = workspace.cached_transfer_destination(&target);
+            assert_eq!(destination.availability, Availability::Available);
+            let text = destination.editable_text.expect("editable mounted path");
+            assert_eq!(text, format!("{root}/deep{}", std::path::MAIN_SEPARATOR));
+            assert_eq!(
+                super::super::transfer::parse_destination(&text)
+                    .expect("transfer parser")
+                    .0,
+                VPath::parse(&format!("{root}/deep")).expect("expected mount")
+            );
+            assert_eq!(destination.target, target);
+        }
+        let destination_query = || FolderSearchArgs {
+            mode: FolderSearchMode::Destination,
+            source: FolderSearchSource::Favorites,
+            text: "Team".into(),
+            len: 20,
+            ..Default::default()
+        };
+        let before = workspace
+            .folder_search(destination_query())
+            .expect("destination revision");
+        let browse_before = workspace
+            .folder_search(FolderSearchArgs::default())
+            .expect("browse revision");
+        // Both records are valid: SFTP allows an optional share, SMB requires it.
+        workspace.folder_work.connections.lock().expect("cache")[0].kind = ConnectionKind::Smb;
+        let after = workspace
+            .folder_search(destination_query())
+            .expect("changed kind");
+        assert_ne!(
+            browse_before.revision,
+            workspace
+                .folder_search(FolderSearchArgs::default())
+                .expect("changed browse identity")
+                .revision,
+            "Browse result tokens also contain destination identity"
+        );
+        assert_ne!(
+            before.revision, after.revision,
+            "connection kind changes destination identity"
+        );
+        assert_eq!(workspace.connection_attempts().retained_count(), 0);
+    }
 }

@@ -1,3 +1,21 @@
+## MODIFIED Requirements
+
+### Requirement: Routes other than the function keys keep their existing behaviour
+Transfers invoked by dropping onto a pane, or onto a folder row that is visible
+in a pane, SHALL continue to submit without opening the transfer request dialog.
+
+The dialog exists to supply or review a destination that the invocation did not
+make visible in a pane. A drop onto a pane or one of its visible folder rows
+already names a visible target, and interrupting it would make direct
+manipulation slower than the keyboard. Drops onto favorites SHALL open the
+transfer request as specified by the favorite-drop requirement.
+
+#### Scenario: A drop does not open the dialog
+- **WHEN** the user drops a selection onto a pane or onto a folder row that is
+  visible in a pane
+- **THEN** the transfer is submitted directly and no transfer request dialog
+  appears
+
 ## ADDED Requirements
 
 ### Requirement: The destination field suggests favorites without changing what Enter confirms

@@ -156,6 +156,59 @@ pub fn is_explicit_folder_path(text: &str) -> bool {
 }
 
 impl Workspace {
+    /// Observe the current durable destination without recent accounting or I/O.
+    pub fn resolve_transfer_destination(
+        &self,
+        args: helm_api::FolderDestinationArgs,
+    ) -> Result<helm_api::FolderDestinationResolution> {
+        use helm_api::FolderDestinationInput;
+        let (target, favorite_id, result_id) = match args.input {
+            FolderDestinationInput::Favorite { id } => {
+                let record = self
+                    .hotlist
+                    .get_id(&id)
+                    .ok_or_else(|| crate::FavoriteError::NotFound { id: id.clone() })?;
+                (record.target.clone(), Some(id), None)
+            }
+            FolderDestinationInput::SearchResult {
+                id,
+                query,
+                revision,
+            } => {
+                super::folders::validate_search_args(&query)?;
+                if query.generation != args.generation {
+                    return Err(CoreError::FolderTargetStale);
+                }
+                let (window, row) = self.cached_folder_search_result(query, Some(&id)).map_err(
+                    |error| match error {
+                        CoreError::Favorite(crate::FavoriteError::Conflict) => {
+                            CoreError::FolderTargetStale
+                        }
+                        other => other,
+                    },
+                )?;
+                if window.revision != revision {
+                    return Err(CoreError::FolderTargetStale);
+                }
+                let row = row.ok_or(CoreError::FolderTargetStale)?;
+                (row.target, row.favorite_id, Some(id))
+            }
+            FolderDestinationInput::Target { target, .. } => (target, None, None),
+            FolderDestinationInput::Path { text } => (
+                self.parse_folder_path(&text, args.context.as_ref())?,
+                None,
+                None,
+            ),
+        };
+        validate_target(&target)?;
+        Ok(helm_api::FolderDestinationResolution {
+            generation: args.generation,
+            favorite_id,
+            result_id,
+            destination: self.cached_transfer_destination(&target),
+        })
+    }
+
     /// No provider I/O, recent observation or connection admission on this seam.
     pub fn resolve_folder_destination(
         &self,

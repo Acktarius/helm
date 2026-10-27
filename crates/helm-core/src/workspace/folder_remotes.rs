@@ -158,6 +158,145 @@ impl Workspace {
         crate::favorites::favorite_target_display(target)
     }
 
+    /// Transfer observations use cached identity only, never provider or store I/O.
+    pub(super) fn cached_transfer_destination(
+        &self,
+        target: &FavoriteTarget,
+    ) -> helm_api::FolderTransferDestination {
+        use helm_api::FolderDestinationAvailability as Availability;
+        let display = self.folder_target_display(target);
+        let unavailable = |availability| helm_api::FolderTransferDestination {
+            target: target.clone(),
+            display: display.clone(),
+            editable_text: None,
+            availability,
+        };
+        let path = match target {
+            FavoriteTarget::UnresolvedLegacy { reason, .. } => {
+                return unavailable(Availability::NeedsRepair {
+                    reason: reason.clone(),
+                });
+            }
+            FavoriteTarget::SavedConnection {
+                connection_id,
+                relative_path,
+            } => {
+                let saved = match self.cached_saved_folder_connection(connection_id) {
+                    Ok(saved) => saved,
+                    Err(_) => return unavailable(Availability::NeedsRepair {
+                        reason: "Choose a connection; this saved connection was forgotten or is unavailable".into(),
+                    }),
+                };
+                match self.mounted_saved_folder(&saved, relative_path) {
+                    Ok(Some(path)) => path,
+                    Ok(None) => {
+                        return unavailable(Availability::NotConnected {
+                            connection_id: saved.id,
+                            label: saved.nickname,
+                        })
+                    }
+                    Err(error) => {
+                        return unavailable(Availability::NeedsRepair {
+                            reason: error.to_string(),
+                        })
+                    }
+                }
+            }
+            FavoriteTarget::Local { .. } => {
+                let path = match crate::favorites::favorite_local_path(target) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        return unavailable(Availability::NeedsRepair {
+                            reason: error.to_string(),
+                        })
+                    }
+                };
+                if let Some(remote) = self.saved_folder_target_at(&path) {
+                    return self.cached_transfer_destination(&remote);
+                }
+                if self
+                    .mounts
+                    .provider_kind_at(&path)
+                    .is_ok_and(|kind| kind != helm_vfs::ProviderKind::Local)
+                {
+                    return unavailable(Availability::Unsupported {
+                        reason: "This route has no supported durable transfer target".into(),
+                    });
+                }
+                path
+            }
+        };
+        if self.mounts.provider_kind_at(&path).is_ok_and(|kind| {
+            !matches!(
+                kind,
+                helm_vfs::ProviderKind::Local | helm_vfs::ProviderKind::Sftp
+            )
+        }) {
+            return unavailable(Availability::Unsupported {
+                reason: "This route has no supported durable transfer target".into(),
+            });
+        }
+        if let FavoriteTarget::SavedConnection { relative_path, .. } = target {
+            let relative_count = relative_path
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .count();
+            let root_len = path.segments().len() - relative_count;
+            let root = VPath::from_segments(path.segments()[..root_len].to_vec());
+            let owns_folder = match (self.mounts.resolve(&root), self.mounts.resolve(&path)) {
+                (Ok((expected, mut relative)), Ok((actual, actual_relative))) => {
+                    for name in &path.segments()[root_len..] {
+                        relative.push(name.clone());
+                    }
+                    std::sync::Arc::ptr_eq(&expected, &actual) && relative == actual_relative
+                }
+                _ => false,
+            };
+            if !owns_folder {
+                return unavailable(Availability::NeedsRepair {
+                    reason: "Another mounted route shadows this saved connection's folder".into(),
+                });
+            }
+        }
+        let parts: Option<Vec<_>> = path
+            .segments()
+            .iter()
+            .map(|part| part.as_os_str().to_str())
+            .collect();
+        let Some(parts) = parts else {
+            return unavailable(Availability::NotRepresentable);
+        };
+        let mut text = if cfg!(windows)
+            && matches!(target, FavoriteTarget::Local { .. })
+            && parts
+                .first()
+                .is_some_and(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic())
+        {
+            format!(
+                "{}:{}{}",
+                parts[0],
+                std::path::MAIN_SEPARATOR,
+                parts[1..].join(std::path::MAIN_SEPARATOR_STR)
+            )
+        } else {
+            format!("/{}", parts.join("/"))
+        };
+        if !text.ends_with(['/', std::path::MAIN_SEPARATOR]) {
+            text.push(std::path::MAIN_SEPARATOR);
+        }
+        if !super::transfer::parse_destination(&text)
+            .is_ok_and(|(parsed, trailing)| parsed == path && trailing)
+        {
+            return unavailable(Availability::NotRepresentable);
+        }
+        helm_api::FolderTransferDestination {
+            target: target.clone(),
+            display,
+            editable_text: Some(text),
+            availability: Availability::Available,
+        }
+    }
+
     pub(super) fn cached_folder_availability(
         &self,
         target: &FavoriteTarget,
@@ -262,13 +401,27 @@ impl Workspace {
                 }
             }
             RemoteRouteIdentity::Smb { host, share, .. } => {
-                for location in self.cached_drive_locations() {
+                for (location, access) in self.cached_locations_with_access() {
+                    // OS mount refreshes need not register a separate VFS root:
+                    // the system Local provider can route a newly mounted share.
+                    // Unknown access is inconclusive; only confirmed unavailability
+                    // disproves the retained cached mount identity.
+                    if access == helm_platform::drives::DriveAccess::Unavailable {
+                        continue;
+                    }
                     if location
                         .smb_identity
                         .as_ref()
                         .is_some_and(|smb| smb.matches_endpoint(host, share))
                     {
-                        roots.push(VPath::from_os_path(&location.root)?);
+                        let root = VPath::from_os_path(&location.root)?;
+                        if self
+                            .mounts
+                            .provider_kind_at(&root)
+                            .is_ok_and(|kind| kind == helm_vfs::ProviderKind::Local)
+                        {
+                            roots.push(root);
+                        }
                     }
                 }
             }

@@ -339,10 +339,12 @@ pub use favorites::{
     CapturedFolderPane, FavoriteCommandContracts, FavoriteGroup, FavoriteMutation,
     FavoriteMutationArgs, FavoriteMutationResult, FavoritePathSegment, FavoriteQuickKey,
     FavoriteRecord, FavoriteTarget, FolderAvailability, FolderCancelArgs, FolderCompletionArgs,
-    FolderCompletionRow, FolderCompletionWindow, FolderExistingTab, FolderFavoriteDraft,
-    FolderOpenArgs, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderPickerBindings,
-    FolderRemoteDraft, FolderResolveArgs, FolderSearchArgs, FolderSearchRow, FolderSearchSource,
-    FolderSearchWindow, FolderWorkStatus, HotlistAddArgs, HotlistAddFields, HotlistGoArgs,
+    FolderCompletionRow, FolderCompletionWindow, FolderDestinationArgs,
+    FolderDestinationAvailability, FolderDestinationInput, FolderDestinationResolution,
+    FolderExistingTab, FolderFavoriteDraft, FolderOpenArgs, FolderOpenContext, FolderOpenMode,
+    FolderOpenResult, FolderPickerBindings, FolderRemoteDraft, FolderResolveArgs, FolderSearchArgs,
+    FolderSearchMode, FolderSearchRow, FolderSearchSource, FolderSearchWindow,
+    FolderTransferDestination, FolderWorkStatus, HotlistAddArgs, HotlistAddFields, HotlistGoArgs,
     HotlistWindow, ResolvedFolderDestination,
 };
 pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity, UnavailableCause};
@@ -1184,6 +1186,10 @@ pub enum Query {
     FolderSearch {
         query: FolderSearchArgs,
     },
+    /// Cache-only transfer destination resolution; requires a live workspace.
+    ResolveTransferDestination {
+        query: FolderDestinationArgs,
+    },
     /// Exact invoking and opposite tab captures; no provider I/O.
     FolderContext {
         pane: Option<PaneSide>,
@@ -1818,6 +1824,7 @@ pub enum QueryResult {
     ChosenScope(ChosenScope),
     FolderFavoriteDraft(FolderFavoriteDraft),
     FolderDestination(ResolvedFolderDestination),
+    TransferDestination(FolderDestinationResolution),
     FolderOpen(FolderOpenResult),
     FolderCompletion(FolderCompletionWindow),
     FolderSearch(FolderSearchWindow),
@@ -7258,12 +7265,16 @@ mod tests {
             }),
             query_result_folder_context: QueryResult::FolderContext(context),
             query_result_folder_search: QueryResult::FolderSearch(FolderSearchWindow {
+                mode: FolderSearchMode::Browse,
+                generation: 0,
+                path_input: false,
                 bindings: FolderPickerBindings::default(),
                 revision: "folders:query-1".into(),
                 store_revision: "1:content".into(),
                 offset: 0,
                 total: 1,
                 rows: vec![FolderSearchRow {
+                    destination: None,
                     availability: FolderAvailability::Ready,
                     id: "favorite-projects".into(),
                     name: "Projects".into(),

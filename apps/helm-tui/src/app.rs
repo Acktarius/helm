@@ -1648,6 +1648,8 @@ impl App {
             offset: 0,
             len: 200,
             expected_revision: None,
+            mode: helm_api::FolderSearchMode::Browse,
+            generation: 0,
         })?;
         let mut availability = std::collections::HashMap::new();
         for row in window.rows {

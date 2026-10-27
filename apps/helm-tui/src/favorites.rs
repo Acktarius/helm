@@ -86,6 +86,8 @@ impl FavoritesPicker {
             offset: 0,
             len: self.requested_len.max(1),
             expected_revision: None,
+            mode: helm_api::FolderSearchMode::Browse,
+            generation: 0,
         }
     }
 

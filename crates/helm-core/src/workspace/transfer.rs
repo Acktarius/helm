@@ -327,7 +327,7 @@ impl PreparedTransferValidation {
     }
 }
 
-fn parse_destination(text: &str) -> std::result::Result<(VPath, bool), Refusal> {
+pub(super) fn parse_destination(text: &str) -> std::result::Result<(VPath, bool), Refusal> {
     if text.is_empty() || text.len() > MAX_PATH_BYTES || text.chars().any(char::is_control) {
         return Err(Refusal::InvalidPath);
     }

@@ -1,0 +1,26 @@
+{
+  "change": "favorites-as-destinations",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Headless favorite destinations transfer recorded bytes and refuse invalid input without effects",
+      "cmd": "cargo test -p helm-cli --test favorite_destinations --jobs 2 -- --nocapture",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "Current native desktop field, picker, favorite drops and saved-folder persistence",
+      "cmd": "node design/workspace-refresh/evidence/favorites-as-destinations/native-acceptance.cjs",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "Linux real-WebKitGTK native Helm and foreign drag journeys on a private display",
+      "cmd": "node design/workspace-refresh/evidence/favorites-as-destinations/linux-acceptance.cjs",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "Release terminal favorite transfer and editable destination suggestions",
+      "cmd": "wsl -d Ubuntu -- python3 /mnt/s/Projects/helm/design/workspace-refresh/evidence/favorites-as-destinations/tui-acceptance.py",
+      "timeoutMs": 900000
+    }
+  ]
+}

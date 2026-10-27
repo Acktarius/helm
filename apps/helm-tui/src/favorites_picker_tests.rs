@@ -584,6 +584,8 @@ fn favorites_6_6_source_filters_follow_saved_order_not_a_terminal_sort() {
             offset: 0,
             len: requested_len_from_screen(&recent_screen),
             expected_revision: None,
+            mode: helm_api::FolderSearchMode::Browse,
+            generation: 0,
         },
     );
     assert_eq!(

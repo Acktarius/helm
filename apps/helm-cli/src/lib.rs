@@ -5589,6 +5589,7 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
         QueryResult::ContextScope(scope) => json_record("context-scope", scope),
         QueryResult::FavoriteMutation(result) => json_record("favorite-mutation", result),
         QueryResult::FolderDestination(result) => json_record("folder-destination", result),
+        QueryResult::TransferDestination(result) => json_record("transfer-destination", result),
         QueryResult::FolderOpen(result) => json_record("folder-open", result),
         QueryResult::FolderCompletion(result) => json_record("folder-completion", result),
         _ => Ok(String::new()),
