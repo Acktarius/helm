@@ -62,6 +62,9 @@ mod network_routes;
 #[path = "network_routes_tests.rs"]
 mod network_routes_tests;
 #[cfg(test)]
+#[path = "picker_binding_runtime_tests.rs"]
+mod picker_binding_runtime_tests;
+#[cfg(test)]
 #[path = "settings_screen_tests.rs"]
 mod settings_screen_tests;
 #[cfg(test)]
@@ -1378,6 +1381,17 @@ impl App {
             self.favorites = None;
             self.mode = UiMode::Normal;
             return FeedOutcome::Ignored;
+        }
+        if let Some(keys) = self.favorites.as_ref().and_then(FavoritesPicker::bindings) {
+            if let Some(chord) = crate::chord::chord_from_key(event).map(|chord| chord.to_string())
+            {
+                if chord == keys.new_tab {
+                    return self.activate_favorite_selection(FolderOpenMode::NewTab);
+                }
+                if chord == keys.other {
+                    return self.activate_favorite_selection(FolderOpenMode::Other);
+                }
+            }
         }
         if event.modifiers.contains(KeyModifiers::CONTROL) {
             if let KeyCode::Char(ch) = event.code {

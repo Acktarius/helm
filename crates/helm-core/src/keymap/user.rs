@@ -94,11 +94,12 @@ impl UserOverrides {
         &self.0
     }
 
-    /// Bindings this document overrides, in unspecified order.
+    /// Bindings this document overrides, in unspecified order. Global and
+    /// picker rows may share a chord; their command IDs determine scope.
     pub fn bindings(
         &self,
     ) -> impl Iterator<Item = (&[super::chord::Chord], &super::resolve::Binding)> {
-        self.0.bindings()
+        self.0.bindings().chain(self.0.picker_bindings())
     }
 
     /// Chords this document unbinds, in unspecified order.
@@ -151,10 +152,28 @@ impl UserOverrides {
     /// mutator would reopen that hole from a different angle. The only
     /// caller is `crate::dispatch`'s `RebindKey` arm.
     pub(crate) fn set_binding(&mut self, sequence: Vec<Chord>, binding: Binding) {
+        let picker = self
+            .0
+            .picker_bindings()
+            .map(|(seq, binding)| (seq.to_vec(), binding.clone()))
+            .collect();
         let (mut bindings, mut masked) = self.snapshot();
         masked.remove(&sequence);
         bindings.insert(sequence, binding);
         self.rebuild(bindings, masked);
+        self.0 = self.0.clone().with_picker_bindings(picker);
+    }
+
+    /// Replace one action's scoped binding, retaining every global row/mask.
+    pub(crate) fn set_picker_binding(&mut self, sequence: Vec<Chord>, binding: Binding) {
+        let mut picker: HashMap<_, _> = self
+            .0
+            .picker_bindings()
+            .filter(|(_, old)| old.command != binding.command)
+            .map(|(seq, old)| (seq.to_vec(), old.clone()))
+            .collect();
+        picker.insert(sequence, binding);
+        self.0 = self.0.clone().with_picker_bindings(picker);
     }
 
     /// Mask `sequence` in this override document — the mutation behind
@@ -164,10 +183,17 @@ impl UserOverrides {
     ///
     /// `pub(crate)`: see [`Self::set_binding`].
     pub(crate) fn mask(&mut self, sequence: Vec<Chord>) {
+        let picker = self
+            .0
+            .picker_bindings()
+            .filter(|(seq, _)| *seq != sequence)
+            .map(|(seq, binding)| (seq.to_vec(), binding.clone()))
+            .collect();
         let (mut bindings, mut masked) = self.snapshot();
         bindings.remove(&sequence);
         masked.insert(sequence);
         self.rebuild(bindings, masked);
+        self.0 = self.0.clone().with_picker_bindings(picker);
     }
 
     /// Drop this document's override for `sequence` entirely — no binding,
@@ -180,10 +206,17 @@ impl UserOverrides {
     ///
     /// `pub(crate)`: see [`Self::set_binding`].
     pub(crate) fn clear(&mut self, sequence: &[Chord]) {
+        let picker = self
+            .0
+            .picker_bindings()
+            .filter(|(seq, _)| *seq != sequence)
+            .map(|(seq, binding)| (seq.to_vec(), binding.clone()))
+            .collect();
         let (mut bindings, mut masked) = self.snapshot();
         bindings.remove(sequence);
         masked.remove(sequence);
         self.rebuild(bindings, masked);
+        self.0 = self.0.clone().with_picker_bindings(picker);
     }
 }
 

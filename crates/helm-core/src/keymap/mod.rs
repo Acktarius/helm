@@ -51,6 +51,7 @@ mod chord;
 mod compose;
 mod default;
 mod loader;
+pub(crate) mod picker;
 mod presets;
 mod resolve;
 mod terminal;

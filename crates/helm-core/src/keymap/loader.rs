@@ -38,7 +38,7 @@
 //! entries and keep loading exactly as before (`#[serde(default)]` makes
 //! the section optional).
 //!
-//! ## Precedence: within one document, an unbind wins
+//! ## Precedence: within the global scope, an unbind wins
 //! A document may name the same chord in both sections — most easily by a
 //! user who rebinds a chord and later unbinds it, since each command edits
 //! its own section. That conflict is **normalized here, at load**: the
@@ -59,6 +59,13 @@
 //! that does nothing is obvious and one edit away from repair, whereas a
 //! chord that still fires a command the user explicitly disabled is the
 //! failure that acts on files.
+//!
+//! Picker scope is derived from `folders.copy_here` / `folders.move_here`.
+//! The same chord may have one global row and one picker row. A shared
+//! unbind removes shipped/lower-layer picker bindings, then explicit picker
+//! rows layer above it. Retaining that row alongside a mask preserves a
+//! global unbind when a picker action is rebound onto the same chord.
+//! `UnbindKey` itself removes explicit rows in both scopes before masking.
 
 use std::collections::{HashMap, HashSet};
 
@@ -113,6 +120,7 @@ pub fn load(source: &str, commands: &[CommandMeta]) -> Result<Keymap> {
     let known: HashSet<&str> = commands.iter().map(|m| m.id.as_str()).collect();
 
     let mut bindings = HashMap::with_capacity(doc.binding.len());
+    let mut picker_bindings = HashMap::new();
     for (index, raw) in doc.binding.into_iter().enumerate() {
         let position = index + 1;
 
@@ -128,7 +136,8 @@ pub fn load(source: &str, commands: &[CommandMeta]) -> Result<Keymap> {
             }
         })?;
 
-        if !known.contains(raw.command.as_str()) {
+        let picker = super::picker::is_picker_action(&raw.command);
+        if !picker && !known.contains(raw.command.as_str()) {
             return Err(CoreError::KeymapUnknownCommand {
                 binding: position,
                 chord: raw.chord.clone(),
@@ -174,7 +183,16 @@ pub fn load(source: &str, commands: &[CommandMeta]) -> Result<Keymap> {
             None => Value::Null,
         };
 
-        bindings.insert(
+        if picker {
+            super::picker::audit_sequence(&sequence)?;
+            picker_bindings.retain(|_, binding: &mut Binding| binding.command != raw.command);
+        }
+        let target = if picker {
+            &mut picker_bindings
+        } else {
+            &mut bindings
+        };
+        target.insert(
             sequence,
             Binding {
                 command: raw.command,
@@ -209,7 +227,11 @@ pub fn load(source: &str, commands: &[CommandMeta]) -> Result<Keymap> {
         bindings.remove(sequence);
     }
 
-    Ok(Keymap::from_bindings(bindings, masked))
+    let keymap = Keymap::from_bindings(bindings, masked).with_picker_bindings(picker_bindings);
+    // A malformed scoped layer follows the same skipped-layer policy as any
+    // other invalid user document. Global binding/mask precedence is unchanged.
+    super::picker::compose_picker(&keymap, super::KeymapVariant::Base)?;
+    Ok(keymap)
 }
 
 #[cfg(test)]

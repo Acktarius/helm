@@ -15,7 +15,7 @@
  * the loading/failed/empty lifecycle including the two staleness rules. This
  * file is the DOM glue vitest's node environment cannot exercise.
  */
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
 import type { CommandInfo, QueryResult } from "../generated/api";
@@ -60,6 +60,7 @@ import {
   type HelpFilters,
 } from "./help";
 import { HelpRegistryLoader, type HelpLoadState } from "./helpLoad";
+import { loadPickerBindings } from "./pickerBindings";
 
 /** Below this viewport width the sidebar becomes a labelled selector. */
 export const HELP_NARROW_BREAKPOINT = 1000;
@@ -84,6 +85,7 @@ async function loadHelpCommands(): Promise<CommandInfo[]> {
 }
 
 export function HelpOverlay(props: HelpOverlayProps) {
+  const [pickerBindings, { refetch: reloadPickerBindings }] = createResource(() => loadPickerBindings().catch(() => null));
   const start = props.initialFilters ?? initialHelpFilters();
   const [search, setSearch] = createSignal(start.query);
   const [category, setCategory] = createSignal<HelpCategoryId>(start.category);
@@ -127,6 +129,15 @@ export function HelpOverlay(props: HelpOverlayProps) {
   const ready = () => load().kind === "ready";
   const usable = () => ready() && commands().length > 0;
   const projection = () => projectHelp(commands(), filters());
+  const pickerRows = () => {
+    const bindings = pickerBindings();
+    if (!bindings) return [];
+    const rows: CommandInfo[] = [
+      { id: "folders.copy_here", title: "Copy selection here", bindings: bindings.copy_here ? [bindings.copy_here] : [], category: "Hotlist", description: null, args_schema: {} },
+      { id: "folders.move_here", title: "Move selection here", bindings: bindings.move_here ? [bindings.move_here] : [], category: "Hotlist", description: null, args_schema: {} },
+    ];
+    return projectHelp(rows, filters()).groups.flatMap(group => group.rows);
+  };
 
   function onViewportResize() {
     setNarrow(window.innerWidth < HELP_NARROW_BREAKPOINT);
@@ -212,6 +223,7 @@ export function HelpOverlay(props: HelpOverlayProps) {
   function retry() {
     // Filters are intact by construction — only the registry is re-fetched.
     void loader.request();
+    void reloadPickerBindings();
   }
 
   // Collapse a disclosure whose row the filters just removed, so a reopened
@@ -451,6 +463,15 @@ export function HelpOverlay(props: HelpOverlayProps) {
           </div>
 
           <div class="help-overlay__body" ref={bodyRef}>
+            <Show when={pickerRows().length > 0}>
+              <section data-testid="help-picker-shortcuts" aria-label="Favorites and folders picker shortcuts">
+                <h3 class="help-overlay__results-title">Favorites &amp; folders picker</h3>
+                <p class="help-overlay__state-detail">While the picker owns keyboard input.</p>
+                <For each={pickerRows()}>{row => <p class="help-overlay__detail-line">
+                  <span class="help-overlay__command-title">{row.title}</span><Keycaps row={row} />
+                </p>}</For>
+              </section>
+            </Show>
             <Show when={load().kind === "loading"}>
               <div class="help-overlay__state" data-testid="help-loading">
                 <span class="help-overlay__spinner" aria-hidden="true" />

@@ -32,6 +32,9 @@ pub struct Binding {
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {
     bindings: HashMap<Vec<Chord>, Binding>,
+    /// The existing TOML grammar can bind a chord once in each scope.
+    /// These entries never enter the workspace resolver or its audit.
+    picker_bindings: HashMap<Vec<Chord>, Binding>,
     /// Chord sequences this map explicitly masks: bound to nothing, on
     /// purpose (Task 2.4's unbind). Populated only from a document's
     /// `[[unbind]]` entries ([`super::loader::load`]); consulted by
@@ -71,9 +74,21 @@ impl Keymap {
         let prefixes = derive_prefixes(&bindings);
         Self {
             bindings,
+            picker_bindings: HashMap::new(),
             masked,
             prefixes,
         }
+    }
+
+    pub(crate) fn with_picker_bindings(mut self, bindings: HashMap<Vec<Chord>, Binding>) -> Self {
+        self.picker_bindings = bindings;
+        self
+    }
+
+    pub(crate) fn picker_bindings(&self) -> impl Iterator<Item = (&[Chord], &Binding)> {
+        self.picker_bindings
+            .iter()
+            .map(|(sequence, binding)| (sequence.as_slice(), binding))
     }
 
     /// Layer `variant` over `base` (Task 4.4) without mutating either:

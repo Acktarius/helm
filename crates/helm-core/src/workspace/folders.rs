@@ -467,7 +467,7 @@ impl Workspace {
                 mode: query.mode,
                 generation: query.generation,
                 path_input,
-                bindings: helm_api::FolderPickerBindings::default(),
+                bindings: self.folder_picker_bindings().clone(),
                 revision,
                 store_revision,
                 offset: query.offset,

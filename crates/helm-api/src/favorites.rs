@@ -242,6 +242,10 @@ pub struct FolderPickerBindings {
     pub new_tab: String,
     pub other: String,
     pub quick_key_modifier: String,
+    #[serde(default)]
+    pub copy_here: Option<String>,
+    #[serde(default)]
+    pub move_here: Option<String>,
 }
 
 impl Default for FolderPickerBindings {
@@ -251,6 +255,8 @@ impl Default for FolderPickerBindings {
             new_tab: "Ctrl+Enter".into(),
             other: "Alt+Enter".into(),
             quick_key_modifier: "Alt".into(),
+            copy_here: Some("F5".into()),
+            move_here: Some("F6".into()),
         }
     }
 }

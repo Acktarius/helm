@@ -2634,6 +2634,21 @@ fn open_workspace_pair(os_path: &Path) -> Result<(Workspace, DispatchContext), C
     open_workspace_pair_with_drives(os_path, DriveCache::native(), None)
 }
 
+/// Resolve once at startup so the global map and cached picker metadata use
+/// the same user store. Failed default-path resolution keeps composition's
+/// existing recoverable fallback and diagnostics rather than bricking startup.
+fn workspace_dispatch_context(
+    workspace: &mut Workspace,
+    settings: Option<&helm_core::SettingsStore>,
+) -> Result<DispatchContext, CliError> {
+    let user = helm_core::UserKeymapStore::open_default().ok();
+    let context = DispatchContext::with_stores(settings, user.as_ref())?;
+    if let Some(user) = user {
+        workspace.set_user_keymap_store(user);
+    }
+    Ok(context)
+}
+
 fn open_workspace_pair_with_drives(
     os_path: &Path,
     drives: DriveCache,
@@ -2648,14 +2663,14 @@ fn open_workspace_pair_with_drives(
     // `show_hidden`/`sort_key` default — attaching post-construction (what
     // this used to do) meant only tabs opened afterward (`tab.new`) ever
     // saw it.
-    let ws = Workspace::new_with_drives_and_settings(
+    let mut ws = Workspace::new_with_drives_and_settings(
         mounts,
         vpath.clone(),
         vpath,
         drives,
         settings.cloned(),
     )?;
-    let ctx = DispatchContext::with_stores(settings, None)?;
+    let ctx = workspace_dispatch_context(&mut ws, settings)?;
     Ok((ws, ctx))
 }
 
@@ -2743,14 +2758,14 @@ fn open_workspace_pair_with_hang_list(
         let mut mounts = MountTable::new();
         mounts.mount(VPath::from_segments(Vec::new()), Arc::new(vfs));
         let root = VPath::parse("/").map_err(|e| CliError::Msg(e.to_string()))?;
-        let ws = Workspace::new_with_drives_and_settings(
+        let mut ws = Workspace::new_with_drives_and_settings(
             mounts,
             root.clone(),
             root,
             drives,
             settings.cloned(),
         )?;
-        let ctx = DispatchContext::with_stores(settings, None)?;
+        let ctx = workspace_dispatch_context(&mut ws, settings)?;
         Ok((ws, ctx))
     }
 }
@@ -6034,7 +6049,7 @@ pub fn run_workspace_with_queue(
     // it rather than from the platform default path (group-2 review,
     // REJECT-1).
     let settings_store = settings_store_from_flag(connections.settings_store.clone())?;
-    let (mut ws, ctx, restore_report) = match hang_list {
+    let (mut ws, mut ctx, restore_report) = match hang_list {
         Some(name) => {
             let (mut ws, ctx) =
                 open_workspace_pair_with_hang_list(name, drives, Some(&settings_store))?;
@@ -6148,10 +6163,24 @@ pub fn run_workspace_with_queue(
                 }
             }
             Directive::Command { command, settle } => {
+                let refresh_keymap = matches!(
+                    &command,
+                    Command::RebindKey { .. }
+                        | Command::UnbindKey { .. }
+                        | Command::ResetKeymap { .. }
+                        | Command::UpdateSettings {
+                            preset: Some(_),
+                            ..
+                        }
+                );
                 let result = handle_command(&mut ws, &ctx.registry, command);
                 let pending = ws.take_pending_executable_launch();
                 let result = helm_core::merge_pending_executable_launch(result, pending)
                     .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                if refresh_keymap {
+                    ctx =
+                        DispatchContext::with_stores(ws.settings_store(), ws.user_keymap_store())?;
+                }
                 if let Some(result) = result {
                     print!("{}", json_record("result", &result)?);
                 }

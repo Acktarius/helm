@@ -4,7 +4,7 @@
   "steps": [
     {
       "name": "Headless favorite destinations transfer recorded bytes and refuse invalid input without effects",
-      "cmd": "cargo test -p helm-cli --test favorite_destinations --jobs 2 -- --nocapture",
+      "cmd": "cargo test --locked -p helm-cli --test favorite_destinations --test picker_scoped_bindings --jobs 2 -- --nocapture",
       "timeoutMs": 900000
     },
     {

@@ -579,6 +579,30 @@ fn handle_command_core(
         // through was ruled out rather than done unilaterally.
         Command::RebindKey { chord, command } => {
             let sequence = parse_chord_sequence(&chord)?;
+            if crate::keymap::picker::is_picker_action(&command) {
+                crate::keymap::picker::audit_sequence(&sequence)?;
+                let store = user_keymap_store(workspace)?;
+                let mut overrides = store.load(&phase2a_commands())?;
+                let prior = crate::keymap::picker::compose_picker(
+                    overrides.layer(),
+                    workspace.keymap_variant(),
+                )?;
+                overrides.set_picker_binding(
+                    sequence.clone(),
+                    Binding {
+                        command: command.clone(),
+                        args: serde_json::Value::Null,
+                    },
+                );
+                crate::keymap::picker::compose_picker(
+                    overrides.layer(),
+                    workspace.keymap_variant(),
+                )?;
+                let displaced = displaced_by_rebind(&prior, &sequence, &command);
+                store.save(&overrides)?;
+                workspace.update_folder_picker_bindings(&overrides);
+                return Ok(Some(QueryResult::KeymapRebound { displaced }));
+            }
             if !registry
                 .enumerate()
                 .iter()
@@ -686,7 +710,9 @@ fn handle_command_core(
                     args: serde_json::Value::Null,
                 },
             );
+            crate::keymap::picker::compose_picker(overrides.layer(), workspace.keymap_variant())?;
             store.save(&overrides)?;
+            workspace.update_folder_picker_bindings(&overrides);
 
             Ok(Some(QueryResult::KeymapRebound { displaced }))
         }
@@ -695,7 +721,9 @@ fn handle_command_core(
             let store = user_keymap_store(workspace)?;
             let mut overrides = store.load(&phase2a_commands())?;
             overrides.mask(sequence);
+            crate::keymap::picker::compose_picker(overrides.layer(), workspace.keymap_variant())?;
             store.save(&overrides)?;
+            workspace.update_folder_picker_bindings(&overrides);
             Ok(None)
         }
         Command::ResetKeymap { chord } => {
@@ -705,7 +733,12 @@ fn handle_command_core(
                     let sequence = parse_chord_sequence(&chord)?;
                     let mut overrides = store.load(&phase2a_commands())?;
                     overrides.clear(&sequence);
+                    crate::keymap::picker::compose_picker(
+                        overrides.layer(),
+                        workspace.keymap_variant(),
+                    )?;
                     store.save(&overrides)?;
+                    workspace.update_folder_picker_bindings(&overrides);
                 }
                 // Deliberately skips `store.load` entirely: a fresh, empty
                 // `UserOverrides::default()` is written unconditionally, so
@@ -715,7 +748,11 @@ fn handle_command_core(
                 // scenario, and the exact reason `UserKeymapStore::at`/
                 // `open_default` never read the file at construction (see
                 // that module's docs).
-                None => store.save(&crate::keymap::UserOverrides::default())?,
+                None => {
+                    let overrides = crate::keymap::UserOverrides::default();
+                    store.save(&overrides)?;
+                    workspace.update_folder_picker_bindings(&overrides);
+                }
             }
             Ok(None)
         }
@@ -1231,6 +1268,12 @@ fn handle_query_core(
                 )?,
             ))
         }
+        Query::FolderPickerBindings => Ok(QueryResult::FolderPickerBindings(
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .folder_picker_bindings()
+                .clone(),
+        )),
         Query::Commands { query } => Ok(QueryResult::Commands(commands_snapshot(
             registry,
             keymap,

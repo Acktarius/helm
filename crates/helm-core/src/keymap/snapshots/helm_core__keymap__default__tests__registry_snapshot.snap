@@ -1,5 +1,6 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
+assertion_line: 353
 expression: rendered
 ---
 [
@@ -4480,6 +4481,16 @@ expression: rendered
         "HotlistAddFields": {
           "additionalProperties": false,
           "properties": {
+            "dropped_folder": {
+              "default": null,
+              "description": "Classified dropped-folder offer. Save uses its core-owned target and revision.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "expected_revision": {
               "default": null,
               "type": [
@@ -4507,6 +4518,14 @@ expression: rendered
                 }
               ],
               "default": null
+            },
+            "saved_connection_id": {
+              "default": null,
+              "description": "Completed shared Save connection flow for an unsaved remote offer.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "source": {
               "anyOf": [

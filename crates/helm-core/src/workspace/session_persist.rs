@@ -313,6 +313,7 @@ impl Workspace {
             connection_store: None,
             settings_store: None,
             user_keymap_store: None,
+            folder_picker_bindings: helm_api::FolderPickerBindings::default(),
             keymap_variant: crate::KeymapVariant::Base,
             session_writer: Some(Arc::new(SessionWriter::new(store))),
             session_dirty: false,

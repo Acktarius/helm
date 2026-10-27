@@ -1,6 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 9188
+assertion_line: 9191
 expression: rendered
 ---
 {
@@ -7964,6 +7964,20 @@ expression: rendered
         "quick_key_modifier"
       ],
       "properties": {
+        "copy_here": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "move_here": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "new_tab": {
           "type": "string"
         },
@@ -8237,6 +8251,8 @@ expression: rendered
         "bindings": {
           "description": "Scoped dialog actions; these reserve no workspace chords.",
           "default": {
+            "copy_here": "F5",
+            "move_here": "F6",
             "new_tab": "Ctrl+Enter",
             "open": "Enter",
             "other": "Alt+Enter",
@@ -10168,6 +10184,13 @@ expression: rendered
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
         {
+          "description": "Hydrated folder-picker shortcuts, independent of folder-store health.",
+          "type": "string",
+          "enum": [
+            "FolderPickerBindings"
+          ]
+        },
+        {
           "description": "Replaces the workspace's one retained transfer capture. No provider I/O.",
           "type": "object",
           "required": [
@@ -11592,6 +11615,18 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "FolderPickerBindings"
+          ],
+          "properties": {
+            "FolderPickerBindings": {
+              "$ref": "#/definitions/FolderPickerBindings"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [

@@ -80,19 +80,19 @@
 
 ## 6. Desktop picker actions
 
-- [ ] 6.1 Add Copy selection here… and Move selection here… to the Open menu for every folder result:
+- [x] 6.1 Add Copy selection here… and Move selection here… to the Open menu for every folder result:
   - each action names the source pane;
   - it is disabled with its reason for an empty set or an unavailable destination, including "open it first" for disconnected remotes.
 
   Verify with frontend tests driven by an inactive-pane invocation.
-- [ ] 6.2 Wire the picker-scoped F5/F6 defaults from the shared binding metadata:
+- [x] 6.2 Wire the picker-scoped F5/F6 defaults from the shared binding metadata:
   - the keys are consumed so the webview never reloads;
   - live hints appear in the Open menu and Keyboard Help;
   - rebinding is honored;
   - global F5/F6 are unchanged when the picker is closed.
 
   Verify with a keymap conflict-audit test and a source test.
-- [ ] 6.3 Stack the request above the suspended picker:
+- [x] 6.3 Stack the request above the suspended picker:
   - cancelling returns to the picker with its query and selection;
   - confirming closes both and focuses the invoking pane;
   - repeated activation opens one request;

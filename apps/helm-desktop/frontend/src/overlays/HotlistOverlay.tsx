@@ -1,8 +1,8 @@
 import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
-import { execute } from "../coreCommandGateway";
+import { coreCommands, execute } from "../coreCommandGateway";
 import { onFavoritesInvalidated } from "../events";
-import type { FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, HotlistWindow, PaneSide, ResolvedFolderDestination } from "../generated/api";
+import type { FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderDestinationInput, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, HotlistWindow, PaneSide, ResolvedFolderDestination, TransferOperation } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { AddNetworkLocationOverlay } from "./AddNetworkLocationOverlay";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
@@ -13,15 +13,20 @@ import { trapTabFocus } from "./focusTrap";
 import { FolderPickerController, FOLDER_SOURCES, folderDisplayPath, folderRowAction, folderRowSources, isExplicitFolderPath, type FolderPickerState } from "./folderPicker";
 import { captureFolderContext } from "./hotlist";
 import { loadPaletteCommands } from "./palette";
+import { pickerDestination, pickerFileSource } from "./pickerTransfer";
+import { loadPickerBindings, PickerTransferKeys } from "./pickerBindings";
+import { chordFromEvent } from "../keys/chord";
 import "../styles/favorites.css";
 
 export interface HotlistOverlayProps {
+  /** Changes when the shell refreshes its registry after a keymap edit. */
+  keymapRevision?: unknown;
   pane?: PaneSide;
   capture?: Promise<FolderOpenContext>;
   initialManage?: boolean;
   initialFeedback?: FavoriteMutationResult;
   initialAdd?: boolean;
-  onConfirm: () => void;
+  onConfirm: (transferPane?: PaneSide) => void;
   onCancel: () => void;
   onLocations?: (pane: PaneSide) => void;
 }
@@ -31,6 +36,8 @@ function Glyph(props: { path: string }) {
 }
 
 export function HotlistOverlay(props: HotlistOverlayProps) {
+  const [liveBindings] = createResource(() => props.keymapRevision ?? 0, () => loadPickerBindings().catch(() => undefined));
+  const transferKeys = new PickerTransferKeys();
   const [context] = createResource(() => props.capture ?? captureFolderContext(props.pane));
   const [state, setState] = createSignal(EMPTY);
   const [text, setText] = createSignal("");
@@ -50,6 +57,11 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   const [reconnect, setReconnect] = createSignal<{ draft: NetworkLocationDraft; attempt: number } | null>(null);
   const [manager, setManager] = createSignal<{ id?: string; draft?: Partial<FavoriteDraft> } | null>(props.initialManage ? {} : null);
   const [menu, setMenu] = createSignal(false);
+  const [transferPending, setTransferPending] = createSignal(false);
+  const [transferOpen, setTransferOpen] = createSignal(false);
+  let transferOwner: number | undefined;
+  const [transferReason, setTransferReason] = createSignal<string | null>("Checking selection and destination…");
+  let transferRead = 0;
   const [binding, setBinding] = createSignal("");
   const completionIntent = "favorite-complete-" + crypto.randomUUID();
   let completionIssued = false, pathRead = 0, confirmed = false, alive = true, composing = false;
@@ -63,9 +75,61 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   const selectedOption = () => explicit()
     ? (selectedDestination() ? optionId(pathIndex() < 0 ? "path" : "complete-" + pathIndex()) : undefined)
     : (state().selectedId ? optionId(state().selectedId!) : undefined);
-  const busy = () => state().opening || saving();
-  const bindings = () => state().page?.bindings;
+  const busy = () => state().opening || saving() || transferPending() || transferOpen();
+  const bindings = () => liveBindings() ?? state().page?.bindings;
   const canOpen = () => !busy() && !state().loading && !!context() && (explicit() ? !!selectedDestination() : !!controller?.selected());
+
+  function transferTarget(): FolderDestinationInput | null {
+    const page = state().page, row = selectedRow();
+    if (explicit()) {
+      const target = selectedDestination()?.target;
+      return target ? { kind: "target", source: state().source, target } : null;
+    }
+    return page && row ? { kind: "search_result", id: row.id, revision: page.revision,
+      query: { text: page.text, source: page.source, mode: "browse", offset: page.offset, len: 50 } } : null;
+  }
+  createEffect(() => {
+    const captured = context(), target = transferTarget(), loading = state().loading;
+    const read = ++transferRead;
+    setTransferReason("Checking selection and destination…");
+    if (!captured || !target || loading) return;
+    const current = () => alive && read === transferRead;
+    void coreCommands.capture(async () => {
+      if (!current()) return;
+      await pickerDestination(query, target, read);
+      if (!current()) return;
+      const source = await pickerFileSource(query, captured);
+      if (!current()) return;
+      // The same bounded, cache-only export rules used by recorded capture:
+      // no provider probes and no retained source paths in the picker.
+      const exported = await query({ ExportFiles: { ...source, require_native: false } });
+      if (typeof exported === "string" || !("FileExport" in exported) || !exported.FileExport.entries.length)
+        throw new Error("There is nothing to copy or move in the invoking pane.");
+    }).then(() => { if (current()) setTransferReason(null); },
+      error => { if (current()) setTransferReason(String(error)); });
+  });
+
+  async function transferHere(operation: TransferOperation) {
+    const captured = context(), target = transferTarget();
+    if (busy() || state().loading || transferReason() || !captured || !target) return;
+    setTransferPending(true); setActionError(null);
+    const read = ++transferRead;
+    try {
+      // openRecorded queues synchronously: later selection commands cannot pass it.
+      const opened = await coreCommands.transfers.openRecorded(async readCore => {
+        const source = await pickerFileSource(readCore, captured);
+        const destination = await pickerDestination(readCore, target, read);
+        return readCore({ PrepareRecordedTransfer: { operation, destination, source: { kind: "pane", source } } });
+      }, () => alive && !!dialog?.open, {
+        cancelled: () => { transferOwner = undefined; if (alive) { setTransferOpen(false); search?.focus(); } },
+        accepted: () => { transferOwner = undefined; if (alive) { setTransferOpen(false); confirmed = true; transferConfirmedPane = captured.source.pane; close(); } },
+      });
+      if (alive && opened) { transferOwner = coreCommands.transfers.state()?.owner; setTransferOpen(transferOwner !== undefined); }
+      else if (alive && dialog?.open) setActionError("Another transfer request is already opening or open.");
+    } catch (error) { if (alive) setActionError(String(error)); }
+    finally { if (alive) setTransferPending(false); }
+  }
+  let transferConfirmedPane: PaneSide | undefined;
 
   createEffect(() => {
     const captured = context();
@@ -101,10 +165,11 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   });
   onCleanup(() => {
     alive = false; pathRead += 1; controller?.dispose();
+    if (transferOwner !== undefined) coreCommands.transfers.dismiss(transferOwner);
     if (completionIssued) void execute("folders.cancel", { intent: completionIntent }).catch(() => {});
   });
   function close() { closeShellDialog(dialog); }
-  function onClose() { controller?.dispose(); if (confirmed) props.onConfirm(); else props.onCancel(); }
+  function onClose() { controller?.dispose(); if (confirmed) props.onConfirm(transferConfirmedPane); else props.onCancel(); }
   async function refreshCurrent() {
     const captured = context(); if (!captured) return;
     try {
@@ -241,12 +306,22 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   }
   function onKeyDown(event: KeyboardEvent) {
     event.stopPropagation();
+    // These browser keys stay consumed even when unbound, unavailable, or
+    // while the picker is suspended beneath its transfer confirmation.
+    if (event.key === "F5" || event.key === "F6") event.preventDefault();
+    if (transferPending() || transferOpen()) { event.preventDefault(); return; }
     if (event.isComposing || composing || event.keyCode === 229) return;
+    const transfer = transferKeys.feed(event, bindings());
+    if (transfer.consumed) {
+      event.preventDefault();
+      if (transfer.operation && !event.repeat) void transferHere(transfer.operation);
+      return;
+    }
     if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d" && binding().includes("Ctrl+D")) {
       event.preventDefault(); close(); return;
     }
-    if (event.key === "Escape") { event.preventDefault(); if (menu()) { setMenu(false); search?.focus(); } else close(); return; }
-    const chord = [event.ctrlKey ? "Ctrl" : null, event.altKey ? "Alt" : null, event.metaKey ? "Meta" : null, event.shiftKey ? "Shift" : null, event.key].filter(Boolean).join("+");
+    if (event.key === "Escape") { transferKeys.reset(); event.preventDefault(); if (menu()) { setMenu(false); search?.focus(); } else close(); return; }
+    const chord = chordFromEvent(event) ?? "";
     if (/^[1-9]$/.test(event.key) && chord === bindings()?.quick_key_modifier + "+" + event.key) {
       event.preventDefault();
       void controller?.activateSlot(Number(event.key)).then(result => { if (result && alive && dialog?.open) { confirmed = true; close(); } });
@@ -263,7 +338,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     } else trapTabFocus(dialog, event);
   }
   function outside(event: PointerEvent) {
-    if (!dialog || event.target !== dialog || manager() || remoteDraft() || reconnect()) return;
+    if (!dialog || event.target !== dialog || manager() || remoteDraft() || reconnect() || transferPending() || transferOpen()) return;
     const rect = dialog.getBoundingClientRect();
     if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) return;
     event.preventDefault(); event.stopPropagation();
@@ -276,7 +351,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   return <>
     <dialog ref={dialog} class="shell-overlay favorites-picker" data-testid="favorites-picker" aria-labelledby="favorites-title"
       onClose={onClose} onKeyDown={onKeyDown} onPointerDown={outside}
-      onCancel={event => { event.preventDefault(); if (menu()) setMenu(false); else close(); }}>
+      onCancel={event => { event.preventDefault(); if (transferPending() || transferOpen()) return; if (menu()) setMenu(false); else close(); }}>
       <header class="favorites-picker__header">
         <div class="favorites-picker__heading"><h2 id="favorites-title" class="shell-overlay__title">Favorites &amp; folders</h2>
           <span class="favorites-picker__pane">{context() ? context()!.source.pane === "right" ? "Right pane" : "Left pane" : "Capturing pane…"}</span>
@@ -355,6 +430,12 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
               onClick={() => setMenu(open => !open)}><Glyph path={phosphorPaths.caretDown} /></button></span>
         </div>
         <Show when={menu()}><div class="favorites-picker__menu" aria-label="Folder actions">
+          <For each={[["Copy", "Copy selection here…"], ["Move", "Move selection here…"]] as const}>{([operation, label]) =>
+            <button type="button" disabled={busy() || state().loading || !!transferReason()} title={transferReason() ?? undefined}
+              aria-describedby={transferReason() ? "picker-transfer-reason" : undefined}
+              onClick={() => void transferHere(operation)}>{label} ({context()?.source.pane} pane)
+              <Show when={operation === "Copy" ? bindings()?.copy_here : bindings()?.move_here}>{key => <> <kbd>{key()}</kbd></>}</Show></button>}</For>
+          <Show when={transferReason()}><p id="picker-transfer-reason" class="favorites-picker__status" role="status">{transferReason()}</p></Show>
           <For each={[["new_tab", "New tab"], ["other", "Other pane"], ["other_new_tab", "New tab in other pane"]] as const}>{([mode, label]) =>
             <button type="button" disabled={!canOpen()} onClick={() => void activate(mode)}>{label}</button>}</For>
           <Show when={!explicit() && selectedRow()?.existing_tabs.length}><button type="button" disabled={!canOpen()} onClick={() => void activate("switch_tab")}>Switch to existing tab</button></Show>

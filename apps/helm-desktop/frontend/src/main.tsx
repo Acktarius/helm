@@ -5447,17 +5447,24 @@ function App(props: AppProps) {
       </Show>
       <Show when={hotlistOpen()}>
         <HotlistOverlay
+          keymapRevision={fnBarCommands()}
           pane={hotlistPane()}
           capture={hotlistCapture()}
           initialManage={hotlistManage()}
           initialFeedback={hotlistFeedback()}
           initialAdd={hotlistAdd()}
           onLocations={(pane) => void driveMenuFor(pane).catch(error => setMessage(String(error)))}
-          onConfirm={() => {
+          onConfirm={(transferPane) => {
             setHotlistOpen(false);
             setHotlistFeedback(undefined);
             setMessage(null);
-            void Promise.resolve(refetch()).then(() => focusPaneRows(resolveActiveSide()));
+            if (transferPane) {
+              void refreshWorkspaceForChrome().then(async workspace => {
+                await execute("tab.activate", { tab: workspace[transferPane].active_tab });
+                await refetch();
+                focusPaneRows(transferPane);
+              }).catch(error => setMessage(String(error)));
+            } else void Promise.resolve(refetch()).then(() => focusPaneRows(resolveActiveSide()));
           }}
           onCancel={() => { setHotlistOpen(false); setHotlistFeedback(undefined); }}
         />

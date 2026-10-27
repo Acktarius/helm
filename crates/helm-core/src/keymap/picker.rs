@@ -1,0 +1,128 @@
+//! The two transfer actions belong to the folder picker, never the registry.
+use std::collections::{HashMap, HashSet};
+
+use super::{display_sequence, parse_chord_sequence, Binding, Chord, Key, Keymap, KeymapVariant};
+use crate::error::{CoreError, Result};
+
+pub(crate) const COPY_HERE: &str = "folders.copy_here";
+pub(crate) const MOVE_HERE: &str = "folders.move_here";
+
+pub(crate) fn is_picker_action(id: &str) -> bool {
+    matches!(id, COPY_HERE | MOVE_HERE)
+}
+
+/// The shared audit protects keys the picker already owns for editing,
+/// navigation, opening, quick slots and terminal-safe actions.
+pub(crate) fn audit_sequence(sequence: &[Chord]) -> Result<()> {
+    for (index, chord) in sequence.iter().enumerate() {
+        let modifiers = chord.modifiers;
+        let reserved = match chord.key {
+            Key::Enter
+            | Key::Tab
+            | Key::Backspace
+            | Key::Insert
+            | Key::Delete
+            | Key::Space
+            | Key::Up
+            | Key::Down
+            | Key::Left
+            | Key::Right
+            | Key::Home
+            | Key::End
+            | Key::PgUp
+            | Key::PgDn => true,
+            Key::Char(ch) => {
+                index == 0
+                    && ((!modifiers.ctrl && !modifiers.alt)
+                        || (modifiers.alt && ch.is_ascii_digit())
+                        || (modifiers.ctrl
+                            && !modifiers.alt
+                            && ((!modifiers.shift
+                                && (ch.is_ascii_digit() || "ACDEINOUVXYZ".contains(ch)))
+                                || (modifiers.shift && matches!(ch, 'V' | 'Z')))))
+            }
+            Key::Function(2) => true,
+            _ => false,
+        };
+        if reserved {
+            return Err(CoreError::InvalidChord {
+                chord: display_sequence(sequence),
+                reason: format!("`{chord}` is reserved for folder-picker input or navigation; choose a different shortcut"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Compose only the picker layer. Explicit picker bindings replace that
+/// action's default; unqualified masks remove lower-layer chords first.
+pub(crate) fn compose_picker(user: &Keymap, _variant: KeymapVariant) -> Result<Keymap> {
+    let explicit: HashSet<_> = user
+        .picker_bindings()
+        .map(|(_, binding)| binding.command.as_str())
+        .collect();
+    let mut bindings = HashMap::new();
+    let defaults = helm_api::FolderPickerBindings::default();
+    for (chord, command) in [
+        (defaults.copy_here, COPY_HERE),
+        (defaults.move_here, MOVE_HERE),
+    ] {
+        let Some(chord) = chord else { continue };
+        let sequence = parse_chord_sequence(&chord)?;
+        if !explicit.contains(command) && !user.masked().any(|mask| mask == sequence) {
+            bindings.insert(
+                sequence,
+                Binding {
+                    command: command.into(),
+                    args: serde_json::Value::Null,
+                },
+            );
+        }
+    }
+    for (sequence, binding) in user.picker_bindings() {
+        audit_sequence(sequence)?;
+        bindings.insert(sequence.to_vec(), binding.clone());
+    }
+    let sequences: Vec<_> = bindings.keys().collect();
+    for (index, sequence) in sequences.iter().enumerate() {
+        for other in &sequences[index + 1..] {
+            if sequence.starts_with(other) || other.starts_with(sequence) {
+                return Err(CoreError::InvalidChord {
+                    chord: display_sequence(sequence),
+                    reason: format!(
+                        "folder-picker shortcut overlaps `{}`; choose a distinct shortcut or reset all keybindings",
+                        display_sequence(other)
+                    ),
+                });
+            }
+        }
+    }
+    Ok(Keymap::from_bindings(bindings, HashSet::new()))
+}
+
+pub(crate) fn metadata(keymap: &Keymap) -> helm_api::FolderPickerBindings {
+    let binding = |id| {
+        keymap
+            .bindings()
+            .find(|(_, binding)| binding.command == id)
+            .map(|(sequence, _)| display_sequence(sequence))
+    };
+    helm_api::FolderPickerBindings {
+        copy_here: binding(COPY_HERE),
+        move_here: binding(MOVE_HERE),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn apply_variant(bindings: &mut helm_api::FolderPickerBindings, variant: KeymapVariant) {
+    if variant == KeymapVariant::Terminal {
+        bindings.new_tab = "Ctrl+N".into();
+        bindings.other = "Ctrl+O".into();
+        bindings.quick_key_modifier = "Ctrl".into();
+    } else {
+        let defaults = helm_api::FolderPickerBindings::default();
+        bindings.new_tab = defaults.new_tab;
+        bindings.other = defaults.other;
+        bindings.quick_key_modifier = defaults.quick_key_modifier;
+    }
+}

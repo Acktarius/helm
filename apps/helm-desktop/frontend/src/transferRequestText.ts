@@ -1,7 +1,8 @@
 import type { TransferDraft, TransferRefusal } from "./generated/api";
 
 export function transferSummary(draft: TransferDraft): string {
-  return `${draft.count} ${draft.count === 1 ? "item" : "items"} · Total: ${draft.total_bytes == null ? "Unknown" : `${draft.total_bytes} bytes`}`;
+  const origin = draft.origin?.kind === "pane" ? `${draft.origin.pane} pane` : draft.origin?.kind === "dropped" ? "dropped items" : "Unknown source";
+  return `${draft.count} ${draft.count === 1 ? "item" : "items"} · Total: ${draft.total_bytes == null ? "Unknown" : `${draft.total_bytes} bytes`} · Source: ${origin}`;
 }
 
 export function transferRefusal(reason: TransferRefusal): string {

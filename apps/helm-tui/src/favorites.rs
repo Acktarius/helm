@@ -9,8 +9,47 @@ use helm_api::{
 };
 
 pub(crate) const FAVORITES_CHROME_ROWS: u16 = 4;
-const ACTION_HINT: &str =
-    "Ctrl+N New  Ctrl+O Other  Ctrl+E Tab  Ctrl+1 Quick  Ctrl+I Complete  F2 Source  Enter Esc";
+
+#[cfg(test)]
+mod scoped_binding_tests {
+    use super::*;
+
+    #[test]
+    fn picker_hints_use_supplied_transfer_and_navigation_bindings() {
+        let context = serde_json::from_value(serde_json::json!({
+            "source":{"pane":"left","tab":1,"route_generation":0},
+            "other":{"pane":"right","tab":2,"route_generation":0}
+        }))
+        .expect("context");
+        let mut picker = FavoritesPicker::new(context, 5);
+        let bindings = helm_api::FolderPickerBindings {
+            copy_here: Some("Ctrl+K, Ctrl+C".into()),
+            move_here: None,
+            new_tab: "Ctrl+T".into(),
+            ..Default::default()
+        };
+        picker.apply_search(FolderSearchWindow {
+            mode: helm_api::FolderSearchMode::Browse,
+            generation: 0,
+            path_input: false,
+            bindings,
+            revision: "test".into(),
+            store_revision: "test".into(),
+            offset: 0,
+            total: 0,
+            rows: vec![],
+            diagnostic: None,
+            more: false,
+            text: String::new(),
+            source: FolderSearchSource::All,
+            quick_keys: vec![],
+        });
+        let hint = picker.lines(10).pop().expect("hints");
+        assert!(hint.contains("Ctrl+K, Ctrl+C Copy here"), "{hint}");
+        assert!(hint.contains("Ctrl+T New"), "{hint}");
+        assert!(!hint.contains("F6"), "{hint}");
+    }
+}
 
 pub(crate) fn favorites_query_len(height: u16) -> u32 {
     if height < 6 {
@@ -77,6 +116,10 @@ impl FavoritesPicker {
 
     pub(crate) fn requested_len(&self) -> u32 {
         self.requested_len
+    }
+
+    pub(crate) fn bindings(&self) -> Option<&helm_api::FolderPickerBindings> {
+        self.window.as_ref().map(|window| &window.bindings)
     }
 
     pub(crate) fn search_args(&self) -> FolderSearchArgs {
@@ -296,7 +339,25 @@ impl FavoritesPicker {
         while lines.len() + 1 < usize::from(height) {
             lines.push(String::new());
         }
-        lines.push(ACTION_HINT.to_string());
+        let hint = self
+            .bindings()
+            .map(|keys| {
+                let mut hints = Vec::new();
+                if let Some(key) = &keys.copy_here {
+                    hints.push(format!("{key} Copy here"));
+                }
+                if let Some(key) = &keys.move_here {
+                    hints.push(format!("{key} Move here"));
+                }
+                hints.push(format!(
+                    "{} New  {} Other  {}+1 Quick  {} Open",
+                    keys.new_tab, keys.other, keys.quick_key_modifier, keys.open
+                ));
+                hints.push("Ctrl+E Tab  Ctrl+I Complete  F2 Source  Esc".into());
+                hints.join("  ")
+            })
+            .unwrap_or_else(|| "Esc".into());
+        lines.push(hint);
         lines.truncate(usize::from(height));
         lines
     }

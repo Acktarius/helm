@@ -558,6 +558,16 @@ later one winning ties: the shipped default map, the selected `[keymap] preset`,
 terminal-variant layer (`helm-cli`/`helm-desktop` have none; `helm-tui` does), and finally the
 user's own overrides — so a user binding always wins. See ADR-0057.
 
+The folder picker's `folders.copy_here` and `folders.move_here` actions use the
+same override file, with F5/F6 defaults confined to the picker. Rebind them with
+`keymap set <chord> folders.copy_here` (or `folders.move_here`); global commands
+can keep the same chord. These actions appear in the picker's menu and Keyboard
+Help, rather than the global command palette. `Query::FolderPickerBindings`
+reports their live cached hints without reading favorites or settings files.
+`keymap unset` still unbinds a **chord** in both scopes: removing a rebound
+picker override can restore its unmasked F5/F6 default. Explicit picker bindings
+can override a shared mask inside the picker while that mask remains global.
+
 ```bash
 D=$(mktemp -d)
 

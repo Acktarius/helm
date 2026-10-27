@@ -1191,6 +1191,8 @@ pub struct TransferValidation {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// Hydrated folder-picker shortcuts, independent of folder-store health.
+    FolderPickerBindings,
     /// Replaces the workspace's one retained transfer capture. No provider I/O.
     PrepareTransfer {
         operation: TransferOperation,
@@ -1865,6 +1867,7 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    FolderPickerBindings(FolderPickerBindings),
     TransferDraft(TransferDraft),
     TransferValidation(TransferValidation),
     TransferConfirmation(TransferConfirmation),

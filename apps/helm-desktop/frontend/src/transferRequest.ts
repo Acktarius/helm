@@ -3,6 +3,10 @@ import type { Command, FolderSearchArgs, FolderSearchRow, FolderSearchWindow, Qu
 import { trackStarting } from "./queue/starting";
 
 export type TransferQuery = (query: Query) => Promise<QueryResult>;
+export interface TransferRequestLifecycle {
+  cancelled: () => void;
+  accepted: () => void;
+}
 export interface TransferRequestState {
   owner: number;
   operation: TransferOperation;
@@ -28,6 +32,8 @@ export class TransferRequests {
   #retry: ReturnType<typeof setTimeout> | undefined;
   #dialog: { owner: number; close: () => void } | undefined;
   #suggestionGeneration = 0;
+  #recording = false;
+  #lifecycle: { owner: number; hooks: TransferRequestLifecycle } | undefined;
 
   constructor(
     private readonly capture: <T>(read: () => Promise<T>) => Promise<T>,
@@ -63,15 +69,42 @@ export class TransferRequests {
     return null;
   }
 
-  dismiss(owner = this.state()?.owner): void {
+  /** Queue the entire cache-only source/destination capture before yielding to input. */
+  async openRecorded(prepare: (query: TransferQuery) => Promise<QueryResult>,
+    current: () => boolean, hooks: TransferRequestLifecycle): Promise<boolean> {
+    if (this.#recording || this.state()) return false;
+    this.#recording = true;
+    const owner = ++this.#owner;
+    try {
+      const result = await this.capture(() => prepare(this.query));
+      if (typeof result === "string" || !("TransferDraft" in result)) throw new Error("Transfer preparation did not return a draft.");
+      const draft = result.TransferDraft;
+      if (!current() || owner !== this.#owner) {
+        void this.query({ ReleaseTransfer: { capture: draft.capture } }).catch(() => undefined);
+        return false;
+      }
+      this.#lifecycle = { owner, hooks };
+      this.#set({ owner, operation: draft.operation, draft, destination: draft.destination, revision: 0, confirming: false, accepted: false });
+      this.#dirty = true;
+      void this.#validate();
+      return true;
+    } finally { this.#recording = false; }
+  }
+
+  dismiss(owner = this.state()?.owner): boolean {
     const s = this.state();
-    if (!s || s.owner !== owner) return;
+    if (!s || s.owner !== owner) return false;
     this.closeSuggestions();
-    if (this.#dialog?.owner === owner) { this.#dialog.close(); return; }
+    if (this.#dialog?.owner === owner) { this.#dialog.close(); return true; }
     clearTimeout(this.#retry);
     this.#set(null);
     this.#dirty = false;
     if (s.draft) void this.query({ ReleaseTransfer: { capture: s.draft.capture } }).catch(() => undefined);
+    const lifecycle = this.#lifecycle;
+    if (lifecycle?.owner !== owner) return false;
+    this.#lifecycle = undefined;
+    if (s.accepted) lifecycle.hooks.accepted(); else lifecycle.hooks.cancelled();
+    return true;
   }
 
   /** Native close owns disposal; replacement also calls close before unmount. */

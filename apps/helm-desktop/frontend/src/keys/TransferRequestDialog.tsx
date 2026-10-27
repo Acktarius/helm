@@ -32,7 +32,7 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
   function closed() {
     detach();
     if (state()?.owner !== owner) return;
-    props.requests.dismiss(owner);
+    if (props.requests.dismiss(owner)) return;
     queueMicrotask(() => {
       if (state()) return;
       if (opener?.isConnected) opener.focus(); else props.restoreFocus?.();
