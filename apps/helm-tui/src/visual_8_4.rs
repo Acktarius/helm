@@ -1,6 +1,5 @@
 //! Missing T02–T08 frames and the three paint fixes, through TestBackend.
 
-use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,11 +20,6 @@ use serde_json::{json, Value};
 use super::{App, FeedOutcome};
 use crate::theme::TuiTheme;
 use crate::viewer::{ViewerInput, ViewerInputKind};
-
-fn evidence_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../design/workspace-refresh/evidence/workspace-tui-redesign/visual-8.4.json")
-}
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
@@ -620,7 +614,8 @@ fn visual_8_4_records_missing_states_and_paint_fixes() {
     settings_frame(&mut frames);
     command_frames(&mut frames);
 
-    let path = evidence_path();
+    let captures = tempfile::tempdir().expect("visual capture directory");
+    let path = captures.path().join("visual-8.4.json");
     let body = json!({
         "task": "8.4-fixes",
         "harness": "ratatui TestBackend",

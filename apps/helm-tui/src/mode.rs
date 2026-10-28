@@ -56,6 +56,8 @@ pub enum UiMode {
     Locations,
     /// Search-first Favorites and folders picker. Core owns the records.
     Favorites,
+    /// Frozen core quick-menu view anchored to its captured pane header.
+    FolderQuickMenu,
     /// Revision-aware favorites editor. The terminal does not own a store.
     FavoriteManager,
     /// Read-only, scrollable full pane identity and path presentation.

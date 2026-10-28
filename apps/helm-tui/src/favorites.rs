@@ -78,6 +78,7 @@ pub(crate) struct FolderActivation {
 
 #[derive(Debug, Clone)]
 pub(crate) struct FavoritesPicker {
+    pub(crate) open_mode: FolderOpenMode,
     pub(crate) pending_chords: Vec<String>,
     query: String,
     source: FolderSearchSource,
@@ -94,6 +95,7 @@ pub(crate) struct FavoritesPicker {
 impl FavoritesPicker {
     pub(crate) fn new(context: FolderOpenContext, requested_len: u32) -> Self {
         Self {
+            open_mode: FolderOpenMode::Current,
             pending_chords: Vec::new(),
             query: String::new(),
             source: FolderSearchSource::All,

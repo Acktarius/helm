@@ -1,0 +1,448 @@
+//! The terminal owns focus and geometry; the frozen menu is entirely core-owned.
+use super::*;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use helm_api::{
+    FolderOpenContext, FolderOpenMode, FolderQuickMenu, FolderQuickMenuRow, FolderQuickMenuSection,
+};
+
+pub(super) struct QuickMenu {
+    pub(super) context: FolderOpenContext,
+    pub(super) model: FolderQuickMenu,
+    selected: Option<String>,
+    pending: Vec<String>,
+    generation: u64,
+}
+
+pub(super) struct PendingFolderOpen {
+    pub(super) intent: String,
+    command: String,
+    binding_chord: Option<String>,
+    menu_generation: Option<u64>,
+}
+
+impl QuickMenu {
+    fn rows(&self) -> Vec<&FolderQuickMenuRow> {
+        self.model
+            .sections
+            .iter()
+            .flat_map(|section| match section {
+                FolderQuickMenuSection::Ungrouped { rows }
+                | FolderQuickMenuSection::Group { rows, .. }
+                | FolderQuickMenuSection::Recent { rows }
+                | FolderQuickMenuSection::Suggested { rows } => rows,
+            })
+            .collect()
+    }
+
+    fn selected_row(&self) -> Option<&FolderQuickMenuRow> {
+        self.rows()
+            .into_iter()
+            .find(|row| Some(&row.id) == self.selected.as_ref())
+    }
+
+    fn move_focus(&mut self, delta: isize) {
+        let ids: Vec<_> = self.rows().iter().map(|row| row.id.clone()).collect();
+        let index = self
+            .selected
+            .as_ref()
+            .and_then(|id| ids.iter().position(|row| row == id))
+            .unwrap_or(ids.len());
+        let next = (index as isize + delta).rem_euclid(ids.len() as isize + 1) as usize;
+        self.selected = ids.get(next).cloned();
+    }
+}
+
+impl App {
+    pub(super) fn open_quick_menu(&mut self, args: serde_json::Value) -> Result<(), ApiError> {
+        self.shell.with_workspace(|_, registry, _| {
+            registry
+                .validate_args("hotlist.quick_menu", &args)
+                .map_err(ApiError::from)
+        })?;
+        let context = self.query_folder_context()?;
+        let model = self.shell.with_workspace(|ws, registry, keymap| {
+            match handle_query(
+                Some(ws),
+                registry,
+                keymap,
+                Query::FolderQuickMenu {
+                    context: context.clone(),
+                },
+            )? {
+                QueryResult::FolderQuickMenu(model) => Ok(model),
+                other => Err(api_internal(format!(
+                    "expected FolderQuickMenu, got {other:?}"
+                ))),
+            }
+        })?;
+        self.folder_intent = self.folder_intent.saturating_add(1);
+        let mut menu = QuickMenu {
+            context,
+            model,
+            selected: None,
+            pending: Vec::new(),
+            generation: self.folder_intent,
+        };
+        menu.selected = menu.rows().first().map(|row| row.id.clone());
+        self.quick_menu = Some(menu);
+        self.pending_chords.clear();
+        self.mode = UiMode::FolderQuickMenu;
+        Ok(())
+    }
+
+    pub(super) fn close_quick_menu(&mut self) {
+        self.quick_menu = None;
+        self.pending_chords.clear();
+        self.mode = UiMode::Normal;
+    }
+
+    pub(super) fn handle_quick_menu_key(&mut self, event: KeyEvent) -> FeedOutcome {
+        if event.kind != KeyEventKind::Press {
+            return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::Esc {
+            self.close_quick_menu();
+            return FeedOutcome::Ignored;
+        }
+        let Some(menu) = self.quick_menu.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        if let Some(chord) = crate::chord::chord_from_key(event) {
+            let had_prefix = !menu.pending.is_empty();
+            let mut candidate = std::mem::take(&mut menu.pending);
+            candidate.push(chord.to_string());
+            for (binding, mode) in [
+                (menu.model.bindings.new_tab.clone(), FolderOpenMode::NewTab),
+                (menu.model.bindings.other.clone(), FolderOpenMode::Other),
+                (menu.model.bindings.open.clone(), FolderOpenMode::Current),
+            ] {
+                let sequence: Vec<_> = binding
+                    .split(',')
+                    .map(|part| part.trim().to_string())
+                    .collect();
+                if sequence == candidate {
+                    return self.activate_quick_menu(None, mode);
+                }
+                if sequence.starts_with(&candidate) {
+                    menu.pending = candidate;
+                    return FeedOutcome::Pending;
+                }
+            }
+            if had_prefix {
+                return FeedOutcome::Ignored;
+            }
+            if let KeyCode::Char(ch) = event.code {
+                if let Some(slot) = ch.to_digit(10).filter(|slot| (1..=9).contains(slot)) {
+                    let scoped = format!("{}+{slot}", menu.model.bindings.quick_key_modifier)
+                        .parse::<Chord>()
+                        .ok();
+                    if scoped == Some(chord) {
+                        return self.activate_quick_menu(Some(slot as u8), FolderOpenMode::Current);
+                    }
+                }
+            }
+        }
+        match event.code {
+            KeyCode::Up => menu.move_focus(-1),
+            KeyCode::Down => menu.move_focus(1),
+            KeyCode::Home => menu.selected = menu.rows().first().map(|row| row.id.clone()),
+            KeyCode::End => menu.selected = None,
+            KeyCode::Enter => return self.activate_quick_menu(None, FolderOpenMode::Current),
+            KeyCode::Char(ch)
+                if matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+            {
+                if let Some(slot) = ch.to_digit(10).filter(|slot| (1..=9).contains(slot)) {
+                    return self.activate_quick_menu(Some(slot as u8), FolderOpenMode::Current);
+                }
+                let ids: Vec<_> = menu
+                    .rows()
+                    .into_iter()
+                    .filter(|row| {
+                        row.name
+                            .to_lowercase()
+                            .starts_with(&ch.to_lowercase().to_string())
+                    })
+                    .map(|row| row.id.clone())
+                    .collect();
+                if !ids.is_empty() {
+                    let next = menu
+                        .selected
+                        .as_ref()
+                        .and_then(|id| ids.iter().position(|row| row == id))
+                        .map_or(0, |index| (index + 1) % ids.len());
+                    menu.selected = Some(ids[next].clone());
+                }
+            }
+            _ => {}
+        }
+        FeedOutcome::Ignored
+    }
+
+    fn activate_quick_menu(&mut self, slot: Option<u8>, mode: FolderOpenMode) -> FeedOutcome {
+        let Some(menu) = self.quick_menu.as_ref() else {
+            return FeedOutcome::Ignored;
+        };
+        let context = menu.context.clone();
+        let favorite_id = if let Some(slot) = slot {
+            let Some(key) = menu.model.quick_keys.iter().find(|key| key.slot == slot) else {
+                return self.record_outcome(FeedOutcome::Failed {
+                    message: format!("Quick key {slot} is not assigned"),
+                });
+            };
+            Some(key.id.clone())
+        } else {
+            menu.selected_row().and_then(|row| row.favorite_id.clone())
+        };
+        let row = menu.selected_row().cloned();
+        if slot.is_none() && row.is_none() {
+            return match self.open_favorites_picker_at(context) {
+                Ok(()) => {
+                    self.quick_menu = None;
+                    FeedOutcome::Executed {
+                        id: "hotlist.go".into(),
+                    }
+                }
+                Err(error) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_typed_api_error(&error),
+                }),
+            };
+        }
+        let (id, args) = if let Some(id) = favorite_id {
+            (
+                "hotlist.go",
+                serde_json::json!({"id": id, "context": context, "mode": mode}),
+            )
+        } else if let Some(row) = row {
+            self.folder_intent = self.folder_intent.saturating_add(1);
+            (
+                "folders.open",
+                serde_json::json!({
+                    "destination": {"target":row.target,"source":row.source}, "context":context,
+                    "mode":mode,"intent":format!("tui-menu-{}",self.folder_intent)
+                }),
+            )
+        } else {
+            return FeedOutcome::Ignored;
+        };
+        let result = self.run_folder_command(id, args, None);
+        match result {
+            Ok(outcome) => self.record_outcome(outcome),
+            Err(error) => self.record_outcome(FeedOutcome::Failed {
+                message: format_folder_error(&error),
+            }),
+        }
+    }
+
+    pub(super) fn run_folder_command(
+        &mut self,
+        id: &str,
+        args: serde_json::Value,
+        binding_chord: Option<String>,
+    ) -> Result<FeedOutcome, ApiError> {
+        self.poll_folder_open();
+        if self.folder_open.is_some() {
+            return Err(ApiError {
+                kind: helm_api::ApiErrorKind::FavoriteBusy,
+                target: None,
+                reason: "A folder is still opening".into(),
+                action: Some("wait for the current folder request".into()),
+            });
+        }
+        let answer = self
+            .shell
+            .with_workspace_mut_keymap(|ws, registry, keymap| {
+                helm_core::handle_command_with_keymap(
+                    ws,
+                    registry,
+                    keymap,
+                    Command::Execute {
+                        binding_chord: binding_chord.clone(),
+                        id: id.into(),
+                        args,
+                    },
+                )
+            })?;
+        let Some(QueryResult::FolderOpen(result)) = answer else {
+            return Err(api_internal(format!("expected FolderOpen, got {answer:?}")));
+        };
+        self.folder_open = Some(PendingFolderOpen {
+            intent: result.intent.clone(),
+            command: id.into(),
+            binding_chord,
+            menu_generation: self
+                .quick_menu
+                .as_ref()
+                .filter(|_| matches!(self.mode, UiMode::FolderQuickMenu))
+                .map(|menu| menu.generation),
+        });
+        self.last_error = None;
+        if result.status == helm_api::FolderWorkStatus::Pending {
+            return Ok(FeedOutcome::Pending);
+        }
+        self.finish_folder_open(result)
+    }
+
+    fn finish_folder_open(
+        &mut self,
+        result: helm_api::FolderOpenResult,
+    ) -> Result<FeedOutcome, ApiError> {
+        let Some(owner) = self.folder_open.take() else {
+            return Ok(FeedOutcome::Ignored);
+        };
+        match result.status {
+            helm_api::FolderWorkStatus::Opened
+            | helm_api::FolderWorkStatus::Unchanged
+            | helm_api::FolderWorkStatus::Switched => {
+                if owner.menu_generation.is_some()
+                    && self.quick_menu.as_ref().map(|menu| menu.generation) == owner.menu_generation
+                {
+                    self.quick_menu = None;
+                    if matches!(self.mode, UiMode::FolderQuickMenu) {
+                        self.mode = UiMode::Normal;
+                    }
+                }
+                Ok(FeedOutcome::Executed { id: owner.command })
+            }
+            helm_api::FolderWorkStatus::Cancelled => Ok(FeedOutcome::Ignored),
+            _ => {
+                let mut error = result.error.unwrap_or_else(|| {
+                    api_internal(format!("Folder open finished as {:?}", result.status))
+                });
+                if let Some(chord) = owner.binding_chord {
+                    error.reason = format!("Shortcut `{chord}`: {}", error.reason);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn poll_folder_open(&mut self) {
+        let Some(intent) = self.folder_open.as_ref().map(|owner| owner.intent.clone()) else {
+            return;
+        };
+        let result = self
+            .shell
+            .with_workspace_mut(|ws, _| ws.folder_open_result(&intent).map_err(ApiError::from));
+        let outcome = match result {
+            Ok(result) if result.status == helm_api::FolderWorkStatus::Pending => return,
+            Ok(result) => self.finish_folder_open(result),
+            Err(mut error) => {
+                if let Some(owner) = self.folder_open.take() {
+                    if let Some(chord) = owner.binding_chord {
+                        error.reason = format!("Shortcut `{chord}`: {}", error.reason);
+                    }
+                }
+                Err(error)
+            }
+        };
+        match outcome {
+            Ok(outcome) => {
+                self.record_outcome(outcome);
+            }
+            Err(error) => {
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_folder_error(&error),
+                });
+            }
+        }
+    }
+
+    pub(super) fn draw_quick_menu(
+        &mut self,
+        frame: &mut Frame,
+        layout: ShellLayout,
+        theme: &TuiTheme,
+    ) {
+        let Some(menu) = self.quick_menu.as_ref() else {
+            return;
+        };
+        let Some(anchor) = layout.pane_area(menu.context.source.pane) else {
+            self.close_quick_menu();
+            return;
+        };
+        if anchor.width < 24 || anchor.height < 6 {
+            self.close_quick_menu();
+            return;
+        }
+        let mut lines: Vec<(String, bool)> = Vec::new();
+        if let helm_api::FavoriteStoreState::Unavailable { diagnostic } = &menu.model.store {
+            lines.push((format!("Favorites unavailable: {diagnostic}"), false));
+        }
+        for section in &menu.model.sections {
+            let (name, rows) = match section {
+                FolderQuickMenuSection::Ungrouped { rows } => ("Favorites", rows),
+                FolderQuickMenuSection::Group { name, rows, .. } => (name.as_str(), rows),
+                FolderQuickMenuSection::Recent { rows } => ("Recent", rows),
+                FolderQuickMenuSection::Suggested { rows } => ("Suggested", rows),
+            };
+            lines.push((name.to_string(), false));
+            for row in rows {
+                let selected = menu.selected.as_deref() == Some(&row.id);
+                let slot = row
+                    .quick_key
+                    .map_or(String::new(), |slot| format!("{slot} "));
+                let availability = availability_label(&row.availability);
+                lines.push((
+                    format!(
+                        "{} {slot}{} {availability}",
+                        if selected { '>' } else { ' ' },
+                        row.name
+                    ),
+                    selected,
+                ));
+            }
+        }
+        lines.push((
+            format!(
+                "{} More ({})",
+                if menu.selected.is_none() { '>' } else { ' ' },
+                menu.model.favorites_omitted
+            ),
+            menu.selected.is_none(),
+        ));
+        let height = anchor.height.min(
+            u16::try_from(lines.len())
+                .unwrap_or(u16::MAX)
+                .saturating_add(3),
+        );
+        let outer = Rect::new(anchor.x, anchor.y, anchor.width.min(72), height);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title("Favorites Quick Menu")
+            .style(theme.surface)
+            .border_style(theme.active_border);
+        let inner = block.inner(outer);
+        frame.render_widget(Clear, outer);
+        frame.render_widget(block, outer);
+        let rows = usize::from(inner.height.saturating_sub(1));
+        let selected = lines
+            .iter()
+            .position(|(_, selected)| *selected)
+            .unwrap_or(0);
+        let offset = selected.saturating_sub(rows.saturating_sub(1));
+        for (index, (line, selected)) in lines.into_iter().skip(offset).take(rows).enumerate() {
+            frame.render_widget(
+                Paragraph::new(presentation::clip(&line, usize::from(inner.width), "")).style(
+                    if selected {
+                        theme.cursor
+                    } else {
+                        theme.primary
+                    },
+                ),
+                Rect::new(inner.x, inner.y + index as u16, inner.width, 1),
+            );
+        }
+        frame.render_widget(
+            Paragraph::new(presentation::clip(
+                &format!(
+                    "Up/Down Enter 1-9/{}+1-9 Esc",
+                    menu.model.bindings.quick_key_modifier
+                ),
+                usize::from(inner.width),
+                "",
+            ))
+            .style(theme.muted),
+            Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1),
+        );
+    }
+}

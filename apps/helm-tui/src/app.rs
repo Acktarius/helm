@@ -57,6 +57,12 @@ mod favorites_manager_tests;
 #[path = "favorites_picker_tests.rs"]
 mod favorites_picker_tests;
 #[cfg(test)]
+#[path = "quick_access_cells_tests.rs"]
+mod quick_access_cells_tests;
+#[path = "quick_menu.rs"]
+mod quick_menu;
+use quick_menu::QuickMenu;
+#[cfg(test)]
 #[path = "help_screen_tests.rs"]
 mod help_screen_tests;
 #[path = "network_routes.rs"]
@@ -511,6 +517,8 @@ pub struct App {
     connections: Option<ConnectionManagerState>,
     locations: Option<LocationPickerState>,
     favorites: Option<FavoritesPicker>,
+    quick_menu: Option<QuickMenu>,
+    folder_open: Option<quick_menu::PendingFolderOpen>,
     manager: Option<FavoritesManager>,
     favorites_height: std::cell::Cell<u16>,
     folder_intent: u64,
@@ -654,6 +662,8 @@ impl App {
             connections: None,
             locations: None,
             favorites: None,
+            quick_menu: None,
+            folder_open: None,
             manager: None,
             favorites_height: std::cell::Cell::new(24),
             folder_intent: 0,
@@ -715,6 +725,9 @@ impl App {
     pub fn handle_resize(&mut self, width: u16, height: u16) {
         self.palette_size.set((width, height));
         self.favorites_height.set(height);
+        if matches!(self.mode, UiMode::FolderQuickMenu) && (width < 24 || height < 8) {
+            self.close_quick_menu();
+        }
         if matches!(self.mode, UiMode::Favorites) {
             let len = favorites_query_len(height);
             let changed = self
@@ -772,6 +785,7 @@ impl App {
 
     /// Apply a drained batch, refreshing each changed job at most once.
     pub fn handle_events(&mut self, events: impl IntoIterator<Item = ApiEvent>) -> bool {
+        self.poll_folder_open();
         let mut jobs = std::collections::HashMap::<JobId, u64>::new();
         let interests = self.visible_job_ids();
         let mut saw_job = false;
@@ -1026,6 +1040,7 @@ impl App {
             | UiMode::Connections
             | UiMode::Locations
             | UiMode::Favorites
+            | UiMode::FolderQuickMenu
             | UiMode::FavoriteManager
             | UiMode::PaneDetails
             | UiMode::Settings
@@ -1118,17 +1133,40 @@ impl App {
                 }),
             };
         }
-        if id == "hotlist.go"
-            && args.get("id").and_then(serde_json::Value::as_str).is_none()
-            && args
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .is_none()
-        {
-            return match self.open_favorites_picker() {
+        if id == "hotlist.quick_menu" {
+            return match self.open_quick_menu(args) {
                 Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
                 Err(err) => self.record_outcome(FeedOutcome::Failed {
-                    message: format_api_error(&err),
+                    message: format_typed_api_error(&err),
+                }),
+            };
+        }
+        if id == "hotlist.go" {
+            let result = (|| {
+                self.shell.with_workspace(|_, registry, _| {
+                    registry.validate_args(&id, &args).map_err(ApiError::from)
+                })?;
+                let classified: helm_api::HotlistGoCommandArgs =
+                    serde_json::from_value(args.clone())
+                        .map_err(|error| api_internal(error.to_string()))?;
+                if classified.has_target() {
+                    return self.run_folder_command(&id, args, binding_chord);
+                } else {
+                    let fields = classified.into_fields();
+                    match fields.context {
+                        Some(context) => self.open_favorites_picker_at(context)?,
+                        None => self.open_favorites_picker()?,
+                    }
+                    if let Some(picker) = self.favorites.as_mut() {
+                        picker.open_mode = fields.mode;
+                    }
+                }
+                Ok(FeedOutcome::Executed { id: id.clone() })
+            })();
+            return match result {
+                Ok(outcome) => self.record_outcome(outcome),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_folder_error(&err),
                 }),
             };
         }
@@ -1272,6 +1310,13 @@ impl App {
 
     fn open_favorites_picker(&mut self) -> Result<(), ApiError> {
         let context = self.query_folder_context()?;
+        self.open_favorites_picker_at(context)
+    }
+
+    fn open_favorites_picker_at(
+        &mut self,
+        context: helm_api::FolderOpenContext,
+    ) -> Result<(), ApiError> {
         let len = favorites_query_len(self.favorites_height.get());
         let mut picker = FavoritesPicker::new(context, len);
         self.pending_chords.clear();
@@ -1535,7 +1580,15 @@ impl App {
         self.activate_favorite(activation)
     }
 
-    fn activate_favorite(&mut self, activation: crate::favorites::FolderActivation) -> FeedOutcome {
+    fn activate_favorite(
+        &mut self,
+        mut activation: crate::favorites::FolderActivation,
+    ) -> FeedOutcome {
+        if activation.mode == helm_api::FolderOpenMode::Current {
+            if let Some(picker) = self.favorites.as_ref() {
+                activation.mode = picker.open_mode;
+            }
+        }
         let Some(context) = self
             .favorites
             .as_ref()
@@ -1569,7 +1622,7 @@ impl App {
         };
         if let Err(err) = self.dispatch_execute("folders.open", value) {
             return self.record_outcome(FeedOutcome::Failed {
-                message: format_api_error(&err),
+                message: format_folder_error(&err),
             });
         }
         match self.settle_folder_open(&intent) {
@@ -2119,6 +2172,8 @@ impl App {
         self.dispatch_execute("ui.help_open", serde_json::Value::Null)?;
         let commands = self.query_commands(&Query::Commands { query: None })?;
         let mut screen = HelpScreen::from_commands(commands);
+        self.shell
+            .with_workspace(|_, _, keymap| screen.update_delivery(keymap));
         screen.focus("ui.help_open", self.help_body_rows());
         self.help = Some(screen);
         self.help_return = false;
@@ -2172,6 +2227,8 @@ impl App {
             Ok(commands) => {
                 if let Some(screen) = self.help.as_mut() {
                     screen.replace_commands(commands, rows);
+                    self.shell
+                        .with_workspace(|_, _, keymap| screen.update_delivery(keymap));
                 }
             }
             Err(err) => self.last_error = Some(format_actionable_api_error(&err)),
@@ -2620,6 +2677,9 @@ impl App {
         if matches!(self.mode, UiMode::Favorites) {
             return self.handle_favorites_key(event);
         }
+        if matches!(self.mode, UiMode::FolderQuickMenu) {
+            return self.handle_quick_menu_key(event);
+        }
         if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
             self.clear_pending_connect();
             self.should_quit = true;
@@ -2693,6 +2753,7 @@ impl App {
             UiMode::Connections => return FeedOutcome::Ignored,
             UiMode::Locations => return FeedOutcome::Ignored,
             UiMode::Favorites => return FeedOutcome::Ignored,
+            UiMode::FolderQuickMenu => return FeedOutcome::Ignored,
             UiMode::FavoriteManager => return FeedOutcome::Ignored,
             UiMode::PaneDetails => return FeedOutcome::Ignored,
             UiMode::Settings => return FeedOutcome::Ignored,
@@ -6804,6 +6865,9 @@ impl App {
             self.right_scroll.top = right.scroll_top;
         }
         self.active_side.set(active);
+        if matches!(self.mode, UiMode::FolderQuickMenu) {
+            self.draw_quick_menu(frame, layout, &theme);
+        }
         self.draw_name_dialog(frame, area, &theme);
         self.draw_safety_dialog(frame, area, &theme);
     }
@@ -9149,7 +9213,24 @@ impl App {
         } else {
             ""
         };
-        let identity_prefix = format!("{side_label}{destination} ");
+        let saved = pane
+            .chrome
+            .as_ref()
+            .and_then(|chrome| match &chrome.saved_folder {
+                Some(helm_api::SavedFolderState::Saved { name, .. }) => Some(name.as_str()),
+                _ => None,
+            });
+        let saved = saved.map_or(String::new(), |name| {
+            let budget = usize::from(area.width)
+                .saturating_sub(side_label.len() + destination.len() + 12)
+                / 2;
+            if budget < 4 {
+                "* ".into()
+            } else {
+                format!("* {} ", presentation::clip(name, budget, ""))
+            }
+        });
+        let identity_prefix = format!("{side_label}{destination} {saved}");
         let identity = format!(
             "{identity_prefix}{}",
             pane_tab_strip(
@@ -10152,6 +10233,9 @@ impl App {
             UiMode::Connections => ("Connections".to_string(), theme.muted),
             UiMode::Locations => ("Locations".to_string(), theme.muted),
             UiMode::Favorites => ("Favorites".to_string(), theme.muted),
+            UiMode::FolderQuickMenu => self
+                .normal_status_text(theme)
+                .unwrap_or_else(|| ("Favorites Quick Menu".to_string(), theme.muted)),
             UiMode::FavoriteManager => ("Favorites manager".to_string(), theme.muted),
             UiMode::PaneDetails => ("Esc Close".into(), theme.muted),
             UiMode::Settings => ("Settings".into(), theme.muted),
@@ -11005,6 +11089,9 @@ impl App {
         if let Some(err) = &self.last_error {
             return Some((format!("Error: {err}"), theme.failure));
         }
+        if self.folder_open.is_some() {
+            return Some(("Opening folder…".into(), theme.muted));
+        }
         if !self.shell.writes_available() {
             let message = self
                 .shell
@@ -11105,6 +11192,14 @@ fn format_api_error(err: &ApiError) -> String {
 
 fn format_typed_api_error(err: &ApiError) -> String {
     format!("{:?}: {}", err.kind, err.reason)
+}
+
+fn format_folder_error(err: &ApiError) -> String {
+    let typed = format_typed_api_error(err);
+    match err.action.as_deref() {
+        Some(action) if !action.is_empty() => format!("{typed} — {action}"),
+        _ => typed,
+    }
 }
 
 /// Same shape as desktop `CoreError`: reason, plus action when core supplied one.

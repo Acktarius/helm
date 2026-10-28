@@ -13,11 +13,6 @@ use super::*;
 const SIZES: [(u16, u16); 4] = [(120, 36), (80, 24), (60, 20), (24, 6)];
 const TINY: [(u16, u16); 2] = [(23, 5), (1, 1)];
 
-fn evidence_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../design/workspace-refresh/evidence/workspace-tui-redesign/visual-8.2.json")
-}
-
 fn themes() -> [(&'static str, ThemeChoice); 4] {
     [
         ("light", ThemeChoice::Light),
@@ -613,7 +608,8 @@ fn visual_8_2_matrix_records_cells_styles_and_reachable_actions() {
         probe_commands,
     );
 
-    let path = evidence_path();
+    let captures = tempfile::tempdir().expect("visual capture directory");
+    let path = captures.path().join("visual-8.2.json");
     let body = json!({
         "task": "8.2-visual",
         "harness": "ratatui TestBackend",

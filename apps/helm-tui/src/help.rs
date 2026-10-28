@@ -8,6 +8,7 @@ use ratatui::Frame;
 
 use crate::presentation;
 use crate::theme::TuiTheme;
+use std::collections::HashMap;
 
 const VIEWS: [HelpView; 12] = [
     HelpView::All,
@@ -76,6 +77,8 @@ pub(crate) struct HelpScreen {
     scroll: usize,
     details: bool,
     commands: Vec<CommandInfo>,
+    delivery: HashMap<String, String>,
+    detail_scroll: usize,
 }
 
 impl HelpScreen {
@@ -88,11 +91,57 @@ impl HelpScreen {
             scroll: 0,
             details: false,
             commands,
+            delivery: HashMap::new(),
+            detail_scroll: 0,
         }
     }
 
     pub(crate) fn selected_id(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+
+    pub(crate) fn update_delivery(&mut self, keymap: &helm_core::Keymap) {
+        self.delivery.clear();
+        for command in &self.commands {
+            for detail in command
+                .binding_details
+                .iter()
+                .filter(|detail| detail.target.is_some())
+            {
+                let sequence: Result<Vec<helm_core::Chord>, _> = detail
+                    .chord
+                    .split(',')
+                    .map(|part| part.trim().parse())
+                    .collect();
+                let Ok(sequence) = sequence else {
+                    continue;
+                };
+                let mut notes = Vec::new();
+                if sequence.iter().any(|chord| chord.modifiers.meta) {
+                    notes.push("undeliverable: Meta reporting off");
+                }
+                let mut resolver = keymap.resolver();
+                let mut reachable = false;
+                for (index, chord) in sequence.iter().enumerate() {
+                    match resolver.feed(*chord) {
+                        helm_core::Resolution::Pending => {}
+                        helm_core::Resolution::Command { id, args } => {
+                            reachable = index + 1 == sequence.len()
+                                && id == command.id
+                                && args == detail.args;
+                            break;
+                        }
+                        helm_core::Resolution::Unbound => break,
+                    }
+                }
+                if !reachable {
+                    notes.push("terminal-displaced");
+                }
+                if !notes.is_empty() {
+                    self.delivery.insert(detail.chord.clone(), notes.join("; "));
+                }
+            }
+        }
     }
 
     pub(crate) fn focus(&mut self, id: &str, body_rows: usize) {
@@ -121,6 +170,26 @@ impl HelpScreen {
             return HelpAction::Close;
         }
         if self.details {
+            let max_scroll = self
+                .commands
+                .iter()
+                .find(|command| Some(&command.id) == self.selected.as_ref())
+                .map_or(0, |command| {
+                    (command.bindings.len().max(1)
+                        + 2
+                        + usize::from(terminal_unsupported(&command.id).is_some()))
+                    .saturating_sub(body_rows)
+                });
+            self.detail_scroll = match event.code {
+                KeyCode::Up => self.detail_scroll.saturating_sub(1),
+                KeyCode::Down => self.detail_scroll.saturating_add(1),
+                KeyCode::PageUp => self.detail_scroll.saturating_sub(body_rows),
+                KeyCode::PageDown => self.detail_scroll.saturating_add(body_rows),
+                KeyCode::Home => 0,
+                KeyCode::End => usize::MAX,
+                _ => self.detail_scroll,
+            }
+            .min(max_scroll);
             return HelpAction::Stay;
         }
         match event.code {
@@ -128,7 +197,10 @@ impl HelpScreen {
             KeyCode::Right => self.set_view(self.view.cycle(1), body_rows),
             KeyCode::Up => self.move_selection(-1, body_rows),
             KeyCode::Down => self.move_selection(1, body_rows),
-            KeyCode::Enter => self.details = self.selected.is_some(),
+            KeyCode::Enter => {
+                self.details = self.selected.is_some();
+                self.detail_scroll = 0;
+            }
             KeyCode::Backspace => {
                 self.query.pop();
                 self.keep_selection(body_rows);
@@ -253,7 +325,7 @@ fn query_matches(command: &CommandInfo, query: &str) -> bool {
         command.id,
         command.title,
         command.category,
-        command.bindings.join(" ")
+        binding_text(command)
     )
     .to_lowercase();
     haystack.contains(&query.to_lowercase())
@@ -263,7 +335,33 @@ fn binding_text(command: &CommandInfo) -> String {
     if command.bindings.is_empty() {
         "No shortcut".to_string()
     } else {
-        command.bindings.join(", ")
+        command
+            .bindings
+            .iter()
+            .map(|chord| {
+                command
+                    .binding_details
+                    .iter()
+                    .find(|detail| &detail.chord == chord)
+                    .and_then(|detail| detail.target.as_ref())
+                    .map_or_else(
+                        || chord.clone(),
+                        |target| format!("{chord} -> {}", target_text(target)),
+                    )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn target_text(target: &helm_api::FavoriteBindingTarget) -> String {
+    use helm_api::FavoriteBindingTarget::*;
+    match target {
+        Favorite { id, name } => format!("{name} [{id}]"),
+        Missing { id } => format!("missing [{id}]"),
+        NeedsRepair { id, name, reason } => format!("{name} [{id}] repair: {reason}"),
+        Unavailable { id, diagnostic } => format!("unavailable [{id}]: {diagnostic}"),
+        Unsupported { reason } => format!("unsupported: {reason}"),
     }
 }
 
@@ -309,7 +407,13 @@ pub(crate) fn draw_help(frame: &mut Frame, area: Rect, theme: &TuiTheme, screen:
     let body_rows = usize::from(area.height.saturating_sub(4));
     if screen.details {
         paint_details(frame, area, theme, screen, body_rows);
-        paint(frame, area, action_y, "Esc Back", theme.primary);
+        paint(
+            frame,
+            area,
+            action_y,
+            "Up/Down PgUp/PgDn Scroll  Esc Back",
+            theme.primary,
+        );
         return;
     }
     let rows = screen.filtered();
@@ -359,15 +463,40 @@ fn paint_details(
     else {
         return;
     };
-    let mut lines = vec![
-        command.id.clone(),
-        format!("{:?}", command.category),
-        binding_text(command),
-    ];
+    let mut lines = vec![command.id.clone(), format!("{:?}", command.category)];
+    for chord in &command.bindings {
+        let target = command
+            .binding_details
+            .iter()
+            .find(|detail| &detail.chord == chord)
+            .and_then(|detail| detail.target.as_ref())
+            .map(target_text);
+        let note = screen
+            .delivery
+            .get(chord)
+            .map(|note| format!(" ({note})"))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{chord}{}{}",
+            note,
+            target
+                .map(|target| format!(" -> {target}"))
+                .unwrap_or_default()
+        ));
+    }
+    if command.bindings.is_empty() {
+        lines.push("No shortcut".into());
+    }
     if let Some(note) = terminal_unsupported(&command.id) {
         lines.push(note.to_string());
     }
-    for (offset, line) in lines.into_iter().take(body_rows).enumerate() {
+    let max_scroll = lines.len().saturating_sub(body_rows);
+    for (offset, line) in lines
+        .into_iter()
+        .skip(screen.detail_scroll.min(max_scroll))
+        .take(body_rows)
+        .enumerate()
+    {
         let style = if line.contains("unsupported") {
             theme.failure
         } else {
