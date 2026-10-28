@@ -77,6 +77,57 @@ decisions and accepted a nine-change follow-on roadmap (F1–F9) in
 change; implementation starts after 8b and 9 complete and sync, with any extra
 dependency named in the roadmap. They do not change orders 0–9.
 
+### Favorites quick access (F2)
+
+[favorites-quick-access](../../openspec/changes/favorites-quick-access/proposal.md)
+extends F1 with the Favorites split button, bounded saved-order quick menu,
+saved-folder pane state and stable-ID workspace shortcuts. The body and Ctrl+D
+keep the full picker; the chevron and unbound `hotlist.quick_menu` command open
+the compact menu. Quick-key slots stay distinct from workspace chords. Bindings
+persist in `keymap.toml`; `hotlist.toml` remains schema v2, and
+[`hotlist.toml.example`](../../crates/helm-core/hotlist.toml.example) needs no
+schema change. See the [interaction contract](VISUAL-CONTRACT.md#favorites-quick-access-f2--interaction-contract),
+[user guide](../../docs/user-guide.md#favorites--folders-desktop),
+[CLI/keymap reference](../../docs/running-helm.md#favorite-shortcuts) and
+[migration guide](../../docs/tc-migration.md#directory-hotlist-quick-access).
+
+**Status: implemented and natively verified; human visual acceptance and final
+verification/review pending.** The [Linux desktop receipt](evidence/favorites-quick-access/linux-native/20261028T215503Z/runtime.json)
+records the successful default 20-test F1/F2/toolbar run. The
+[Windows proposal receipt](evidence/favorites-quick-access/windows-ui/2026-10-28T21-06-00-312Z/results.json)
+records 54 captures and 13 passing checks; the separate
+[shortcut/body supplement](evidence/favorites-quick-access/windows-ui/2026-10-28T21-48-51-998Z/results.json)
+records 55 captures and 18 passing checks, including actual distinct bound
+favorite destinations, unchanged other pane/store and Help mapping. Toolbar
+body Enter/Space opens the captured-pane picker without workspace-command leakage
+or cursor, selection, navigation or store changes.
+[Native coverage](evidence/favorites-quick-access/native-coverage.md) distinguishes
+the assignment/confirmation/repair lifecycle, platform input and unit-level
+held-intent evidence.
+
+The successful [Linux native TUI receipt](evidence/favorites-quick-access/tui-native/runs/20261028T203755Z/result.json)
+proves digit navigation, resize/Enter, shared-file Alt+Shift+H navigation and
+CLI parity with nonempty logical recents. The new TUI menu/chord path has bounded
+pending ownership; the pre-existing full picker's up-to-10-second synchronous
+settle remains separate debt, not a whole-TUI nonblocking claim. Meta is
+undeliverable at current terminal startup; no enhanced input protocol was added.
+Linux desktop/window-manager interception varies and macOS runtime is absent;
+the [host audit](evidence/favorites-quick-access/host-shortcut-audit.md) has its own
+narrow preview scope.
+
+The original [54-image Windows gallery](evidence/favorites-quick-access/windows-ui/2026-10-28T21-06-00-312Z/gallery.html)
+remains the unanswered human visual-review target. The 55-image supplement does
+not replace that question. Both retain four matched Daylight/Night rest
+comparisons with unchanged geometry and zero changed toolbar/Favorites pixels.
+The 52rem/24rem narrow stages and DPR2 use renderer emulation; native Windows
+minimum width is 900px and host scale was not changed. No F2 canonical goldens
+exist; 80/120-cell TestBackend captures remain reviewed proposals. Whole-feature
+final verification, performance checks and review remain pending; successful
+receipts retain their exact executed bytes. The
+[active tasks](../../openspec/changes/favorites-quick-access/tasks.md) remain
+authoritative for completion, and active F2 links remain until actual archive
+and ADR judgment.
+
 ## Desktop Find extension — updated September 9, 2026
 
 Order 8a, [workspace-find-redesign](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/proposal.md),

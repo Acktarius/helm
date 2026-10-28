@@ -634,6 +634,80 @@ Product loop through the real binary:
 Status: **shipped** (user keymap overlay + presets + rebind/unbind/reset commands + new settings
 consumers + permanent-delete confirmation + `helm-cli` parity + fixture e2e), at core/CLI.
 
+#### Favorite shortcuts
+
+To bind **Alt+Shift+H → Helm**, copy Helm's actual `id` from your selected
+`hotlist.toml`; replace `FAVORITE_ID_FROM_HOTLIST` below. IDs are stable opaque
+strings, not necessarily UUIDs. These examples use Bash quoting; JSON forwarding
+through other shells, including Windows PowerShell 5, needs that shell's native
+argument handling.
+
+```bash
+helm-cli keymap preview 'Alt+Shift+H' hotlist.go --args '{"id":"FAVORITE_ID_FROM_HOTLIST"}'
+helm-cli keymap set 'Alt+Shift+H' hotlist.go --args '{"id":"FAVORITE_ID_FROM_HOTLIST"}'
+helm-cli keymap list --query hotlist
+helm-cli keymap list --terminal --query hotlist
+# Remove only this override; restore the preset/default/terminal layer beneath it.
+helm-cli keymap reset --chord 'Alt+Shift+H'
+```
+
+Keymap set, preview and list accept `--hotlist-store PATH` to select the favorite
+store, and `--keymap-store PATH` for the override file. Without those flags they
+use the shared platform profile. A workspace uses that profile's keymap; there
+is no `workspace --keymap-store` flag. `commands list` and `keymap list` retain
+the command/chords first column and the tab-separated `args=` / `targets=` JSON
+maps described above; parse each whole canonical chord as a map key.
+
+The corresponding entry in the existing `keymap.toml` format is:
+
+```toml
+[[binding]]
+chord = "Alt+Shift+H"
+command = "hotlist.go"
+args = { id = "FAVORITE_ID_FROM_HOTLIST" }
+```
+
+Do not put chords in `hotlist.toml`: its v2 favorite schema and
+[`hotlist.toml.example`](../crates/helm-core/hotlist.toml.example) are unchanged.
+Ordinary `exec hotlist.go` still supports its existing name/context/open-mode
+arguments, but a persisted binding accepts exactly `{ "id": "…" }`.
+
+Preview prints `binding-preview: <json>` for desktop and terminal compositions,
+including displaced arguments/targets, shorter bound prefixes and overlaps
+with another favorite's picker slot. Read it before set; standalone set is an
+explicit write and does not ask an interactive confirmation question. Desktop
+capture shows the same audit and requires **Confirm shortcut**, independently
+of the favorite's unsaved draft. Command-level Settings capture remains
+argument-free; create favorite bindings in Manage favorites or the CLI.
+
+The desktop host advisory is conditional and deliberately narrow: Windows
+Meta+L, Meta+D, Alt+Tab and Ctrl+Alt+Delete; macOS Meta+Space and Meta+Tab. Linux
+has no universal rows because desktop/window-manager settings vary. Standalone
+CLI preview supplies no host and emits no host warning. The
+[host audit](../design/workspace-refresh/evidence/favorites-quick-access/host-shortcut-audit.md)
+records the actual table, sources and runtime limits; it is not proof that a
+terminal or OS will deliver a chord. Current TUI startup leaves Meta reporting
+off, so Help marks Meta favorite chords undeliverable. It does not equate Alt
+with Meta or enable a new terminal protocol.
+
+Deleting a favorite does not alter keymap overrides. Its chord stays bound and
+returns a typed missing-favorite failure, with no lower-layer fallthrough or
+implicit picker. Undo reconnects it by restoring the same ID. An unreadable
+store is unavailable, not missing. Use Open Favorites to repair/reassign the
+target, or `keymap reset --chord 'EXACT_CHORD'` to remove just its override.
+**Remove shortcut** uses reset; `keymap unset` / **Unbind** instead installs a
+mask. An older build cannot reliably validate the new favorite-capture policy,
+Meta bindings or F2 menu behavior: use the matching new core/CLI for reset and
+recovery before downgrading.
+
+The terminal quick menu and workspace favorite chords use the same keymap and
+saved targets as desktop and CLI. Native Linux PTY coverage proves digit,
+resize/Enter and Alt+Shift+H navigation with the shared persisted keymap and
+nonempty-recents CLI parity; see the [TUI receipt](../design/workspace-refresh/evidence/favorites-quick-access/tui-native/runs/20261028T203755Z/result.json).
+Terminal repair feedback is typed and actionable; edit the saved target on
+desktop. The legacy full picker can still wait synchronously for up to 10
+seconds; the new menu/chord proof does not establish whole-TUI nonblocking behavior.
+
 The desktop **Config UI is now shipped too** (slice 7-ii) and projects this same core state rather
 than owning any of it: `Ctrl+P` → *Open Settings* (or any chord you bind to `ui.settings_open`)
 opens a four-section overlay with sidebar search — **Appearance** (principal Daylight /
@@ -743,6 +817,22 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query tab-history` | Print the active tab's back/forward stacks (`back: <path>` / `forward: <path>` per entry, or empty) |
 | `query session` | Print the workspace session snapshot (active side, a `session: quick_view=` enablement line, per-pane tabs/paths/cursor/selection/history) |
 | `flush-session` | Write the attached session store immediately (`Command::SessionFlush`) |
+
+For F2 quick access, send these lines to `helm-cli workspace --root DIR` on
+stdin (they are directives, not one-shot subcommands):
+
+```text
+query favorites-quick-menu left
+query pane-chrome left
+```
+
+The first prints `folder-quick-menu: <json>` from the captured pane/tab's cached
+model: up to 12 deduped favorites in saved group order, five eligible session
+recents, a complete assigned digit-to-ID slot map and omitted counts. It does
+not activate that pane, list a provider or connect to a remote. More opens the
+full picker with All/empty query in the frontends. The second exposes
+`saved_folder` for the current typed folder (saved, unavailable or null).
+`hotlist.quick_menu` has no default binding; Ctrl+D remains the full picker.
 
 Queue observation uses that same `query-api` / `command` grammar — no new stdin
 verb and no new `helm-cli` subcommand. Against a live in-process job:

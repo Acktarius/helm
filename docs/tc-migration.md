@@ -65,6 +65,34 @@ actions and Keyboard Help show live scoped bindings after a rebind. Outside
 the picker, the ordinary F5/F6 bindings still apply. Unavailable remote
 destinations show why and do not connect automatically.
 
+## Directory hotlist quick access
+
+TC's **Ctrl+D** directory-hotlist menu maps most closely to Helm's compact
+**Favorites menu**, opened by the toolbar chevron or **Favorites quick menu**
+in Commands (`hotlist.quick_menu`, no default chord). Helm keeps **Ctrl+D** for
+the searchable full picker; the toolbar's star/word body and each pane's star
+also open that picker. A filled pane star reports a saved folder and never
+toggles saving. More… in the quick menu opens the full picker for the same pane.
+
+TC hotlist hotkeys map to Helm's per-favorite **Keyboard shortcut**, assigned
+in Manage favorites or through `helm-cli keymap set` with the stable favorite
+ID. For example, Alt+Shift+H can open the favorite named Helm. Review desktop
+and terminal conflicts before confirming. A **Quick key** slot is different:
+digits 1–9 work inside the quick menu, and Alt+1…9 in the desktop picker
+(Ctrl+1…9 in the terminal picker), regardless of filtering or visible position.
+Letters in the quick menu move focus and never open a folder.
+
+Favorite shortcuts persist in `keymap.toml`, separately from favorite edits.
+Removing the favorite leaves its chord bound with a missing-target failure;
+Undo reconnects the same ID. **Remove shortcut** resets that chord, restoring
+the lower keymap layer; **Unbind** masks it. See
+[binding and recovery](running-helm.md#favorite-shortcuts).
+
+Meta favorite chords are undeliverable with current TUI startup; Alt is not
+Meta, and no enhanced input protocol is enabled. macOS runtime has not been
+tested; Linux interception depends on the desktop/window manager. See the
+[native coverage and limits](../design/workspace-refresh/evidence/favorites-quick-access/native-coverage.md).
+
 ## Deliberate deviations (§7.2)
 
 Inside the desktop Favorites picker, **Ctrl+Enter** means New tab and

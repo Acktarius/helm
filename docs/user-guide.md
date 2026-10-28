@@ -88,8 +88,9 @@ still finishing) is shown disabled with the reason.
 
 A single toolbar runs along the top of the window, above both panes. It carries
 back, forward and up, then Locations, Favorites, Quick view, Find files, and
-Settings at the right end. Favorites opens the same saved-folders picker as
-Ctrl+D; New folder lives on F7 in the shortcut bar.
+Settings at the right end. Favorites is a split button: the star and word open
+the same saved-folders picker as Ctrl+D; the adjacent chevron opens the compact
+Favorites menu. New folder lives on F7 in the shortcut bar.
 
 **It acts on the pane you are in.** The toolbar is one global strip over two
 panes, so every button resolves the active pane at the moment you click it —
@@ -107,13 +108,34 @@ route, so the keyboard shortcut for each one is unchanged.
 
 ### Favorites & folders (desktop)
 
-Open with **Ctrl+D**, the toolbar's **Favorites**, a pane's star-and-chevron,
+Open with **Ctrl+D**, the toolbar's **Favorites** body, a pane's star-and-chevron,
 or **Favorites…** in Locations. The pane entrance captures that pane even when
-the other one is active. The star opens the picker; **Add current folder** is
+the other one is active. A filled star means the current folder is saved and
+shows its favorite label when space permits. The label truncates at 12rem and
+hides below a 30rem pane width; the accessible name still gives the saved label.
+Click, Enter and Space always open the picker in either state: the star is not
+a save/remove toggle. **Add current folder** is
 the separate save action. **Add to Favorites** in the folder context menu saves
 the captured folder without changing file marks.
 
-Type a name, alias, group or part of a path. **All**, **Favorites**, **Recent**
+The toolbar chevron opens the **Favorites menu** for the active pane captured
+when it opens. **Favorites quick menu** (`hotlist.quick_menu`) also opens it
+from Commands; it has no default chord, and Ctrl+D still opens the full picker.
+The menu shows up to 12 distinct favorites in saved order: Ungrouped first,
+then groups in saved group order. Recent folders follow, up to five, excluding
+displayed favorites and the captured folder. Usage does not reorder favorites.
+**More…** opens the full picker for the same pane, with **All** and an empty
+query. An empty store shows **No favorites yet** and More; an unavailable store
+shows its diagnostic without claiming that there are no saved favorites.
+
+Use **Up/Down**, **Home/End**, **Enter/Space**, or click a menu row to open it.
+Digits **1–9** open assigned Quick key slots, even when that favorite falls
+outside the 12 visible rows. Letters only move focus to the next matching label.
+The picker's New tab / Other pane actions also work here. **Escape** returns
+focus to the entrance; **Tab** closes and continues the focus order. An outside
+press closes without clicking through. Menu keys do not run workspace commands.
+
+In the full picker, type a name, alias, group or part of a path. **All**, **Favorites**, **Recent**
 and **Open tabs** select the source. Arrow keys choose a result; its full path
 appears below the list. **Enter**, a row click or **Open** opens in the captured
 pane. **Ctrl+Enter** opens a new tab, and **Alt+Enter** opens in the other pane
@@ -148,6 +170,34 @@ Move up/down or drag to reorder. Removing a shortcut or group never deletes
 folders; group removal moves its shortcuts to Ungrouped. Unsaved edits require
 Save, Discard changes or Keep editing. An external edit keeps your draft and
 asks you to reload and compare before saving over the new revision.
+
+**Quick key** and **Keyboard shortcut** are separate. A Quick key is a fixed
+slot inside Favorites menus/pickers (desktop picker: Alt+1…9; terminal picker:
+Ctrl+1…9). A Keyboard shortcut, such as **Alt+Shift+H → Helm**, opens that saved
+favorite in the active workspace pane. In Manage favorites, save the favorite
+first, then choose **Add shortcut**, press one chord, review the preview and
+choose **Confirm shortcut**. Escape cancels capture. The preview names desktop
+and terminal displacements, a blocking shorter prefix, scoped-slot overlaps and
+documented host interceptions. Shortcut writes take effect immediately in
+`keymap.toml`, independently of Save/Cancel for the favorite draft.
+
+Settings → Keymap offers **Change** and **Remove shortcut** on each favorite
+binding; Remove shortcut resets that exact chord to its lower layer. **Unbind**
+instead masks the chord. Removing a favorite leaves its chords bound: they fail
+with a missing-favorite error instead of falling through or opening the picker.
+Undo restores the same favorite ID and reconnects those chords. Open Favorites
+to repair or reassign a target; a store failure is shown as unavailable rather
+than missing. Keyboard Help and Keymap search include bound favorite labels and
+their missing/unavailable state. See [CLI binding and recovery instructions](running-helm.md#favorite-shortcuts).
+
+The terminal quick menu uses the same core rows and slot assignments, with its
+own menu presentation and saved-folder header marker. Meta chords cannot be
+delivered with the current terminal startup configuration; Alt is not Meta.
+No enhanced terminal input protocol is enabled. See the
+[Windows/Linux desktop coverage](../design/workspace-refresh/evidence/favorites-quick-access/native-coverage.md)
+and [Linux terminal receipt](../design/workspace-refresh/evidence/favorites-quick-access/tui-native/runs/20261028T203755Z/result.json).
+macOS has no runtime verification. Linux host interception depends on the
+desktop/window manager.
 
 A remote favorite refers to a saved connection and a folder within it. For an
 unsaved remote, Helm asks you to **Save connection** first. If saving the

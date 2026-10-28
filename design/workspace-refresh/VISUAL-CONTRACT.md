@@ -61,12 +61,66 @@ the workspace-favorites-navigation plan. The toolbar now draws Locations,
 Favorites, Quick view, Find files and Settings: same slot, same
 labelled-button treatment (Phosphor `star`, word, chevron), dispatching
 `hotlist.go`, which opens the existing picker (now titled Favorites) for the
-active pane. New folder stays on F7 and in the folder context menu.
+active pane. The F2 split interaction below preserves this action on the body.
+New folder stays on F7 and in the folder context menu.
 
 This supersedes the reference's toolbar label, not its geometry; the
 composition check in `e2e/visual-shell-redesign.spec.ts` cites it. The shorter
 word lowers the toolbar's minimum content width
 (`toolbarWidthAdaptation.source.test.ts`); the breakpoints did not move.
+
+## Favorites quick access (F2) — interaction contract
+
+The approved [F2 change](../../openspec/changes/favorites-quick-access/proposal.md)
+adds interactions to the existing Favorites entrance. This section records the
+required states and current source design; it does not accept a capture or
+replace the immutable inputs above. Current native runtime and capture evidence
+is linked below. Human visual acceptance remains pending. Existing F1 evidence
+retains its own scope; F2 proposals and TestBackend cell captures are not
+canonical goldens.
+
+| State | Contract |
+| --- | --- |
+| Toolbar at rest | Two adjacent native buttons in a Favorites group: star/word body and caret button. Preserve pre-F2 glyph positions, total width and toolbar geometry in Daylight/Night; no divider or rest-layout shift. |
+| Body hover / focus / expanded | Only the body gains its own state paint. Click, Enter or Space opens the full picker for the pane active at invocation; hints use argument-free `hotlist.go` bindings. |
+| Chevron hover / focus / expanded | Only the chevron gains its own state paint. Named Favorites menu, menu popup semantics and expanded/control state; at least 24×24 CSS-pixel hit target. Enter/Space/Down opens at the first item; Up opens at the last. |
+| Narrow toolbar | The Favorites caret stays visible and operable at the 24rem chevron-hiding stage; other decorative carets follow the existing adaptation. No wrapping, overflow or breakpoint change. |
+| Quick menu | Anchor below the chevron, or active pane header for command invocation; clamp to viewport, 16–28rem width and internal vertical scrolling. Named groups/separators; single-line label, secondary path, slot and live favorite chord, with full accessible target description. |
+| Menu keyboard / dismissal | Arrows wrap; Home/End move; Enter/Space activates. Digits 1–9 resolve the complete stable slot map beyond the visible cap. Letters focus only. Escape returns to invoker; Tab continues normal order; outside press dismisses without click-through. No workspace chord leaks. |
+| Saved pane entrance | Filled star and first matching favorite label, ellipsis at 12rem. At the 30rem pane-container threshold the label hides while the accessible name retains it. The entrance always opens that pane's picker, without saving/removing or adding a focus stop. Unavailable never claims unsaved/saved. |
+| Shortcut capture | Saved favorites only; one chord, Escape disarms. Show desktop/terminal displacement, shorter-prefix, scoped-slot and host-advisory audit before explicit Confirm shortcut. Writes are immediate in the keymap, independent of the favorite draft. |
+
+The quick-menu view preserves core's Ungrouped-then-groups saved order and
+typed-target dedupe, with at most 12 favorite rows and five eligible recents.
+More… opens All with an empty query for the same captured pane. Empty and
+unavailable states remain distinct. Background updates do not move rows under
+the pointer; disappeared favorites retain a typed inline refusal.
+
+The [54-capture Windows proposal](evidence/favorites-quick-access/windows-ui/2026-10-28T21-06-00-312Z/gallery.html)
+shows both themes, separate hover/focus/expanded halves, saved/narrow entrances,
+grouped and Recent sections, and empty/large/unavailable states. Its four matched
+rest comparisons retain exact geometry and zero changed toolbar/Favorites
+pixels. The 52rem/24rem stages and DPR2 are WebView2 renderer emulation; native
+minimum width is 900px and host scale was not changed. The separate
+[55-capture supplement](evidence/favorites-quick-access/windows-ui/2026-10-28T21-48-51-998Z/gallery.html)
+records 18 passing checks, including real Windows Ctrl+F/Alt+Shift+H destination
+navigation, Help mapping, and toolbar-body Enter/Space opening the captured-pane
+picker with unchanged workspace/store and no workspace-command leakage.
+The original proposal remains the human review target.
+
+The current [Linux native receipt](evidence/favorites-quick-access/linux-native/20261028T215503Z/runtime.json)
+records 20 passing F1/F2/toolbar tests. Bound favorite commands consume their
+actual folder-open receipt before success; late completion respects newer
+overlay focus, typed repair opens the existing manager at the exact ID, and a
+missing ID does not open a picker. Saved entrance click/Enter/Space opens the
+ordinary same-pane picker with normal selection and unchanged store bytes.
+[Native coverage](evidence/favorites-quick-access/native-coverage.md) distinguishes
+each platform and the unit-level held-intent checks. Native TUI evidence retains
+its separate scope; terminal cell captures remain proposals. Current terminal
+startup does not deliver Meta; Linux window-manager interception varies and
+macOS runtime is unavailable.
+See [F2 status](PLAN.md#favorites-quick-access-f2) and the scoped
+[host shortcut audit](evidence/favorites-quick-access/host-shortcut-audit.md).
 
 
 ## User type-size correction — September 8, 2026
