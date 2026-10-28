@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import type { PaneChromeSnapshot, Query, QueryResult, SavedFolderState } from "../generated/api";
 import { CoreCommandGateway } from "../coreCommandGateway";
 import { routeKeyDown, type KeyboardRouteDeps } from "../keys/keyboardRoute";
@@ -77,7 +76,8 @@ it("5.5 refreshes only chrome on local/external invalidation and unregisters on 
   expect(boundary.listeners.size).toBe(0); expect(boundary.unlisten).toHaveBeenCalledTimes(1);
 });
 it("5.5 caps the saved label and hides it at the actual pane container threshold", () => {
-  const css = readFileSync(resolve("apps/helm-desktop/frontend/src/styles/favorites.css"), "utf8");
+  const cssPath = "../styles/favorites.css";
+  const css = readFileSync(new URL(cssPath, import.meta.url), "utf8");
   expect(css).toMatch(/\.panel__favorites-label\s*\{[^}]*max-width:\s*12rem[^}]*text-overflow:\s*ellipsis/s);
   expect(css).toMatch(/@container file-pane \(max-width: 30rem\)\s*\{[^}]*\.panel__favorites-label[^}]*display:\s*none/s);
   expect(css).toMatch(/@container file-pane \(max-width: 30rem\)\s*\{[^}]*\.panel__favorites-chevron[^}]*display:\s*none/s);

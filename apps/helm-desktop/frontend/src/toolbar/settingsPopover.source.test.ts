@@ -8,8 +8,10 @@ const shell = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
 
 describe("Settings popover wiring", () => {
   it("is a labelled nonmodal popover, not a menu of mixed form controls", () => {
-    expect(toolbar).toContain('aria-haspopup="dialog"');
-    expect(toolbar).not.toContain('aria-haspopup="menu"');
+    const trigger = toolbar.match(/<button\b[^>]*data-testid=\{TOOLBAR_MENU_TEST_ID\}[\s\S]*?<\/button>/)?.[0];
+    expect(trigger).toBeDefined();
+    expect(trigger).toContain('aria-haspopup="dialog"');
+    expect(trigger).not.toContain('aria-haspopup="menu"');
     expect(popover).toContain('role="region"');
     expect(popover).toContain('aria-labelledby="toolbar-settings-title"');
     expect(popover).toContain("Settings");
