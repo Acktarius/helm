@@ -48,6 +48,7 @@ def key(name, down):
     xt.XTestFakeKeyEvent(d, x.XKeysymToKeycode(d, x.XStringToKeysym(name.encode())), down, 0)
 
 def modifiers():
+    key("Alt_L", args.get("altKey", False))
     key("Shift_L", args.get("shiftKey", False))
     key("Control_L", args.get("ctrlKey", False))
 
@@ -203,5 +204,6 @@ finally:
         time.sleep(.25)
         key("Shift_L", False)
         key("Control_L", False)
+        key("Alt_L", False)
     x.XFlush(d)
     x.XCloseDisplay(d)

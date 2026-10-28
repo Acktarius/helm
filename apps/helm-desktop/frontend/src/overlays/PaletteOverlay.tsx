@@ -6,6 +6,7 @@
 import { createResource, createSignal, For, onMount, Show } from "solid-js";
 
 import type { CommandInfo } from "../generated/api";
+import { pickerBindings } from "./pickerHint";
 import { closeShellDialog } from "./dialog";
 import {
   clampPaletteIndex,
@@ -142,7 +143,7 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
                           </span>
                         </span>
                         <span class="shell-overlay__row-meta">
-                          {formatPaletteBindings(command.bindings)}
+                          {formatPaletteBindings(command.id === "hotlist.go" ? pickerBindings(command) : command.bindings)}
                         </span>
                       </li>
                     )}

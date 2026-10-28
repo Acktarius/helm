@@ -27,6 +27,8 @@ import { shouldSuppressChords, type OverlayChordState } from "../overlays/suppre
 import type { ChosenSetMark, ConfirmDeleteRequest } from "./confirmDelete";
 import type { KeyEventLike } from "./chord";
 import type { ExecutedPane, FeedOutcome } from "./resolver";
+import type { FolderOpenResult, HotlistGoArgs } from "../generated/api";
+import type { CoreError } from "../coreError";
 
 /** A key event this can both read and claim. */
 export type RoutableKeyEvent = KeyEventLike & {
@@ -82,12 +84,12 @@ export interface KeyboardRouteDeps {
   /** Return DOM focus to the active pane rows — the focused preview's Esc/Tab exit. */
   restoreQuickViewFocus?: () => void;
   setPending: (sequence: readonly string[]) => void;
-  onExecuted: (id: string, pane?: ExecutedPane, rows?: number) => void;
+  onExecuted: (id: string, pane?: ExecutedPane, rows?: number, folderOpen?: FolderOpenResult) => void;
   onNeedsName: (id: string) => void;
   /** `file.rename` — open the row's inline editor (captured identity). */
   onNeedsRename: (id: string) => void;
-  onNeedsHotlist: () => void;
-  onFailed: (message: string, pane?: ExecutedPane) => void;
+  onNeedsHotlist: (args?: HotlistGoArgs) => void;
+  onFailed: (message: string, pane?: ExecutedPane, error?: CoreError, favoriteArgs?: HotlistGoArgs) => void;
   onUnbound: () => void;
 }
 
@@ -181,7 +183,8 @@ export async function routeKeyDown(
       // Any executed command may have moved the cursor or the selection, and
       // so what a permanent delete would resolve to.
       deps.gate.noteExecution();
-      deps.onExecuted(outcome.id, outcome.pane, outcome.rows);
+      if (outcome.folderOpen) deps.onExecuted(outcome.id, outcome.pane, outcome.rows, outcome.folderOpen);
+      else deps.onExecuted(outcome.id, outcome.pane, outcome.rows);
       break;
     case "needsName":
       deps.onNeedsName(outcome.id);
@@ -190,7 +193,8 @@ export async function routeKeyDown(
       deps.onNeedsRename(outcome.id);
       break;
     case "needsHotlist":
-      deps.onNeedsHotlist();
+      if (outcome.args) deps.onNeedsHotlist(outcome.args);
+      else deps.onNeedsHotlist();
       break;
     case "needsConfirmation":
       // Core refused and submitted nothing; the shell asks. It does not decide
@@ -206,7 +210,8 @@ export async function routeKeyDown(
       );
       break;
     case "failed":
-      deps.onFailed(outcome.message, outcome.pane);
+      if (outcome.favoriteArgs) deps.onFailed(outcome.message, outcome.pane, outcome.error, outcome.favoriteArgs);
+      else deps.onFailed(outcome.message, outcome.pane);
       break;
     case "unbound":
       deps.onUnbound();

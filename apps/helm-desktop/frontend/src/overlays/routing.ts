@@ -15,6 +15,7 @@ export type ShellOverlayTarget =
   | "palette"
   | "history"
   | "hotlist"
+  | "favorites-quick-menu"
   | "locations"
   | "settings"
   | "help"
@@ -29,6 +30,7 @@ export type ShellOverlayTarget =
 export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (id === "palette.open") return "palette";
   if (id === "nav.history_list") return "history";
+  if (id === "hotlist.quick_menu") return "favorites-quick-menu";
   if (requiresHotlistPicker(id)) return "hotlist";
   if (id === "hotlist.manage_open") return "hotlist";
   if (id === "panel.drive_menu") return "locations";
@@ -55,6 +57,11 @@ export function opensFindPanelWithoutExecute(
   args?: Record<string, unknown>,
 ): boolean {
   return id === "find.start" && (args == null || Object.keys(args).length === 0);
+}
+
+/** Desktop presentation captures once; the headless command is a real core query. */
+export function opensQuickMenuWithoutExecute(id: string, args: unknown = null): boolean {
+  return id === "hotlist.quick_menu" && args === null;
 }
 
 /** Apply the shared post-execute route; entry surfaces never open overlays directly. */

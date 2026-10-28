@@ -37,6 +37,7 @@ export interface FavoritesManagerState {
   errorField: string | null;
   pending: Pending | null;
   feedback: FavoriteMutationResult | null;
+  feedbackNotice?: string | null;
 }
 
 /** One editor plus one bounded search page; writes use the editor's observed revision. */
@@ -50,6 +51,13 @@ export class FavoritesManagerController {
   #filter = "";
   constructor(private readonly publish: (state: FavoritesManagerState) => void, private readonly close: () => void, readonly context?: FolderOpenContext) {}
   snapshot(): FavoritesManagerState { return this.#state; }
+  async refreshShortcutBindings(): Promise<void> {
+    const id = this.#state.original?.id;
+    if (!id) return;
+    const result = await query({ Favorite: { id } });
+    if (!this.#alive || this.#state.original?.id !== id || !("Hotlist" in result)) return;
+    this.#change({ original: { ...this.#state.original, bindings: result.Hotlist.entries[0]?.bindings ?? [] } });
+  }
   dispose(): void { this.#alive = false; this.#read += 1; this.#selection += 1; }
   #change(patch: Partial<FavoritesManagerState>): void {
     if (!this.#alive) return;
@@ -151,7 +159,7 @@ export class FavoritesManagerController {
     const result = await execute(command, { expected_revision: expectedRevision, mutation });
     if (!result || !("FavoriteMutation" in result)) throw new Error("expected a persisted favorite mutation");
     this.#revision = result.FavoriteMutation.revision;
-    this.#change({ feedback: result.FavoriteMutation, error: null, errorField: null });
+    this.#change({ feedback: result.FavoriteMutation, feedbackNotice: null, error: null, errorField: null });
     return result.FavoriteMutation;
   }
   async save(): Promise<boolean> {
@@ -166,7 +174,7 @@ export class FavoritesManagerController {
       const saved = "FavoriteMutation" in result ? result.FavoriteMutation : result as FavoriteMutationResult;
       if (!saved.record_id) throw new Error("The saved favorite has no stable address.");
       this.#revision = saved.revision;
-      this.#change({ feedback: saved, dirty: false });
+      this.#change({ feedback: saved, feedbackNotice: null, dirty: false });
       await this.search(this.#filter); await this.load(saved.record_id);
       return true;
     } catch (error) { this.#failure(error); return false; }
@@ -174,8 +182,10 @@ export class FavoritesManagerController {
   }
   async remove(): Promise<void> {
     if (!this.#state.original || this.#state.busy || this.#state.dirty) return;
+    const removed = this.#state.original;
     this.#change({ busy: true });
-    try { await this.#mutate("hotlist.remove", { kind: "remove", id: this.#state.original.id }); await this.search(this.#filter); await this.load(); }
+    try { await this.#mutate("hotlist.remove", { kind: "remove", id: removed.id }); await this.search(this.#filter); await this.load();
+      this.#change({ feedbackNotice: `Removed ${removed.name}.` + (removed.bindings?.length ? ` Shortcuts ${removed.bindings.join(", ")} now refer to a missing favorite. Undo reconnects them; reassign them in Settings → Keymap.` : "") }); }
     catch (error) { this.#failure(error); } finally { this.#change({ busy: false }); }
   }
   async undo(): Promise<void> {
@@ -185,7 +195,7 @@ export class FavoritesManagerController {
     try {
       this.#revision = receipt.revision;
       await this.#mutate("hotlist.undo", { kind: "undo", token: receipt.undo_token });
-      this.#change({ feedback: null }); await this.search(this.#filter); await this.load();
+      this.#change({ feedback: null, feedbackNotice: null }); await this.search(this.#filter); await this.load();
     } catch (error) { this.#failure(error); } finally { this.#change({ busy: false }); }
   }
   async reorder(id: string, before: string | null): Promise<void> {

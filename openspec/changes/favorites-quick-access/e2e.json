@@ -8,7 +8,7 @@
       "timeoutMs": 900000
     },
     {
-      "name": "Windows WebView2 real menu, shortcuts, saved indicator and manager lifecycle",
+      "name": "Windows WebView2 real menu, saved entrance, bound-shortcut navigation and Help",
       "cmd": "node design/workspace-refresh/evidence/favorites-quick-access/native-acceptance.cjs",
       "timeoutMs": 900000
     },

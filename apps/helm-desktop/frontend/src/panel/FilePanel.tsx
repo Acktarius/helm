@@ -20,6 +20,7 @@ import { fileSourceOf, registerFileSource } from "./fileSource";
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show, untrack, type JSX } from "solid-js";
 
 import { query } from "../api";
+import { onFavoritesInvalidated } from "../events";
 import {
   deriveKeyboardContextMenuIntent,
   type ContextMenuIntent,
@@ -223,6 +224,7 @@ export interface FilePanelProps {
   /** Drive-menu button: open this pane's locations dropdown (shell routes it). */
   onDriveMenu: () => void;
   onFavorites?: () => void;
+  favoritesPickerBinding?: string;
   /** Workspace-wide exclusive product-command gateway. */
   commandGateway: CoreCommandGateway;
   /** Refresh and publish Workspace so addressed activation can be confirmed. */
@@ -315,6 +317,23 @@ export function FilePanel(props: FilePanelProps) {
   const owningTab = () => props.tab;
   const window_ = projectionState.window;
   const chrome = projectionState.chrome;
+  const savedFolder = () => chrome()?.saved_folder;
+  const savedName = () => { const saved = savedFolder(); return saved?.kind === "saved" ? saved.name : null; };
+  const favoritesLabel = () => `Favorites for ${props.side} pane` + (savedName() != null
+    ? `, current folder saved as ${savedName()}`
+    : savedFolder()?.kind === "unavailable" ? ", saved state unavailable" : "");
+  const favoritesTitle = () => {
+    const saved = savedFolder();
+    let text = "Open Favorites for this pane" + (props.favoritesPickerBinding ? ` (${props.favoritesPickerBinding})` : "");
+    if (saved?.kind === "unavailable") text += ` — Saved state unavailable: ${saved.diagnostic}`;
+    if (saved?.kind === "saved") {
+      text += ` — ${saved.name}${saved.group ? ` (${saved.group})` : ""}`;
+      if (saved.other_names.length) text += `; also ${saved.other_names.join(", ")}`;
+      const remaining = saved.other_count - saved.other_names.length;
+      if (remaining > 0) text += `; ${remaining} more`;
+    }
+    return text;
+  };
   const held = projectionState.held;
   /** Sort, quick filter and selection are off while the tab shows find results (4.5). */
   const fedPane = () => isFedPane(chrome());
@@ -383,6 +402,15 @@ export function FilePanel(props: FilePanelProps) {
     publishChrome: (tab, nextChrome) => projectionState.publishChrome(tab, nextChrome),
     fail: setFailure,
     recordRoundtrip,
+  });
+  onCleanup(() => sortOrchestrator.dispose());
+  onMount(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void onFavoritesInvalidated(() => {
+      if (alive) void sortOrchestrator.refreshChrome();
+    }).then((stop) => { if (alive) unlisten = stop; else stop(); });
+    onCleanup(() => { alive = false; unlisten?.(); });
   });
 
   // Keyboard glide: where cursor movement wants the viewport. The scroll
@@ -1253,9 +1281,13 @@ export function FilePanel(props: FilePanelProps) {
               }</For>
             </nav>
             <Show when={props.onFavorites}><button type="button" class="panel__favorites"
-              data-testid={"pane-" + props.side + "-favorites"} aria-label={"Favorites for " + props.side + " pane"}
-              aria-haspopup="dialog" title="Open Favorites for this pane" onClick={() => props.onFavorites?.()}>
-              <svg class="panel__drive-menu-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.star} /></svg>
+              data-testid={"pane-" + props.side + "-favorites"} aria-label={favoritesLabel()} data-saved={savedName() != null}
+              aria-haspopup="dialog" title={favoritesTitle()} onClick={() => props.onFavorites?.()}
+              onKeyDown={event => {
+                if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === " " || event.key === "Enter")) event.stopPropagation();
+              }}>
+              <svg class="panel__drive-menu-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={savedName() != null ? phosphorPaths.starFill : phosphorPaths.star} /></svg>
+              <Show when={savedName() != null}><span class="panel__favorites-label">{savedName()}</span></Show>
               <svg class="panel__favorites-chevron" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.caretDown} /></svg>
             </button></Show>
             <button

@@ -16,6 +16,7 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 
 import type { CommandInfo } from "../generated/api";
+import { pickerBindings } from "../overlays/pickerHint";
 import { PHOSPHOR_VIEWBOX, phosphorPaths, type PhosphorIconName } from "../icons/phosphor";
 import { SettingsPopover } from "./SettingsPopover";
 import { clampSettingsPopoverBounds, type SettingsPopoverBounds } from "./settingsMenuGeometry";
@@ -57,6 +58,9 @@ export interface ToolbarProps {
   onOpenAppearance: () => void;
   onMenuOpenChange?: (open: boolean) => void;
   onThemeLateError?: (message: string) => void;
+  onOpenQuickMenu?: (invoker: HTMLButtonElement, edge: "first" | "last") => void;
+  quickMenuOpen?: boolean;
+  favoritesPickerOpen?: boolean;
   backCommandId: string;
   forwardCommandId: string;
   upCommandId: string;
@@ -124,14 +128,12 @@ function GroupButton(props: {
   onClick: () => void;
   /** Stable test hook. Every toolbar control carries one. */
   testId: string;
-  favoriteDrop?: boolean;
 }) {
   return (
     <button
       type="button"
       class="toolbar__group-button"
       data-testid={props.testId}
-      data-favorite-drop={props.favoriteDrop ? "control" : undefined}
       aria-label={props.label}
       title={props.label}
       onClick={props.onClick}
@@ -167,7 +169,11 @@ export function Toolbar(props: ToolbarProps) {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [themeSnap, setThemeSnap] = createSignal(emptyThemeSnapshot());
   const [bounds, setBounds] = createSignal(initialPopoverBounds());
-  const keyCapFor = (id: string) => props.commands.find((c) => c.id === id)?.bindings[0] ?? "";
+  const keyCapFor = (id: string) => {
+    const command = props.commands.find(c => c.id === id);
+    return (id === "hotlist.go" ? pickerBindings(command)[0] : command?.bindings[0]) ?? "";
+  };
+  const favoritesName = () => keyCapFor(props.hotlistCommandId) ? `Favorites (${keyCapFor(props.hotlistCommandId)})` : "Favorites";
   let menuRef: HTMLDivElement | undefined;
   let triggerRef: HTMLButtonElement | undefined;
   let popoverEl: HTMLDivElement | undefined;
@@ -321,13 +327,30 @@ export function Toolbar(props: ToolbarProps) {
         testId="toolbar-panel-drive-menu"
         onClick={() => activate(props.locationsCommandId)}
       />
-      <GroupButton
-        icon="star"
-        label="Favorites"
-        testId={TOOLBAR_HOTLIST_TEST_ID}
-        favoriteDrop
-        onClick={() => activate(props.hotlistCommandId)}
-      />
+      <div class="toolbar__favorites" role="group" aria-label="Favorites" data-favorite-drop="control">
+        <button type="button" class="toolbar__group-button toolbar__favorites-body"
+          data-testid={TOOLBAR_HOTLIST_TEST_ID} data-favorite-drop="control"
+          aria-label={favoritesName()} title={favoritesName()}
+          aria-haspopup="dialog" aria-expanded={props.favoritesPickerOpen ?? false}
+          onClick={() => activate(props.hotlistCommandId)}
+          on:keydown={event => {
+            if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === "Enter" || event.key === " ")) event.stopPropagation();
+          }}>
+          <Glyph name="star" /><span class="toolbar__label">Favorites</span>
+        </button>
+        <button type="button" class="toolbar__group-button toolbar__favorites-chevron"
+          data-testid="toolbar-hotlist-quick-menu" aria-label="Favorites menu" title="Favorites menu"
+          aria-haspopup="menu" aria-expanded={props.quickMenuOpen ?? false} aria-controls="favorites-quick-menu"
+          onClick={event => props.onOpenQuickMenu?.(event.currentTarget, "first")}
+          on:keydown={event => {
+            if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
+              event.preventDefault(); event.stopPropagation();
+              props.onOpenQuickMenu?.(event.currentTarget, event.key === "ArrowUp" ? "last" : "first");
+            }
+          }}>
+          <Glyph name="caretDown" class="toolbar__favorites-caret" />
+        </button>
+      </div>
       <GroupButton
         icon="eye"
         label="Quick view"

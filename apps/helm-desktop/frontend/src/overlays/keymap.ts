@@ -58,6 +58,7 @@ import { formatBindingsForIntro } from "../intro/registry";
 import { chordFromEvent, type KeyEventLike } from "../keys/chord";
 import { loadPaletteCommands } from "./palette";
 import { SettingChoiceController } from "./setting-controls";
+import { bindingDescription, favoriteBindings } from "./favoriteBindings";
 import type { CommandInfo, KeymapPreset, QueryResult } from "../generated/api";
 
 /**
@@ -325,6 +326,7 @@ export interface KeymapListCallbacks {
  */
 export class KeymapEditorController {
   #commands: CommandInfo[] = [];
+  #allCommands: CommandInfo[] = [];
   #highlightIndex = 0;
   #armed = false;
   #resetAllArmed = false;
@@ -359,7 +361,7 @@ export class KeymapEditorController {
       // The reload is the point, not a courtesy: a preset redefines what
       // chords resolve to, so a listing left as it was would disagree with
       // the keys. It runs only for a write that actually landed.
-      () => this.#reload(),
+      () => this.#reload(true),
     );
   }
 
@@ -404,8 +406,17 @@ export class KeymapEditorController {
     await this.#reload();
   }
 
-  async #reload(): Promise<void> {
-    const commands = await loadKeymapCommands(this.#query);
+  async refresh(): Promise<void> { await this.#reload(true); }
+
+  async #reload(afterWrite = false): Promise<void> {
+    if (afterWrite && this.#query.trim() && this.#allCommands.some(command => favoriteBindings(command).length)) {
+      this.#allCommands = await loadKeymapCommands("");
+    }
+    const ranked = await loadKeymapCommands(this.#query);
+    if (!this.#query.trim()) this.#allCommands = ranked;
+    const tokens = this.#query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+    const commands = tokens.length ? [...ranked, ...this.#allCommands.filter(command => !ranked.some(row => row.id === command.id) &&
+      tokens.every(token => favoriteBindings(command).some(binding => bindingDescription(binding).toLocaleLowerCase().includes(token))))] : ranked;
     this.#commands = commands;
     this.#highlightIndex = clampKeymapIndex(this.#highlightIndex, commands.length);
     this.callbacks.onCommandsChange(commands);
@@ -478,7 +489,7 @@ export class KeymapEditorController {
       const result = await this.#tracked(rebindChord)(chord, command.id);
       this.callbacks.onRegistryChange?.();
       this.callbacks.onRebound(chord, result.displaced);
-      await this.#reload();
+      await this.#reload(true);
     } catch (err) {
       this.callbacks.onError(err instanceof Error ? err.message : String(err));
     }
@@ -490,7 +501,7 @@ export class KeymapEditorController {
       await this.#tracked(unbindChord)(chord);
       this.callbacks.onRegistryChange?.();
       this.callbacks.onError(null);
-      await this.#reload();
+      await this.#reload(true);
     } catch (err) {
       this.callbacks.onError(err instanceof Error ? err.message : String(err));
     }
@@ -503,7 +514,7 @@ export class KeymapEditorController {
       await this.#tracked(resetKeymapChord)(chord);
       this.callbacks.onRegistryChange?.();
       this.callbacks.onError(null);
-      await this.#reload();
+      await this.#reload(true);
     } catch (err) {
       this.callbacks.onError(err instanceof Error ? err.message : String(err));
     }
@@ -565,7 +576,7 @@ export class KeymapEditorController {
       await this.#tracked(resetKeymapChord)(null);
       this.callbacks.onRegistryChange?.();
       this.callbacks.onError(null);
-      await this.#reload();
+      await this.#reload(true);
     } catch (err) {
       this.callbacks.onError(err instanceof Error ? err.message : String(err));
     }

@@ -1,9 +1,10 @@
 import { query } from "../api";
 import { coreCommands, execute } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
+import { isHotlistGoArgs } from "./hotlistArgs";
 import type {
-  CapturedFolderPane, FolderOpenArgs, FolderOpenContext, FolderOpenResult,
-  HotlistEntry, HotlistWindow, PaneSide,
+  ApiError, CapturedFolderPane, FavoriteTarget, FolderOpenArgs, FolderOpenContext, FolderOpenMode, FolderOpenResult,
+  FolderQuickMenu, FolderQuickMenuRow, HotlistEntry, HotlistGoArgs, HotlistWindow, PaneSide,
 } from "../generated/api";
 
 /**
@@ -12,8 +13,12 @@ import type {
  * chord-purity guard stays honest — naming `hotlist.*` there would be a
  * keymap decision.
  */
-export function requiresHotlistPicker(id: string): boolean {
-  return id === "hotlist.go";
+export function requiresHotlistPicker(id: string, args: unknown = null): boolean {
+  return id === "hotlist.go" && isHotlistGoArgs(args) && (args === null || (args.id == null && args.name == null));
+}
+/** Binding metadata is authoritative; this only classifies an explicit favorite ID. */
+export function targetedFavoriteArgs(id: string, args: unknown): HotlistGoArgs | undefined {
+  return id === "hotlist.go" && isHotlistGoArgs(args) && args?.id != null ? args : undefined;
 }
 
 export async function captureFolderContext(pane?: PaneSide): Promise<FolderOpenContext> {
@@ -107,4 +112,86 @@ export function clampHotlistIndex(index: number, count: number): number {
   if (index < 0) return 0;
   if (index >= count) return count - 1;
   return index;
+}
+
+export interface FolderQuickMenuState {
+  model: FolderQuickMenu | null;
+  loading: boolean;
+  opening: boolean;
+  error: string | null;
+  refusal: ApiError | null;
+  progress: FolderOpenResult | null;
+  favoriteId: string | null;
+}
+
+/** One observation per opening. Activation re-resolves IDs in core, never Browse tokens. */
+export class FolderQuickMenuController {
+  #state: FolderQuickMenuState = { model: null, loading: true, opening: false, error: null, refusal: null, progress: null, favoriteId: null };
+  #current: FavoriteTarget | null = null;
+  #alive = true;
+  #opening: AbortController | null = null;
+  #retry: { destination: { id: string } | { target: FavoriteTarget; source: FolderQuickMenuRow["source"] }; mode: FolderOpenMode } | null = null;
+  constructor(readonly context: FolderOpenContext, private readonly publish: (state: FolderQuickMenuState) => void) {}
+  snapshot(): FolderQuickMenuState { return this.#state; }
+  get activationMode(): FolderOpenMode { return this.#retry?.mode ?? "current"; }
+  #change(patch: Partial<FolderQuickMenuState>): void {
+    if (!this.#alive) return;
+    this.#state = { ...this.#state, ...patch }; this.publish(this.#state);
+  }
+  async load(): Promise<void> {
+    try {
+      const model = await coreCommands.capture(async () => {
+        const result = await query({ FolderQuickMenu: { context: this.context } });
+        if (!("FolderQuickMenu" in result)) throw new Error("expected a FolderQuickMenu result");
+        // Cached typed identity only, optional for virtual/unsaved remote routes.
+        try {
+          const current = await query({ FolderFavoriteDraft: { source: this.context.source } });
+          if ("FolderFavoriteDraft" in current) this.#current = current.FolderFavoriteDraft.target ?? null;
+        } catch { /* A route without a durable target has no current annotation. */ }
+        return result.FolderQuickMenu;
+      });
+      this.#change({ model, loading: false });
+    } catch (error) { this.#change({ loading: false, error: error instanceof Error ? error.message : String(error), refusal: error instanceof CoreError ? error.api : null }); }
+  }
+  isCurrent(row: FolderQuickMenuRow): boolean {
+    const target = this.#current, other = row.target;
+    if (!target || target.kind !== other.kind) return false;
+    if (target.kind === "saved_connection" && other.kind === "saved_connection")
+      return target.connection_id === other.connection_id && target.relative_path === other.relative_path;
+    if (target.kind === "local" && other.kind === "local")
+      return target.segments.length === other.segments.length && target.segments.every((segment, index) => {
+        const next = other.segments[index]!;
+        return segment.kind === "text" && next.kind === "text" ? segment.value === next.value
+          : segment.kind === "native" && next.kind === "native" && segment.encoding === next.encoding && segment.hex === next.hex;
+      });
+    return false;
+  }
+  async activate(row: FolderQuickMenuRow, mode: FolderOpenMode = "current"): Promise<FolderOpenResult | null> {
+    return this.#open(row.favorite_id ? { id: row.favorite_id } : { target: row.target, source: row.source }, mode);
+  }
+  async activateSlot(slot: number): Promise<FolderOpenResult | null> {
+    const key = this.#state.model?.quick_keys.find(key => key.slot === slot);
+    return key ? this.#open({ id: key.id }, "current") : null;
+  }
+  async #open(destination: { id: string } | { target: FavoriteTarget; source: FolderQuickMenuRow["source"] }, mode: FolderOpenMode): Promise<FolderOpenResult | null> {
+    if (!this.#alive || this.#state.loading || this.#state.opening) return null;
+    const abort = new AbortController(); this.#opening = abort;
+    this.#retry = { destination, mode };
+    this.#change({ opening: true, error: null, refusal: null, progress: null, favoriteId: "id" in destination ? destination.id : null });
+    try {
+      let result: FolderOpenResult;
+      if ("id" in destination) {
+        const response = await execute("hotlist.go", { id: destination.id, context: this.context, mode });
+        if (!response || !("FolderOpen" in response)) throw new Error("expected a FolderOpen result");
+        result = await waitForFolderOpen(response.FolderOpen, abort.signal, progress => this.#change({ progress }));
+      } else result = await openFolder({ intent: `quick-menu-${crypto.randomUUID()}`, context: this.context, destination, mode }, abort.signal, progress => this.#change({ progress }));
+      return this.#alive && !abort.signal.aborted ? result : null;
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError"))
+        this.#change({ error: error instanceof Error ? error.message : String(error), refusal: error instanceof CoreError ? error.api : null });
+      return null;
+    } finally { this.#opening = null; this.#change({ opening: false }); }
+  }
+  async retry(): Promise<FolderOpenResult | null> { return this.#retry ? this.#open(this.#retry.destination, this.#retry.mode) : null; }
+  dispose(): void { this.#alive = false; this.#opening?.abort(); }
 }

@@ -509,6 +509,34 @@ body {
   padding: var(--space-1) var(--space-2);
 }
 
+.toolbar__favorites {
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.toolbar__favorites-body {
+  padding: var(--space-1) calc(var(--space-1) / 2) var(--space-1) var(--space-2);
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.toolbar__favorites-chevron {
+  position: relative;
+  padding: var(--space-1) var(--space-2) var(--space-1) calc(var(--space-1) / 2);
+  min-width: 24px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* Expand the hit area without raising the approved intrinsic toolbar row. */
+.toolbar__favorites-chevron::before {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  min-height: 24px;
+  transform: translateY(-50%);
+}
+
 .toolbar__nav-button:hover,
 .toolbar__nav-button:focus-visible,
 .toolbar__group-button:hover,

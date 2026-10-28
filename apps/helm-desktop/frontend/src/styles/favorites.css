@@ -49,6 +49,10 @@ dialog.favorites-picker::backdrop { background: transparent; }
 .favorites-picker__menu button { flex: none; text-align: left; color: var(--text-primary); white-space: normal; }
 .favorites-picker button:disabled, .favorites-manager button:disabled { cursor: default; color: var(--text-secondary); }
 .panel__favorites { gap: var(--space-1); }
+.panel__favorites-label { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container file-pane (max-width: 30rem) {
+  .panel__favorites-label, .panel__favorites-chevron { display: none; }
+}
 .panel__favorites-chevron { width: calc(var(--chrome-icon) * 0.6); height: calc(var(--chrome-icon) * 0.6); }
 .favorites-picker .shell-overlay__error { margin: var(--space-2) var(--space-4); overflow-wrap: anywhere; }
 
@@ -93,6 +97,17 @@ dialog.favorites-manager { width: min(54rem, calc(100vw - var(--space-4))); heig
 .favorites-manager__group-list { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block: var(--space-3); }
 .favorite-groups form { display: flex; align-items: end; gap: var(--space-2); }
 .favorite-groups form label { flex: 1; min-width: 0; }
+.favorite-shortcut { display: grid; gap: var(--space-2); min-width: 0; margin: var(--space-3) 0 0; padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--text-primary); }
+.favorite-shortcut legend { padding-inline: var(--space-1); }
+.favorite-shortcut__binding { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.favorite-shortcut kbd { overflow-wrap: anywhere; font-family: var(--font-mono); }
+.favorite-shortcut__preview { overflow-wrap: anywhere; }
+.favorite-shortcut__preview p { margin: 0 0 var(--space-2); }
+.favorite-shortcut__preview ul { padding-left: var(--space-4); }
+.favorite-shortcut__preview li { margin-block: var(--space-1); }
+.favorite-shortcut .keymap-capture { width: 100%; text-align: left; }
+.favorite-shortcut button:disabled { cursor: default; }
+.keymap-favorite-binding { min-width: 0; width: 100%; }
 
 /* Compare usable width with the actual text size, including enlarged text. */
 .favorites-manager--compact .favorites-manager__body { display: flex; flex-direction: column; overflow: auto; }
@@ -103,3 +118,43 @@ dialog.favorites-manager { width: min(54rem, calc(100vw - var(--space-4))); heig
 @media (max-width: 44rem) {
   .favorites-picker__badges { flex-basis: 28%; }
 }
+.favorites-quick-menu {
+  position: fixed;
+  z-index: 30;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(16rem, calc(100vw - 16px));
+  max-width: min(28rem, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-dialog);
+  font: var(--text-xs) var(--font-ui);
+}
+.favorites-quick-menu button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+}
+.favorites-quick-menu button:hover:not(:disabled),
+.favorites-quick-menu button:focus-visible { background: var(--row-hover); outline: 1px solid var(--focus-ring); outline-offset: -1px; }
+.favorites-quick-menu button:disabled { color: var(--text-secondary); white-space: normal; }
+.favorites-quick-menu__heading { padding: var(--space-1) var(--space-2); color: var(--text-secondary); font-weight: 600; }
+.favorites-quick-menu__label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.favorites-quick-menu__path { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
+.favorites-quick-menu__keys { flex: 0 1 auto; max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
+.favorites-quick-menu [role="separator"] { margin: var(--space-1); border-top: 1px solid var(--border-subtle); }
+.favorites-quick-menu p { padding: var(--space-1) var(--space-2); }

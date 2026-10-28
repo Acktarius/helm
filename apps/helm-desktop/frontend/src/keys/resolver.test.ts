@@ -434,11 +434,14 @@ describe("hotlist.go name-needed", () => {
   it("favorites quick access dispatches a targeted hotlist.go binding without opening the picker", async () => {
     const args = { id: "favorite-archive" };
     resolves({ Command: { id: "hotlist.go", args } });
+    const context = { source: { pane: "right", tab: 27, route_generation: 4 }, other: { pane: "left", tab: 3, route_generation: 12 } };
+    const receipt = { intent: "bound-archive", status: "opened", tab: context.source.tab };
+    executeMock.mockResolvedValueOnce({ FolderOpen: receipt });
     const resolver = new ChordResolver();
 
     const outcome = await resolver.feed(press("h", { altKey: true, shiftKey: true }));
 
-    expect(outcome).toEqual({ kind: "executed", id: "hotlist.go" });
+    expect(outcome).toEqual({ kind: "executed", id: "hotlist.go", folderOpen: receipt });
     expect(executeMock.mock.calls.map((call) => call.slice(0, 2))).toEqual([["hotlist.go", args]]);
     expect(resolver.sequence).toEqual([]);
   });

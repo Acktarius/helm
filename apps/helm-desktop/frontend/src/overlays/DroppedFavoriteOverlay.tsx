@@ -6,7 +6,7 @@ import type { FavoriteDraft } from "./favoritesManager";
 import { closeShellDialog } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
 
-interface Props { controller: DroppedFavoriteOffer; state: DroppedFavoriteState | null }
+interface Props { controller: DroppedFavoriteOffer; state: DroppedFavoriteState | null; onRegistryChange?: () => void }
 
 /** The pending observation is separate from the folder-only Save offer. */
 export function DroppedFavoriteOverlay(props: Props) {
@@ -29,7 +29,7 @@ export function DroppedFavoriteOverlay(props: Props) {
       </aside>
     </Show>
     <Show when={props.state && props.state.phase !== "inspecting"}>
-      <FolderOfferDialog controller={props.controller} state={props.state} />
+      <FolderOfferDialog controller={props.controller} state={props.state} onRegistryChange={props.onRegistryChange} />
     </Show>
   </>;
 }
@@ -100,6 +100,7 @@ function FolderOfferDialog(props: Props) {
         onClose={() => { props.controller.cancelConnection(intent); focusPrimary(); }} />;
     }}</Show>
     <Show when={manager()}>{edit => <FavoritesManagerOverlay initialId={edit().id} initialDraft={edit().draft}
+      onRegistryChange={props.onRegistryChange}
       onSaved={() => { if (edit().draft) props.controller.dismiss(intent); }}
       onClose={() => { setManager(null); if (props.state?.phase === "existing") props.controller.dismiss(intent); else focusPrimary(); }} />}</Show>
   </>;

@@ -6,13 +6,18 @@ use crate::state::ShellState;
 pub(crate) const CHANNEL: &str = "helm://favorites";
 
 pub(crate) fn spawn(app: AppHandle) {
+    let publisher = app.clone();
+    app.state::<ShellState>()
+        .set_favorites_notifier(std::sync::Arc::new(move || {
+            let _ = publisher.emit(CHANNEL, ());
+        }));
     if let Err(error) = std::thread::Builder::new()
         .name("helm-favorites-watch".into())
         .spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
-            if observe(&app.state::<ShellState>()) && app.emit(CHANNEL, ()).is_err() {
-                break;
-            }
+            // The shared publication seam emits after accepting the cache,
+            // exactly as it does for local save/remove/Undo.
+            observe(&app.state::<ShellState>());
         })
     {
         eprintln!("helm-desktop: could not observe external favorites changes: {error}");
@@ -30,6 +35,94 @@ pub(crate) fn observe(state: &ShellState) -> bool {
 mod tests {
     use super::*;
     use helm_api::{Command, Query, QueryResult};
+
+    #[test]
+    fn local_publication_notifies_even_when_the_watcher_stamp_already_matches() {
+        use std::sync::{Arc, Mutex};
+        let root = tempfile::tempdir().expect("root");
+        let stores = tempfile::tempdir().expect("stores");
+        let state = Arc::new(crate::test_support::open_isolated(
+            root.path(),
+            stores.path(),
+        ));
+        let observations = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&observations);
+        let weak_state = Arc::downgrade(&state);
+        state.set_favorites_notifier(Arc::new(move || {
+            // A query from the subscriber proves publication released the lock.
+            let state = weak_state.upgrade().expect("live state");
+            observed
+                .lock()
+                .expect("observations")
+                .push(crate::bridge::ask(&state, Query::hotlist()).expect("published cache"));
+        }));
+        let execute = |id: &str, args| {
+            crate::bridge::dispatch(
+                &state,
+                Command::Execute {
+                    binding_chord: None,
+                    id: id.into(),
+                    args,
+                },
+            )
+        };
+        let receipt = execute("hotlist.add", serde_json::Value::Null).expect("own save");
+        let Some(QueryResult::FavoriteMutation(receipt)) = receipt else {
+            panic!("receipt")
+        };
+        assert!(
+            !observe(&state),
+            "local publication already accepted the disk stamp"
+        );
+        let seen = observations.lock().expect("observations");
+        assert_eq!(
+            seen.len(),
+            1,
+            "own save must notify without a watcher transition"
+        );
+        let QueryResult::Hotlist(page) = &seen[0] else {
+            panic!("hotlist")
+        };
+        assert_eq!(page.entries[0].id, receipt.record_id.clone().expect("id"));
+        drop(seen);
+        let removed = execute("hotlist.remove", serde_json::json!({"mutation": {"kind": "remove", "id": receipt.record_id}, "expected_revision": receipt.revision})).expect("remove");
+        assert_eq!(observations.lock().expect("observations").len(), 2);
+        let QueryResult::Hotlist(page) =
+            crate::bridge::ask(&state, Query::hotlist()).expect("cache")
+        else {
+            panic!("page")
+        };
+        let last = observations
+            .lock()
+            .expect("observations")
+            .last()
+            .cloned()
+            .expect("notification");
+        assert_eq!(last, QueryResult::Hotlist(page));
+        execute("hotlist.go", serde_json::json!({"id":"missing"})).expect_err("refusal");
+        assert_eq!(
+            observations.lock().expect("observations").len(),
+            2,
+            "nonmutating refusal must not invalidate"
+        );
+        let Some(QueryResult::FavoriteMutation(removed)) = removed else {
+            panic!("remove receipt")
+        };
+        execute("hotlist.undo", serde_json::json!({"mutation": {"kind":"undo", "token":removed.undo_token.expect("undo token")}, "expected_revision":removed.revision})).expect("undo");
+        let seen = observations.lock().expect("observations");
+        assert_eq!(
+            seen.len(),
+            3,
+            "Undo must publish its accepted local cache too"
+        );
+        let QueryResult::Hotlist(restored) = &seen[2] else {
+            panic!("restored")
+        };
+        assert_eq!(
+            restored.entries[0].id,
+            receipt.record_id.expect("original stable id")
+        );
+    }
 
     #[test]
     fn external_observation_refreshes_cached_queries_and_recovers_invalid_storage() {

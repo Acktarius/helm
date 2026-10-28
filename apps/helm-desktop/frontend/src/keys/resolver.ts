@@ -9,9 +9,10 @@
  */
 import { query } from "../api";
 import { execute } from "../coreCommandGateway";
-import type { ChordResolution, QueryResult } from "../generated/api";
-import { requiresHotlistPicker } from "../overlays/hotlist";
-import { opensFindPanelWithoutExecute } from "../overlays/routing";
+import type { ChordResolution, FolderOpenResult, HotlistGoArgs, QueryResult } from "../generated/api";
+import { requiresHotlistPicker, targetedFavoriteArgs, waitForFolderOpen } from "../overlays/hotlist";
+import { CoreError } from "../coreError";
+import { opensFindPanelWithoutExecute, opensQuickMenuWithoutExecute } from "../overlays/routing";
 import {
   combinedCursorMovementCommand,
   cursorMovementDispatch,
@@ -34,6 +35,7 @@ export type ExecutedPane = "left" | "right";
 export interface ChordResolverOptions {
   /** Capture rendered identity synchronously, before asynchronous chord resolution. */
   captureShellAction?: () => (id: string) => Promise<boolean>;
+  onFolderOpenProgress?: (progress: FolderOpenResult | null, args: HotlistGoArgs) => void;
   /**
    * The active pane's current page size in rows, consulted when a resolved
    * `cursor.page_up`/`cursor.page_down` carries no `rows` of its own. Core
@@ -79,7 +81,7 @@ interface HeldResolution {
 export type FeedOutcome =
   | { kind: "ignored" }
   | { kind: "pending"; sequence: readonly string[] }
-  | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number }
+  | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number; folderOpen?: FolderOpenResult }
   /** mkdir / create — collect a name in the UI dialog before Execute. */
   | { kind: "needsName"; id: string }
   /**
@@ -89,7 +91,7 @@ export type FeedOutcome =
    */
   | { kind: "needsRename"; id: string }
   /** hotlist.go without a name — open the hotlist picker, not NamePrompt. */
-  | { kind: "needsHotlist" }
+  | { kind: "needsHotlist"; args?: HotlistGoArgs }
   /**
    * Core refused the command for want of confirmation
    * (`ApiErrorKind::ConfirmationRequired`) and submitted nothing. `target` is
@@ -101,7 +103,7 @@ export type FeedOutcome =
    */
   | { kind: "needsConfirmation"; id: string; target: string }
   | { kind: "unbound"; sequence: readonly string[] }
-  | { kind: "failed"; message: string; pane?: ExecutedPane };
+  | { kind: "failed"; message: string; pane?: ExecutedPane; error?: CoreError; favoriteArgs?: HotlistGoArgs };
 
 /**
  * Accumulates chords until core resolves them.
@@ -125,6 +127,8 @@ interface MovementDelivery {
 
 export class ChordResolver {
   #captureShellAction: ChordResolverOptions["captureShellAction"];
+  #onFolderOpenProgress: ChordResolverOptions["onFolderOpenProgress"];
+  #folderOperation = 0;
   #sequence: string[] = [];
   #pageRows: ((pane?: ExecutedPane) => number | undefined) | undefined;
   #onWillExecute:
@@ -165,6 +169,7 @@ export class ChordResolver {
 
   constructor(options: ChordResolverOptions = {}) {
     this.#captureShellAction = options.captureShellAction;
+    this.#onFolderOpenProgress = options.onFolderOpenProgress;
     this.#pageRows = options.pageRows;
     this.#onWillExecute = options.onWillExecute;
   }
@@ -313,9 +318,10 @@ export class ChordResolver {
     }
     // Ctrl+D resolves to hotlist.go with no name — open the picker, never
     // Execute with a missing argument (and never the generic NamePrompt).
-    if (requiresHotlistPicker(id)) {
+    if (requiresHotlistPicker(id, args)) {
       delivery?.release();
-      return { kind: "needsHotlist" };
+      const pickerArgs = isRecord(args) && (args.context != null || args.mode != null) ? args as HotlistGoArgs : undefined;
+      return { kind: "needsHotlist", ...(pickerArgs ? { args: pickerArgs } : {}) };
     }
     // Chord bindings for mkdir/create omit the name; the shell prompts first.
     if (requiresNamePrompt(id)) {
@@ -330,7 +336,7 @@ export class ChordResolver {
     }
     // Alt+F7 opens the find panel; only the panel's form dispatches
     // find.start (see overlays/routing.ts, opensFindPanelWithoutExecute).
-    if (opensFindPanelWithoutExecute(id, isRecord(args) ? args : undefined)) {
+    if (opensFindPanelWithoutExecute(id, isRecord(args) ? args : undefined) || opensQuickMenuWithoutExecute(id, args)) {
       delivery?.release();
       return { kind: "executed", id };
     }
@@ -351,7 +357,7 @@ export class ChordResolver {
       return await outcome;
     }
     delivery?.release();
-    return await this.#executeResolved(id, record, undefined, true, bindingChord);
+    return await this.#executeResolved(id, args, undefined, true, bindingChord);
   }
 
   #clearHeldThrough(generation: number): void {
@@ -497,22 +503,39 @@ export class ChordResolver {
 
   async #executeResolved(
     id: string,
-    args: Record<string, unknown> | undefined,
+    args: unknown,
     rows?: number,
     preview = true,
     bindingChord?: string,
   ): Promise<FeedOutcome> {
+    let favoriteArgs: HotlistGoArgs | undefined;
+    let folderOperation: number | undefined;
     try {
-      if (preview) {
-        this.#onWillExecute?.(id, rows, false, undefined, paneFromArgs(args));
+      favoriteArgs = targetedFavoriteArgs(id, args);
+      if (favoriteArgs) {
+        // Omitted context belongs to core's one capture at dispatch. Preserve
+        // stored args verbatim; supplied captures are already explicit.
+        folderOperation = ++this.#folderOperation;
       }
-      await execute(id, args, bindingChord);
-      const pane = paneFromArgs(args);
+      if (preview) {
+        this.#onWillExecute?.(id, rows, false, undefined, paneFromArgs(isRecord(args) ? args : undefined));
+      }
+      const response = await execute(id, args, bindingChord);
+      // Dispatch owns the short queue turn; provider/connection polling stays
+      // outside it so another key or modal can run while this intent is held.
+      const folderOpen = response && "FolderOpen" in response
+        ? await waitForFolderOpen(response.FolderOpen, undefined, progress => {
+          if (favoriteArgs && folderOperation === this.#folderOperation) this.#onFolderOpenProgress?.(progress, favoriteArgs);
+        }) : undefined;
+      const pane = favoriteArgs?.context
+        ? (favoriteArgs.mode === "other" || favoriteArgs.mode === "other_new_tab" ? favoriteArgs.context.other.pane : favoriteArgs.context.source.pane)
+        : paneFromArgs(isRecord(args) ? args : undefined);
       return {
         kind: "executed",
         id,
         ...(pane === undefined ? {} : { pane }),
         ...(rows === undefined ? {} : { rows }),
+        ...(folderOpen ? { folderOpen } : {}),
       };
     } catch (err) {
       const target = confirmableDeleteCommand(id) ? confirmationRequiredTarget(err) : null;
@@ -520,12 +543,17 @@ export class ChordResolver {
         this.#lastConfirmationReason = confirmationRequiredReason(err);
         return { kind: "needsConfirmation", id, target };
       }
-      const pane = paneFromArgs(args);
+      const pane = favoriteArgs?.context?.source.pane ?? paneFromArgs(isRecord(args) ? args : undefined);
+      const message = err instanceof Error ? err.message : String(err);
       return {
         kind: "failed",
-        message: err instanceof Error ? err.message : String(err),
+        message: favoriteArgs && bindingChord && !message.startsWith(`Shortcut \`${bindingChord}\`:`)
+          ? `Shortcut \`${bindingChord}\`: ${message}` : message,
         ...(pane === undefined ? {} : { pane }),
+        ...(favoriteArgs ? { favoriteArgs, ...(err instanceof CoreError ? { error: err } : {}) } : {}),
       };
+    } finally {
+      if (favoriteArgs && folderOperation === this.#folderOperation) this.#onFolderOpenProgress?.(null, favoriteArgs);
     }
   }
 
@@ -541,7 +569,7 @@ export class ChordResolver {
     const { id, args } = resolution.Command;
     const record = this.#withPageRows(id, isRecord(args) ? args : undefined);
     return {
-      resolution: { Command: { id, args: record } },
+      resolution: { Command: { id, args: isPageCommand(id) ? record : args } },
       cacheableMovement: isCursorMovementCommand(id),
     };
   }

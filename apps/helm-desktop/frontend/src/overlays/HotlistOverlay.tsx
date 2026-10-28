@@ -12,6 +12,8 @@ import { closeShellDialog } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
 import { FolderPickerController, FOLDER_SOURCES, folderDisplayPath, folderRowAction, folderRowSources, isExplicitFolderPath, type FolderPickerState } from "./folderPicker";
 import { captureFolderContext } from "./hotlist";
+import { pickerBindings } from "./pickerHint";
+import { loadFolderConnectionOptions } from "./folderConnectionOptions";
 import { loadPaletteCommands } from "./palette";
 import { pickerDestination, pickerFileSource } from "./pickerTransfer";
 import { loadPickerBindings, PickerTransferKeys } from "./pickerBindings";
@@ -19,6 +21,7 @@ import { chordFromEvent } from "../keys/chord";
 import "../styles/favorites.css";
 
 export interface HotlistOverlayProps {
+  onRegistryChange?: () => void;
   /** Changes when the shell refreshes its registry after a keymap edit. */
   keymapRevision?: unknown;
   pane?: PaneSide;
@@ -26,6 +29,7 @@ export interface HotlistOverlayProps {
   initialManage?: boolean;
   initialFeedback?: FavoriteMutationResult;
   initialAdd?: boolean;
+  initialMode?: FolderOpenMode;
   onConfirm: (transferPane?: PaneSide) => void;
   onCancel: () => void;
   onLocations?: (pane: PaneSide) => void;
@@ -162,7 +166,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   onMount(() => {
     dialog?.showModal(); search?.focus(); position();
     void loadPaletteCommands("hotlist.go").then(commands => {
-      if (alive) setBinding(commands.find(command => command.id === "hotlist.go")?.bindings.join(" / ") ?? "");
+      if (alive) setBinding(pickerBindings(commands.find(command => command.id === "hotlist.go")).join(" / "));
     }).catch(() => {}); // Optional hints do not determine command behavior.
     window.addEventListener("resize", position);
     const observer = new ResizeObserver(position);
@@ -235,7 +239,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     if (!canOpen() || !controller) return;
     setMenu(false); setActionError(null);
     const destination = explicit() ? { target: selectedDestination()!.target } : undefined;
-    const result = await controller.activate(mode, destination);
+    const result = await controller.activate(mode ?? props.initialMode, destination);
     if (result && alive && dialog?.open) { confirmed = true; close(); }
   }
   async function addCurrent() {
@@ -283,13 +287,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     const attempt = state().progress?.connection_attempt;
     if (attempt == null || busy()) return;
     try {
-      const result = await query({ ConnectionAttempt: { attempt } });
-      if (!("ConnectionAttempt" in result) || !result.ConnectionAttempt) throw new Error("This sign-in is no longer available. Open the folder again.");
-      const endpoint = result.ConnectionAttempt.endpoint;
-      const draft: NetworkLocationDraft = endpoint.kind === "sftp"
-        ? { type: "sftp", intent: "connect", nickname: endpoint.host, host: endpoint.host, port: endpoint.port, username: endpoint.username, remote_root: endpoint.remote_root ?? "/", auto_reconnect: false }
-        : { type: "smb", intent: "connect", host: endpoint.host, share: endpoint.share ?? "", auto_reconnect: false };
-      setReconnect({ draft, attempt });
+      setReconnect(await loadFolderConnectionOptions(attempt));
     } catch (error) { setActionError(error instanceof Error ? error.message : String(error)); }
   }
   async function retryOpen() {
@@ -458,6 +456,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
       </footer>
     </dialog>
     <Show when={manager()}>{edit => <FavoritesManagerOverlay initialId={edit().id} initialDraft={edit().draft} context={context() ?? undefined}
+      onRegistryChange={props.onRegistryChange}
       onSaved={result => { setFeedback(result); setUnsavedFavorite(null); setPendingFavorite(null); setActionError(null); }}
       onClose={() => { setManager(null); void controller?.refresh(); void refreshCurrent(); search?.focus(); }} />}</Show>
     <Show when={remoteDraft()}>{draft => <AddNetworkLocationOverlay initialDraft={networkDraft(draft())} pane={context()?.source.pane}

@@ -75,13 +75,30 @@ export class CoreCommandGateway {
     return this.#enqueue((raw) => raw(command));
   }
 
-  execute(id: string, args?: Record<string, unknown>, bindingChord?: string): Promise<QueryResult | null> {
-    if ((id === "file.copy" || id === "file.move") && args?.destination == null) {
+  /** Keep a favorite replacement's new binding and old reset in one queue turn. */
+  rebindFavoriteShortcut(chord: string, id: string, previousChord?: string): Promise<{ resetError: string | null }> {
+    return this.#enqueue(async raw => {
+      const result = await raw({ RebindKey: { chord, command: "hotlist.go", args: { id } } });
+      if (!result || !("KeymapRebound" in result)) throw new Error("Expected a persisted shortcut receipt.");
+      if (previousChord && previousChord !== chord) {
+        try { await raw({ ResetKeymap: { chord: previousChord } }); }
+        catch (error) { return { resetError: error instanceof Error ? error.message : String(error) }; }
+      }
+      return { resetError: null };
+    });
+  }
+
+  execute(id: string, args?: unknown, bindingChord?: string): Promise<QueryResult | null> {
+    const record = typeof args === "object" && args !== null ? args as Record<string, unknown> : undefined;
+    if ((id === "file.copy" || id === "file.move") && record?.destination == null) {
       return this.transfers.open(id === "file.copy" ? "Copy" : "Move");
     }
     return trackStarting(id, this.dispatch({ Execute: {
       id,
-      ...(args === undefined ? {} : { args }),
+      // Execute's Value wire accepts arbitrary JSON, including invalid values
+      // returned by an opaque user binding. Preserve it for core's validator;
+      // the schema generator currently describes Value as an object.
+      ...(args === undefined ? {} : { args: args as Record<string, unknown> }),
       ...(bindingChord === undefined ? {} : { binding_chord: bindingChord }),
     } }));
   }
@@ -196,4 +213,5 @@ function activeTab(workspace: WorkspaceSnapshot, pane: PaneSide): number {
 /** The sole production, workspace-wide gateway instance. */
 export const coreCommands = new CoreCommandGateway(sendCoreCommand);
 export const dispatch = coreCommands.dispatch.bind(coreCommands);
+export const rebindFavoriteShortcut = coreCommands.rebindFavoriteShortcut.bind(coreCommands);
 export const execute = coreCommands.execute.bind(coreCommands);

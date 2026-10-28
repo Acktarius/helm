@@ -18,6 +18,7 @@
 import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
+import { onFavoritesInvalidated } from "../events";
 import type { CommandInfo, QueryResult } from "../generated/api";
 import { closeShellDialog } from "./dialog";
 import { Glyph } from "./Glyph";
@@ -152,6 +153,10 @@ export function HelpOverlay(props: HelpOverlayProps) {
     autoFocused = doneRef ?? null;
     window.addEventListener("resize", onViewportResize);
     void loader.request();
+    let alive = true, unlisten: (() => void) | undefined;
+    void onFavoritesInvalidated(() => { if (alive) void loader.request(); })
+      .then(stop => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
+    onCleanup(() => { alive = false; unlisten?.(); });
   });
 
   onCleanup(() => {
@@ -309,6 +314,7 @@ export function HelpOverlay(props: HelpOverlayProps) {
             <p class="help-overlay__detail-line">
               {HELP_COMMAND_ID_LABEL}: <span class="help-overlay__detail-value">{entry.row.id}</span>
             </p>
+            <For each={entry.row.furtherBindings}>{binding => <p class="help-overlay__detail-line"><kbd>{binding}</kbd></p>}</For>
             <p class="help-overlay__detail-line">
               {HELP_CATEGORY_LABEL}:{" "}
               <span class="help-overlay__detail-value">{entry.row.rawCategory}</span>

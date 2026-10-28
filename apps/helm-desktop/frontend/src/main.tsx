@@ -90,11 +90,16 @@ import { ChordResolver, type ExecutedPane } from "./keys/resolver";
 import { fileTabSnapshot, paneRouteLabel } from "./paneRoutes";
 import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
+import { FavoritesQuickMenu } from "./overlays/FavoritesQuickMenu";
+import { FavoriteChordFeedback, type FavoriteChordFailure, type FavoriteChordProgress } from "./overlays/FavoriteChordFeedback";
+import { finishFavoriteChordOpen } from "./overlays/favoriteChordCompletion";
+import { shouldSuppressChords } from "./overlays/suppress";
 import { LocationsOverlay } from "./overlays/LocationsOverlay";
 import { AddNetworkLocationOverlay } from "./overlays/AddNetworkLocationOverlay";
 import { type NetworkLocationDraft } from "./overlays/addNetworkLocation";
 import { captureFolderContext, loadHotlist } from "./overlays/hotlist";
-import type { FavoriteMutationResult, FolderOpenContext } from "./generated/api";
+import { pickerBindingHint } from "./overlays/pickerHint";
+import type { FavoriteMutationResult, FolderOpenContext, FolderOpenMode, HotlistGoArgs } from "./generated/api";
 import { executePaletteCommand, loadPaletteCommands } from "./overlays/palette";
 import { PaletteOverlay } from "./overlays/PaletteOverlay";
 import { HelpOverlay } from "./overlays/HelpOverlay";
@@ -430,6 +435,7 @@ function Pane(props: {
   /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
   onDriveMenu: () => void;
   onFavorites: () => void;
+  favoritesPickerBinding?: string;
   /** Everything a Network/Server route body needs from the shell. */
   catalogue: {
     revision: number;
@@ -634,7 +640,10 @@ function Pane(props: {
         </For>
         <Show when={props.showQuickView || (activeTab() ? !fileTabSnapshot(activeTab()!) : true)}>
           <button type="button" class="tabstrip__new" data-testid={"pane-" + props.pane.side + "-favorites"}
-            aria-label={"Favorites for " + props.pane.side + " pane"} title="Favorites" onClick={props.onFavorites}>
+            aria-label={"Favorites for " + props.pane.side + " pane"} title={props.favoritesPickerBinding ? `Favorites (${props.favoritesPickerBinding})` : "Favorites"} onClick={props.onFavorites}
+            onKeyDown={event => {
+              if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === " " || event.key === "Enter")) event.stopPropagation();
+            }}>
             <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.star} /></svg>
             <svg class="panel__favorites-chevron" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.caretDown} /></svg>
           </button>
@@ -718,6 +727,7 @@ function Pane(props: {
                 side={props.pane.side}
                 onDriveMenu={props.onDriveMenu}
                 onFavorites={props.onFavorites}
+                favoritesPickerBinding={props.favoritesPickerBinding}
                 commandGateway={coreCommands}
                 refreshWorkspace={props.refreshWorkspace}
                 onRowClick={(index, modifiers) =>
@@ -988,8 +998,14 @@ function App(props: AppProps) {
   const [hotlistCapture, setHotlistCapture] = createSignal<Promise<FolderOpenContext>>();
   const [hotlistPane, setHotlistPane] = createSignal<PaneSide>();
   const [hotlistManage, setHotlistManage] = createSignal(false);
+  const [favoriteChordFailure, setFavoriteChordFailure] = createSignal<FavoriteChordFailure>();
+  const [favoriteChordProgress, setFavoriteChordProgress] = createSignal<FavoriteChordProgress>();
   const [hotlistFeedback, setHotlistFeedback] = createSignal<FavoriteMutationResult>();
   const [hotlistAdd, setHotlistAdd] = createSignal(false);
+  const [hotlistMode, setHotlistMode] = createSignal<FolderOpenMode>();
+  const [favoritesQuickMenu, setFavoritesQuickMenu] = createSignal<{
+    capture: Promise<FolderOpenContext>; origin: HTMLElement; anchor: () => DOMRect | undefined; initialFocus: "first" | "last";
+  }>();
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [locationsOpen, setLocationsOpen] = createSignal(false);
   const [networkLocationDraft, setNetworkLocationDraft] =
@@ -1377,6 +1393,9 @@ function App(props: AppProps) {
   }
   const resolver = new ChordResolver({
     captureShellAction: captureShellAction,
+    onFolderOpenProgress: (result, args) => {
+      setFavoriteChordProgress(result ? { result, args } : undefined);
+    },
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
     pageRows: (pane) => pageRows(pane ?? resolveActiveSide()),
@@ -4103,14 +4122,28 @@ function App(props: AppProps) {
     restore: () => helpFocus.restore(resolveActiveSide()),
   });
 
-  function openShellOverlayFor(id: string, pane?: ExecutedPane) {
+  function openFavoritesQuickMenu(invoker?: HTMLButtonElement, initialFocus: "first" | "last" = "first", pane?: PaneSide) {
+    if (favoritesQuickMenu()) { setFavoritesQuickMenu(undefined); return; }
+    resolver.reset();
+    let capturedSide = pane ?? resolveActiveSide();
+    const capture = captureFolderContext(pane).then(context => { capturedSide = context.source.pane; return context; });
+    const active = document.activeElement;
+    const origin = invoker ?? (active instanceof HTMLElement && active !== document.body ? active
+      : document.querySelector<HTMLElement>(`[data-testid="${paneRowsTestId(capturedSide)}"]`) ?? document.body);
+    setFavoritesQuickMenu({ capture, origin, initialFocus, anchor: () => invoker?.getBoundingClientRect()
+      ?? document.querySelector<HTMLElement>(`.pane[data-side="${capturedSide}"] .tabstrip`)?.getBoundingClientRect() });
+  }
+
+  function openShellOverlayFor(id: string, pane?: ExecutedPane, pickerArgs?: HotlistGoArgs) {
     routeExecutedShellOverlay(id, (target) => {
       if (target === "palette") setPaletteOpen(true);
       else if (target === "history") setHistoryOpen(true);
+      else if (target === "favorites-quick-menu") openFavoritesQuickMenu(undefined, "first", pane);
       else if (target === "hotlist") {
         setHotlistAdd(false);
         setHotlistPane(pane);
-        setHotlistCapture(() => captureFolderContext(pane));
+        setHotlistCapture(() => pickerArgs?.context ? Promise.resolve(pickerArgs.context) : captureFolderContext(pane));
+        setHotlistMode(pickerArgs?.mode);
         setHotlistManage(id === "hotlist.manage_open");
         setHotlistOpen(true);
       }
@@ -4371,8 +4404,9 @@ function App(props: AppProps) {
       focusPaneRows(resolveActiveSide());
       return;
     }
-    // UI entry-point no-ops + hotlist.go + view.open: shell opens the overlay.
-    openShellOverlayFor(id, pane);
+    // Picker-only Go invocations were intercepted before Execute. A completed
+    // targeted Go is navigation and must not reopen the picker afterward.
+    if (id !== "hotlist.go") openShellOverlayFor(id, pane);
   }
 
   /**
@@ -4846,29 +4880,32 @@ function App(props: AppProps) {
    * confirm-prompt's chord suppression are decisions a `.tsx` cannot have
    * tests for. What stays here is only the shell's own effects.
    */
+  const overlayChordState = () => ({
+    confirmDeleteOpen: confirmDeleteGate.pending() !== null,
+    introOpen: introOpen(),
+    namePromptOpen: namePromptId() != null,
+    paletteOpen: paletteOpen(),
+    helpOpen: helpOpen(),
+    hotlistOpen: hotlistOpen(),
+    favoritesQuickMenuOpen: favoritesQuickMenu() !== undefined,
+    historyOpen: historyOpen(),
+    locationsOpen: locationsOpen(),
+    addNetworkLocationOpen: networkLocationDraft() != null,
+    settingsOpen: settingsOpen(),
+    settingsMenuOpen: settingsMenuOpen(),
+    helpHandoffActive: helpHandoffOpen(),
+    viewerOpen: viewerOpen(),
+    findOpen: findOpen(),
+    multiRenameOpen: multiRenameOpen(),
+    connectionsOpen: connectionsOpen(),
+    fileToolOpen: fileToolPurpose() != null,
+    contextMenuOpen: contextMenuIntent() != null,
+    transferDetailsOpen: queue.detailsJobId() != null,
+    transferRequestOpen: coreCommands.transfers.state() != null,
+  });
   async function onKeyDown(event: KeyboardEvent) {
     await routeKeyDown(event, {
-      overlays: () => ({
-        introOpen: introOpen(),
-        namePromptOpen: namePromptId() != null,
-        paletteOpen: paletteOpen(),
-        helpOpen: helpOpen(),
-        hotlistOpen: hotlistOpen(),
-        historyOpen: historyOpen(),
-        locationsOpen: locationsOpen(),
-        addNetworkLocationOpen: networkLocationDraft() != null,
-        settingsOpen: settingsOpen(),
-        settingsMenuOpen: settingsMenuOpen(),
-        helpHandoffActive: helpHandoffOpen(),
-        viewerOpen: viewerOpen(),
-        findOpen: findOpen(),
-        multiRenameOpen: multiRenameOpen(),
-        connectionsOpen: connectionsOpen(),
-        fileToolOpen: fileToolPurpose() != null,
-        contextMenuOpen: contextMenuIntent() != null,
-        transferDetailsOpen: queue.detailsJobId() != null,
-        transferRequestOpen: coreCommands.transfers.state() != null,
-      }),
+      overlays: overlayChordState,
       activeTab: activeTabId,
       gate: confirmDeleteGate,
       feed: (keyEvent) => resolver.feed(keyEvent),
@@ -4882,7 +4919,13 @@ function App(props: AppProps) {
       isQuickViewPreviewFocused: (keyEvent) => isQuickViewPreviewFocusTarget(keyEvent.target),
       restoreQuickViewFocus: () => focusPaneRows(resolveActiveSide()),
       setPending,
-      onExecuted: (id, pane) => handleExecutedCommand(id, pane),
+      onExecuted: (id, pane, _rows, folderOpen) => {
+        if (!folderOpen) { handleExecutedCommand(id, pane); return; }
+        setFavoriteChordFailure(undefined);
+        handleExecutedCommand(id, pane, { refresh: false });
+        void finishFavoriteChordOpen(folderOpen, { refresh: refetch, focus: focusPaneRows,
+          overlayOwnsFocus: () => shouldSuppressChords(overlayChordState()) }).catch(error => setMessage(String(error)));
+      },
       onNeedsName: (id) => {
         setMessage(null);
         setNamePromptId(id);
@@ -4893,16 +4936,17 @@ function App(props: AppProps) {
         setMessage(null);
         openInlineRenameFromChrome();
       },
-      onNeedsHotlist: () => {
+      onNeedsHotlist: (args) => {
         setMessage(null);
-        openShellOverlayFor("hotlist.go");
+        openShellOverlayFor("hotlist.go", undefined, args);
       },
       // A failed dispatch never lands the landing a previewed cursor step
       // promised — drop the preview so the highlight falls back to core's
       // authoritative cursor instead of waiting for it (ADR-0079).
-      onFailed: (message, pane) => {
-        discardCursorPreview(pane ?? resolveActiveSide());
+      onFailed: (message, pane, error, args) => {
+        if (!args) discardCursorPreview(pane ?? resolveActiveSide());
         setMessage(message);
+        setFavoriteChordFailure(error && args ? { error, args } : undefined);
       },
       onUnbound: () => setMessage(null),
     });
@@ -5257,6 +5301,9 @@ function App(props: AppProps) {
         }}
         onMenuOpenChange={setSettingsMenuOpen}
         onThemeLateError={setMessage}
+        onOpenQuickMenu={(invoker, edge) => openFavoritesQuickMenu(invoker, edge)}
+        quickMenuOpen={favoritesQuickMenu() !== undefined}
+        favoritesPickerOpen={hotlistOpen()}
         backCommandId="nav.history_back"
         forwardCommandId="nav.history_forward"
         upCommandId="nav.parent"
@@ -5266,6 +5313,16 @@ function App(props: AppProps) {
         findCommandId="find.start"
       />
       <FavoriteDropMenu snapshot={favoriteDropSnapshot()} controller={favoriteDropMenu} />
+      <Show when={favoritesQuickMenu()}>{request => <FavoritesQuickMenu
+        onRegistryChange={() => void refetchCommands()}
+        capture={request().capture} origin={request().origin} anchor={request().anchor} initialFocus={request().initialFocus}
+        onDismiss={() => setFavoritesQuickMenu(undefined)}
+        onMore={context => {
+          setHotlistAdd(false); setHotlistManage(false); setHotlistMode(undefined); setHotlistFeedback(undefined);
+          setHotlistPane(context.source.pane); setHotlistCapture(() => Promise.resolve(context)); setHotlistOpen(true);
+        }}
+        onOpened={pane => { void Promise.resolve(refetch()).then(() => focusPaneRows(pane)); }}
+      />}</Show>
       <Show when={favoriteDropFeedback()}>{text => <div class="favorite-drop-feedback" role="status">{text()}</div>}</Show>
       {/* Native `<dialog>` renders in the top layer regardless of DOM
           position (D8) — mounted here, once, only while `introOpen()`. */}
@@ -5302,6 +5359,7 @@ function App(props: AppProps) {
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("left")}
                   onFavorites={() => { setHotlistFeedback(undefined); openShellOverlayFor("hotlist.go", "left"); }}
+                  favoritesPickerBinding={pickerBindingHint(fnBarCommands() ?? [])}
                   catalogue={catalogueShell}
                   recovery={recoveryShell}
                   refreshWorkspace={refreshWorkspaceForChrome}
@@ -5355,6 +5413,7 @@ function App(props: AppProps) {
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("right")}
                   onFavorites={() => { setHotlistFeedback(undefined); openShellOverlayFor("hotlist.go", "right"); }}
+                  favoritesPickerBinding={pickerBindingHint(fnBarCommands() ?? [])}
                   catalogue={catalogueShell}
                   recovery={recoveryShell}
                   refreshWorkspace={refreshWorkspaceForChrome}
@@ -5503,16 +5562,18 @@ function App(props: AppProps) {
         />
       </Show>
       <Show when={droppedFavoriteState() !== null}>
-        <DroppedFavoriteOverlay controller={droppedFavoriteOffer} state={droppedFavoriteState()} />
+        <DroppedFavoriteOverlay controller={droppedFavoriteOffer} state={droppedFavoriteState()} onRegistryChange={() => void refetchCommands()} />
       </Show>
       <Show when={hotlistOpen()}>
         <HotlistOverlay
+          onRegistryChange={() => void refetchCommands()}
           keymapRevision={fnBarCommands()}
           pane={hotlistPane()}
           capture={hotlistCapture()}
           initialManage={hotlistManage()}
           initialFeedback={hotlistFeedback()}
           initialAdd={hotlistAdd()}
+          initialMode={hotlistMode()}
           onLocations={(pane) => void driveMenuFor(pane).catch(error => setMessage(String(error)))}
           onConfirm={(transferPane) => {
             setHotlistOpen(false);
@@ -5955,6 +6016,10 @@ function App(props: AppProps) {
           <span class="statusbar__pending">{pending().join(", ")}, …</span>
         </Show>
         <Show when={message()}>{(text) => <span class="statusbar__error">{text()}</span>}</Show>
+        <FavoriteChordFeedback failure={favoriteChordFailure()} progress={favoriteChordProgress()}
+          onRegistryChange={() => void refetchCommands()} onRepaired={id => {
+            if (favoriteChordFailure()?.args.id === id) { setFavoriteChordFailure(undefined); setMessage(null); }
+          }} />
       </footer>
     </div>
   );

@@ -55,12 +55,12 @@
 
 ## 5. Desktop: split button, quick menu, entrance state, Help, Settings and manager
 
-- [ ] 5.1 Implement the Favorites split button. The body keeps `toolbar-hotlist-go` and `hotlist.go`; the chevron gets `toolbar-hotlist-quick-menu` and menu-button ARIA. Split the padding as 8/2 and 2/8 px so the rest-state geometry is unchanged. Give each half its own hover, focus and expanded state. Use a chevron class that the 24rem stage does not hide. Verify with updates to:
+- [x] 5.1 Implement the Favorites split button. The body keeps `toolbar-hotlist-go` and `hotlist.go`; the chevron gets `toolbar-hotlist-quick-menu` and menu-button ARIA. Split the padding as 8/2 and 2/8 px so the rest-state geometry is unchanged. Give each half its own hover, focus and expanded state. Use a chevron class that the 24rem stage does not hide. Verify with updates to:
   - `toolbarWidthAdaptation.source.test.ts`: the split-button term, a narrowest-stage floor of 287px or less against 384px, and the labelled tag count;
   - the `shellFocusOrder` source test, with the body before the chevron;
   - the `toolbar:chevron` note in `foundationCompare.ts`.
-- [ ] 5.2 Make picker routing argument-aware in `overlays/hotlist.ts` and `keys/resolver.ts`. Take picker key hints from argument-free chords in the toolbar, palette and pane entrance. Verify that the task 1.3 regressions now pass, and that `Ctrl+D` still opens the picker.
-- [ ] 5.3 Build the quick-menu overlay from the core view:
+- [x] 5.2 Make picker routing argument-aware in `overlays/hotlist.ts` and `keys/resolver.ts`. Take picker key hints from argument-free chords in the toolbar, palette and pane entrance. Verify that the task 1.3 regressions now pass, and that `Ctrl+D` still opens the picker.
+- [x] 5.3 Build the quick-menu overlay from the core view:
   - `role="menu"`, section groups and separators, and `aria-keyshortcuts` for digits;
   - Arrow/Home/End/Enter/Space navigation, digit activation beyond the cap, and non-activating letter type-ahead that skips digits;
   - Escape and Tab behavior, and outside-press dismissal with no background activation;
@@ -69,26 +69,26 @@
   - empty and unavailable states, clamped between 16 and 28rem.
 
   Verify with unit and DOM tests.
-- [ ] 5.4 Add native acceptance on the existing harness, with Windows WebView2 in development and Linux WebKitGTK Playwright in CI. It covers opening by mouse and keyboard, a two-click navigation asserting the destination listing, a digit beyond the cap, More…, Escape focus return, the narrowest stage, and no chord leakage. Separately, audit the OS-intercepted chords on each host and record the tables that feed the preview warnings. Verify with passing specs and the recorded audit.
-- [ ] 5.5 Render the saved-folder state in 8b's per-pane entrance: filled star plus the label at 12rem, and only the star below the 30rem container threshold. Add the accessible-name suffix and the tooltip with up to 3 further labels. Verify with source tests and a native test showing that clicking a saved folder's entrance opens the picker for that pane, with its normal selection, and leaves the store revision unchanged.
-- [ ] 5.6 Add favorite-chord rows to Keyboard Help (8 inline, the rest under Details, search by label) and to the Settings Keymap section (target state, Remove shortcut, Change). Add the manager's Keyboard shortcut field: capture, preview confirmation, immediate persistence independent of the draft, disabled for unsaved favorites, and chords named in removal feedback. Verify with unit tests and a native round trip showing a displacement warning before confirmation and Help listing `Alt+Shift+H → Helm`.
+- [x] 5.4 Add native acceptance on the existing harness, with Windows WebView2 in development and Linux WebKitGTK Playwright in CI. It covers opening by mouse and keyboard, a two-click navigation asserting the destination listing, a digit beyond the cap, More…, Escape focus return, the narrowest stage, and no chord leakage. Separately, audit the OS-intercepted chords on each host and record the tables that feed the preview warnings. Verify with passing specs and the recorded audit.
+- [x] 5.5 Render the saved-folder state in 8b's per-pane entrance: filled star plus the label at 12rem, and only the star below the 30rem container threshold. Add the accessible-name suffix and the tooltip with up to 3 further labels. Verify with source tests and a native test showing that clicking a saved folder's entrance opens the picker for that pane, with its normal selection, and leaves the store revision unchanged.
+- [x] 5.6 Add favorite-chord rows to Keyboard Help (8 inline, the rest under Details, search by label) and to the Settings Keymap section (target state, Remove shortcut, Change). Add the manager's Keyboard shortcut field: capture, preview confirmation, immediate persistence independent of the draft, disabled for unsaved favorites, and chords named in removal feedback. Verify with unit tests and a native round trip showing a displacement warning before confirmation and Help listing `Alt+Shift+H → Helm`.
 - [ ] 5.7 Capture the toolbar at rest and verify it matches the pre-change toolbar in Daylight and Night. Also capture the hover, focus and expanded halves, the 52rem and 24rem stages, 1280×800 and 1024×768, 25/50/75 splits, enlarged UI, high DPI and reduced motion. Include the entrance in its saved and narrow states and the quick menu in its empty, large and unavailable states. Record the interaction-state note for VISUAL-CONTRACT.md and obtain user visual acceptance before creating any golden.
 
 ## 6. TUI consumers (on order 9's presentation)
 
-- [ ] 6.1 Open the quick menu from `hotlist.quick_menu` via Ctrl+P or a user binding, anchored at the active pane header and built from the core view with order 9's menu conventions. Verify with a PTY test in which a digit opens a slotted favorite and the real listing is asserted, a resize that keeps focus identity, and a parity check against the CLI quick-menu output for the same store.
-- [ ] 6.2 Add the header saved-folder marker with order 9's glyph fallback and truncation. Dispatch favorite chords without opening the picker. Show favorite chords in terminal help, with missing, unavailable and terminal-displaced states. Verify with cell snapshots at 80 and 120 columns and a PTY test that presses a favorite chord from the shared `keymap.toml`.
+- [x] 6.1 Open the quick menu from `hotlist.quick_menu` via Ctrl+P or a user binding, anchored at the active pane header and built from the core view with order 9's menu conventions. Verify with a PTY test in which a digit opens a slotted favorite and the real listing is asserted, a resize that keeps focus identity, and a parity check against the CLI quick-menu output for the same store.
+- [x] 6.2 Add the header saved-folder marker with order 9's glyph fallback and truncation. Dispatch favorite chords without opening the picker. Show favorite chords in terminal help, with missing, unavailable and terminal-displaced states. Verify with cell snapshots at 80 and 120 columns and a PTY test that presses a favorite chord from the shared `keymap.toml`.
 
 ## 7. Documentation, examples and planning records
 
-- [ ] 7.1 Update the documentation:
+- [x] 7.1 Update the documentation:
   - `docs/user-guide.md`: the split button, the quick menu and its digits, the saved-folder star, and favorite shortcuts;
   - `docs/running-helm.md`: the new CLI directives;
   - `docs/tc-migration.md`: TC's Ctrl+D menu mapped to Helm's quick menu, and TC hotlist hotkeys mapped to favorite shortcuts;
   - the keymap documentation: a `keymap.toml` favorite-binding example, the missing-target behavior, the conflict audit and the recovery through `keymap reset --chord`.
 
   Verify with the existing documentation source tests, or add a source test asserting the new sections.
-- [ ] 7.2 Record the split-button interaction state in `design/workspace-refresh/VISUAL-CONTRACT.md`. Update the F2 row's status in FAVORITES.md, PLAN and AGENT-INDEX links, and confirm that `hotlist.toml.example` needs no schema change. Verify by review of the documentation diff.
+- [x] 7.2 Record the split-button interaction state in `design/workspace-refresh/VISUAL-CONTRACT.md`. Update the F2 row's status in FAVORITES.md, PLAN and AGENT-INDEX links, and confirm that `hotlist.toml.example` needs no schema change. Verify by review of the documentation diff.
 
 ## 8. Verify, measure and finish
 

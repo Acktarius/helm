@@ -51,10 +51,13 @@
  * use — see `SettingsOverlay.tsx`'s header for why each control owns its own
  * handler.
  */
-import { createEffect, createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { onFavoritesInvalidated } from "../events";
 
 import type { CommandInfo, KeymapPreset } from "../generated/api";
 import { Glyph } from "./Glyph";
+import { FavoriteShortcutField } from "./FavoriteShortcutField";
+import { bindingDescription, commandBindingDetails, favoriteBindingId, favoriteBindingLabel, favoriteBindings } from "./favoriteBindings";
 import {
   formatKeymapBindings,
   formatRebindNotice,
@@ -123,6 +126,10 @@ export function KeymapSection(props: KeymapSectionProps) {
   });
 
   onMount(() => {
+    let alive = true, unlisten: (() => void) | undefined;
+    void onFavoritesInvalidated(() => { if (alive) void controller.refresh().catch(error => setError(error instanceof Error ? error.message : String(error))); })
+      .then(stop => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
+    onCleanup(() => { alive = false; unlisten?.(); });
     // Both reads are fresh queries, not signals seeded with a default: the
     // listing must be the keymap actually in effect (overrides included) and
     // the preset must be the one on disk, however it was last changed.
@@ -360,7 +367,7 @@ export function KeymapSection(props: KeymapSectionProps) {
                   classList={{ "shell-overlay__row--active": index() === highlightIndex() }}
                   role="option"
                   aria-selected={index() === highlightIndex()}
-                  aria-label={`${command.title}: ${formatKeymapBindings(command.bindings)}`}
+                  aria-label={`${command.title}: ${formatKeymapBindings(commandBindingDetails(command).map(bindingDescription))}`}
                   data-testid={`keymap-command-${command.id}`}
                   onClick={() => controller.select(index())}
                 >
@@ -378,7 +385,7 @@ export function KeymapSection(props: KeymapSectionProps) {
                       fallback={<span class="keymap-command__unbound">unbound</span>}
                     >
                       <For each={command.bindings}>
-                        {(chord) => <kbd class="keymap-kbd">{chord}</kbd>}
+                        {(chord) => <kbd class="keymap-kbd">{bindingDescription(commandBindingDetails(command).find(binding => binding.chord === chord) ?? { chord, args: null })}</kbd>}
                       </For>
                     </Show>
                   </span>
@@ -402,7 +409,7 @@ export function KeymapSection(props: KeymapSectionProps) {
                           <span class="keymap-actions__title">{command().title}</span>
                           <span class="keymap-actions__chips">
                             <For
-                              each={command().bindings}
+                              each={command().bindings.filter(chord => !favoriteBindings(command()).some(binding => binding.chord === chord))}
                               fallback={<span class="keymap-command__unbound">no shortcut yet</span>}
                             >
                               {(chord) => (
@@ -432,6 +439,13 @@ export function KeymapSection(props: KeymapSectionProps) {
                               )}
                             </For>
                           </span>
+                          <For each={favoriteBindings(command())}>{binding => <div class="keymap-favorite-binding">
+                            <span>{favoriteBindingLabel(binding.target)}</span>
+                            <FavoriteShortcutField favoriteId={favoriteBindingId(binding)} name={favoriteBindingLabel(binding.target)}
+                              bindings={[binding.chord]} allowAdd={false} trackWrite={props.trackWrite} onWritten={async () => {
+                                props.onRegistryChange(); await controller.refresh();
+                              }} />
+                          </div>}</For>
                         </>
                       )}
                     </Show>

@@ -39,6 +39,7 @@ use crate::settings_file::resolve_settings_store;
 /// Tauri's runtime, away from GTK; listing work runs on core workers.
 pub struct ShellState {
     inner: Mutex<Inner>,
+    favorites_notifier: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(feature = "e2e-testing")]
     listing_stall_fault: Option<crate::listing_stall_autorun::ListingStallFault>,
     /// Resolved queue directory after a successful prepare, if any.
@@ -479,6 +480,7 @@ impl ShellState {
             .map_err(|err| ShellError::Startup(err.to_string()))?;
 
         Ok(Self {
+            favorites_notifier: Mutex::new(None),
             inner: Mutex::new(Inner {
                 workspace,
                 registry,
@@ -594,6 +596,11 @@ impl ShellState {
         lock(&self.inner).workspace.set_system_opener(opener);
     }
 
+    /// Install the shell's existing favorites-channel emitter.
+    pub(crate) fn set_favorites_notifier(&self, notify: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.favorites_notifier) = Some(notify);
+    }
+
     /// Run `f` against the workspace mutably — the command path.
     ///
     /// Takes `command` by value (rather than leaving it to `f`'s closure
@@ -632,7 +639,9 @@ impl ShellState {
         f: impl FnOnce(&mut Workspace, &Registry<Workspace>, &Keymap, Command) -> T,
     ) -> T {
         let recompose_after = command_mutates_keymap(&command);
-        let (result, pending) = {
+        let observes_favorites =
+            matches!(&command, Command::Execute { id, .. } if id.starts_with("hotlist."));
+        let (result, pending, favorites_changed) = {
             let mut inner = lock(&self.inner);
             let Inner {
                 workspace,
@@ -640,10 +649,22 @@ impl ShellState {
                 keymap,
                 ..
             } = &mut *inner;
+            // Cached, bounded metadata only, on favorite commands only. This
+            // observes publication and diagnostic transitions, including a
+            // refused write that discovers a broken external store.
+            let before = observes_favorites.then(|| workspace.hotlist_window(0, 0, None).ok());
             let result = f(workspace, registry, keymap, command);
+            let favorites_changed =
+                before.is_some_and(|before| before != workspace.hotlist_window(0, 0, None).ok());
             let pending = workspace.take_pending_executable_launch();
-            (result, pending)
+            (result, pending, favorites_changed)
         };
+        if favorites_changed {
+            let notify = lock(&self.favorites_notifier).clone();
+            if let Some(notify) = notify {
+                notify();
+            }
+        }
         if recompose_after {
             self.recompose_keymap();
         }

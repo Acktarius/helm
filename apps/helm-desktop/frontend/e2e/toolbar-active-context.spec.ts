@@ -50,9 +50,9 @@ test.afterAll(async () => {
 });
 
 /**
- * Every `path` the isolated hotlist store holds (`HELM_HOTLIST_FILE`, pinned by
- * `startDesktopWithFixture`). Accepts TOML basic and literal strings; a
- * missing file is an empty hotlist.
+ * Decode this fixture's serialized v2 local text targets independently of the
+ * running app's cache. This is deliberately a strict fixture projection, not
+ * a general TOML parser. A missing file is an empty hotlist.
  */
 async function savedHotlistPaths(): Promise<string[]> {
   let text: string;
@@ -61,9 +61,21 @@ async function savedHotlistPaths(): Promise<string[]> {
   } catch {
     return [];
   }
-  return [...text.matchAll(/^\s*path\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/gm)].map((m) =>
-    m[1] !== undefined ? (JSON.parse(`"${m[1]}"`) as string) : m[2]!,
-  );
+  expect(/^\s*version\s*=\s*2\s*$/m.test(text), "the actual disk document must be v2").toBe(true);
+  return text.split(/^\s*\[\[favorite\]\]\s*$/m).slice(1).map(block => {
+    const targetStart = block.indexOf("[favorite.target]");
+    expect(targetStart).toBeGreaterThanOrEqual(0);
+    const target = block.slice(targetStart);
+    const kinds = [...target.matchAll(/^\s*kind\s*=\s*"([^"]+)"\s*$/gm)].map(match => match[1]);
+    expect(kinds[0]).toBe("local");
+    expect(kinds.slice(1).every(kind => kind === "text")).toBe(true);
+    const segments = [...target.matchAll(/^\s*value\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*$/gm)].map(match =>
+      match[1]!.startsWith('"') ? JSON.parse(match[1]!) as string : match[1]!.slice(1, -1),
+    );
+    expect(segments.length).toBeGreaterThan(0);
+    expect(segments).toHaveLength(kinds.length - 1);
+    return resolve("/", ...segments);
+  });
 }
 
 test.describe("toolbar actions follow the active pane in the real product", () => {
@@ -107,11 +119,16 @@ test.describe("toolbar actions follow the active pane in the real product", () =
     expect(await savedHotlistPaths(), "the fixture must start with an empty hotlist").toEqual([]);
 
     await page.getByTestId("toolbar-hotlist-go").click();
-    const hotlist = page.locator('dialog[aria-label="Favorites"]');
+    const hotlist = page.getByTestId("favorites-picker");
     await expect(hotlist, "the toolbar must open the shared Favorites picker").toBeVisible({
       timeout: ASSERT_TIMEOUT_MS,
     });
-    await hotlist.locator("button", { hasText: "Add current" }).click();
+    await page.waitForSelector('[data-testid="favorites-search"]:not(:disabled)', ASSERT_TIMEOUT_MS);
+    const addCurrent = hotlist.locator(".favorites-picker__actions > button.shell-overlay__btn");
+    await expect(addCurrent).toHaveCount(1);
+    await expect(addCurrent).toHaveText("Add current folder");
+    await expect(addCurrent).toBeEnabled({ timeout: ASSERT_TIMEOUT_MS });
+    await addCurrent.click();
     await expect(hotlist.locator('[role="option"]')).toHaveCount(1, { timeout: ASSERT_TIMEOUT_MS });
 
     // The assertion that matters: what core wrote to the store on disk.
@@ -178,11 +195,12 @@ test.describe("toolbar actions follow the active pane in the real product", () =
     });
 
     await page.getByTestId("toolbar-hotlist-go").click();
-    const hotlist = page.locator('dialog[aria-label="Favorites"]');
+    const hotlist = page.getByTestId("favorites-picker");
     await expect(hotlist).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    await page.waitForSelector('[data-testid="favorites-search"]:not(:disabled)', ASSERT_TIMEOUT_MS);
     const saved = hotlist.locator('[role="option"]');
     await expect(saved).toHaveCount(1, { timeout: ASSERT_TIMEOUT_MS });
-    await expect(saved.locator(".shell-overlay__row-id")).toHaveText(fixture.nestedDir);
+    await expect(saved).toHaveAttribute("title", fixture.nestedDir);
     await saved.click();
     await expect(hotlist).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
 

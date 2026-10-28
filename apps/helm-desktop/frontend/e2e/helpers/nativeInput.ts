@@ -7,6 +7,7 @@ let dragging = false;
 export function registerNativeInputProcess(value: number | undefined): void { pid = value; }
 export async function nativeKeyInput(input: {
   key: string;
+  altKey?: boolean;
   shiftKey?: boolean;
   ctrlKey?: boolean;
 }): Promise<void> {

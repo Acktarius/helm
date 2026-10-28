@@ -613,9 +613,18 @@ jobs:
           GALLIUM_DRIVER: llvmpipe
         run: |
           set -euo pipefail
-          cargo build --release -p helm-desktop --features e2e-testing
+          sudo apt-get update
+          sudo apt-get install -y xdotool wmctrl metacity x11-utils libxtst6
+          cargo build --release -p helm-desktop --features e2e-testing --bin helm-desktop --example e2e_drag_source
+          export HELM_DESKTOP_BIN="$PWD/target/release/helm-desktop"
+          export HELM_E2E_DRAG_SOURCE_BIN="$PWD/target/release/examples/e2e_drag_source"
+          export HELM_NATIVE_EVIDENCE="$(mktemp -d "$RUNNER_TEMP/helm-native-evidence.XXXXXX")"
+          native_state="$(mktemp -d "$RUNNER_TEMP/helm-native-state.XXXXXX")"
+          mkdir -p "$native_state/data" "$native_state/cache" "$native_state/config"
+          export XDG_DATA_HOME="$native_state/data" XDG_CACHE_HOME="$native_state/cache" XDG_CONFIG_HOME="$native_state/config"
+          export HELM_FAKE_CREDENTIALS=1
           cd apps/helm-desktop/frontend
-          xvfb-run -a npm run test:e2e
+          xvfb-run -a bash -c 'set -euo pipefail; metacity --replace --sm-disable & wm=$!; trap "kill $wm 2>/dev/null || true" EXIT; for _ in $(seq 50); do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id" && break; sleep .1; done; npm run test:e2e'
 
       # -- "No test writes outside a temporary directory it owns" (task 9.4),
       # enforced rather than audited. The suite has just run several times

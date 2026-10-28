@@ -33,6 +33,7 @@
  */
 import type { CommandInfo, Query } from "../generated/api";
 import type { PhosphorIconName } from "../icons/phosphor";
+import { bindingDescription, commandBindingDetails, favoriteBindings } from "./favoriteBindings";
 
 export type HelpCategoryId =
   | "all"
@@ -149,6 +150,7 @@ export interface HelpCommandRow {
   groupId: HelpCategoryId | null;
   groupLabel: string;
   bindings: readonly string[];
+  furtherBindings: readonly string[];
   unbound: boolean;
   testId: string;
   detailsTestId: string;
@@ -223,7 +225,7 @@ function searchTokens(query: string): string[] {
 }
 
 function searchableFields(command: CommandInfo, visible: string): string[] {
-  return [command.title, command.id, command.category, visible, ...command.bindings].map(
+  return [command.title, command.id, command.category, visible, ...command.bindings, ...favoriteBindings(command).map(bindingDescription)].map(
     (field) => normalizeChordSpacing(field).toLocaleLowerCase(),
   );
 }
@@ -265,7 +267,9 @@ export function helpTitleSegments(
 
 function toRow(command: CommandInfo, tokens: readonly string[]): HelpCommandRow {
   const groupId = helpGroupForCommand(command);
-  const bindings = [...command.bindings];
+  const targeted = favoriteBindings(command).sort((a, b) => a.chord < b.chord ? -1 : a.chord > b.chord ? 1 : 0);
+  const plain = command.id === "hotlist.go" ? commandBindingDetails(command).filter(detail => detail.args == null).map(detail => detail.chord) : [...command.bindings];
+  const bindings = [...plain, ...targeted.slice(0, 8).map(bindingDescription)];
   return {
     id: command.id,
     title: command.title,
@@ -273,6 +277,7 @@ function toRow(command: CommandInfo, tokens: readonly string[]): HelpCommandRow 
     groupId,
     groupLabel: groupLabel(groupId, command.category),
     bindings,
+    furtherBindings: targeted.slice(8).map(bindingDescription),
     unbound: bindings.length === 0,
     testId: helpCommandRowTestId(command.id),
     detailsTestId: helpDetailsTestId(command.id),

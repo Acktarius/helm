@@ -14,6 +14,7 @@ export interface OverlayChordState {
   /** Read-only Keyboard Help dialog; its search field owns editable input. */
   helpOpen: boolean;
   hotlistOpen: boolean;
+  favoritesQuickMenuOpen?: boolean;
   historyOpen: boolean;
   locationsOpen: boolean;
   /** Unified SFTP/SMB setup modal. */
@@ -67,6 +68,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.paletteOpen ||
     state.helpOpen ||
     state.hotlistOpen ||
+    state.favoritesQuickMenuOpen === true ||
     state.historyOpen ||
     state.locationsOpen ||
     state.addNetworkLocationOpen === true ||

@@ -7,6 +7,7 @@ import { closeShellDialog } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
 import { folderDisplayPath } from "./folderPicker";
 import { FavoritesManagerController, groupMove, type FavoriteDraft, type FavoritesManagerState } from "./favoritesManager";
+import { FavoriteShortcutField } from "./FavoriteShortcutField";
 
 export interface FavoritesManagerOverlayProps {
   initialId?: string;
@@ -14,6 +15,7 @@ export interface FavoritesManagerOverlayProps {
   context?: FolderOpenContext;
   onClose: () => void;
   onSaved?: (result: FavoriteMutationResult) => void;
+  onRegistryChange?: () => void;
 }
 
 export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
@@ -23,6 +25,7 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
   const [connections, setConnections] = createSignal<ConnectionInfo[]>([]);
   const [connectionError, setConnectionError] = createSignal<string | null>(null);
   const [compact, setCompact] = createSignal(false);
+  const [shortcutBusy, setShortcutBusy] = createSignal(false);
   let dialog: HTMLDialogElement | undefined, search: HTMLInputElement | undefined;
   let discardPrompt: HTMLDivElement | undefined, discardOrigin: HTMLElement | null = null;
   let showingDiscard = false;
@@ -31,7 +34,7 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
   const state = () => { tick(); return controller.snapshot(); };
   const draft = () => state().draft!;
   const errorFor = (field: string) => state().errorField === field;
-  const editable = () => !state().busy && state().metadata?.mutations_available !== false;
+  const editable = () => !state().busy && !shortcutBusy() && state().metadata?.mutations_available !== false;
   let reportedRevision: string | undefined;
   createEffect(() => {
     const result = state().feedback;
@@ -75,7 +78,7 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
   function keys(event: KeyboardEvent) {
     event.stopPropagation();
     if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape") { event.preventDefault(); if (state().pending) controller.keepEditing(); else controller.requestClose(); return; }
+    if (event.key === "Escape") { event.preventDefault(); if (shortcutBusy()) return; if (state().pending) controller.keepEditing(); else controller.requestClose(); return; }
     if (event.ctrlKey && event.key === "Enter") { event.preventDefault(); void controller.save(); return; }
     if (event.target === search && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault(); selectRelative(event.key === "ArrowDown" ? 1 : -1);
@@ -85,7 +88,7 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
   }
   return <>
     <dialog ref={dialog} class="shell-overlay favorites-manager" classList={{ "favorites-manager--compact": compact() }} aria-labelledby="favorite-manager-title" data-testid="favorites-manager"
-      onClose={props.onClose} onKeyDown={keys} onCancel={event => { event.preventDefault(); if (state().pending) controller.keepEditing(); else controller.requestClose(); }}>
+      onClose={props.onClose} onKeyDown={keys} onCancel={event => { event.preventDefault(); if (shortcutBusy()) return; if (state().pending) controller.keepEditing(); else controller.requestClose(); }}>
       <header class="shell-overlay__header"><h2 class="shell-overlay__title" id="favorite-manager-title">Manage favorites</h2>
         <p class="shell-overlay__hint">Change saved places. Folder names and contents stay as they are.</p></header>
       <Show when={state().pending}><div ref={discardPrompt} class="favorites-manager__discard" role="alertdialog" aria-modal="true" aria-label="Unsaved favorite changes">
@@ -95,7 +98,7 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
         <button type="button" class="shell-overlay__btn" onClick={() => controller.keepEditing()}>Keep editing</button>
       </div></Show>
       <div class="favorites-manager__body" inert={state().pending !== null}>
-        <aside class="favorites-manager__list">
+        <aside class="favorites-manager__list" inert={shortcutBusy()}>
           <input ref={search} type="search" class="shell-overlay__filter" aria-label="Search saved favorites" placeholder="Search saved favorites"
             value={filter()} role="combobox" aria-controls="favorite-manager-list" aria-expanded="true"
             aria-activedescendant={state().page?.entries.some(entry => entry.id === state().original?.id) ? "manager-favorite-" + state().original!.id : undefined}
@@ -157,10 +160,13 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
               <label for="favorite-quick-key">Quick key<select id="favorite-quick-key" value={draft().quickKey} aria-invalid={errorFor("quick_key")}
                 aria-describedby="favorite-quick-key-help" onChange={event => edit("quickKey", event.currentTarget.value)}>
                 <option value="">Unassigned</option><For each={[1, 2, 3, 4, 5, 6, 7, 8, 9]}>{slot => <option value={slot}>Alt+{slot}</option>}</For>
-              </select></label><p class="favorites-manager__help" id="favorite-quick-key-help">Works inside Favorites, independent of the current filter.</p>
+              </select></label><p class="favorites-manager__help" id="favorite-quick-key-help">Works inside Favorites menus and the picker, independent of the current filter. A keyboard shortcut below works across the workspace.</p>
               <div class="favorites-manager__edit-actions"><button type="submit" class="shell-overlay__btn shell-overlay__btn--primary" data-testid="favorite-save" disabled={!state().dirty}>Save</button>
                 <button type="button" class="shell-overlay__btn" onClick={() => void controller.discard()}>Cancel edits</button></div>
             </fieldset>
+            <FavoriteShortcutField favoriteId={state().original?.id ?? null} name={state().original?.name ?? "new favorite"}
+              bindings={state().original?.bindings} disabled={state().busy || state().pending !== null} onBusyChange={setShortcutBusy}
+              onWritten={async () => { props.onRegistryChange?.(); await controller.refreshShortcutBindings(); }} />
           </Show>
           <Show when={state().original}><div class="favorites-manager__record-actions">
             <button type="button" class="shell-overlay__btn" disabled={!editable() || state().dirty || !state().metadata?.offset} onClick={() => void controller.move(-1)}>Move up</button>
@@ -175,10 +181,10 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
       <footer class="favorites-manager__footer" inert={state().pending !== null}>
         <Show when={state().metadata?.diagnostic}><p class="shell-overlay__error" role="alert">{state().metadata?.diagnostic}</p></Show>
         <Show when={state().error}><p id="favorite-manager-error" class="shell-overlay__error" role="alert" data-testid="favorite-manager-error">{state().error}</p></Show>
-        <Show when={state().feedback && !state().dirty && !state().error}><p class="favorites-picker__feedback" role="status">{state().feedback?.changed ? "Saved favorite change." : "Already saved."}
+        <Show when={state().feedback && !state().dirty && !state().error}><p class="favorites-picker__feedback" role="status">{state().feedbackNotice ?? (state().feedback?.changed ? "Saved favorite change." : "Already saved.")}
           <Show when={state().feedback?.undo_token}><button type="button" class="favorites-picker__link" disabled={state().busy || state().dirty} onClick={() => void controller.undo()}>Undo</button></Show></p></Show>
         <div class="favorites-manager__record-actions"><button type="button" class="favorites-picker__link" disabled={state().busy} onClick={() => void controller.reloadKeepingDraft()}>Reload store</button>
-          <button type="button" class="shell-overlay__btn" disabled={state().busy} onClick={() => controller.requestClose()}>Close</button></div>
+          <button type="button" class="shell-overlay__btn" disabled={state().busy || shortcutBusy()} onClick={() => controller.requestClose()}>Close</button></div>
       </footer>
     </dialog>
     <Show when={groupsOpen()}><FavoriteGroupsOverlay groups={() => state().metadata?.groups ?? []} state={state} controller={controller}

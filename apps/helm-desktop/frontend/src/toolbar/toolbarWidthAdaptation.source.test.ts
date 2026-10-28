@@ -149,7 +149,7 @@ function hides(rules: Rule[], selector: string): boolean {
 // ---- token resolution ----------------------------------------------------
 
 /** `var(--space-2)` / `0.5rem` / `14px` / `1px` -> px at the 16px root step. */
-function px(value: string): number {
+function px(value: string, rootScale = 1): number {
   const trimmed = value.trim();
   const varRef = /^var\(--([a-z0-9-]+)\)$/.exec(trimmed);
   if (varRef) {
@@ -157,10 +157,12 @@ function px(value: string): number {
       stripComments(tokensCss),
     );
     expect(found, `tokens.css does not declare --${varRef[1]}`).not.toBeNull();
-    return px(found![1]!);
+    return px(found![1]!, rootScale);
   }
+  const half = /^calc\((var\(--[a-z0-9-]+\)) \/ 2\)$/.exec(trimmed);
+  if (half) return px(half[1]!, rootScale) / 2;
   const rem = /^([\d.]+)rem$/.exec(trimmed);
-  if (rem) return Number(rem[1]) * 16;
+  if (rem) return Number(rem[1]) * 16 * rootScale;
   const pixels = /^([\d.]+)px$/.exec(trimmed);
   expect(pixels, `cannot resolve "${value}" to px`).not.toBeNull();
   return Number(pixels![1]);
@@ -173,6 +175,18 @@ function horizontalPadding(shorthand: string): number {
   return px(parts[parts.length - 1]!);
 }
 
+function paddingTerms(shorthand: string): string[] {
+  let depth = 0, token = ""; const terms: string[] = [];
+  for (const char of shorthand) {
+    if (char === "(") depth++;
+    if (char === ")") depth--;
+    if (/\s/.test(char) && depth === 0) { if (token) terms.push(token); token = ""; }
+    else token += char;
+  }
+  if (token) terms.push(token);
+  return terms;
+}
+
 // ---- the toolbar's own box model, read live -------------------------------
 
 const toolbar = declarationsOf(TOP_LEVEL, ".toolbar");
@@ -180,6 +194,8 @@ const navButton = declarationsOf(TOP_LEVEL, ".toolbar__nav-button");
 const groupButton = declarationsOf(TOP_LEVEL, ".toolbar__group-button");
 const icon = declarationsOf(TOP_LEVEL, ".toolbar__icon");
 const divider = declarationsOf(TOP_LEVEL, ".toolbar__divider");
+const splitBody = declarationsOf(TOP_LEVEL, ".toolbar__favorites-body");
+const splitChevron = declarationsOf(TOP_LEVEL, ".toolbar__favorites-chevron");
 
 /** The step the advance widths below were measured at. */
 const MEASURED_AT_PX = 16;
@@ -284,6 +300,7 @@ function minimumContentWidthPx(stage: Stage): number {
   const dividerCount = occurrences('class="toolbar__divider"');
   const spacerCount = occurrences('class="toolbar__spacer"');
   const menuCount = occurrences('class="toolbar__menu"');
+  const splitCount = occurrences('class="toolbar__favorites"');
   const labels = drawnLabels();
 
   // Glyph-only nav buttons.
@@ -291,7 +308,7 @@ function minimumContentWidthPx(stage: Stage): number {
 
   // Every labelled button: icon, optional word, optional chevron. A
   // `display: none` child is removed from flex layout, so its gap goes too.
-  const labelled = labels.reduce((total, label) => {
+  const labelled = labels.filter(label => label !== "Favorites").reduce((total, label) => {
     const width = labelAdvancePx(label);
     expect(width, `no measured advance width recorded for the toolbar label "${label}"`).toBeDefined();
     const children = 1 + (stage.labels ? 1 : 0) + (stage.caret ? 1 : 0);
@@ -304,10 +321,17 @@ function minimumContentWidthPx(stage: Stage): number {
     );
   }, 0);
 
+  const splitPadding = [splitBody, splitChevron].reduce((sum, rule) => {
+    const values = paddingTerms(rule.padding!);
+    return sum + px(values[1]!) + px(values[3]!);
+  }, 0);
+  const split = splitCount * (splitPadding + iconWidth * 2
+    + (stage.labels ? labelAdvancePx("Favorites")! + buttonGap : 0));
+
   // `.toolbar__spacer` is `flex: 1 1 auto` over no content: zero at minimum.
   // The Settings button is not a direct child — its `.toolbar__menu` wrapper is.
-  const flexChildren = navCount + dividerCount + groupCount + spacerCount + menuCount;
-  return rowPadding + rowGap * (flexChildren - 1) + nav + dividerCount * dividerWidth + labelled;
+  const flexChildren = navCount + dividerCount + groupCount + splitCount + spacerCount + menuCount;
+  return rowPadding + rowGap * (flexChildren - 1) + nav + dividerCount * dividerWidth + labelled + split;
 }
 
 // ---- the two degradation stages, as the stylesheet declares them ----------
@@ -360,7 +384,28 @@ describe("the toolbar yields width before it clips", () => {
     // stayed green with four chevrons unclassed (group-02 review, finding 2).
     const chevrons = occurrencesInFile('<Glyph name="caretDown"');
     expect(chevrons).toBeGreaterThan(1);
-    expect(occurrencesInFile('class="toolbar__caret"')).toBe(chevrons);
+    expect(occurrencesInFile('class="toolbar__caret"') + occurrencesInFile('class="toolbar__favorites-caret"')).toBe(chevrons);
+    expect(hides(caretStage!.rules, ".toolbar__favorites-caret")).toBe(false);
+    expect(minimumContentWidthPx({ labels: false, caret: false })).toBeLessThanOrEqual(287);
+    expect(caretStage!.maxWidthPx).toBe(384);
+  });
+
+  it("preserves the single Favorites button's rest width with two independently padded halves", () => {
+    const old = 2 * horizontalPadding(groupButton.padding!) + 2 * px(icon.width!) + 2 * px(groupButton.gap!);
+    const padding = [splitBody, splitChevron].flatMap(rule => {
+      const parts = paddingTerms(rule.padding!); return [px(parts[1]!), px(parts[3]!)];
+    }).reduce((sum, value) => sum + value, 0);
+    expect(padding + 2 * px(icon.width!) + px(groupButton.gap!)).toBe(old);
+    expect(px(splitChevron["min-width"]!)).toBeGreaterThanOrEqual(24);
+    expect(splitChevron["min-height"]).toBeUndefined();
+    expect(px(declarationsOf(TOP_LEVEL, ".toolbar__favorites-chevron::before")["min-height"]!)).toBeGreaterThanOrEqual(24);
+    for (const scale of [1, 1.25, 1.5]) {
+      const scaledPadding = [splitBody, splitChevron].flatMap(rule => {
+        const parts = paddingTerms(rule.padding!);
+        return [px(parts[1]!, scale), px(parts[3]!, scale)];
+      }).reduce((sum, value) => sum + value, 0);
+      expect(scaledPadding + px(groupButton.gap!, scale)).toBe(2 * px("var(--space-2)", scale) + 2 * px(groupButton.gap!, scale));
+    }
   });
 
   it("every drawn word is accounted for in the width model", () => {
@@ -437,12 +482,12 @@ describe("hiding the words costs nothing to assistive tech", () => {
   }
 
   const labelledButtons = buttonTags(component).filter((tag) =>
-    tag.includes('class="toolbar__group-button"'),
+    /class="toolbar__group-button(?:\s|")/.test(tag),
   );
 
   it("finds every labelled toolbar button", () => {
     // One `<GroupButton>` template plus the Settings trigger.
-    expect(labelledButtons.length).toBe(2);
+    expect(labelledButtons.length).toBe(4);
   });
 
   it("names each labelled button independently of the word it draws", () => {

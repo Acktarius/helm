@@ -89,5 +89,21 @@ const ts = await compile(schema, "PublicApiSurface", {
 });
 
 await mkdir(dirname(OUTPUT), { recursive: true });
-await writeFile(OUTPUT, ts, "utf8");
+// The picker interception must validate the same complete raw value as core.
+// Export only this schema's reachable definitions, alongside its generated type.
+const definitions = {};
+function collect(node) {
+  if (!node || typeof node !== "object") return;
+  if (typeof node.$ref === "string") {
+    const name = node.$ref.replace("#/definitions/", "");
+    if (!(name in definitions)) {
+      definitions[name] = schema.definitions[name];
+      collect(definitions[name]);
+    }
+  }
+  for (const value of Object.values(node)) collect(value);
+}
+const goSchema = schema.definitions.HotlistGoCommandArgs;
+collect(goSchema);
+await writeFile(OUTPUT, ts + `\nexport const HOTLIST_GO_ARGUMENT_SCHEMA = ${JSON.stringify({ ...goSchema, definitions })} as const;\n`, "utf8");
 console.log(`generated ${OUTPUT} from the helm-api schema snapshot`);

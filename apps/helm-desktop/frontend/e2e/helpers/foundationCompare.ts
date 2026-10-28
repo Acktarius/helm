@@ -481,7 +481,9 @@ export const DISCLOSED_CONTRACT_CORRECTIONS = [
    *  Locations / Favorites / Quick view / Find files is drawn by the
    *  approved reference and is kept, even though only Locations and Favorites
    *  open anything menu-like. Removing it would change both the glyph and the
-   *  button's measured width, failing the toolbar region comparison. */
+   *  button's measured width, failing the toolbar region comparison. F2 splits
+   *  Favorites into adjacent picker/menu controls with the same resting glyph
+   *  geometry; independent interaction states are intentional. */
   "toolbar:chevron",
 ] as const;
 

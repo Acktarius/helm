@@ -26,6 +26,7 @@ interface FilePanelSortOrchestratorOptions {
 
 /** Sequenced production orchestrator for listing and pane-chrome work. */
 export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestratorOptions) {
+  let alive = true;
   let sequence = 0;
   let windowSequence = 0;
   let capacitySequence = 0;
@@ -34,7 +35,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   let capacityRefreshRunning = false;
   const capacityWaiters: Array<{ revision: number; settle: () => void }> = [];
   const now = options.now ?? (() => performance.now());
-  const current = (seq: number, tab: number) => seq === sequence && tab === options.tab();
+  const current = (seq: number, tab: number) => alive && seq === sequence && tab === options.tab();
   const latestCapacityRevision = () => capacityWaiters.at(-1)?.revision ?? 0;
   const settleCapacityThrough = (revision: number) => {
     const settled = capacityWaiters.filter((waiter) => waiter.revision <= revision);
@@ -50,7 +51,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
     try {
       const result = await fetchPaneChrome(options.queryCore, tab);
       options.recordRoundtrip?.(now() - started);
-      if (tab !== options.tab() || result.tab !== options.tab()) {
+      if (!alive || tab !== options.tab() || result.tab !== options.tab()) {
         settleCapacityThrough(revision);
       } else if (fullSequence !== sequence || !fullProjectionIsPublished()) {
         // A newer full projection owns the panel. Keep this request queued so
@@ -72,7 +73,8 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   };
   const startCapacityRefresh = () => {
     if (
-      capacityRefreshRunning
+      !alive
+      || capacityRefreshRunning
       || capacityWaiters.length === 0
       || options.publishChrome == null
       || !fullProjectionIsPublished()
@@ -107,6 +109,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   };
 
   return {
+    dispose(): void { alive = false; sequence += 1; windowSequence += 1; settleCapacityThrough(capacitySequence); },
     /** Initial/tab load: one chrome/window pair. */
     async initial(request: WindowRequest): Promise<void> {
       const seq = ++sequence;

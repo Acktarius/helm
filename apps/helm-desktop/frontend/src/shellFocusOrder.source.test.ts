@@ -194,6 +194,10 @@ function bracedValueAfter(source: string, marker: string): string | null {
 }
 
 describe("shell focus order follows the rows the shell draws", () => {
+  it("places the Favorites picker body before its menu chevron", () => {
+    const toolbar = readFileSync(new URL("./toolbar/Toolbar.tsx", import.meta.url), "utf8");
+    expect(markerOrder(toolbar, ['data-testid={TOOLBAR_HOTLIST_TEST_ID}', 'data-testid="toolbar-hotlist-quick-menu"']).every(index => index >= 0)).toBe(true);
+  });
   it("keeps the six .app rows in painted order in the DOM", () => {
     const order = markerOrder(shell, APP_ROWS);
     for (const [index, marker] of APP_ROWS.entries()) {
