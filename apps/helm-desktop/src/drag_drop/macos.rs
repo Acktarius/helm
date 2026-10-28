@@ -7,9 +7,31 @@ use objc2_app_kit::{NSDragOperation, NSDraggingInfo, NSEvent, NSEventModifierFla
 use objc2_foundation::{NSArray, NSString, NSURL};
 use std::{cell::RefCell, sync::Arc};
 use tauri::WebviewWindow;
-type Receiver =
-    Arc<dyn Fn(&str, f64, f64, Option<Result<Vec<String>, String>>, bool, bool) + Send + Sync>;
+type Receiver = Arc<
+    dyn Fn(&str, f64, f64, Option<Result<Vec<String>, String>>, bool, bool, bool) + Send + Sync,
+>;
 thread_local! { static RECEIVER: RefCell<Option<Receiver>> = const {RefCell::new(None)}; }
+// drag 2.1.1 keeps its source/session private. This adapter is the only caller
+// and portable.rs admits one native source. Pin the actual Cocoa class, then
+// remember its object identity for that session. A crate class change refuses
+// retained/internal-Move authority instead of trusting paths or window flags.
+// https://github.com/crabnebula-dev/drag-rs/blob/drag-v2.1.1/crates/drag/src/platform_impl/macos/mod.rs
+thread_local! { static SOURCE: RefCell<Option<Option<usize>>> = const {RefCell::new(None)}; }
+fn own_source(info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+    let Some(source) = info.draggingSource() else {
+        return false;
+    };
+    if source.class().name() != c"DragRsSource" {
+        return false;
+    }
+    let pointer = &*source as *const AnyObject as usize;
+    SOURCE.with(|source| {
+        let mut source = source.borrow_mut();
+        source
+            .as_mut()
+            .is_some_and(|observed| *observed.get_or_insert(pointer) == pointer)
+    })
+}
 pub(super) fn modifiers() -> (bool, bool) {
     let flags = NSEvent::modifierFlags_class();
     (
@@ -25,14 +47,25 @@ pub(super) fn start(
     if NSEvent::pressedMouseButtons() & 1 == 0 {
         return Err("The pointer was released before the drag started; drag again".into());
     }
-    drag::start_drag(
+    SOURCE.with(|source| *source.borrow_mut() = Some(None));
+    let result = drag::start_drag(
         window,
         drag::DragItem::Files(paths.iter().map(std::path::PathBuf::from).collect()),
         drag::Image::Raw(include_bytes!("../../icons/32x32.png").to_vec()),
-        move |_, _| finished(),
-        drag::Options::default(),
+        move |_, _| {
+            SOURCE.with(|source| *source.borrow_mut() = None);
+            finished();
+        },
+        drag::Options {
+            mode: drag::DragMode::Copy,
+            ..drag::Options::default()
+        },
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string());
+    if result.is_err() {
+        SOURCE.with(|source| *source.borrow_mut() = None);
+    }
+    result
 }
 
 fn exact(text: &NSString) -> Result<String, String> {
@@ -101,7 +134,7 @@ fn publish(
     let (shift, ctrl) = modifiers();
     let receiver = RECEIVER.with(|receiver| receiver.borrow().clone());
     if let Some(receiver) = receiver {
-        receiver(kind, position.x, y, paths, shift, ctrl);
+        receiver(kind, position.x, y, paths, shift, ctrl, own_source(info));
     }
 }
 unsafe extern "C" fn entered(

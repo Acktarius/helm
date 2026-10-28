@@ -1,6 +1,7 @@
 import type { FileDestination, FileSource, ProviderKind } from "../generated/api";
 import type { DragFeedback } from "./dragDropOrchestrator";
 import type { DropTargetFeedback } from "./dropTargetFeedback";
+import type { FavoriteDropTarget, ShellDropTarget } from "./favoriteDropTargets";
 
 export interface NativeDragEvent {
   id: number;
@@ -11,6 +12,8 @@ export interface NativeDragEvent {
   sourcePane: "left" | "right" | null;
   shift: boolean;
   ctrl: boolean;
+  /** Set by the native adapter only for its actual retained outgoing source. */
+  recorded?: boolean;
   paths?: string[];
   error?: string;
 }
@@ -28,6 +31,11 @@ interface Dependencies {
   sourceEnded?: () => void;
   /** A drop landed on a pane (once per drop, before importing). */
   dropped?: () => void;
+  favoriteHover?: (event: NativeDragEvent, target: FavoriteDropTarget | null) => void;
+  /** Owns the native handoff. Capture menu data synchronously: favoriteEnd
+   * clears only drag UI immediately after dispatch, before this promise settles. */
+  favoriteDrop?: (event: NativeDragEvent, target: FavoriteDropTarget) => Promise<void> | void;
+  favoriteEnd?: () => void;
 }
 /** Native waits never occupy the workspace command queue. */
 export class NativeDragController {
@@ -44,7 +52,8 @@ export class NativeDragController {
     void this.deps.prepare(source).then(async id => {
       if (gesture !== this.#gesture) { await this.deps.cancel(id); return; }
       this.#sourceId = id;
-      await this.deps.start(id, x, y);
+      try { await this.deps.start(id, x, y); }
+      catch (error) { await this.deps.cancel(id); if (this.#sourceId === id) this.#sourceId = null; throw error; }
     }).catch(error => { if (gesture === this.#gesture) this.deps.message(String(error)); });
     return true;
   }
@@ -53,13 +62,41 @@ export class NativeDragController {
     this.deps.target?.(next == null ? null : target);
   }
   releasePointer(): void { this.#gesture++; }
-  dispose(): void { this.#disposed = true; this.releasePointer(); this.#session = null; }
-  async event(event: NativeDragEvent, target: FileDestination | null): Promise<void> {
+  dispose(): void {
+    this.#disposed = true; this.releasePointer();
+    if (this.#sourceId != null) void this.deps.cancel(this.#sourceId).catch(error => this.deps.message(String(error)));
+    if (this.#session != null) void this.deps.finish(this.#session.id, false).catch(error => this.deps.message(String(error)));
+    this.#sourceId = null; this.#session = null; this.deps.favoriteEnd?.();
+  }
+  async event(event: NativeDragEvent, hit: FileDestination | ShellDropTarget | null): Promise<void> {
     if ((event.kind === "end" || event.kind === "error") && this.#sourceId === event.id) {
       this.#sourceId = null;
       this.deps.sourceEnded?.();
     }
     if (this.#disposed || event.id <= this.#terminal || event.id < (this.#session?.id ?? 0)) return;
+    const favorite = hit != null && "kind" in hit && hit.kind !== "pane" ? hit : null;
+    let target = hit != null && "kind" in hit ? (hit.kind === "pane" ? hit.destination : null) : hit;
+    if (event.kind === "drop" && favorite != null) {
+      this.#terminal = event.id; this.#session = null; this.#feedback(null);
+      try {
+        let pending: Promise<void> | void;
+        try {
+          if (this.deps.favoriteDrop == null) throw new Error("Favorites drops are not available yet. Drop on a pane instead.");
+          pending = this.deps.favoriteDrop(event, favorite);
+        } finally { this.deps.favoriteEnd?.(); }
+        await pending;
+      } catch (error) {
+        this.deps.message(String(error));
+        await this.deps.finish(event.id, false).catch(error => this.deps.message(String(error)));
+      }
+      return;
+    }
+    if (event.kind === "over" && favorite != null) {
+      if (this.#session?.id !== event.id) this.#session = {id: event.id, destinations: {}};
+      this.#feedback(null); this.deps.favoriteHover?.(event, favorite); return;
+    }
+    if (event.kind === "over" || event.kind === "leave") this.deps.favoriteHover?.(event, null);
+    if (event.kind === "drop" || event.kind === "end" || event.kind === "error") this.deps.favoriteEnd?.();
     if (event.kind === "error") {
       this.#terminal = event.id;
       this.#session = null;

@@ -9,6 +9,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { NativeDragController, type NativeDragEvent } from "./panel/nativeDrag";
 import { PointerDrag } from "./panel/pointerDrag";
+import { resolveDropTarget, type ShellDropTarget } from "./panel/favoriteDropTargets";
+import { FavoriteDropMenuController, emptyFavoriteDropMenu } from "./panel/favoriteDropMenu";
+import { FavoriteDropMenu } from "./panel/FavoriteDropMenuView";
+import { FavoriteDropTransfers } from "./panel/favoriteDropTransfer";
+import { DroppedFavoriteOffer, type DroppedFavoriteState } from "./overlays/droppedFavorite";
+import { DroppedFavoriteOverlay } from "./overlays/DroppedFavoriteOverlay";
 import type { DropFolder, DropTargetResolver } from "./panel/dropDestination";
 import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
 /**
@@ -814,6 +820,29 @@ function App(props: AppProps) {
   // The exact child directory or pane folder the drag would drop into, published
   // by the same controllers, from the same destination, as each drop submits.
   const [dropTarget, setDropTarget] = createSignal<DropTargetFeedback | null>(null);
+  const [favoriteDropSnapshot, setFavoriteDropSnapshot] = createSignal(emptyFavoriteDropMenu());
+  const [favoriteDropFeedback, setFavoriteDropFeedback] = createSignal<string | null>(null);
+  const [droppedFavoriteState, setDroppedFavoriteState] = createSignal<DroppedFavoriteState | null>(null);
+  const droppedFavoriteOffer = new DroppedFavoriteOffer({query, execute, changed: setDroppedFavoriteState,
+    canPresent: () => !document.querySelector("dialog[open]") && !coreCommands.transfers.state(), message: setMessage});
+  const favoriteDropMenu = new FavoriteDropMenuController({query, changed: setFavoriteDropSnapshot,
+    feedback: setFavoriteDropFeedback, message: setMessage,
+    hitTest: (x, y) => nativeDropTarget({x, y})});
+  const favoriteTransfers = new FavoriteDropTransfers({
+    capture: source => coreCommands.capture(() => invoke<number>("drag_prepare", {source, requireNative: false})),
+    claim: id => invoke<number>("drag_claim", {id}),
+    cancel: id => invoke("drag_cancel", {id}),
+    finish: (id, accepted) => invoke("drag_finish", {id, accepted}),
+    menu: favoriteDropMenu, requests: coreCommands.transfers, query, message: setMessage,
+    controlDrop: async handoff => {
+      if (document.querySelector("dialog[open]") || coreCommands.transfers.state()) {
+        setMessage("Close the open dialog before saving a dropped folder."); return false;
+      }
+      const accepted = await droppedFavoriteOffer.open(handoff);
+      if (!accepted) setMessage("Finish the current dropped-folder offer first.");
+      return accepted;
+    },
+  });
   const dragDrop = createDragDropOrchestrator({
     state: dragState,
     setState: setDragState,
@@ -845,16 +874,30 @@ function App(props: AppProps) {
     // A drop onto a pane leaves the edited row like a click-away: the inline
     // rename draft parks with its text and is never committed.
     dropped: () => suspendRename("left-the-row"),
+    favoriteHover: (event, target) => favoriteDropMenu.hover(event.id, target, event.recorded === true && event.shift && !event.ctrl, event.x, event.y),
+    favoriteDrop: async (event, target) => {
+      await favoriteTransfers.nativeDrop(event, target);
+    },
+    favoriteEnd: () => favoriteDropMenu.finish(),
   });
   const beginNativeDrag = (source: FileSource, kind: ProviderKind, x: number, y: number) => nativeDrag.begin(source, kind, x, y);
   const pointerDrag = new PointerDrag({native: beginNativeDrag, start: source => dragDrop.start(source),
+    capture: (source, gesture) => favoriteTransfers.capturePointer(source, gesture),
+    cancelCapture: gesture => favoriteTransfers.cancelPointer(gesture),
     // Dragging a row away parks a pending inline rename; it never commits it.
     began: () => suspendRename("left-the-row"),
     over: request => dragDrop.over(request), drop: request => void dragDrop.drop(request), cancel: () => dragDrop.cancel(),
-    leave: pane => dragDrop.leave(pane)});
+    leave: pane => dragDrop.leave(pane),
+    favoriteHover: hover => favoriteDropMenu.hover(-hover.gesture, hover.target, hover.shift && !hover.ctrl, pointerDropPosition.x, pointerDropPosition.y),
+    favoriteDrop: hover => { void favoriteTransfers.pointerDrop(hover); },
+    favoriteEnd: () => favoriteDropMenu.finish()});
+  const pointerDropPosition = {x: 0, y: 0};
   const pointerDragDown = (source: FileSource, kind: ProviderKind, x: number, y: number) => pointerDrag.down(source, kind, x, y);
-  function nativeDropTarget(event: {x: number; y: number}): FileDestination | null {
-    const element = document.elementFromPoint(event.x, event.y)?.closest<HTMLElement>(".pane[data-side]");
+  function nativeDropTarget(event: {x: number; y: number}): ShellDropTarget | null {
+    return resolveDropTarget(document.elementFromPoint(event.x, event.y), hit => paneDropTarget(hit, event));
+  }
+  function paneDropTarget(hit: Element, event: {x: number; y: number}): FileDestination | null {
+    const element = hit.closest<HTMLElement>(".pane[data-side]");
     const side = element?.dataset.side;
     const snapshot = workspace();
     if ((side !== "left" && side !== "right") || snapshot == null || workspace.error != null) return null;
@@ -4874,6 +4917,7 @@ function App(props: AppProps) {
     const resetDragClick = () => { suppressDragClick = false; pointerDrag.cancel(); nativeDrag.releasePointer(); };
     const moveDragPointer = (event: MouseEvent) => {
       if (!pointerDrag.tracking) return;
+      pointerDropPosition.x = event.clientX; pointerDropPosition.y = event.clientY;
       if (pointerDrag.move(event.clientX, event.clientY, (event.buttons & 1) !== 0, event.shiftKey, event.ctrlKey,
         nativeDropTarget({x: event.clientX, y: event.clientY}))) { suppressDragClick = true; event.preventDefault(); }
     };
@@ -4888,21 +4932,30 @@ function App(props: AppProps) {
     // Capture phase so this runs, and can stop propagation, before the
     // ordinary keydown/routeKeyDown pipeline below sees the same Escape.
     const cancelDragOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") favoriteDropMenu.finish();
       if (event.key === "Escape" && pointerDrag.key("Escape")) {
         suppressDragClick = false;
         event.preventDefault();
         event.stopImmediatePropagation();
       }
     };
+    const updateDragModifiers = (event: KeyboardEvent) => {
+      if (event.key === "Shift" || event.key === "Control") pointerDrag.modifiers(event.shiftKey, event.ctrlKey);
+    };
     window.addEventListener("mousemove", moveDragPointer, {passive: false});
     window.addEventListener("mousedown", resetDragClick, true);
     window.addEventListener("mouseup", releaseDragPointer);
     window.addEventListener("click", afterDragClick, true);
     window.addEventListener("keydown", cancelDragOnEscape, true);
+    window.addEventListener("keydown", updateDragModifiers, true);
+    window.addEventListener("keyup", updateDragModifiers, true);
     const nativeDragListener = listen<NativeDragEvent>("helm-native-drag", ({payload}) => {
       void nativeDrag.event(payload, nativeDropTarget(payload));
     });
     onCleanup(() => {
+      favoriteTransfers.dispose();
+      droppedFavoriteOffer.dispose();
+      favoriteDropMenu.finish();
       nativeDrag.dispose();
       pointerDrag.cancel();
       window.removeEventListener("mousemove", moveDragPointer);
@@ -4910,6 +4963,8 @@ function App(props: AppProps) {
       window.removeEventListener("mouseup", releaseDragPointer);
       window.removeEventListener("click", afterDragClick, true);
       window.removeEventListener("keydown", cancelDragOnEscape, true);
+      window.removeEventListener("keydown", updateDragModifiers, true);
+      window.removeEventListener("keyup", updateDragModifiers, true);
       void nativeDragListener.then(unlisten => unlisten());
     });
     window.addEventListener("keydown", (event) => void onKeyDown(event));
@@ -5210,6 +5265,8 @@ function App(props: AppProps) {
         quickViewCommandId="view.quick_toggle"
         findCommandId="find.start"
       />
+      <FavoriteDropMenu snapshot={favoriteDropSnapshot()} controller={favoriteDropMenu} />
+      <Show when={favoriteDropFeedback()}>{text => <div class="favorite-drop-feedback" role="status">{text()}</div>}</Show>
       {/* Native `<dialog>` renders in the top layer regardless of DOM
           position (D8) — mounted here, once, only while `introOpen()`. */}
       <Show when={introOpen()}>
@@ -5444,6 +5501,9 @@ function App(props: AppProps) {
             helpKeymapHandoff.customize(filters, commandId);
           }}
         />
+      </Show>
+      <Show when={droppedFavoriteState() !== null}>
+        <DroppedFavoriteOverlay controller={droppedFavoriteOffer} state={droppedFavoriteState()} />
       </Show>
       <Show when={hotlistOpen()}>
         <HotlistOverlay

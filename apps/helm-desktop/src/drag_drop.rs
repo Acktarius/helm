@@ -1,6 +1,6 @@
 // Native gestures own immutable file references; core owns every mutation.
 use crate::{bridge, ShellState};
-use helm_api::{FileSource, PaneSide, Query, QueryResult};
+use helm_api::{FileSource, PaneSide, Query};
 use helm_platform::clipboard::{Files, Result};
 use serde::Serialize;
 use std::sync::{
@@ -17,6 +17,9 @@ mod native;
 mod native;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
+#[cfg(test)]
+#[path = "drag_drop/ownership_tests.rs"]
+mod ownership_tests;
 fn next_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -24,39 +27,120 @@ struct Source {
     id: u64,
     paths: Vec<String>,
     pane: PaneSide,
+    capture: u64,
+    native: bool,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Prepared,
+    Active,
+    DropPending,
+}
+struct OwnedSource {
+    source: Arc<Source>,
+    phase: Phase,
 }
 #[derive(Default)]
 struct DragStore {
-    prepared: Option<Arc<Source>>,
+    owned: Option<OwnedSource>,
 }
 impl DragStore {
-    fn prepare(&mut self, paths: Vec<String>, pane: PaneSide) -> Result<u64> {
-        if self.prepared.is_some() {
+    fn prepare(
+        &mut self,
+        paths: Vec<String>,
+        pane: PaneSide,
+        capture: u64,
+        native: bool,
+    ) -> Result<u64> {
+        if self.owned.is_some() {
             return Err(
                 "A drag capture is already pending; release the pointer and try again".into(),
             );
         }
-        let files = Files::new(paths, false)?;
+        let paths = if native {
+            Files::new(paths, false)?.paths
+        } else {
+            paths
+        };
         let id = next_id();
-        self.prepared = Some(Arc::new(Source {
-            id,
-            paths: files.paths,
-            pane,
-        }));
+        self.owned = Some(OwnedSource {
+            source: Arc::new(Source {
+                id,
+                paths,
+                pane,
+                capture,
+                native,
+            }),
+            phase: Phase::Prepared,
+        });
         Ok(id)
     }
     fn take(&mut self, id: u64) -> Result<Arc<Source>> {
-        if self.prepared.as_ref().map(|s| s.id) != Some(id) {
+        let owned = self
+            .owned
+            .as_mut()
+            .filter(|owned| owned.source.id == id)
+            .ok_or("The drag capture expired; drag again")?;
+        if owned.phase != Phase::Prepared || !owned.source.native {
             return Err("The drag capture expired; drag again".into());
         }
-        self.prepared
-            .take()
-            .ok_or_else(|| "The drag capture expired".into())
+        owned.phase = Phase::Active;
+        Ok(owned.source.clone())
     }
-    fn cancel(&mut self, id: u64) {
-        if self.prepared.as_ref().map(|s| s.id) == Some(id) {
-            self.prepared = None;
+    fn cancel(&mut self, id: u64) -> Option<u64> {
+        if self
+            .owned
+            .as_ref()
+            .is_some_and(|owned| owned.source.id == id)
+        {
+            return self.owned.take().map(|owned| owned.source.capture);
         }
+        None
+    }
+    fn mark_drop(&mut self, source: &Arc<Source>) -> bool {
+        let Some(owned) = self
+            .owned
+            .as_mut()
+            .filter(|owned| owned.phase == Phase::Active && Arc::ptr_eq(&owned.source, source))
+        else {
+            return false;
+        };
+        owned.phase = Phase::DropPending;
+        true
+    }
+    fn end(&mut self, id: u64) -> Option<u64> {
+        if self
+            .owned
+            .as_ref()
+            .is_some_and(|owned| owned.source.id == id && owned.phase == Phase::DropPending)
+        {
+            return None;
+        }
+        self.cancel(id)
+    }
+    fn timeout(&mut self, id: u64, capture: u64) -> Option<u64> {
+        if self.owned.as_ref().is_some_and(|owned| {
+            owned.source.id == id
+                && owned.source.capture == capture
+                && owned.phase == Phase::DropPending
+        }) {
+            return self.cancel(id);
+        }
+        None
+    }
+    fn claim(&mut self, id: u64) -> Result<u64> {
+        let valid = self.owned.as_ref().is_some_and(|owned| {
+            owned.source.id == id
+                && (owned.phase == Phase::DropPending
+                    || (owned.phase == Phase::Prepared && !owned.source.native))
+        });
+        if !valid {
+            return Err("The recorded drag expired; drag the files again".into());
+        }
+        // Removing the owner is the authority handoff. Neither native end nor
+        // a late cancel/timeout can release the request's SAME capture id.
+        self.cancel(id)
+            .ok_or_else(|| "The recorded drag expired".into())
     }
 }
 #[derive(Default)]
@@ -72,12 +156,21 @@ struct Event {
     source_pane: Option<PaneSide>,
     shift: bool,
     ctrl: bool,
+    recorded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     paths: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 impl Event {
+    fn record_drop(&mut self, marked: bool) {
+        self.recorded = true;
+        if !marked {
+            self.kind = "error";
+            self.paths = None;
+            self.error = Some("The recorded drag expired; drag the files again".into());
+        }
+    }
     fn new(id: u64, kind: &'static str) -> Self {
         Self {
             id,
@@ -88,6 +181,7 @@ impl Event {
             source_pane: None,
             shift: false,
             ctrl: false,
+            recorded: false,
             paths: None,
             error: None,
         }
@@ -109,15 +203,73 @@ impl Event {
         serde_json::to_writer(Budget(0), self).is_ok()
     }
     fn emit(self, window: &WebviewWindow) {
+        if self.kind == "end" || self.kind == "error" {
+            release_native(window, self.id, self.kind == "end");
+        }
         if self.fits() {
-            let _ = window.emit("helm-native-drag", self);
+            let id = self.id;
+            if window.emit("helm-native-drag", self).is_err() {
+                release_native(window, id, false);
+            }
         } else {
+            release_native(window, self.id, false);
             let _ = native::finish(window.clone(), self.id, false);
             let mut error = Self::new(self.id, "error");
             error.error = Some("The encoded drop is too large; choose a smaller batch".into());
             let _ = window.emit("helm-native-drag", error);
         }
     }
+}
+fn release(shell: &ShellState, capture: Option<u64>) {
+    if let Some(capture) = capture {
+        let _ = bridge::ask(shell, Query::ReleaseTransfer { capture });
+    }
+}
+fn release_native(window: &WebviewWindow, id: u64, ended: bool) {
+    let capture = window
+        .state::<DragState>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut state| {
+            if ended {
+                state.end(id)
+            } else {
+                state.cancel(id)
+            }
+        });
+    release(&window.state::<ShellState>(), capture);
+}
+/// Called with the actual native source, before publishing a drop or ending
+/// the OS source. Equal paths or an echoed frontend id grant no authority.
+fn mark_drop(window: &WebviewWindow, source: &Arc<Source>) -> bool {
+    let marked = window
+        .state::<DragState>()
+        .0
+        .lock()
+        .ok()
+        .is_some_and(|mut state| state.mark_drop(source));
+    if marked {
+        let window = window.clone();
+        let (id, capture) = (source.id, source.capture);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            let expired = window
+                .state::<DragState>()
+                .0
+                .lock()
+                .ok()
+                .and_then(|mut state| state.timeout(id, capture));
+            if expired.is_some() {
+                release(&window.state::<ShellState>(), expired);
+                let _ = native::finish(window.clone(), id, false);
+                let mut event = Event::new(id, "error");
+                event.error = Some("The recorded drop expired; drag the files again".into());
+                event.emit(&window);
+            }
+        });
+    }
+    marked
 }
 pub fn setup(app: &tauri::App) -> Result<()> {
     if let Some(window) = app.get_webview_window("main") {
@@ -128,38 +280,26 @@ pub fn setup(app: &tauri::App) -> Result<()> {
 #[tauri::command]
 pub async fn drag_prepare(
     source: FileSource,
+    require_native: Option<bool>,
     shell: State<'_, ShellState>,
     state: State<'_, DragState>,
 ) -> Result<u64> {
-    let export = bridge::ask(
-        &shell,
-        Query::ExportFiles {
-            source_id: source.source_id,
-            pane: source.pane,
-            tab: source.tab,
-            generation: source.generation,
-            fallback_index: source.fallback_index,
-            require_native: true,
-        },
-    )
-    .map_err(|e| e.reason)?;
-    let QueryResult::FileExport(export) = export else {
-        return Err("The drag source is unavailable".into());
-    };
+    let native = require_native.unwrap_or(true);
+    let (draft, export) =
+        bridge::capture_drag(&shell, source.clone(), native).map_err(|e| e.reason)?;
     let paths = export
         .entries
         .into_iter()
-        .map(|entry| {
-            entry.os_path.ok_or_else(|| {
-                "Copy these files locally before dragging to another application".to_owned()
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    state
-        .0
-        .lock()
-        .map_err(|_| "Drag state is unavailable")?
-        .prepare(paths, source.pane)
+        .filter_map(|entry| entry.os_path)
+        .collect();
+    let registered = match state.0.lock() {
+        Ok(mut state) => state.prepare(paths, source.pane, draft.capture, native),
+        Err(_) => Err("Drag state is unavailable".into()),
+    };
+    if registered.is_err() {
+        release(&shell, Some(draft.capture));
+    }
+    registered
 }
 #[tauri::command]
 pub async fn drag_start(
@@ -174,20 +314,38 @@ pub async fn drag_start(
         .lock()
         .map_err(|_| "Drag state is unavailable")?
         .take(id)?;
-    native::start(window, source, x, y)
+    let result = native::start(window.clone(), source, x, y);
+    if result.is_err() {
+        release_native(&window, id, false);
+    }
+    result
 }
 #[tauri::command]
-pub async fn drag_cancel(state: State<'_, DragState>, id: u64) -> Result<()> {
-    state
+pub async fn drag_cancel(
+    state: State<'_, DragState>,
+    shell: State<'_, ShellState>,
+    id: u64,
+) -> Result<()> {
+    let capture = state
         .0
         .lock()
         .map_err(|_| "Drag state is unavailable")?
         .cancel(id);
+    release(&shell, capture);
     Ok(())
 }
 #[tauri::command]
+pub async fn drag_claim(state: State<'_, DragState>, id: u64) -> Result<u64> {
+    state
+        .0
+        .lock()
+        .map_err(|_| "Drag state is unavailable")?
+        .claim(id)
+}
+#[tauri::command]
 pub async fn drag_finish(window: WebviewWindow, id: u64, accepted: bool) -> Result<()> {
-    native::finish(window, id, accepted)
+    release_native(&window, id, false);
+    native::finish_ack(window, id, accepted).await
 }
 
 #[cfg(test)]
@@ -206,15 +364,16 @@ mod tests {
         let mut state = DragStore::default();
         let paths = vec![os("/a &雪#%\n.txt")];
         let first = state
-            .prepare(paths.clone(), helm_api::PaneSide::Left)
+            .prepare(paths.clone(), helm_api::PaneSide::Left, 100, true)
             .unwrap();
         assert!(state
-            .prepare(vec![os("/other")], helm_api::PaneSide::Right)
+            .prepare(vec![os("/other")], helm_api::PaneSide::Right, 101, true)
             .is_err());
         let captured = state.take(first).unwrap();
         assert_eq!(captured.paths, paths);
+        assert_eq!(state.cancel(first), Some(100));
         let second = state
-            .prepare(vec![os("/second")], helm_api::PaneSide::Right)
+            .prepare(vec![os("/second")], helm_api::PaneSide::Right, 102, true)
             .unwrap();
         state.cancel(first);
         assert_eq!(state.take(second).unwrap().paths, [os("/second")]);

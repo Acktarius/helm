@@ -252,11 +252,11 @@ None of these routes connects. Disabled rows say "open it first". 8b's Open → 
 
 ### 5. The source set is recorded at invocation and frozen
 
-**Picker actions.** A picker action calls `Query::ExportFiles` with the invoking pane's rendered identity at the moment of choice. That pane may be inactive, for example when the picker was opened from the right pane's star.
+**Picker actions.** A picker action freezes the invoking pane's rendered `FileSource` through `PrepareRecordedTransfer`, which shares the atomic `ExportFiles` capture. That pane may be inactive, for example when the picker was opened from the right pane's star.
 
 **Drags.** The source depends on how the drag started:
-- A native drag that starts in Helm reuses the export that `drag_prepare` already captured.
-- A pointer drag for a non-native provider (SFTP, archive) records its `DragSource` (pane, tab, index, generation) through `ExportFiles` at drop.
+- A native drag that starts in Helm gets its retained core facts and OS projection from one `capture_recorded_file_export` observation at the drag threshold.
+- A pointer drag for a non-native provider (SFTP, archive) freezes its full `FileSource`, including source ID, at the same threshold through `drag_prepare(requireNative=false)`. It never rereads the chosen set at drop.
 - An external drop records its validated OS paths.
 
 **Guarantees.** Recording does no I/O. The dialog's count comes from the recorded set, and confirmation submits exactly that set. A stale capture is refused before any dialog opens. Items that disappear later go through the job's normal per-item outcomes (`copy-move-dialog`'s failure decisions).
@@ -313,6 +313,8 @@ This holds even for a Helm Shift-drop, whose Move is Helm's own job after confir
 
 A cancelled pre-flight therefore cannot cause any source application to delete its items, and external drops stay Copy under the existing file-interchange rule.
 
+The actual native source marks a pending drop before event delivery. A single claim transfers its retained capture out of native cleanup ownership; later end, cancel and timeout messages cannot release the request's same capture ID. Only an unclaimed pending drop expires after 15 seconds; an active held gesture and a claimed request do not. Failed marking of an internal source is an actionable refusal, never an external-path fallback. GTK acknowledgement is awaited on its main thread before provider validation starts. Windows compares the outgoing COM object identity, Linux compares the GDK context, and macOS checks the pinned drag source class and observed object under the exclusive-session invariant; macOS compile/runtime remains unverified without a host.
+
 *Alternative:* report the eventual effect after confirmation. Rejected: this is impossible without blocking the source's loop for as long as the dialog stays open.
 
 ### 9. Dropping a folder on the control offers to save it
@@ -322,6 +324,8 @@ The offer appears only for exactly one folder:
 - An external path gets one metadata read off the workspace lock, with a pending indicator after 500 ms and a cancel option.
 
 Saving uses 8b's Add for an explicit folder, which includes revealing an already-saved folder, the unsaved-remote save-connection flow, and refusing unsupported routes such as archive members. The offer places focus on Save. Saved/Edit/Undo feedback appears only after persistence succeeds.
+
+The pending observation is cancellable before its delayed indicator appears and is separate from the folder-only Save dialog. Its caller-known intent fences late metadata and saved-connection receipts. Once the dropped-folder draft owns an independent path and token, the drag capture is released; a persistence retry keeps that draft token and never repeats metadata inspection. External paths retain their external classification route rather than inventing listed folder facts.
 
 *Alternative:* save silently and offer Undo. Rejected: the control is also the spring target, so a drop that misses an entry by a few pixels would add a favorite. The offer costs one Enter.
 

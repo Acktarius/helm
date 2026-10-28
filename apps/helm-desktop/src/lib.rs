@@ -231,6 +231,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             drag_drop::drag_prepare,
             drag_drop::drag_start,
             drag_drop::drag_cancel,
+            drag_drop::drag_claim,
             drag_drop::drag_finish,
             file_properties::show_system_properties,
             file_type_icons::resolve_file_type_icons,

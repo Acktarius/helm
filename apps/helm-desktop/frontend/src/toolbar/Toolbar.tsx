@@ -124,12 +124,14 @@ function GroupButton(props: {
   onClick: () => void;
   /** Stable test hook. Every toolbar control carries one. */
   testId: string;
+  favoriteDrop?: boolean;
 }) {
   return (
     <button
       type="button"
       class="toolbar__group-button"
       data-testid={props.testId}
+      data-favorite-drop={props.favoriteDrop ? "control" : undefined}
       aria-label={props.label}
       title={props.label}
       onClick={props.onClick}
@@ -323,6 +325,7 @@ export function Toolbar(props: ToolbarProps) {
         icon="star"
         label="Favorites"
         testId={TOOLBAR_HOTLIST_TEST_ID}
+        favoriteDrop
         onClick={() => activate(props.hotlistCommandId)}
       />
       <GroupButton

@@ -194,9 +194,45 @@ impl Workspace {
     /// Freeze an addressed source once. No metadata or existence probes occur here.
     pub fn prepare_recorded_transfer(
         &mut self,
+        operation: TransferOperation,
+        source: RecordedTransferSource,
+        destination: String,
+    ) -> Result<TransferDraft> {
+        self.capture_recorded_transfer(operation, source, destination, false, &mut None)
+    }
+
+    /// Freeze the native projection and retained facts from the same listing
+    /// observation. The shell owns this unprepared capture until it hands it
+    /// to a recorded request or releases it.
+    pub fn capture_recorded_file_export(
+        &mut self,
+        source: helm_api::FileSource,
+        require_native: bool,
+    ) -> Result<(TransferDraft, helm_api::FileExport)> {
+        let mut export = None;
+        let draft = self.capture_recorded_transfer(
+            TransferOperation::Copy,
+            RecordedTransferSource::Pane { source },
+            String::new(),
+            require_native,
+            &mut export,
+        )?;
+        match export {
+            Some(export) => Ok((draft, export)),
+            None => {
+                self.release_transfer(draft.capture);
+                Err(CoreError::ContextScopeStale)
+            }
+        }
+    }
+
+    fn capture_recorded_transfer(
+        &mut self,
         mut operation: TransferOperation,
         source: RecordedTransferSource,
         destination: String,
+        require_native: bool,
+        export: &mut Option<helm_api::FileExport>,
     ) -> Result<TransferDraft> {
         if destination.len() > MAX_PATH_BYTES || destination.chars().any(char::is_control) {
             return Err(CoreError::TransferSourceInvalid {
@@ -246,14 +282,14 @@ impl Workspace {
         let routing_revision = self.mounts.routing_revision();
         let (sources, origin) = match source {
             RecordedTransferSource::Pane { source } => {
-                let (_, rows) = self
+                let (files, rows) = self
                     .capture_file_export(
                         source.source_id,
                         source.pane,
                         source.tab,
                         source.generation,
                         source.fallback_index,
-                        false,
+                        require_native,
                     )
                     .map_err(|error| match error {
                         CoreError::CursorGenerationMismatch { .. } => CoreError::ContextScopeStale,
@@ -277,6 +313,7 @@ impl Workspace {
                         }
                         other => other,
                     })?;
+                *export = Some(files);
                 let sources = rows
                     .into_iter()
                     .map(|row| Source {

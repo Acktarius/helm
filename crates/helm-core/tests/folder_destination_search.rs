@@ -47,6 +47,7 @@ fn fixture(
         FakeVfs::builder()
             .dir("/active")
             .dir("/other")
+            .file("/active/chosen.txt", 7)
             .build()
             .with_kind(helm_vfs::ProviderKind::Local),
     );
@@ -268,4 +269,174 @@ fn destination_rows_preserve_repair_and_lossless_text_unavailability() {
         "not_representable"
     );
     assert!(rows[2]["destination"]["editable_text"].is_null());
+}
+
+#[test]
+fn drop_menu_hotlist_pages_and_visible_destinations_are_cached_observations() {
+    const PAGE_LEN: u32 = 50;
+    let page_len = PAGE_LEN as usize;
+    let records: Vec<_> = (0..page_len * 2 + 7)
+        .rev()
+        .map(|n| {
+            let mut favorite = record(n, &format!("Choice {n:03}"), &format!("/menu-{n}"));
+            favorite.group_id = Some("work".into());
+            favorite
+        })
+        .collect();
+    let groups = vec![FavoriteGroup {
+        id: "work".into(),
+        name: "Work".into(),
+    }];
+    let (dir, mut ws, vfs, store) = fixture(records.clone(), groups.clone());
+    ws.select_all().expect("retain a nonempty selection");
+    assert!(!ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("left file pane")
+        .selection()
+        .is_empty());
+    let engine = Arc::new(
+        helm_ops::Engine::open(
+            ws.vfs_provider(),
+            helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("journal"),
+            ws.job_event_sink(),
+        )
+        .expect("engine"),
+    );
+    ws.attach_engine(engine.clone());
+    let before = ws.session_snapshot();
+    let selections = [PaneSide::Left, PaneSide::Right].map(|side| {
+        ws.column(side)
+            .active()
+            .file()
+            .expect("file pane")
+            .selection()
+            .clone()
+    });
+    let registry = helm_core::build_registry().expect("registry");
+    let keymap = helm_core::default_keymap().expect("keymap");
+    let wire_query = |workspace: &mut Workspace, request: Value| {
+        let query = serde_json::from_value(request).expect("public query decoder");
+        serde_json::to_value(
+            helm_core::handle_query(Some(workspace), &registry, &keymap, query)
+                .expect("public query dispatch"),
+        )
+        .expect("wire result")
+    };
+    let history_before =
+        [PaneSide::Left, PaneSide::Right].map(|side| ws.column(side).active().history().clone());
+    let queue_before = wire_query(&mut ws, json!("QueueSummary"));
+    let connection_before = (
+        ws.connection_attempts().retained_count(),
+        ws.connection_attempts().pending_count(),
+        ws.connection_attempts().generation(),
+        ws.connection_attempts().evicted_terminal_count(),
+    );
+    let corrupt_store = b"broken TOML [";
+    std::fs::write(store.path(), corrupt_store).expect("corrupt only after hydration");
+
+    let forward: Vec<_> = records
+        .chunks(page_len)
+        .enumerate()
+        .map(|(page, _)| page * page_len)
+        .collect();
+    let offsets: Vec<_> = forward
+        .iter()
+        .copied()
+        .chain(forward.iter().rev().skip(1).copied())
+        .collect();
+    let mut revision = Value::Null;
+    let mut generation = 0;
+    for offset in offsets {
+        let page = wire_query(
+            &mut ws,
+            json!({"Hotlist":{"offset":offset,"len":PAGE_LEN,"expected_revision":revision}}),
+        )["Hotlist"]
+            .clone();
+        if revision.is_null() {
+            revision = page["revision"].clone();
+        }
+        assert_eq!(page["revision"], revision);
+        assert_eq!(page["offset"], offset);
+        assert_eq!(page["total"], records.len());
+        assert!(
+            page["diagnostic"].is_null(),
+            "hover must not refresh the corrupt store"
+        );
+        assert_eq!(page["mutations_available"], true);
+        assert_eq!(
+            page["groups"],
+            serde_json::to_value(&groups).expect("groups")
+        );
+        let expected = &records[offset..(offset + page_len).min(records.len())];
+        let rows = page["entries"].as_array().expect("bounded entries");
+        assert_eq!(rows.len(), expected.len());
+        assert!(rows.len() <= page_len);
+        for (row, favorite) in rows.iter().zip(expected) {
+            assert_eq!(row["id"], favorite.id, "saved order, not label ranking");
+            assert_eq!(row["name"], favorite.name);
+            assert_eq!(row["group_id"], "work");
+            generation += 1;
+            let resolved = wire_query(
+                &mut ws,
+                json!({"ResolveTransferDestination":{"query":{"input":{"kind":"favorite","id":row["id"]},"generation":generation}}}),
+            )["TransferDestination"]
+                .clone();
+            assert_eq!(resolved["generation"], generation);
+            assert_eq!(resolved["favorite_id"], favorite.id);
+            assert_eq!(resolved["destination"]["target"], row["target"]);
+            assert_eq!(
+                resolved["destination"]["target"],
+                serde_json::to_value(&favorite.target).expect("saved target")
+            );
+            assert_eq!(resolved["destination"]["availability"]["kind"], "available");
+            assert_eq!(
+                resolved["destination"]["editable_text"],
+                format!(
+                    "/menu-{}{}",
+                    favorite.id.strip_prefix('f').expect("fixture identity"),
+                    std::path::MAIN_SEPARATOR
+                )
+            );
+        }
+        assert!(
+            vfs.fault_reports()
+                .iter()
+                .all(|report| report.calls_seen == 0),
+            "menu observations must not list, stat or read"
+        );
+    }
+
+    assert_eq!(ws.session_snapshot(), before, "panes, tabs and routes");
+    for (index, side) in [PaneSide::Left, PaneSide::Right].into_iter().enumerate() {
+        let tab = ws.column(side).active();
+        assert_eq!(
+            tab.file().expect("file pane").selection(),
+            &selections[index]
+        );
+        assert_eq!(tab.history(), &history_before[index]);
+    }
+    assert_eq!(wire_query(&mut ws, json!("QueueSummary")), queue_before);
+    assert!(engine.jobs().is_empty(), "hovering never submits a job");
+    assert_eq!(
+        (
+            ws.connection_attempts().retained_count(),
+            ws.connection_attempts().pending_count(),
+            ws.connection_attempts().generation(),
+            ws.connection_attempts().evicted_terminal_count(),
+        ),
+        connection_before
+    );
+    assert_eq!(ws.hotlist().entries(), records);
+    assert_eq!(
+        std::fs::read(store.path()).expect("store bytes"),
+        corrupt_store
+    );
+    let reports = vfs.fault_reports();
+    assert_eq!(
+        reports.len(),
+        [OpKind::List, OpKind::Metadata, OpKind::Read].len()
+    );
+    assert!(reports.iter().all(|report| report.calls_seen == 0));
 }

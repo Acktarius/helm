@@ -254,6 +254,19 @@ pub(crate) fn observe_favorites(state: &ShellState) -> bool {
     )
 }
 
+/// Capture core facts and native projection in one workspace observation.
+pub(crate) fn capture_drag(
+    state: &ShellState,
+    source: helm_api::FileSource,
+    require_native: bool,
+) -> BridgeResult<(helm_api::TransferDraft, helm_api::FileExport)> {
+    state.with_workspace(|workspace, _, _| {
+        workspace
+            .capture_recorded_file_export(source, require_native)
+            .map_err(ApiError::from)
+    })
+}
+
 /// Answer one [`Query`] against the workspace.
 pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult> {
     if let Query::PrepareDroppedFavorite { source, intent } = query {

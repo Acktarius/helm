@@ -44,10 +44,10 @@ fn motion(
     }
     NATIVE.with(|state| {
         let mut state = state.borrow_mut();
-        let own = state.outgoing.as_ref().filter(|out| {
-            out.context == *context
-                || context.drag_get_source_widget().as_ref() == Some(widget.as_ref())
-        });
+        let own = state
+            .outgoing
+            .as_ref()
+            .filter(|out| out.context == *context);
         let source = own.map(|out| (out.source.id, out.source.pane));
         if state
             .incoming
@@ -77,6 +77,7 @@ fn motion(
         input.event.x = f64::from(x);
         input.event.y = f64::from(y);
         input.event.within_helm = source.is_some();
+        input.event.recorded = source.is_some();
         input.event.source_pane = source.map(|s| s.1);
         input.event.shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
         input.event.ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
@@ -121,10 +122,11 @@ pub(super) fn install(window: WebviewWindow) -> Result<()> {
                         .outgoing
                         .as_ref()
                         .filter(|out| event.within_helm && out.source.id == event.id)
-                        .map(|out| out.source.paths.clone())
+                        .map(|out| (out.source.paths.clone(), out.source.clone()))
                 });
-                if let Some(paths) = own_paths {
+                if let Some((paths, source)) = own_paths {
                     event.paths = Some(paths);
+                    event.record_drop(super::mark_drop(&events_drop, &source));
                     event.emit(&events_drop);
                 } else {
                     widget.drag_get_data(context, &gdk::Atom::intern(URI), time);
@@ -321,6 +323,23 @@ pub(super) fn finish(window: WebviewWindow, id: u64, accepted: bool) -> Result<(
             finish_local(id, accepted);
         })
         .map_err(|e| e.to_string())
+}
+pub(super) async fn finish_ack(window: WebviewWindow, id: u64, accepted: bool) -> Result<()> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let completed = finish_local(id, accepted);
+            let _ = send.send(completed);
+        })
+        .map_err(|e| e.to_string())?;
+    if receive
+        .await
+        .map_err(|_| "The native drop acknowledgement was interrupted")?
+    {
+        Ok(())
+    } else {
+        Err("The native drop expired before it could be acknowledged; drag again".into())
+    }
 }
 
 #[cfg(test)]

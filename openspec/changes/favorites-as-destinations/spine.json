@@ -17,8 +17,8 @@
       "runtimeOwner": "handle_query PrepareRecordedTransfer and ValidateTransfer; handle_command ConfirmTransfer through the existing operation engine",
       "writes": "One confirmed copy/move job and exact destination bytes, zero jobs before confirmation",
       "reads": "Captured invoking-pane entries or validated dropped paths and destination text",
-      "uiConsumer": "Desktop HotlistOverlay.transferHere uses TransferRequests.openRecorded and the existing request dialog; favorite-drop and terminal transfer execution remain pending7.3/8.1",
-      "evidence": "Core recorded_transfer.rs and recorded_transfer_confirmation.rs, tasks3.1/3.2 ledgers and group71-test receipt after KF3; real CLI favorite_destinations.rs and tasks4.2/4.3 prove exact Copy/Move and SFTP bytes, source presence, zero jobs before confirmation and typed refusals. Native/release PTY loops remain pending."
+      "uiConsumer": "Desktop HotlistOverlay.transferHere and FavoriteDropTransfers use existing TransferRequests.openRecorded; native/pointer threshold capture and authenticated drag_claim hand off exact retained sources. Terminal transfer execution remains registered pending8.1",
+      "evidence": "Core recorded_transfer.rs, recorded_transfer_confirmation.rs and recorded_drag_export.rs; actual CLI favorite_destinations.rs proves exact Copy/Move and SFTP bytes. Native ownership/COM identity, source-change byte job and frontend handoff lifecycle guards have executed RED/GREEN; Linux instrumented release compiles. Real native/release PTY loops remain pending8/9."
     },
     {
       "capability": "One dropped folder offers an ordinary persisted favorite Add",
@@ -26,8 +26,8 @@
       "runtimeOwner": "handle_query PrepareDroppedFavorite, CancelDroppedFavorite and ReleaseDroppedFavorite; default desktop bridge ask/ask_async off-lock adapters; hotlist.add FavoriteWrite transaction",
       "writes": "hotlist.toml only after explicit Save, unchanged on refusal/cancel",
       "reads": "Captured listed folder kind or one external metadata read off workspace lock",
-      "uiConsumer": "Toolbar save offer remains registered open deferral7.4; persisted restart acceptance is pending task9.2",
-      "evidence": "Core dropped_favorite_folder.rs10 and desktop dropped_favorite_tests.rs2 prove persisted Add, duplicate, Undo, refusal, retry and blocked inspection cancellation; task3.3 ledger and group receipts. CLI favorite_destinations.rs refuses dropped files with unchanged persisted state. Native save/restart remains pending."
+      "uiConsumer": "App FavoriteDropTransfers.controlDrop calls DroppedFavoriteOffer; DroppedFavoriteOverlay renders pending status, typed folder-only Save and ordinary remote Save connection. Draft and source ownership are independent",
+      "evidence": "Core dropped_favorite_folder.rs and desktop dropped_favorite_tests.rs prove persisted Add, duplicate, Undo, refusal, retry and off-lock cancellation; CLI refuses dropped files unchanged. Actual frontend controller/rendered tests prove intent fences, delayed pending, Save focus, persistence feedback and retries. Real native save/restart remains pending9.2."
     },
     {
       "capability": "Live picker-scoped transfer shortcuts without global binding leakage",
@@ -36,7 +36,16 @@
       "writes": "Existing keymap.toml format only after explicit valid mutation; no write or file read during metadata observation",
       "reads": "Hydrated typed overrides, shipped picker defaults and scope conflict rules",
       "uiConsumer": "Desktop picker sequence router and Keyboard Help use live hints; TUI hint/navigation consumers use shared metadata, with transfer dispatch still pending8.1",
-      "evidence": "Core picker_scoped_bindings8 and keymap119 tests; actual isolated CLI picker_scoped_bindings2 plus existing14; desktop key/hint/lifecycle and boundary tests; TUI picker16 tests. Native F5/F6 and release terminal transfer journeys remain required."
+      "evidence": "Core picker_scoped_bindings and keymap tests; isolated CLI scoped persistence/global resolution; desktop key/hint/lifecycle and boundary tests; TUI picker hints/navigation. Native F5/F6 and release terminal transfer journeys remain required."
+    },
+    {
+      "capability": "Spring-loaded bounded Favorites drop menu over cached observations",
+      "library": "Desktop panel/favoriteDropTargets.ts, favoriteDropMenu.ts and FavoriteDropMenuView.tsx; core hotlist and transfer-destination queries",
+      "runtimeOwner": "App nativeDropTarget resolves both NativeDragController and PointerDrag targets; FavoriteDropMenuController owns elapsed spring/grace, bounded pages and physical edge scrolling",
+      "writes": "Transient drag feedback and a page of UI rows; hover creates no job, navigation, connection or favorite mutation",
+      "reads": "Paged Hotlist saved order/groups and cache-only visible favorite destination resolutions",
+      "uiConsumer": "Existing toolbar Favorites control and passive drop menu with stable favorite IDs and typed refusal feedback",
+      "evidence": "Stepped-clock and actual component tests prove spring/grace, edge pages, cleanup and stale reply fences. Core folder_destination_search.rs decodes the exact menu query composition and counts zero provider calls with unchanged workspace/connection/store state; a real metadata mutation made its guard fail. Native waypoint and performance acceptance remain pending9/11.2."
     }
   ]
 }

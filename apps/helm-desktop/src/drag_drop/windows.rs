@@ -121,16 +121,18 @@ pub(super) fn start(paths: &[String]) -> std::result::Result<(), String> {
         OleInitialize(None).map_err(|e| e.to_string())?;
         let data: IDataObject = FileData(bytes).into();
         let source: IDropSource = PointerSource.into();
+        OUTGOING.with(|outgoing| *outgoing.borrow_mut() = Some(data.clone()));
         let mut effect = DROPEFFECT_NONE;
         // DoDragDrop pumps the OS message loop. No workspace lock is held.
         let result = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
+        OUTGOING.with(|outgoing| *outgoing.borrow_mut() = None);
         OleUninitialize();
         result.ok().map_err(|e| e.to_string())
     }
 }
 
 type Receiver = Arc<
-    dyn Fn(&str, f64, f64, Option<std::result::Result<Vec<String>, String>>, bool, bool)
+    dyn Fn(&str, f64, f64, Option<std::result::Result<Vec<String>, String>>, bool, bool, bool)
         + Send
         + Sync,
 >;
@@ -139,6 +141,19 @@ struct Target {
     window: HWND,
     receive: Receiver,
     valid: RefCell<bool>,
+    own: RefCell<bool>,
+}
+thread_local! { static OUTGOING: RefCell<Option<IDataObject>> = const {RefCell::new(None)}; }
+fn own_source(data: &IDataObject) -> bool {
+    OUTGOING.with(|outgoing| {
+        outgoing.borrow().as_ref().is_some_and(|source| {
+            source
+                .cast::<IUnknown>()
+                .ok()
+                .zip(data.cast::<IUnknown>().ok())
+                .is_some_and(|(source, data)| source == data)
+        })
+    })
 }
 fn read_files(data: &IDataObject) -> std::result::Result<Vec<String>, String> {
     unsafe {
@@ -190,6 +205,7 @@ impl Target_Impl {
             paths,
             keys & MK_SHIFT != MODIFIERKEYS_FLAGS(0),
             keys & MK_CONTROL != MODIFIERKEYS_FLAGS(0),
+            *self.own.borrow(),
         );
     }
 }
@@ -206,6 +222,7 @@ impl IDropTarget_Impl for Target_Impl {
             .as_ref()
             .is_some_and(|data| unsafe { data.QueryGetData(&format()).is_ok() });
         *self.valid.borrow_mut() = valid;
+        *self.own.borrow_mut() = data.as_ref().is_some_and(own_source);
         if let Some(effect) = unsafe { effect.as_mut() } {
             *effect = if valid {
                 *effect & DROPEFFECT_COPY
@@ -238,8 +255,9 @@ impl IDropTarget_Impl for Target_Impl {
     }
     fn DragLeave(&self) -> Result<()> {
         if self.valid.replace(false) {
-            (self.receive)("leave", 0., 0., None, false, false);
+            (self.receive)("leave", 0., 0., None, false, false, *self.own.borrow());
         }
+        *self.own.borrow_mut() = false;
         Ok(())
     }
     fn Drop(
@@ -249,6 +267,7 @@ impl IDropTarget_Impl for Target_Impl {
         point: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
+        *self.own.borrow_mut() = data.as_ref().is_some_and(own_source);
         let paths = data
             .as_ref()
             .ok_or_else(|| "The native drop contains no file data".to_owned())
@@ -276,6 +295,7 @@ pub(super) fn install(window: WebviewWindow, receive: Receiver) -> std::result::
                     window: handle,
                     receive: receive.clone(),
                     valid: RefCell::new(false),
+                    own: RefCell::new(false),
                 }
                 .into();
                 unsafe {
@@ -303,6 +323,21 @@ pub(super) fn install(window: WebviewWindow, receive: Receiver) -> std::result::
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_actual_outgoing_com_object_has_retained_source_authority() {
+        let bytes = encode_dropfiles(&["C:\\same-path.txt".into()]).unwrap();
+        let source: IDataObject = FileData(bytes.clone()).into();
+        let foreign: IDataObject = FileData(bytes).into();
+        assert!(!own_source(&source));
+        OUTGOING.with(|outgoing| *outgoing.borrow_mut() = Some(source.clone()));
+        assert!(own_source(&source));
+        assert!(
+            !own_source(&foreign),
+            "equal native file lists do not prove COM source identity"
+        );
+        OUTGOING.with(|outgoing| *outgoing.borrow_mut() = None);
+        assert!(!own_source(&source));
+    }
     #[test]
     fn data_object_returns_exact_unicode_paths_and_refuses_other_formats() {
         let paths = vec!["C:\\a &雪#%\\selected-link.txt".to_owned()];

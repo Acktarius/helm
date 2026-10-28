@@ -10,7 +10,7 @@
   Verify by opening each synced main spec: `folder-navigation`, `transfer-request` and `helm-tui`.
 - [x] 1.2 Add a `## MODIFIED Requirements` copy of the synced `transfer-request` requirement "Routes other than the function keys keep their existing behaviour" to `specs/transfer-request/spec.md`. The copy scopes the direct-submit rule to drops whose target is visible in a pane, so it no longer contradicts the ADDED favorite-drop requirement. Verify with `openspec validate favorites-as-destinations --strict`.
 - [x] 1.3 Freeze the destination-mode parameters, the destination-resolution result and availability shape, and the optional recorded-source field on the confirmed submission (VPath entries from `Query::ExportFiles`). Add no field if `copy-move-dialog` already carries a recorded source set. Verify by writing the frozen shapes to the design notes before any wiring.
-- [ ] 1.4 Add failing regressions for:
+- [x] 1.4 Add failing regressions for:
   - a drop over the toolbar Favorites control, which today resolves to no target;
   - a picker opened from the inactive pane, whose Copy source must be that pane;
   - a rename text such as `report-v2.docx`, which must never be replaced by a suggestion.
@@ -102,14 +102,14 @@
 
 ## 7. Desktop drop menu, handshake and save offer
 
-- [ ] 7.1 Add a pure drop-target module for the `data-favorite-drop` control and `data-favorite-entry` IDs, used by both `nativeDropTarget` and the `PointerDrag` target resolution. Implement:
+- [x] 7.1 Add a pure drop-target module for the `data-favorite-drop` control and `data-favorite-entry` IDs, used by both `nativeDropTarget` and the `PointerDrag` target resolution. Implement:
   - the 600 ms elapsed-time spring;
   - the 400 ms close grace;
   - 24 px edge auto-scroll;
   - closing on drop, end, cancel and error.
 
   Verify with unit tests on a stepped clock, including a pass that crosses the control in under 600 ms.
-- [ ] 7.2 Render the drop menu from 8b's paged `Query::Hotlist`:
+- [x] 7.2 Render the drop menu from 8b's paged `Query::Hotlist`:
   - saved order, with non-droppable group headings;
   - pages of 50;
   - window clamping;
@@ -118,13 +118,13 @@
   - no pane navigation.
 
   Verify with frontend tests and counted provider calls of zero.
-- [ ] 7.3 On a drop on an entry:
+- [x] 7.3 On a drop on an entry:
   - record the source (the Helm export, the pointer `DragSource` via `ExportFiles`, or external paths);
   - finish the OS handshake immediately as an accepted, non-deleting copy;
   - open the transfer request (Copy, or Move for a Helm Shift-drop) instead of calling `importFiles`.
 
   Verify with unit tests on the handshake arguments and on refusal for unavailable entries and invalid data.
-- [ ] 7.4 On a drop on the control:
+- [x] 7.4 On a drop on the control:
   - offer to save exactly one folder, with focus on Save, through the Add from 3.3;
   - show the pending indicator after 500 ms;
   - show Saved/Edit/Undo only after persistence;
