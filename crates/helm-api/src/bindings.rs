@@ -61,6 +61,7 @@ pub struct BindingPreview {
     pub command: String,
     pub args: Value,
     pub target: Option<FavoriteBindingTarget>,
+    #[schemars(length(min = 2, max = 2))]
     pub compositions: Vec<BindingPreviewMap>,
     pub host_warnings: Vec<BindingHostWarning>,
 }
@@ -75,6 +76,7 @@ pub struct BindingPreviewMap {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BindingQuickKeyOverlap {
+    #[schemars(range(min = 1, max = 9))]
     pub slot: u8,
     pub chord: String,
     pub id: String,

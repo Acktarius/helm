@@ -43,15 +43,15 @@
 
 ## 4. API and helm-cli product loop
 
-- [ ] 4.1 Update the `helm-api` types, the version and compatibility narrative, the schema and insta snapshots, and the generated desktop TypeScript. Verify with a deliberate snapshot review and a deserialization test for old `RebindKey` JSON without `args`.
-- [ ] 4.2 Add the CLI surface:
+- [x] 4.1 Update the `helm-api` types, the version and compatibility narrative, the schema and insta snapshots, and the generated desktop TypeScript. Verify with a deliberate snapshot review and a deserialization test for old `RebindKey` JSON without `args`.
+- [x] 4.2 Add the CLI surface:
   - workspace `query favorites-quick-menu <left|right>`;
   - the saved-folder field in `query pane-chrome`;
   - `keymap set <chord> <command> --args <JSON>` and `keymap preview <chord> <command> [--args]`;
   - argument and target columns in `keymap list` and `commands list`.
 
   Verify with CLI unit tests for grammar, typed refusals and output records.
-- [ ] 4.3 Run a fresh-process CLI product loop against an isolated store and keymap. It seeds grouped favorites and recents, queries the quick menu, navigates and reads pane chrome, sets and previews a favorite binding, and resolves and executes it in a workspace session. It then removes the favorite and lists the binding as missing, undoes the removal and executes again, and finally resets the chord. Verify by asserting the domain state: rows and counts, destination listing, overrides content and resolution results. Printed success alone does not count.
+- [x] 4.3 Run a fresh-process CLI product loop against an isolated store and keymap. It seeds grouped favorites and recents, queries the quick menu, navigates and reads pane chrome, sets and previews a favorite binding, and resolves and executes it in a workspace session. It then removes the favorite and lists the binding as missing, undoes the removal and executes again, and finally resets the chord. Verify by asserting the domain state: rows and counts, destination listing, overrides content and resolution results. Printed success alone does not count.
 
 ## 5. Desktop: split button, quick menu, entrance state, Help, Settings and manager
 

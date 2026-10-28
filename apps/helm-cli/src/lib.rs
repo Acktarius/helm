@@ -1216,6 +1216,7 @@ Stdin grammar:
   flush-session
   query window <left|right>
   query pane-chrome <left|right>
+  query favorites-quick-menu <left|right>
   query selection-summary <left|right>
   query selection|cursor|path|listing-status <left|right>
   query locations
@@ -1667,12 +1668,9 @@ pub enum KeymapAction {
     ///
     /// Renders identically to `helm-cli commands list` (same
     /// `Query::Commands` payload, same one renderer — see
-    /// `render_commands_query`'s doc comment) — the two subcommands differ
-    /// ONLY in which stores compose the keymap: `commands list` always reads
-    /// the platform defaults, while this one can be pointed at an injected
-    /// `--settings-store`/`--keymap-store` pair, which is what lets a script
-    /// (or this crate's own integration tests) prove a listing tracks a
-    /// rebind rather than reading it off the developer's own live config.
+    /// `render_commands_query`'s doc comment).
+    /// Both commands accept the same optional settings/keymap/favorites paths;
+    /// omitted flags retain the platform defaults.
     List {
         /// Fuzzy subsequence query over command ids/titles, same as
         /// `commands list --query`. Omitted (or empty) lists the whole
@@ -1690,6 +1688,9 @@ pub enum KeymapAction {
         /// `data_dir()/keymap.toml` (missing file → no overrides).
         #[arg(long, value_name = "PATH")]
         keymap_store: Option<PathBuf>,
+        /// Favorites TOML path used to resolve binding targets.
+        #[arg(long, value_name = "PATH")]
+        hotlist_store: Option<PathBuf>,
     },
     /// Rebind `chord` to dispatch `command` — `Command::RebindKey`,
     /// persisted to the user keymap overrides store. Refused (a typed core
@@ -1702,6 +1703,9 @@ pub enum KeymapAction {
         chord: String,
         /// A registered command id, e.g. `"nav.parent"`.
         command: String,
+        /// JSON command arguments (omitted or null keeps legacy behavior).
+        #[arg(long, value_name = "JSON")]
+        args: Option<String>,
         /// Validate rebinds against the terminal variant before user overrides.
         #[arg(long)]
         terminal: bool,
@@ -1714,6 +1718,22 @@ pub enum KeymapAction {
         /// Omitted → platform `data_dir()/keymap.toml`.
         #[arg(long, value_name = "PATH")]
         keymap_store: Option<PathBuf>,
+        /// Favorites TOML path used to validate a captured favorite ID.
+        #[arg(long, value_name = "PATH")]
+        hotlist_store: Option<PathBuf>,
+    },
+    /// Audit a binding in desktop and terminal compositions without writing.
+    Preview {
+        chord: String,
+        command: String,
+        #[arg(long, value_name = "JSON")]
+        args: Option<String>,
+        #[arg(long, value_name = "PATH")]
+        settings_store: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        keymap_store: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        hotlist_store: Option<PathBuf>,
     },
     /// Unbind `chord` — `Command::UnbindKey`. Masks the chord in the user
     /// overrides store so it resolves to no command regardless of the
@@ -1773,6 +1793,15 @@ pub enum CommandsAction {
         /// the whole registry.
         #[arg(long)]
         query: Option<String>,
+        /// Include the shipped terminal variant before user overrides.
+        #[arg(long)]
+        terminal: bool,
+        #[arg(long, value_name = "PATH")]
+        settings_store: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        keymap_store: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        hotlist_store: Option<PathBuf>,
     },
 }
 
@@ -2088,11 +2117,13 @@ fn run_main_inner() -> Result<(), CliError> {
                 terminal,
                 settings_store,
                 keymap_store,
+                hotlist_store,
             } => {
                 let out = run_keymap_list_variant(
                     query.as_deref(),
                     settings_store,
                     keymap_store,
+                    hotlist_store,
                     terminal,
                 )?;
                 print!("{out}");
@@ -2101,18 +2132,45 @@ fn run_main_inner() -> Result<(), CliError> {
             KeymapAction::Set {
                 chord,
                 command,
+                args,
                 terminal,
                 settings_store,
                 keymap_store,
+                hotlist_store,
             } => {
                 let out = run_keymap_set_variant(
                     &chord,
                     &command,
+                    parse_binding_args(args.as_deref())?,
                     settings_store,
                     keymap_store,
+                    hotlist_store,
                     terminal,
                 )?;
                 print!("{out}");
+                Ok(())
+            }
+            KeymapAction::Preview {
+                chord,
+                command,
+                args,
+                settings_store,
+                keymap_store,
+                hotlist_store,
+            } => {
+                let context =
+                    StandaloneBindings::new(settings_store, keymap_store, hotlist_store, false)?;
+                let preview = helm_core::binding_preview(
+                    context.sources(),
+                    &context.dispatch.registry,
+                    context.favorites.as_ref(),
+                    &chord,
+                    &command,
+                    parse_binding_args(args.as_deref())?,
+                    None,
+                )
+                .map_err(hotlist_cli_error)?;
+                print!("{}", json_record("binding-preview", &preview)?);
                 Ok(())
             }
             KeymapAction::Unset {
@@ -2141,9 +2199,22 @@ fn run_main_inner() -> Result<(), CliError> {
             }
         },
         Commands::CommandsCmd {
-            action: CommandsAction::List { query },
+            action:
+                CommandsAction::List {
+                    query,
+                    terminal,
+                    settings_store,
+                    keymap_store,
+                    hotlist_store,
+                },
         } => {
-            let out = run_commands_list(query.as_deref())?;
+            let out = run_keymap_list_variant(
+                query.as_deref(),
+                settings_store,
+                keymap_store,
+                hotlist_store,
+                terminal,
+            )?;
             print!("{out}");
             Ok(())
         }
@@ -2579,6 +2650,54 @@ fn resolve_local_path(
 struct DispatchContext {
     registry: Registry<Workspace>,
     keymap: Keymap,
+}
+
+/// Standalone administration loads favorites once and borrows the actual result.
+/// It needs configuration stores, never a provider or a temporary Workspace.
+struct StandaloneBindings {
+    settings: helm_core::SettingsStore,
+    user: helm_core::UserKeymapStore,
+    favorites: Result<helm_core::FavoriteSnapshot, helm_core::FavoriteError>,
+    dispatch: DispatchContext,
+}
+
+impl StandaloneBindings {
+    fn new(
+        settings_store: Option<PathBuf>,
+        keymap_store: Option<PathBuf>,
+        hotlist_store: Option<PathBuf>,
+        terminal: bool,
+    ) -> Result<Self, CliError> {
+        let settings = settings_store_from_flag(settings_store)?;
+        let user = user_keymap_store_from_flag(keymap_store)?;
+        let dispatch =
+            DispatchContext::with_stores_variant(Some(&settings), Some(&user), terminal)?;
+        let favorites = match hotlist_store {
+            Some(path) => Ok(HotlistStore::at(path)),
+            None => HotlistStore::open_default(),
+        }
+        .and_then(|store| store.load());
+        Ok(Self {
+            settings,
+            user,
+            favorites,
+            dispatch,
+        })
+    }
+
+    fn sources(&self) -> helm_core::KeymapSources<'_> {
+        helm_core::KeymapSources {
+            settings: Some(&self.settings),
+            user: Some(&self.user),
+        }
+    }
+}
+
+fn parse_binding_args(args: Option<&str>) -> Result<serde_json::Value, CliError> {
+    args.map(serde_json::from_str)
+        .transpose()
+        .map(|args| args.unwrap_or(serde_json::Value::Null))
+        .map_err(|error| CliError::Msg(format!("invalid binding args JSON: {error}")))
 }
 
 impl DispatchContext {
@@ -4475,6 +4594,10 @@ enum Directive {
     QueryPaneChrome {
         pane: PaneSide,
     },
+    /// Observe the bounded quick menu for this explicitly named pane/tab.
+    QueryFavoritesQuickMenu {
+        pane: PaneSide,
+    },
     /// `query connections`: print saved connection status and shared Location
     /// identity via [`Query::Connections`].
     QueryConnections,
@@ -5154,7 +5277,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         .map(str::to_string);
                     Ok(Directive::QueryDestination { pane, row })
                 }
-                "export" | "properties-route" | "window" | "pane-chrome" | "selection-summary" | "selection" | "cursor" | "path"
+                "export" | "properties-route" | "window" | "pane-chrome" | "favorites-quick-menu" | "selection-summary" | "selection" | "cursor" | "path"
                 | "listing-status" | "pending-cut" | "restore-previous" | "reconciliation" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
                     Ok(match sub {
@@ -5162,6 +5285,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         "properties-route" => Directive::QueryPropertiesRoute { pane },
                         "window" => Directive::QueryWindow { pane },
                         "pane-chrome" => Directive::QueryPaneChrome { pane },
+                        "favorites-quick-menu" => Directive::QueryFavoritesQuickMenu { pane },
                         "selection-summary" => Directive::QuerySelectionSummary { pane },
                         "selection" => Directive::QuerySelection { pane },
                         "pending-cut" => Directive::QueryPendingCut { pane },
@@ -5174,7 +5298,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -5555,6 +5679,7 @@ fn format_pane_chrome(
             "sort_direction": chrome.sort_direction,
             "filter": chrome.filter,
             "breadcrumbs": chrome.breadcrumbs,
+            "saved_folder": chrome.saved_folder,
     });
     if let Some(capacity) = chrome.capacity {
         record["capacity"] = serde_json::json!(capacity);
@@ -5855,8 +5980,10 @@ fn format_location_line(loc: &helm_core::Location) -> String {
 ///   `row_count`, and `complete` facts from that same fresh [`WindowResult`].
 ///   One-shot `ls` still prints names only.
 /// - `query pane-chrome <pane>` — one `pane-chrome: <json>` record containing
-///   side/provider/path/sort/filter and the typed breadcrumb array for the
+///   side/provider/path/sort/filter/saved-folder state and the typed breadcrumb array for the
 ///   internally resolved active opaque tab. Chrome has no listing rows/total.
+/// - `query favorites-quick-menu <pane>` — one `folder-quick-menu: <json>` record
+///   from a single capture of the named pane and tab, without changing active side.
 /// - `query selection-summary <pane>` — one `selection-summary: <json>` record
 ///   of bounded counts/bytes/revision for the pane's active tab. Never names
 ///   or ids.
@@ -6425,6 +6552,17 @@ pub fn run_workspace_with_queue(
             }
             Directive::QueryPaneChrome { pane } => {
                 print!("{}", format_pane_chrome(&mut ws, &ctx, pane)?);
+            }
+            Directive::QueryFavoritesQuickMenu { pane } => {
+                let context = ws.capture_folder_context(Some(pane));
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::FolderQuickMenu { context },
+                )
+                .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                print!("{}", format_exec_result(&result)?);
             }
             Directive::QuerySelectionSummary { pane } => {
                 print!("{}", format_selection_summary(&mut ws, &ctx, pane)?);
@@ -7582,112 +7720,73 @@ fn run_keymap_resolve_variant(
     Ok(format!("{line}\n"))
 }
 
-/// List every registered command's id and current binding(s), optionally
-/// narrowed by a fuzzy subsequence query (Task 8.5).
-///
-/// Boundary-review follow-up: `Query::Commands` now carries the fuzzy
-/// `query` itself (there was no wire representation for "narrow the
-/// registry by this subsequence" at all before) AND `handle_query` accepts
-/// `workspace: None` for it (registry metadata has nothing to do with any
-/// open directory, so this subcommand never fabricates a throwaway,
-/// directory-watching `Workspace` just to satisfy an unrelated parameter).
-///
-/// A second, later follow-up closed the remaining gap: [`CommandInfo::bindings`]
-/// now carries EVERY chord a command is bound at (not a single catalog
-/// hint), so this function renders the wire response directly and touches
-/// `ctx.keymap` for NOTHING — it exists solely to satisfy `handle_query`'s
-/// required parameter (unused by the `Commands` arm), passed straight
-/// through without this function ever calling `Keymap::bindings` itself.
-/// That is the check that proves the gap is closed: a remote frontend with
-/// no local `Keymap` to cross-reference gets the exact same answer this CLI
-/// prints, from the exact same wire payload.
+/// List the platform-default composition using one loaded favorite snapshot.
 pub fn run_commands_list(query: Option<&str>) -> Result<String, CliError> {
-    let ctx = DispatchContext::new()?;
-    render_commands_query(&ctx, query)
+    run_keymap_list_variant(query, None, None, None, false)
 }
 
-/// The one renderer both `commands list` and `keymap list` (Task 8.1) print
-/// through: `Query::Commands`'s wire payload, formatted as `id chord chord…`
-/// or `id (unbound)`.
-///
-/// Factored out rather than duplicated so the two subcommands cannot drift
-/// into two slightly-different table formats — see [`run_keymap_list`]'s
-/// doc comment for why there are two entry points onto this ONE renderer at
-/// all, rather than just one.
-fn render_commands_query(ctx: &DispatchContext, query: Option<&str>) -> Result<String, CliError> {
-    let result = handle_query(
-        None,
-        &ctx.registry,
-        &ctx.keymap,
-        Query::Commands {
-            query: query.map(str::to_owned),
-        },
-    )
-    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
-    let metas = match result {
-        QueryResult::Commands(metas) => metas,
-        other => {
-            unreachable!("Query::Commands always answers with QueryResult::Commands, got {other:?}")
-        }
-    };
+/// Both lists share the core catalog and this renderer. The legacy id/chords
+/// column stays first, followed by JSON argument and target maps keyed by chord.
+fn render_commands_query(
+    context: &StandaloneBindings,
+    query: Option<&str>,
+) -> Result<String, CliError> {
+    let metas = helm_core::commands_snapshot(
+        &context.dispatch.registry,
+        &context.dispatch.keymap,
+        context.favorites.as_ref(),
+        query,
+    );
 
     let mut out = String::new();
     for meta in metas {
         if meta.bindings.is_empty() {
-            out.push_str(&format!("{} (unbound)\n", meta.id));
+            out.push_str(&format!("{} (unbound)", meta.id));
         } else {
-            out.push_str(&format!("{} {}\n", meta.id, meta.bindings.join(" ")));
+            out.push_str(&format!("{} {}", meta.id, meta.bindings.join(" ")));
         }
+        let args: std::collections::BTreeMap<_, _> = meta
+            .binding_details
+            .iter()
+            .map(|detail| (&detail.chord, &detail.args))
+            .collect();
+        let targets: std::collections::BTreeMap<_, _> = meta
+            .binding_details
+            .iter()
+            .map(|detail| (&detail.chord, &detail.target))
+            .collect();
+        let args = serde_json::to_string(&args).map_err(|error| {
+            CliError::Msg(format!("could not serialize binding arguments: {error}"))
+        })?;
+        let targets = serde_json::to_string(&targets).map_err(|error| {
+            CliError::Msg(format!("could not serialize binding targets: {error}"))
+        })?;
+        out.push_str(&format!("\targs={args}\ttargets={targets}\n"));
     }
     Ok(out)
 }
 
-/// List every registered command with its LIVE chords (Task 8.1), composed
-/// from the CALLER's stores rather than the platform defaults —
-/// [`run_commands_list`] cannot do this (it always builds a
-/// store-less/platform-default [`DispatchContext`]), and the
-/// keymap-customization spec's "generated from the keymap actually in
-/// effect" requirement means a listing that cannot be pointed at the exact
-/// `keymap.toml` a rebind just wrote would not actually prove anything about
-/// that rebind. See [`render_commands_query`] for the shared renderer.
+/// List the caller's composition; the legacy wrapper uses the default favorites path.
 pub fn run_keymap_list(
     query: Option<&str>,
     settings_store: Option<PathBuf>,
     keymap_store: Option<PathBuf>,
 ) -> Result<String, CliError> {
-    run_keymap_list_variant(query, settings_store, keymap_store, false)
+    run_keymap_list_variant(query, settings_store, keymap_store, None, false)
 }
 
 fn run_keymap_list_variant(
     query: Option<&str>,
     settings_store: Option<PathBuf>,
     keymap_store: Option<PathBuf>,
+    hotlist_store: Option<PathBuf>,
     terminal: bool,
 ) -> Result<String, CliError> {
-    let settings = settings_store_from_flag(settings_store)?;
-    let user = user_keymap_store_from_flag(keymap_store)?;
-    let ctx = DispatchContext::with_stores_variant(Some(&settings), Some(&user), terminal)?;
-    render_commands_query(&ctx, query)
+    let context = StandaloneBindings::new(settings_store, keymap_store, hotlist_store, terminal)?;
+    render_commands_query(&context, query)
 }
 
-/// A short-lived workspace with BOTH the settings store and the user keymap
-/// overrides store attached — what `Command::RebindKey`/`UnbindKey`/
-/// `ResetKeymap` need from `workspace.settings_store()`/
-/// `workspace.user_keymap_store()` (see `helm_core::dispatch`'s doc comments
-/// on those arms). This is the production caller that closes the deferral
-/// registered against task 3.3: before this function's first caller
-/// (`run_keymap_set`) existed, nothing attached a `UserKeymapStore` to any
-/// workspace `helm-cli` opened, so every one of these three commands
-/// answered `KeymapIo("no user keymap store configured")` no matter what a
-/// real user asked for.
-///
-/// Reuses [`open_workspace_pair_with_drives`] (the same short-lived-
-/// workspace-on-a-temp-root shape [`open_settings_workspace`] uses) rather
-/// than constructing a `Workspace` by hand; its own `DispatchContext` is
-/// discarded because it composes the keymap from `settings` ALONE (see its
-/// call to `DispatchContext::with_stores(settings, None)`) — this function's
-/// own `ctx` layers `user`'s overrides on top too, the same composition
-/// [`run_keymap_resolve`] uses.
+/// Existing workspace-backed recovery path for unbinding and resetting overrides.
 fn open_keymap_workspace(
     settings_store: Option<PathBuf>,
     keymap_store: Option<PathBuf>,
@@ -7706,58 +7805,61 @@ fn open_keymap_workspace(
     Ok((ws, ctx, root))
 }
 
-/// Rebind `chord` to `command` (Task 8.2) — `Command::RebindKey`, dispatched
-/// against a workspace with both stores attached via
-/// [`open_keymap_workspace`]. Prints the chord, the command, and any
-/// commands the rebind displaced (mirrors [`QueryResult::KeymapRebound`]
-/// exactly; see that type's doc comment for what "displaced" covers — exact
-/// replacement AND longer sequences the new binding now shadows).
+/// Legacy argument-free wrapper around standalone core binding validation/write.
 pub fn run_keymap_set(
     chord: &str,
     command: &str,
     settings_store: Option<PathBuf>,
     keymap_store: Option<PathBuf>,
 ) -> Result<String, CliError> {
-    run_keymap_set_variant(chord, command, settings_store, keymap_store, false)
+    run_keymap_set_variant(
+        chord,
+        command,
+        serde_json::Value::Null,
+        settings_store,
+        keymap_store,
+        None,
+        false,
+    )
 }
 
 fn run_keymap_set_variant(
     chord: &str,
     command: &str,
+    args: serde_json::Value,
     settings_store: Option<PathBuf>,
     keymap_store: Option<PathBuf>,
+    hotlist_store: Option<PathBuf>,
     terminal: bool,
 ) -> Result<String, CliError> {
-    let (mut ws, ctx, _root) = open_keymap_workspace(settings_store, keymap_store)?;
-    ws.set_keymap_variant(if terminal {
+    let context = StandaloneBindings::new(settings_store, keymap_store, hotlist_store, terminal)?;
+    let variant = if terminal {
         helm_core::KeymapVariant::Terminal
     } else {
         helm_core::KeymapVariant::Base
-    });
-    let result = handle_command(
-        &mut ws,
-        &ctx.registry,
-        Command::RebindKey {
-            args: None,
-            chord: chord.to_owned(),
-            command: command.to_owned(),
-        },
-    )
-    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
-    let displaced = match result {
-        Some(QueryResult::KeymapRebound { displaced, .. }) => displaced,
-        other => unreachable!(
-            "Command::RebindKey always answers with QueryResult::KeymapRebound, got {other:?}"
-        ),
     };
-    if displaced.is_empty() {
-        Ok(format!("bound: {chord} -> {command}\n"))
+    let (displaced, details, _) = helm_core::rebind_key_detailed(
+        context.sources(),
+        variant,
+        &context.dispatch.registry,
+        context.favorites.as_ref(),
+        chord,
+        command,
+        args,
+    )
+    .map_err(hotlist_cli_error)?;
+    let mut out = if displaced.is_empty() {
+        format!("bound: {chord} -> {command}\n")
     } else {
-        Ok(format!(
+        format!(
             "bound: {chord} -> {command} (displaced: {})\n",
             displaced.join(", ")
-        ))
+        )
+    };
+    if !details.is_empty() {
+        out.push_str(&json_record("displaced-bindings", &details)?);
     }
+    Ok(out)
 }
 
 /// Unbind `chord` (Task 8.2) — `Command::UnbindKey`. Masks the chord in the

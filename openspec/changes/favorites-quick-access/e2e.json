@@ -4,7 +4,7 @@
   "steps": [
     {
       "name": "Headless quick-menu, saved-folder and binding persistence lifecycle",
-      "cmd": "cargo test --locked -p helm-cli --test favorites_quick_access --jobs 2 -- --nocapture",
+      "cmd": "cargo test --locked -p helm-cli --test favorites_quick_access --jobs 1 -- --nocapture",
       "timeoutMs": 900000
     },
     {

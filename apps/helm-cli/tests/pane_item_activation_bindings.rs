@@ -17,10 +17,40 @@ fn list() -> Vec<(String, Vec<String>)> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(|line| {
-            let mut parts = line.splitn(2, ' ');
-            let id = parts.next().expect("id").to_owned();
+            let mut columns = line.split('\t');
+            let legacy = columns.next().expect("legacy id/chord column");
+            let args: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+                columns
+                    .next()
+                    .expect("args column")
+                    .strip_prefix("args=")
+                    .expect("args label"),
+            )
+            .expect("argument JSON");
+            let targets: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+                columns
+                    .next()
+                    .expect("targets column")
+                    .strip_prefix("targets=")
+                    .expect("targets label"),
+            )
+            .expect("target JSON");
+            assert!(columns.next().is_none(), "exactly three table columns");
+            let mut parts = legacy.splitn(2, ' ');
+            let id = parts.next().expect("line must have an id").to_owned();
             let rest = parts.next().unwrap_or("");
-            (id, rest.split(' ').map(str::to_owned).collect())
+            let tokens: Vec<String> = rest.split(' ').map(str::to_owned).collect();
+            let chords = args.keys().cloned().collect::<Vec<_>>();
+            assert_eq!(targets.keys().cloned().collect::<Vec<_>>(), chords);
+            assert_eq!(
+                rest,
+                if chords.is_empty() {
+                    "(unbound)".to_owned()
+                } else {
+                    chords.join(" ")
+                }
+            );
+            (id, tokens)
         })
         .collect()
 }

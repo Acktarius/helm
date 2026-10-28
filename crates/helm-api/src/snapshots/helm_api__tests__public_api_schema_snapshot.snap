@@ -13,11 +13,13 @@ expression: rendered
     "error",
     "event",
     "event_job",
+    "favorite_binding_args",
     "favorite_commands",
     "job_submission",
     "path",
     "provider_kind",
     "query",
+    "query_result_binding_preview",
     "query_result_chord_resolution",
     "query_result_commands",
     "query_result_connection_attempt",
@@ -39,6 +41,7 @@ expression: rendered
     "query_result_folder_destination",
     "query_result_folder_favorite_draft",
     "query_result_folder_open",
+    "query_result_folder_quick_menu",
     "query_result_folder_search",
     "query_result_hotlist",
     "query_result_job",
@@ -88,6 +91,9 @@ expression: rendered
     "event_job": {
       "$ref": "#/definitions/Event"
     },
+    "favorite_binding_args": {
+      "$ref": "#/definitions/FavoriteBindingArgs"
+    },
     "favorite_commands": {
       "$ref": "#/definitions/FavoriteCommandContracts"
     },
@@ -102,6 +108,9 @@ expression: rendered
     },
     "query": {
       "$ref": "#/definitions/Query"
+    },
+    "query_result_binding_preview": {
+      "$ref": "#/definitions/QueryResult"
     },
     "query_result_chord_resolution": {
       "$ref": "#/definitions/QueryResult"
@@ -164,6 +173,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_folder_open": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_folder_quick_menu": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_folder_search": {
@@ -1480,6 +1492,151 @@ expression: rendered
         }
       }
     },
+    "BindingHostWarning": {
+      "type": "object",
+      "required": [
+        "chord",
+        "documentation",
+        "host",
+        "reason"
+      ],
+      "properties": {
+        "chord": {
+          "type": "string"
+        },
+        "documentation": {
+          "type": "string"
+        },
+        "host": {
+          "$ref": "#/definitions/BindingPreviewHost"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "BindingPreview": {
+      "type": "object",
+      "required": [
+        "args",
+        "chord",
+        "command",
+        "compositions",
+        "host_warnings"
+      ],
+      "properties": {
+        "args": true,
+        "chord": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "compositions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BindingPreviewMap"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "host_warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BindingHostWarning"
+          }
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteBindingTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "BindingPreviewComposition": {
+      "type": "string",
+      "enum": [
+        "desktop",
+        "terminal"
+      ]
+    },
+    "BindingPreviewHost": {
+      "type": "string",
+      "enum": [
+        "windows",
+        "macos",
+        "linux"
+      ]
+    },
+    "BindingPreviewMap": {
+      "type": "object",
+      "required": [
+        "composition",
+        "displaced_bindings"
+      ],
+      "properties": {
+        "composition": {
+          "$ref": "#/definitions/BindingPreviewComposition"
+        },
+        "displaced_bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DisplacedCommandBinding"
+          }
+        },
+        "quick_key_overlap": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BindingQuickKeyOverlap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shadowing_prefix": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DisplacedCommandBinding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "BindingQuickKeyOverlap": {
+      "type": "object",
+      "required": [
+        "chord",
+        "id",
+        "name",
+        "slot"
+      ],
+      "properties": {
+        "chord": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 9.0,
+          "minimum": 1.0
+        }
+      }
+    },
     "BreadcrumbItem": {
       "description": "One cumulative, core-built breadcrumb in [`PaneChromeSnapshot`].\n\n`label` is presentation text. `target` is the typed logical path a caller echoes into navigation; frontends must not reconstruct it by parsing labels.",
       "type": "object",
@@ -2320,6 +2477,13 @@ expression: rendered
                 "args": {
                   "default": null
                 },
+                "binding_chord": {
+                  "description": "Actual resolved shortcut, used only for diagnostics. It does not select the command, its arguments, or the active pane/tab.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "id": {
                   "type": "string"
                 }
@@ -2812,7 +2976,7 @@ expression: rendered
           ]
         },
         {
-          "description": "Bind `chord` to `command` in the user's keymap overrides, writing the result into `keymap.toml` (keymap-customization spec: \"rebinding is a command that reports what it displaced\"). Binding an already-bound chord SUCCEEDS rather than being refused; the answer names the command ids that chord no longer reaches — see [`QueryResult::KeymapRebound`].\n\n`chord` and `command` are plain `String`s, deliberately NOT typed (ADR-0048, the same reasoning as [`Command::UpdateSettings`]'s `theme`): an unparseable chord or an unregistered command id must survive deserialization and earn a typed [`ApiError`] ([`ApiErrorKind::InvalidChord`] / [`ApiErrorKind::UnknownCommand`]) naming it, rather than failing at the transport with no typed error at all. Either refusal leaves the user's overrides file untouched.\n\n# Two further refusals, both about bindings that could never fire A key binding carries no arguments, so a chord dispatches its command with JSON `null`. A `command` whose argument type cannot be deserialized from `null` is refused with [`ApiErrorKind::InvalidArguments`] naming the command, rather than persisted as a binding that loads cleanly and then fails at the keypress. (Commands whose argument types accept `null` on purpose — `file.edit`, `view.open`, `file.multi_rename.*` — stay bindable.)\n\nA multi-chord `chord` (comma-separated, e.g. `\"Ctrl+K, S\"`) whose own PREFIX is already bound is refused with [`ApiErrorKind::InvalidChord`] naming the prefix: chord resolution matches an exact binding before waiting for another key, so the longer sequence could never be reached. Unbind or rebind the shorter chord first.\n\nBoth refusals leave the overrides file untouched, like the two above.",
+          "description": "Bind `chord` to `command` in the user's keymap overrides, writing the result into `keymap.toml` (keymap-customization spec: \"rebinding is a command that reports what it displaced\"). Binding an already-bound chord SUCCEEDS rather than being refused; the answer names the command ids that chord no longer reaches — see [`QueryResult::KeymapRebound`].\n\n`chord` and `command` are plain `String`s, deliberately NOT typed (ADR-0048, the same reasoning as [`Command::UpdateSettings`]'s `theme`): an unparseable chord or an unregistered command id must survive deserialization and earn a typed [`ApiError`] ([`ApiErrorKind::InvalidChord`] / [`ApiErrorKind::UnknownCommand`]) naming it, rather than failing at the transport with no typed error at all. Either refusal leaves the user's overrides file untouched.\n\n# Two further refusals, both about bindings that could never fire Omitted or null `args` dispatches with JSON `null`. Nonnull arguments require a binding-safe catalog schema; favorite captures contain only an existing stable ID and require a safe initial stroke. A `command` whose argument type cannot be deserialized from `null` is refused with [`ApiErrorKind::InvalidArguments`] naming the command, rather than persisted as a binding that loads cleanly and then fails at the keypress. (Commands whose argument types accept `null` on purpose — `file.edit`, `view.open`, `file.multi_rename.*` — stay bindable.)\n\nA multi-chord `chord` (comma-separated, e.g. `\"Ctrl+K, S\"`) whose own PREFIX is already bound is refused with [`ApiErrorKind::InvalidChord`] naming the prefix: chord resolution matches an exact binding before waiting for another key, so the longer sequence could never be reached. Unbind or rebind the shorter chord first.\n\nBoth refusals leave the overrides file untouched, like the two above.",
           "type": "object",
           "required": [
             "RebindKey"
@@ -2825,6 +2989,7 @@ expression: rendered
                 "command"
               ],
               "properties": {
+                "args": true,
                 "chord": {
                   "type": "string"
                 },
@@ -2881,6 +3046,29 @@ expression: rendered
         }
       ]
     },
+    "CommandBindingDetail": {
+      "type": "object",
+      "required": [
+        "args",
+        "chord"
+      ],
+      "properties": {
+        "args": true,
+        "chord": {
+          "type": "string"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteBindingTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
     "CommandInfo": {
       "description": "One registered command's wire-facing summary — answers part of [`Query::Commands`].",
       "type": "object",
@@ -2894,6 +3082,18 @@ expression: rendered
       "properties": {
         "args_schema": {
           "description": "JSON Schema for this command's argument type, rendered as plain JSON (a `schemars`-generated document, the same one `helm_core::CommandMeta::args_schema` computes at registration time) — without this, a frontend can learn a command's id and title but not what shape of `args` `Command::Execute` expects it to send, which defeats `Query::Commands`' purpose of driving a generic command palette. A no-argument command's schema describes `null` (see `helm_core::NoArgs`)."
+        },
+        "binding_args_schema": {
+          "description": "Binding-safe non-null argument schema; absent means null-only bindings.",
+          "default": null
+        },
+        "binding_details": {
+          "description": "One argument and target observation per legacy chord, in the same order.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CommandBindingDetail"
+          }
         },
         "bindings": {
           "description": "EVERY chord this command is currently bound at in the active keymap — not a single representative chord. Several commands are bound at more than one chord (`nav.parent` is both `Backspace` and `Ctrl+PgUp`); reporting only one would let a command palette render a shortcut that looks unbound even though it works, which is worse than reporting nothing (it teaches the wrong muscle memory). Empty (never a one-element vector holding an empty string) when the command is unbound. Populated from the loaded keymap actually in effect (`helm_core::Keymap::bindings`), never from `helm_core::CommandMeta::default_binding` — that field is a single catalog-authored representative chord by construction, so deriving this from it would reproduce exactly the single-binding gap this field exists to close. Sorted lexicographically (byte-wise, by the chord's canonical `Display` string) for a deterministic wire order — a `HashMap`-backed keymap has no ordering of its own.",
@@ -4157,6 +4357,21 @@ expression: rendered
         }
       }
     },
+    "DisplacedCommandBinding": {
+      "type": "object",
+      "required": [
+        "binding",
+        "command"
+      ],
+      "properties": {
+        "binding": {
+          "$ref": "#/definitions/CommandBindingDetail"
+        },
+        "command": {
+          "type": "string"
+        }
+      }
+    },
     "DroppedFavoriteDraft": {
       "description": "A dropped-folder offer has no pane identity. Save remains explicit hotlist.add.",
       "type": "object",
@@ -4511,6 +4726,129 @@ expression: rendered
         "Item"
       ]
     },
+    "FavoriteBindingArgs": {
+      "description": "The only argument object safe to persist in a favorite key binding.",
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoriteBindingTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "name"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "favorite"
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "missing"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "name",
+            "reason"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "needs_repair"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "diagnostic",
+            "id",
+            "kind"
+          ],
+          "properties": {
+            "diagnostic": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unsupported"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
     "FavoriteCommandContracts": {
       "description": "Argument schemas registered under Execute's generic JSON boundary. Keeping them in the public schema generates the same typed contracts for frontend callers that registry handlers deserialize.",
       "type": "object",
@@ -4534,7 +4872,7 @@ expression: rendered
           "$ref": "#/definitions/FolderCompletionArgs"
         },
         "go": {
-          "$ref": "#/definitions/HotlistGoArgs"
+          "$ref": "#/definitions/HotlistGoCommandArgs"
         },
         "mutate": {
           "$ref": "#/definitions/FavoriteMutationArgs"
@@ -4839,7 +5177,8 @@ expression: rendered
         "slot": {
           "type": "integer",
           "format": "uint8",
-          "minimum": 0.0
+          "maximum": 9.0,
+          "minimum": 1.0
         }
       }
     },
@@ -4883,6 +5222,57 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "FavoriteStoreState": {
+      "description": "Availability of the current cached favorite store, independent of recents.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "loaded"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "empty"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "diagnostic",
+            "kind"
+          ],
+          "properties": {
+            "diagnostic": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            }
+          }
+        }
+      ]
     },
     "FavoriteTarget": {
       "description": "Durable destination identity, independent of presentation and runtime mounts.",
@@ -7991,6 +8381,215 @@ expression: rendered
         }
       }
     },
+    "FolderQuickMenu": {
+      "description": "Bounded navigation menu observed for a captured pane and tab.",
+      "type": "object",
+      "required": [
+        "bindings",
+        "favorites_omitted",
+        "favorites_shown",
+        "favorites_total",
+        "quick_keys",
+        "sections",
+        "store",
+        "store_revision"
+      ],
+      "properties": {
+        "bindings": {
+          "$ref": "#/definitions/FolderPickerBindings"
+        },
+        "favorites_omitted": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "favorites_shown": {
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 12.0,
+          "minimum": 0.0
+        },
+        "favorites_total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "quick_keys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FavoriteQuickKey"
+          },
+          "maxItems": 9
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FolderQuickMenuSection"
+          },
+          "maxItems": 14
+        },
+        "store": {
+          "$ref": "#/definitions/FavoriteStoreState"
+        },
+        "store_revision": {
+          "type": "string"
+        }
+      }
+    },
+    "FolderQuickMenuRow": {
+      "description": "Favorite rows activate by current cached ID; recent rows use their target.",
+      "type": "object",
+      "required": [
+        "availability",
+        "id",
+        "name",
+        "path",
+        "source",
+        "target"
+      ],
+      "properties": {
+        "availability": {
+          "$ref": "#/definitions/FolderAvailability"
+        },
+        "bindings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "favorite_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "quick_key": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 9.0,
+          "minimum": 1.0
+        },
+        "source": {
+          "$ref": "#/definitions/FolderSearchSource"
+        },
+        "target": {
+          "$ref": "#/definitions/FavoriteTarget"
+        }
+      }
+    },
+    "FolderQuickMenuSection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "rows"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "ungrouped"
+              ]
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FolderQuickMenuRow"
+              },
+              "maxItems": 12
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "name",
+            "rows"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "group"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FolderQuickMenuRow"
+              },
+              "maxItems": 12
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "rows"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "recent"
+              ]
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FolderQuickMenuRow"
+              },
+              "maxItems": 5
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "rows"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "suggested"
+              ]
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FolderQuickMenuRow"
+              },
+              "maxItems": 5
+            }
+          }
+        }
+      ]
+    },
     "FolderRemoteDraft": {
       "type": "object",
       "required": [
@@ -8159,6 +8758,14 @@ expression: rendered
       "properties": {
         "availability": {
           "$ref": "#/definitions/FolderAvailability"
+        },
+        "bindings": {
+          "description": "Live shortcuts for this row's canonical favorite ID, if any.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "destination": {
           "default": null,
@@ -8485,6 +9092,14 @@ expression: rendered
             "null"
           ]
         },
+        "bindings": {
+          "description": "Live exact-ID shortcuts from the caller's effective keymap.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "destination": {
           "description": "Current cache-only observation for this emitted page row. A legacy core may omit it; callers must refuse destination actions until paired.",
           "default": null,
@@ -8564,6 +9179,17 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "HotlistGoCommandArgs": {
+      "description": "Arguments accepted by ordinary favorite command execution.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/HotlistGoArgs"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "HotlistWindow": {
       "type": "object",
@@ -9801,6 +10427,17 @@ expression: rendered
         "provider_label": {
           "type": "string"
         },
+        "saved_folder": {
+          "description": "None for an unsaved or nondurable route. Store failures are explicit.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SavedFolderState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "sort_direction": {
           "$ref": "#/definitions/SortDirection"
         },
@@ -10195,6 +10832,45 @@ expression: rendered
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
         {
+          "description": "Read-only conflict audit over both attached-store keymap compositions.",
+          "type": "object",
+          "required": [
+            "BindingPreview"
+          ],
+          "properties": {
+            "BindingPreview": {
+              "type": "object",
+              "required": [
+                "chord",
+                "command"
+              ],
+              "properties": {
+                "args": {
+                  "default": null
+                },
+                "chord": {
+                  "type": "string"
+                },
+                "command": {
+                  "type": "string"
+                },
+                "host": {
+                  "default": null,
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/BindingPreviewHost"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Hydrated folder-picker shortcuts, independent of folder-store health.",
           "type": "string",
           "enum": [
@@ -10456,6 +11132,27 @@ expression: rendered
               "properties": {
                 "query": {
                   "$ref": "#/definitions/FolderSearchArgs"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Cached quick menu for the exact captured pane/tab route.",
+          "type": "object",
+          "required": [
+            "FolderQuickMenu"
+          ],
+          "properties": {
+            "FolderQuickMenu": {
+              "type": "object",
+              "required": [
+                "context"
+              ],
+              "properties": {
+                "context": {
+                  "$ref": "#/definitions/FolderOpenContext"
                 }
               }
             }
@@ -11629,6 +12326,18 @@ expression: rendered
         {
           "type": "object",
           "required": [
+            "BindingPreview"
+          ],
+          "properties": {
+            "BindingPreview": {
+              "$ref": "#/definitions/BindingPreview"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
             "FolderPickerBindings"
           ],
           "properties": {
@@ -11831,6 +12540,18 @@ expression: rendered
           "properties": {
             "FolderSearch": {
               "$ref": "#/definitions/FolderSearchWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FolderQuickMenu"
+          ],
+          "properties": {
+            "FolderQuickMenu": {
+              "$ref": "#/definitions/FolderQuickMenu"
             }
           },
           "additionalProperties": false
@@ -12297,7 +13018,7 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "Answers [`Command::RebindKey`]: the command ids the rebound chord no longer reaches, computed against the composed keymap (shipped default, then preset, then the user's prior overrides) — not against the user override layer alone, so a first-time rebind of a shipped-default chord still reports what it displaced. Empty when the chord had no existing binding.\n\nMore than one id when the rebound chord is a PREFIX of longer bindings: binding `Ctrl+K` makes every `Ctrl+K, …` sequence unreachable at once, and each one's command is named here.\n\n# The terminal-variant layer is NOT composed in A frontend that layers the terminal variant (`helm-tui`) resolves some chords differently from what this computes: dispatch is told which stores a workspace holds, never which frontend is asking, so it cannot know whether that layer applies. A chord the variant layer supplies is therefore absent from `displaced`. The layer order above is what this answer reflects, not the full order in the keymap-customization spec.",
+          "description": "Displacements in the workspace's active desktop or terminal composition. The legacy command ID vector remains sorted and deduplicated.",
           "type": "object",
           "required": [
             "KeymapRebound"
@@ -12313,6 +13034,13 @@ expression: rendered
                   "type": "array",
                   "items": {
                     "type": "string"
+                  }
+                },
+                "displaced_bindings": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/DisplacedCommandBinding"
                   }
                 }
               }
@@ -13586,6 +14314,73 @@ expression: rendered
             "reason": {
               "description": "Sanitized reason.",
               "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "SavedFolderState": {
+      "description": "Cached saved-folder annotation for one durable typed folder target.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "name",
+            "other_count",
+            "other_names"
+          ],
+          "properties": {
+            "group": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "saved"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "other_count": {
+              "description": "All further matches, including the names sampled above.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "other_names": {
+              "description": "At most three further names, in global saved-record order.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 3
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "diagnostic",
+            "kind"
+          ],
+          "properties": {
+            "diagnostic": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
             }
           }
         }

@@ -31,6 +31,24 @@
 //! refuses those rows with a matching-core message. Older readers may ignore
 //! the field. The persisted favorite record/store schema is unchanged.
 //!
+//! # Favorites Quick Access compatibility
+//!
+//! Quick-menu observations, saved-folder annotations, argument-aware binding
+//! details and conflict previews add to frontend API v2 / crate 0.2.0. Old
+//! RebindKey requests with omitted or null args retain parameter-free behavior;
+//! old Execute requests omit binding_chord. New response observations default
+//! to empty or none, and saved_folder is omitted when none. Existing bindings
+//! retain every chord. Missing binding_details never implies a picker shortcut.
+//! New query variants require the updated paired core. FavoriteRecord and the
+//! persisted version-2 favorite store remain unchanged.
+//!
+//! Wire additions do not promise keymap downgrade compatibility: older parsers
+//! reject Meta chords, older catalogs lack hotlist.quick_menu, and older desktop
+//! resolvers cannot dispatch targeted favorite shortcuts. Remove those overrides
+//! with this build before downgrading; an older CLI cannot reset an unparseable
+//! Meta chord. After downgrading, recover by removing the affected overrides
+//! from the user keymap file while the application is closed.
+//!
 //! # Route union compatibility (workspace-network-browser)
 //!
 //! A pane tab used to be a directory path. It is now a [`PaneRoute`] union —
@@ -4624,6 +4642,7 @@ pub enum SavedFolderState {
         name: String,
         group: Option<String>,
         /// At most three further names, in global saved-record order.
+        #[schemars(length(max = 3))]
         other_names: Vec<String>,
         /// All further matches, including the names sampled above.
         other_count: u64,
@@ -6341,6 +6360,9 @@ pub struct ApiError {
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
+    pub favorite_binding_args: FavoriteBindingArgs,
+    pub query_result_folder_quick_menu: QueryResult,
+    pub query_result_binding_preview: QueryResult,
     pub favorite_commands: FavoriteCommandContracts,
     pub query_result_favorite_mutation: QueryResult,
     pub query_result_folder_search: QueryResult,
@@ -7319,6 +7341,71 @@ mod tests {
             context: Some(context.clone()),
         };
         let surface = PublicApiSurface {
+            favorite_binding_args: FavoriteBindingArgs {
+                id: "favorite-projects".into(),
+            },
+            query_result_folder_quick_menu: QueryResult::FolderQuickMenu(FolderQuickMenu {
+                store_revision: "1:content".into(),
+                store: FavoriteStoreState::Loaded,
+                bindings: FolderPickerBindings::default(),
+                sections: vec![FolderQuickMenuSection::Group {
+                    id: "work".into(),
+                    name: "Work".into(),
+                    rows: vec![FolderQuickMenuRow {
+                        id: "favorite-projects".into(),
+                        name: "Projects".into(),
+                        path: "/home/me/projects".into(),
+                        target: favorite_entry("projects", "/home/me/projects").target,
+                        favorite_id: Some("favorite-projects".into()),
+                        source: FolderSearchSource::Favorites,
+                        quick_key: Some(1),
+                        bindings: vec!["Meta+H".into()],
+                        availability: FolderAvailability::Ready,
+                    }],
+                }],
+                quick_keys: vec![FavoriteQuickKey {
+                    slot: 1,
+                    id: "favorite-projects".into(),
+                    name: "Projects".into(),
+                }],
+                favorites_total: 1,
+                favorites_shown: 1,
+                favorites_omitted: 0,
+            }),
+            query_result_binding_preview: QueryResult::BindingPreview(BindingPreview {
+                chord: "Meta+Space".into(),
+                command: "hotlist.go".into(),
+                args: json!({"id":"favorite-projects"}),
+                target: Some(FavoriteBindingTarget::Favorite {
+                    id: "favorite-projects".into(),
+                    name: "Projects".into(),
+                }),
+                compositions: [
+                    BindingPreviewComposition::Desktop,
+                    BindingPreviewComposition::Terminal,
+                ]
+                .into_iter()
+                .map(|composition| BindingPreviewMap {
+                    composition,
+                    displaced_bindings: vec![DisplacedCommandBinding {
+                        command: "hotlist.go".into(),
+                        binding: CommandBindingDetail {
+                            chord: "Meta+Space".into(),
+                            args: json!({"id":"old"}),
+                            target: Some(FavoriteBindingTarget::Missing { id: "old".into() }),
+                        },
+                    }],
+                    shadowing_prefix: None,
+                    quick_key_overlap: None,
+                })
+                .collect(),
+                host_warnings: vec![BindingHostWarning {
+                    host: BindingPreviewHost::Macos,
+                    chord: "Meta+Space".into(),
+                    reason: "The host documents this shortcut to open Spotlight or the configured input-source action; it may intercept it before Helm.".into(),
+                    documentation: "https://support.apple.com/en-ie/102650".into(),
+                }],
+            }),
             favorite_commands: FavoriteCommandContracts {
                 add: HotlistAddArgs::Fields(Box::new(HotlistAddFields {
                     dropped_folder: None,
@@ -7431,7 +7518,7 @@ mod tests {
                 offset: 0,
                 total: 1,
                 rows: vec![FolderSearchRow {
-                    bindings: Vec::new(),
+                    bindings: vec!["Meta+H".into()],
                     destination: None,
                     availability: FolderAvailability::Ready,
                     id: "favorite-projects".into(),
@@ -7460,7 +7547,7 @@ mod tests {
                 }],
             }),
             command: Command::Execute {
-                binding_chord: None,
+                binding_chord: Some("Ctrl+K,S".into()),
                 id: "select.pattern".into(),
                 args: json!({"pattern": "*.rs"}),
             },
@@ -7566,7 +7653,13 @@ mod tests {
                     pattern: "*.rs".into(),
                     total: 3,
                 }),
-                saved_folder: None,
+                saved_folder: Some(SavedFolderState::Saved {
+                    id: "favorite-projects".into(),
+                    name: "Projects".into(),
+                    group: Some("Work".into()),
+                    other_names: vec!["Alias".into(), "Second alias".into(), "Third alias".into()],
+                    other_count: 4,
+                }),
             }),
             query_result_selection_summary: QueryResult::SelectionSummary(SelectionSummary {
                 selected_count: 10_000,
@@ -7593,19 +7686,36 @@ mod tests {
                 title: "Go to Hotlist Entry".into(),
                 description: None,
                 category: Category::Hotlist,
-                bindings: vec!["Ctrl+D".to_string()],
-                binding_details: Vec::new(),
-                binding_args_schema: None,
-                args_schema: json!({
-                    "type": "object",
-                    "required": ["name"],
-                    "properties": {"name": {"type": "string"}}
-                }),
+                bindings: vec!["Ctrl+D".into(), "Meta+H".into()],
+                binding_details: vec![
+                    CommandBindingDetail {
+                        chord: "Ctrl+D".into(),
+                        args: Value::Null,
+                        target: None,
+                    },
+                    CommandBindingDetail {
+                        chord: "Meta+H".into(),
+                        args: json!({"id":"favorite-projects"}),
+                        target: Some(FavoriteBindingTarget::Favorite {
+                            id: "favorite-projects".into(),
+                            name: "Projects".into(),
+                        }),
+                    },
+                ],
+                binding_args_schema: Some(
+                    serde_json::to_value(schemars::schema_for!(FavoriteBindingArgs))
+                        .expect("binding schema"),
+                ),
+                args_schema: serde_json::to_value(schemars::schema_for!(HotlistGoCommandArgs))
+                    .expect("execution schema"),
             }]),
-            query_result_hotlist: QueryResult::Hotlist(favorites_window(vec![favorite_entry(
-                "projects",
-                "/home/me/projects",
-            )])),
+            query_result_hotlist: QueryResult::Hotlist(favorites_window(vec![{
+                let mut entry = favorite_entry("projects", "/home/me/projects");
+                entry.id = "favorite-projects".into();
+                entry.name = "Projects".into();
+                entry.bindings = vec!["Meta+H".into()];
+                entry
+            }])),
             query_result_locations: QueryResult::Locations(vec![LocationInfo {
                 id: "loc:/".into(),
                 label: "/".into(),
@@ -7852,7 +7962,14 @@ mod tests {
             }),
             query_result_keymap_rebound: QueryResult::KeymapRebound {
                 displaced: vec!["file.copy".into()],
-                displaced_bindings: vec![],
+                displaced_bindings: vec![DisplacedCommandBinding {
+                    command: "file.copy".into(),
+                    binding: CommandBindingDetail {
+                        chord: "F5".into(),
+                        args: Value::Null,
+                        target: None,
+                    },
+                }],
             },
             query_result_cursor_path: QueryResult::CursorPath(Some(VPathRepr::from(
                 "/home/me/projects/readme.md",

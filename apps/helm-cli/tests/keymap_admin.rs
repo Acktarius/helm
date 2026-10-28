@@ -69,7 +69,10 @@ fn terminal_pane_details_binding_override_mask_reset_product_loop() {
         "--keymap-store",
         keymap,
     ]);
-    assert_eq!(listed.trim(), "ui.pane_details_open F12");
+    assert_eq!(
+        listed.trim(),
+        "ui.pane_details_open F12\targs={\"F12\":null}\ttargets={\"F12\":null}"
+    );
     assert_eq!(
         checked(&[
             "keymap",
@@ -113,7 +116,10 @@ fn terminal_pane_details_binding_override_mask_reset_product_loop() {
         "--keymap-store",
         keymap,
     ]);
-    assert_eq!(listed.trim(), "ui.pane_details_open (unbound)");
+    assert_eq!(
+        listed.trim(),
+        "ui.pane_details_open (unbound)\targs={}\ttargets={}"
+    );
     assert!(std::fs::read_to_string(keymap)
         .unwrap()
         .contains("[[unbind]]"));
@@ -178,7 +184,7 @@ fn terminal_keymap_set_validates_prefix_and_reports_displacement() {
     );
     assert_eq!(
         String::from_utf8_lossy(&replaced.stdout).trim(),
-        "bound: F12 -> panel.switch (displaced: ui.pane_details_open)"
+        "bound: F12 -> panel.switch (displaced: ui.pane_details_open)\ndisplaced-bindings: [{\"command\":\"ui.pane_details_open\",\"binding\":{\"chord\":\"F12\",\"args\":null,\"target\":null}}]"
     );
     let base = stores.path().join("base-keymap.toml");
     let output = run(&[
@@ -227,10 +233,40 @@ fn parse_lines(stdout: &str) -> Vec<(String, Vec<String>)> {
     stdout
         .lines()
         .map(|line| {
-            let mut parts = line.splitn(2, ' ');
+            let mut columns = line.split('\t');
+            let legacy = columns.next().expect("legacy id/chord column");
+            let args: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+                columns
+                    .next()
+                    .expect("args column")
+                    .strip_prefix("args=")
+                    .expect("args label"),
+            )
+            .expect("argument JSON");
+            let targets: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+                columns
+                    .next()
+                    .expect("targets column")
+                    .strip_prefix("targets=")
+                    .expect("targets label"),
+            )
+            .expect("target JSON");
+            assert!(columns.next().is_none(), "exactly three table columns");
+            let mut parts = legacy.splitn(2, ' ');
             let id = parts.next().expect("line must have an id").to_owned();
             let rest = parts.next().unwrap_or("");
-            (id, rest.split(' ').map(str::to_owned).collect())
+            let tokens: Vec<String> = rest.split(' ').map(str::to_owned).collect();
+            let chords = args.keys().cloned().collect::<Vec<_>>();
+            assert_eq!(targets.keys().cloned().collect::<Vec<_>>(), chords);
+            assert_eq!(
+                rest,
+                if chords.is_empty() {
+                    "(unbound)".to_owned()
+                } else {
+                    chords.join(" ")
+                }
+            );
+            (id, tokens)
         })
         .collect()
 }

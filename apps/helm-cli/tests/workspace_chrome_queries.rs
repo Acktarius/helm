@@ -77,6 +77,8 @@ fn run_workspace(
         .arg(stores.join("connections.toml"))
         .arg("--settings-store")
         .arg(stores.join("settings.toml"))
+        .arg("--hotlist-store")
+        .arg(stores.join("hotlist.toml"))
         .arg("--no-auto-reconnect")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -302,8 +304,10 @@ fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
                 "sort_direction",
                 "filter",
                 "breadcrumbs",
+                "saved_folder",
             ],
         );
+        assert!(record["saved_folder"].is_null());
         assert_eq!(record["pane"], "left");
         assert_eq!(record["path"], vfs(root.path()));
         assert_eq!(record["provider_kind"], "Local");
@@ -441,8 +445,11 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
             "sort_direction",
             "filter",
             "breadcrumbs",
+            "saved_folder",
         ],
     );
+    assert!(chrome[0]["saved_folder"].is_null());
+    assert!(chrome[1]["saved_folder"].is_null());
     assert_eq!(chrome[0]["provider_kind"], "Local");
     assert_eq!(chrome[0]["provider_label"], "Local");
     assert!(chrome[0].get("capacity").is_none());
@@ -459,6 +466,7 @@ fn pane_chrome_reports_longest_mounted_capacity_in_binary_product_loop() {
             "sort_direction",
             "filter",
             "breadcrumbs",
+            "saved_folder",
             "capacity",
         ],
     );

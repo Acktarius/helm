@@ -222,6 +222,7 @@ impl Default for FolderSearchArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FavoriteQuickKey {
+    #[schemars(range(min = 1, max = 9))]
     pub slot: u8,
     pub id: String,
     pub name: String,
@@ -242,9 +243,12 @@ pub struct FolderQuickMenu {
     pub store_revision: String,
     pub store: FavoriteStoreState,
     pub bindings: FolderPickerBindings,
+    #[schemars(length(max = 14))]
     pub sections: Vec<FolderQuickMenuSection>,
+    #[schemars(length(max = 9))]
     pub quick_keys: Vec<FavoriteQuickKey>,
     pub favorites_total: u64,
+    #[schemars(range(max = 12))]
     pub favorites_shown: u64,
     pub favorites_omitted: u64,
 }
@@ -253,17 +257,21 @@ pub struct FolderQuickMenu {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FolderQuickMenuSection {
     Ungrouped {
+        #[schemars(length(max = 12))]
         rows: Vec<FolderQuickMenuRow>,
     },
     Group {
         id: String,
         name: String,
+        #[schemars(length(max = 12))]
         rows: Vec<FolderQuickMenuRow>,
     },
     Recent {
+        #[schemars(length(max = 5))]
         rows: Vec<FolderQuickMenuRow>,
     },
     Suggested {
+        #[schemars(length(max = 5))]
         rows: Vec<FolderQuickMenuRow>,
     },
 }
@@ -277,7 +285,9 @@ pub struct FolderQuickMenuRow {
     pub target: FavoriteTarget,
     pub favorite_id: Option<String>,
     pub source: FolderSearchSource,
+    #[schemars(range(min = 1, max = 9))]
     pub quick_key: Option<u8>,
+    #[serde(default)]
     pub bindings: Vec<String>,
     pub availability: FolderAvailability,
 }

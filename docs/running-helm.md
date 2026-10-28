@@ -125,12 +125,13 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli multi-rename <PATH>…` | Apply multi-rename rules to paths sharing a parent (`file.multi_rename.apply`; see § Multi-rename) |
 | `helm-cli undo --queue DIR` | Query and execute the durable queue's latest safe global undo, wait for its reverse job, and exit non-zero on empty, busy, unsupported, stale, or failed reversal |
 | `helm-cli keymap resolve '<CHORD>' [--settings-store PATH] [--keymap-store PATH]` | Print the command a key chord is bound to, against the full composed map (shipped default → selected preset → `keymap.toml` overrides) |
-| `helm-cli keymap list [--query <q>] [--settings-store PATH] [--keymap-store PATH]` | List every registered command with its LIVE chords, generated from the keymap actually in effect — doubles as the keymap reference (identical rendering to `commands list`, but composed from an injectable store pair rather than always the platform default) |
-| `helm-cli keymap set <CHORD> <COMMAND> [--settings-store PATH] [--keymap-store PATH]` | Rebind `CHORD` to `COMMAND`, persisted to `keymap.toml`; succeeds and reports what it displaced if `CHORD` was already bound |
+| `helm-cli keymap list [--query <q>] [--terminal] [--settings-store PATH] [--keymap-store PATH] [--hotlist-store PATH]` | List every registered command with its live chords, arguments and resolved favorite targets |
+| `helm-cli keymap set <CHORD> <COMMAND> [--args JSON] [--terminal] [--settings-store PATH] [--keymap-store PATH] [--hotlist-store PATH]` | Validate and persist a binding; report displaced commands with their arguments and targets |
+| `helm-cli keymap preview <CHORD> <COMMAND> [--args JSON] [--settings-store PATH] [--keymap-store PATH] [--hotlist-store PATH]` | Read-only conflict audit in desktop then terminal compositions, printed as `binding-preview: <json>` |
 | `helm-cli keymap unset <CHORD> [--keymap-store PATH]` | Mask `CHORD` in `keymap.toml` so it resolves to no command regardless of the shipped default or preset beneath it (distinct from `reset`, which restores that lower layer) |
 | `helm-cli keymap reset [--chord <CHORD>] [--keymap-store PATH]` | Reset one override (named by `--chord`) or every override in `keymap.toml`; recovery path that does not require hand-editing the file |
 | `helm-cli keymap preset <helm-default\|vanilla-tc> [--settings-store PATH]` | Select a keymap preset — a thin alias for `settings set keymap.preset <PRESET>` |
-| `helm-cli commands list [--query <q>]` | List every command with its bindings, always composed from the platform default settings/keymap files (contrast with `keymap list`, which takes injectable stores) |
+| `helm-cli commands list [--query <q>] [--terminal] [--settings-store PATH] [--keymap-store PATH] [--hotlist-store PATH]` | Same live listing and optional source paths as `keymap list`; omitted paths retain platform defaults |
 | `helm-cli bench [--check]` | Run the performance budget suite |
 
 Windowing options on `ls`/`sort`/`filter`: `--offset` (default `0`) and `--len` (default `50`).
@@ -145,7 +146,7 @@ One-shot edit starts at `VISUAL`, then `EDITOR`, and still falls back to the sup
 viewer mode auto-detection is unaffected. They simply never consult those two settings fields. Only
 the `helm-cli workspace` exec session (§3) attaches a real settings store, so `[tools] editor` and
 `[viewer] default_mode` take effect there, and there alone, for `helm-cli`.
-`keymap resolve`/`keymap list`/`keymap set`/`keymap preset` are the exception in this table: they
+`keymap resolve`/`keymap list`/`keymap set`/`keymap preview`/`keymap preset` and `commands list` are the exception in this table: they
 take an explicit `--settings-store`/`--keymap-store` pair for exactly this reason.
 
 ### Writing
@@ -558,6 +559,27 @@ later one winning ties: the shipped default map, the selected `[keymap] preset`,
 terminal-variant layer (`helm-cli`/`helm-desktop` have none; `helm-tui` does), and finally the
 user's own overrides — so a user binding always wins. See ADR-0057.
 
+Both list commands emit one row per command, with three tab-separated columns:
+`id chord chord...` (or `id (unbound)`), `args=<JSON object>`, and
+`targets=<JSON object>`. Each JSON object is keyed by the complete canonical chord,
+including commas and spaces in sequences. Values therefore stay correlated even
+when one command has several favorite bindings. Targets are null for ordinary
+bindings, or carry the favorite ID/label, missing, needs-repair, unavailable or
+unsupported state. JSON escaping keeps quotes and whitespace inside labels safe.
+
+`keymap set <chord> hotlist.go --args '{"id":"fav:..."}'` captures only a stable favorite ID for
+`hotlist.go`; names, paths, pane captures and open modes are refused in a binding.
+The initial stroke needs Ctrl, Alt, Meta or F1-F12. An absent `--args` or JSON null
+retains the legacy argument-free policy, even when favorites cannot load.
+Standalone set, preview and both lists load the selected favorites store once,
+without creating a Workspace or probing providers. The default is the existing
+platform hotlist path; `--hotlist-store` selects another file. An absent file is
+empty; a load error remains unavailable and prevents favorite binding writes.
+Preview does not write and has no host-specific warnings. Actual set revalidates.
+A successful set retains its `bound:` line and additionally emits
+`displaced-bindings: <json>` whenever complete displaced details are nonempty,
+including replacement of favorite A by B on the same command.
+
 The folder picker's `folders.copy_here` and `folders.move_here` actions use the
 same override file, with F5/F6 defaults confined to the picker. Rebind them with
 `keymap set <chord> folders.copy_here` (or `folders.move_here`); global commands
@@ -687,7 +709,8 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
 | `wait` | Wait for all open-tab listings to complete |
 | `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result |
-| `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter and a typed breadcrumb array (no rows or total) |
+| `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter, typed breadcrumbs and `saved_folder` (saved, unavailable or null; no rows or total) |
+| `query favorites-quick-menu <left|right>` | Capture the named pane/tab once and print its bounded cached `folder-quick-menu: <json>` without changing the active pane |
 | `query selection-summary <pane>` | Print one `selection-summary: <json>` object of bounded whole-selection counts (`selected_count`, `hidden_selected_count`, `known_bytes`, `unknown_size_count`, `revision`) — never names or ids |
 | `query selection <pane>` | Print `selection: <name> <name> …` sorted, or `selection: (none)` |
 | `query pending-cut <pane>` | Print the owned Cut offer's pending source names, or `pending-cut: (none)`; independent of marks |

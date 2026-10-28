@@ -79,7 +79,10 @@ fn help_is_listed_and_executes_headlessly_without_changing_workspace() {
         .lines()
         .filter(|line| line.starts_with("ui.help_open "))
         .collect();
-    assert_eq!(help_lines, ["ui.help_open F1"]);
+    assert_eq!(
+        help_lines,
+        ["ui.help_open F1\targs={\"F1\":null}\ttargets={\"F1\":null}"]
+    );
 
     let fixture = tempfile::tempdir().expect("fixture");
     fs::write(fixture.path().join("kept.txt"), b"unchanged").expect("fixture file");
