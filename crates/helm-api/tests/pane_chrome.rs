@@ -27,6 +27,7 @@ fn pane_chrome_dto_round_trips_as_bounded_metadata_only() {
         filter: Some("*.rs".into()),
         listing_kind: ListingKind::Directory,
         find_results: None,
+        saved_folder: None,
     };
     let json = serde_json::to_string(&snapshot).expect("serialize");
     assert!(!json.contains("\"rows\""));
@@ -68,6 +69,7 @@ fn pane_chrome_query_and_result_round_trip_on_the_wire() {
         filter: Some("*.txt".into()),
         listing_kind: ListingKind::Directory,
         find_results: None,
+        saved_folder: None,
     };
     let result = QueryResult::PaneChrome(snapshot);
     let result_json = serde_json::to_value(&result).expect("result serialize");

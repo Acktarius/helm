@@ -359,12 +359,13 @@ pub use catalogue::{
 pub use favorites::{
     CapturedFolderPane, DroppedFavoriteDraft, FavoriteCommandContracts, FavoriteGroup,
     FavoriteMutation, FavoriteMutationArgs, FavoriteMutationResult, FavoritePathSegment,
-    FavoriteQuickKey, FavoriteRecord, FavoriteTarget, FolderAvailability, FolderCancelArgs,
-    FolderCompletionArgs, FolderCompletionRow, FolderCompletionWindow, FolderDestinationArgs,
-    FolderDestinationAvailability, FolderDestinationInput, FolderDestinationResolution,
-    FolderExistingTab, FolderFavoriteDraft, FolderOpenArgs, FolderOpenContext, FolderOpenMode,
-    FolderOpenResult, FolderPickerBindings, FolderRemoteDraft, FolderResolveArgs, FolderSearchArgs,
-    FolderSearchMode, FolderSearchRow, FolderSearchSource, FolderSearchWindow,
+    FavoriteQuickKey, FavoriteRecord, FavoriteStoreState, FavoriteTarget, FolderAvailability,
+    FolderCancelArgs, FolderCompletionArgs, FolderCompletionRow, FolderCompletionWindow,
+    FolderDestinationArgs, FolderDestinationAvailability, FolderDestinationInput,
+    FolderDestinationResolution, FolderExistingTab, FolderFavoriteDraft, FolderOpenArgs,
+    FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderPickerBindings, FolderQuickMenu,
+    FolderQuickMenuRow, FolderQuickMenuSection, FolderRemoteDraft, FolderResolveArgs,
+    FolderSearchArgs, FolderSearchMode, FolderSearchRow, FolderSearchSource, FolderSearchWindow,
     FolderTransferDestination, FolderWorkStatus, HotlistAddArgs, HotlistAddFields, HotlistGoArgs,
     HotlistWindow, ResolvedFolderDestination,
 };
@@ -1243,6 +1244,10 @@ pub enum Query {
     FolderSearch {
         query: FolderSearchArgs,
     },
+    /// Cached quick menu for the exact captured pane/tab route.
+    FolderQuickMenu {
+        context: FolderOpenContext,
+    },
     /// Cache-only transfer destination resolution; requires a live workspace.
     ResolveTransferDestination {
         query: FolderDestinationArgs,
@@ -1893,6 +1898,7 @@ pub enum QueryResult {
     FolderOpen(FolderOpenResult),
     FolderCompletion(FolderCompletionWindow),
     FolderSearch(FolderSearchWindow),
+    FolderQuickMenu(FolderQuickMenu),
     FolderContext(FolderOpenContext),
     FileToolStarted {
         request_id: u64,
@@ -4587,6 +4593,24 @@ pub struct PaneCapacity {
     pub available_bytes: u64,
 }
 
+/// Cached saved-folder annotation for one durable typed folder target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SavedFolderState {
+    Saved {
+        id: String,
+        name: String,
+        group: Option<String>,
+        /// At most three further names, in global saved-record order.
+        other_names: Vec<String>,
+        /// All further matches, including the names sampled above.
+        other_count: u64,
+    },
+    Unavailable {
+        diagnostic: String,
+    },
+}
+
 /// Bounded core-owned chrome for one opaque tab.
 ///
 /// This projection is bounded by logical path depth. Listing rows, totals, and
@@ -4620,6 +4644,9 @@ pub struct PaneChromeSnapshot {
     /// [`Self::listing_kind`] is [`ListingKind::FindResults`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub find_results: Option<FindResultsInfo>,
+    /// None for an unsaved or nondurable route. Store failures are explicit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_folder: Option<SavedFolderState>,
 }
 
 /// Bounded whole-selection aggregates for one opaque tab.
@@ -7487,6 +7514,7 @@ mod tests {
                     pattern: "*.rs".into(),
                     total: 3,
                 }),
+                saved_folder: None,
             }),
             query_result_selection_summary: QueryResult::SelectionSummary(SelectionSummary {
                 selected_count: 10_000,

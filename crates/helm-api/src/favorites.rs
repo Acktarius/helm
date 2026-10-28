@@ -224,6 +224,61 @@ pub struct FavoriteQuickKey {
     pub name: String,
 }
 
+/// Availability of the current cached favorite store, independent of recents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FavoriteStoreState {
+    Loaded,
+    Empty,
+    Unavailable { diagnostic: String },
+}
+
+/// Bounded navigation menu observed for a captured pane and tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderQuickMenu {
+    pub store_revision: String,
+    pub store: FavoriteStoreState,
+    pub bindings: FolderPickerBindings,
+    pub sections: Vec<FolderQuickMenuSection>,
+    pub quick_keys: Vec<FavoriteQuickKey>,
+    pub favorites_total: u64,
+    pub favorites_shown: u64,
+    pub favorites_omitted: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FolderQuickMenuSection {
+    Ungrouped {
+        rows: Vec<FolderQuickMenuRow>,
+    },
+    Group {
+        id: String,
+        name: String,
+        rows: Vec<FolderQuickMenuRow>,
+    },
+    Recent {
+        rows: Vec<FolderQuickMenuRow>,
+    },
+    Suggested {
+        rows: Vec<FolderQuickMenuRow>,
+    },
+}
+
+/// Favorite rows activate by current cached ID; recent rows use their target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderQuickMenuRow {
+    pub id: String,
+    pub name: String,
+    pub path: VPathRepr,
+    pub target: FavoriteTarget,
+    pub favorite_id: Option<String>,
+    pub source: FolderSearchSource,
+    pub quick_key: Option<u8>,
+    pub bindings: Vec<String>,
+    pub availability: FolderAvailability,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HotlistWindow {
     pub revision: String,

@@ -15,17 +15,17 @@
 
 ## 2. Core quick-menu view and saved-folder index
 
-- [ ] 2.1 Test, then implement, the quick-menu view. Verify with core unit tests covering:
+- [x] 2.1 Test, then implement, the quick-menu view. Verify with core unit tests covering:
   - Ungrouped-then-groups saved order, and the flattened cap of 12 with omitted and total counts;
   - Recent capped at 5, deduplicated against displayed favorites and excluding the captured tab's current folder;
   - Recent absent when `navigation.record_recent_folders` is false;
   - the Suggested slot absent without a source, and dedupe priority favorites, then recent, then suggested;
   - an unchanged ordering after recorded visits.
-- [ ] 2.2 Add the complete slot map, including slotted favorites beyond the cap, with typed stale-target and `NoWorkspace` results. Verify with tests that:
+- [x] 2.2 Add the complete slot map, including slotted favorites beyond the cap, with typed stale-target and `NoWorkspace` results. Verify with tests that:
   - digits resolve to fixed IDs across reorder and filter;
   - with 1,000 favorites, including disconnected remotes, provider, metadata and connection call counters stay at zero;
   - reply sizes are no larger than 12, 5 and 5 rows.
-- [ ] 2.3 Implement the per-revision typed-target index and the pane-chrome saved-folder state: none, saved (first ID, label, group and further count) or unavailable. Invalidate it through the existing pane events. Verify with tests covering local and remote durable matches, virtual and find-result routes, case-sensitive providers, external store refresh without per-query reads, and a failed store reporting unavailable.
+- [x] 2.3 Implement the per-revision typed-target index and the pane-chrome saved-folder state: none, saved (first ID, label, group and further count) or unavailable. Invalidate it through the existing pane events. Verify with tests covering local and remote durable matches, virtual and find-result routes, case-sensitive providers, external store refresh without per-query reads, and a failed store reporting unavailable.
 
 ## 3. Core keymap: binding-safe arguments, missing targets, preview and listing
 
@@ -95,4 +95,13 @@
 - [ ] 8.1 Run the affected `helm-core`, `helm-api`, `helm-cli` and `helm-tui` tests, scoped Clippy and rustfmt, and the desktop vitest, typecheck and lint. Use only the affected non-soak integration targets and the free-space guard. Verify that everything is green, with any pre-existing failures listed separately.
 - [ ] 8.2 Measure warm quick-menu open against the proposed 100 ms p95 and the view update against 50 ms, with 1,000 favorites on recorded reference hardware, and confirm zero provider calls. Verify by recording the numbers and hardware in the evidence README. These are targets, not new P1 gates.
 - [ ] 8.3 Store the headless and native e2e evidence, captures, audit tables and platform limits under `design/workspace-refresh/evidence/favorites-quick-access/`. Verify that every spec scenario maps to a test or capture in the README.
-- [ ] 8.4 Review and fix the findings, then commit the complete implementation. Archive only after every task and every product and visual check passes. Then run archive-to-adr judgment for the binding-safe keymap arguments, including whether the ADR-0048 `RebindKey` shape needs an amendment, and for the quick-menu core view. Commit the archive.
+- [ ] 8.4 Review and fix the findings, then commit the complete implementation. Verify that every product and visual check passes and the independent final review is ready for completion.
+
+## Finish procedure after all tasks pass
+
+Archive only after every task and every product and visual check passes. Then run
+archive-to-adr judgment for the binding-safe keymap arguments and the quick-menu
+core view, including whether ADR-0009 (registry argument validation) and ADR-0057
+(keymap overlays and precedence) need amendments. ADR-0048 governs
+`UpdateSettings`, not `RebindKey`. Commit the archive. This procedure follows
+implementation acceptance; it is not claimed by ticking task 8.4 beforehand.

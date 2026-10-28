@@ -1079,6 +1079,10 @@ fn handle_query_core(
             .ok_or(CoreError::NoWorkspace)?
             .folder_search(query)
             .map(QueryResult::FolderSearch),
+        Query::FolderQuickMenu { context } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .folder_quick_menu(context, keymap)
+            .map(QueryResult::FolderQuickMenu),
         Query::ResolveTransferDestination { query } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .resolve_transfer_destination(query)

@@ -162,8 +162,12 @@ impl Workspace {
         args: helm_api::FolderDestinationArgs,
     ) -> Result<helm_api::FolderDestinationResolution> {
         use helm_api::FolderDestinationInput;
+        if let Some(context) = &args.context {
+            self.captured_folder_context_index(context)?;
+        }
         let (target, favorite_id, result_id) = match args.input {
             FolderDestinationInput::Favorite { id } => {
+                self.check_favorite_cache()?;
                 let record = self
                     .hotlist
                     .get_id(&id)
@@ -214,6 +218,9 @@ impl Workspace {
         &self,
         args: FolderResolveArgs,
     ) -> Result<ResolvedFolderDestination> {
+        if let Some(context) = &args.context {
+            self.captured_folder_context_index(context)?;
+        }
         if [
             args.favorite_id.is_some(),
             args.target.is_some(),
@@ -231,6 +238,7 @@ impl Workspace {
             .into());
         }
         let target = if let Some(id) = args.favorite_id {
+            self.check_favorite_cache()?;
             self.hotlist
                 .get_id(&id)
                 .ok_or(crate::FavoriteError::NotFound { id })?
@@ -397,14 +405,7 @@ impl Workspace {
         }) {
             return Ok(result);
         }
-        self.captured_folder_index(&args.context.source)?;
-        if args.context.other.pane != args.context.source.pane.other() {
-            return Err(invalid(
-                "context",
-                "The other pane capture must name the opposite pane",
-            )
-            .into());
-        }
+        self.captured_folder_context_index(&args.context)?;
         let mut destination_args = args.destination.clone();
         destination_args.context = Some(args.context.clone());
         let destination = self.resolve_folder_destination(destination_args)?;

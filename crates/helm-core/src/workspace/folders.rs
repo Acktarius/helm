@@ -1,5 +1,5 @@
 //! Cached folder search and session-only navigation history.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -13,6 +13,10 @@ use crate::error::Result;
 use crate::favorites::{favorite_local_target, favorite_target_display, limit};
 
 const MAX_RECENT_FOLDERS: usize = 200;
+
+#[cfg(test)]
+#[path = "folder_quick_menu_tests.rs"]
+mod quick_menu_tests;
 
 pub(super) struct FolderState {
     visits: Mutex<FolderVisits>,
@@ -58,6 +62,7 @@ struct Candidate {
     fields: Vec<String>,
     exact: Vec<String>,
     order: usize,
+    favorite_order: Option<usize>,
 }
 
 impl Candidate {
@@ -67,6 +72,7 @@ impl Candidate {
             exact: vec![name.to_lowercase()],
             fields: vec![name.to_lowercase(), path.to_lowercase()],
             order,
+            favorite_order: None,
             row: FolderSearchRow {
                 destination: None,
                 availability: helm_api::FolderAvailability::Ready,
@@ -86,6 +92,153 @@ impl Candidate {
 }
 
 impl Workspace {
+    /// Observe saved favorites and completed visits from the workspace cache.
+    /// Grouping belongs to this view; Browse retains its global-first winner.
+    pub fn folder_quick_menu(
+        &self,
+        context: helm_api::FolderOpenContext,
+        keymap: &crate::Keymap,
+    ) -> Result<helm_api::FolderQuickMenu> {
+        use helm_api::{FavoriteStoreState, FolderQuickMenuRow, FolderQuickMenuSection};
+
+        let source_index = self.captured_folder_context_index(&context)?;
+        let current = self
+            .column(context.source.pane)
+            .tab(source_index)
+            .and_then(|tab| self.cached_folder_target(tab));
+        // The effective keymap is supplied by dispatch, rather than recomposed
+        // from settings or disk on every observation.
+        let mut bindings: HashMap<&str, Vec<String>> = HashMap::new();
+        for (sequence, binding) in keymap.bindings() {
+            if binding.command != "hotlist.go" {
+                continue;
+            }
+            let Some(args) = binding.args.as_object().filter(|args| args.len() == 1) else {
+                continue;
+            };
+            let Some(id) = args.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            bindings
+                .entry(id)
+                .or_default()
+                .push(crate::keymap::display_sequence(sequence));
+        }
+        for chords in bindings.values_mut() {
+            chords.sort();
+        }
+
+        let diagnostic = self.favorite_diagnostic();
+        let store = match diagnostic {
+            Some(diagnostic) => FavoriteStoreState::Unavailable { diagnostic },
+            None if self.hotlist.entries().is_empty() => FavoriteStoreState::Empty,
+            None => FavoriteStoreState::Loaded,
+        };
+        let mut sections = Vec::new();
+        let mut quick_keys = Vec::new();
+        let mut seen = HashSet::new();
+        let mut displayed = HashSet::new();
+        if !matches!(store, FavoriteStoreState::Unavailable { .. }) {
+            let mut ungrouped = Vec::new();
+            let mut grouped: HashMap<&str, Vec<_>> = HashMap::new();
+            // One record pass, then one pass over each saved group. Do not
+            // rescan the complete record vector once for every group.
+            for record in self.hotlist.entries() {
+                if let Some(id) = record.group_id.as_deref() {
+                    grouped.entry(id).or_default().push(record);
+                } else {
+                    ungrouped.push(record);
+                }
+                if let Some(slot) = record.quick_key {
+                    quick_keys.push(FavoriteQuickKey {
+                        slot,
+                        id: record.id.clone(),
+                        name: record.name.clone(),
+                    });
+                }
+            }
+            let groups = std::iter::once((None, ungrouped)).chain(
+                self.hotlist.groups().iter().map(|group| {
+                    (
+                        Some(group),
+                        grouped.remove(group.id.as_str()).unwrap_or_default(),
+                    )
+                }),
+            );
+            for (group, records) in groups {
+                let mut rows = Vec::new();
+                for record in records {
+                    if !seen.insert(record.target.clone()) || displayed.len() == 12 {
+                        continue;
+                    }
+                    displayed.insert(record.target.clone());
+                    let entry = self.cached_favorite_row(record, None);
+                    rows.push(FolderQuickMenuRow {
+                        availability: self.cached_folder_availability(&entry.target),
+                        bindings: bindings.get(entry.id.as_str()).cloned().unwrap_or_default(),
+                        favorite_id: Some(entry.id.clone()),
+                        id: entry.id,
+                        name: entry.name,
+                        path: entry.path,
+                        target: entry.target,
+                        source: FolderSearchSource::Favorites,
+                        quick_key: entry.quick_key,
+                    });
+                }
+                if !rows.is_empty() {
+                    sections.push(match group {
+                        Some(group) => FolderQuickMenuSection::Group {
+                            id: group.id.clone(),
+                            name: group.name.clone(),
+                            rows,
+                        },
+                        None => FolderQuickMenuSection::Ungrouped { rows },
+                    });
+                }
+            }
+            quick_keys.sort_by_key(|key| key.slot);
+        }
+        let visits = self.folder_state.visits();
+        if visits.enabled {
+            let mut recent_seen = displayed.clone();
+            if let Some(current) = current {
+                recent_seen.insert(current);
+            }
+            let rows: Vec<_> = visits
+                .recent
+                .iter()
+                .filter(|target| recent_seen.insert((*target).clone()))
+                .take(5)
+                .map(|target| FolderQuickMenuRow {
+                    id: target_id("recent", target),
+                    name: folder_label(target),
+                    path: self.folder_target_display(target).into(),
+                    target: target.clone(),
+                    favorite_id: None,
+                    source: FolderSearchSource::Recent,
+                    quick_key: None,
+                    bindings: Vec::new(),
+                    availability: self.cached_folder_availability(target),
+                })
+                .collect();
+            if !rows.is_empty() {
+                sections.push(FolderQuickMenuSection::Recent { rows });
+            }
+        }
+        let favorites_total = seen.len() as u64;
+        let favorites_shown = displayed.len() as u64;
+        Ok(helm_api::FolderQuickMenu {
+            store_revision: self.hotlist.revision(),
+            store,
+            bindings: self.folder_picker_bindings().clone(),
+            sections,
+            quick_keys,
+            favorites_total,
+            favorites_shown,
+            favorites_omitted: favorites_total - favorites_shown,
+        })
+    }
+
     /// Reads only cached routes/provider identity. Remote saved-ID lookup is
     /// supplied by the connection cache, never by opening a connection here.
     pub(super) fn cached_folder_target(&self, tab: &Tab) -> Option<FavoriteTarget> {
@@ -228,6 +381,7 @@ impl Workspace {
                 candidate.row.favorite_id = Some(record.id.clone());
                 candidate.row.group = group.map(str::to_owned);
                 candidate.row.quick_key = record.quick_key;
+                candidate.favorite_order = Some(order);
                 candidates.push(candidate);
                 index
             });
@@ -375,6 +529,7 @@ impl Workspace {
                     candidate.exact = source.exact.clone();
                     candidate.row.path = source.row.path.clone();
                     candidate.row.favorite_id = source.row.favorite_id.clone();
+                    candidate.favorite_order = source.favorite_order;
                     candidate.row.group = source.row.group.clone();
                     candidate.row.recent = source.row.recent;
                     candidate.row.existing_tabs = vec![tab.clone()];
@@ -438,23 +593,45 @@ impl Workspace {
                 } else {
                     candidate.order
                 };
-                Some((rank, !favorite, order, candidate.row))
+                Some((
+                    rank,
+                    !favorite,
+                    order,
+                    candidate.row,
+                    candidate.favorite_order,
+                ))
             })
             .collect();
         ranked.sort_by(|a, b| (a.0, a.1, a.2, &a.3.id).cmp(&(b.0, b.1, b.2, &b.3.id)));
         let total = ranked.len() as u64;
+        // Ranking/search enrichment still sees all duplicate aliases and paths.
+        // Only emitted rows (or the single requested resolution) project the
+        // canonical record, by its retained ordinal rather than an ID scan.
+        let project = |mut row: FolderSearchRow, ordinal: Option<usize>| {
+            if let Some(record) = ordinal.and_then(|order| self.hotlist.entries().get(order)) {
+                let entry = self.cached_favorite_row(record, Some(row.path.as_str().to_owned()));
+                row.name = entry.name;
+                row.path = entry.path;
+                row.target = entry.target;
+                row.favorite_id = Some(entry.id);
+                if row.switch_tab.is_none() {
+                    row.quick_key = entry.quick_key;
+                }
+            }
+            row
+        };
         let resolved = result_id.and_then(|id| {
             ranked
                 .iter()
                 .find(|row| row.3.id == id)
-                .map(|row| row.3.clone())
+                .map(|row| project(row.3.clone(), row.4))
         });
         let rows: Vec<_> = ranked
             .into_iter()
             .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
             .take(query.len as usize)
             .map(|ranked| {
-                let mut row = ranked.3;
+                let mut row = project(ranked.3, ranked.4);
                 row.availability = self.cached_folder_availability(&row.target);
                 if destination {
                     row.destination = Some(self.cached_transfer_destination(&row.target));

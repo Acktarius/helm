@@ -16,10 +16,58 @@ pub use helm_api::FavoriteRecord as HotlistEntry;
 
 #[derive(Default)]
 pub(super) struct FavoriteState {
+    saved_folders: std::collections::HashMap<helm_api::FavoriteTarget, helm_api::SavedFolderState>,
+    #[cfg(test)]
+    pub(super) index_builds: usize,
     diagnostic: Option<FavoriteError>,
     undo: Option<FavoriteUndo>,
     last_result: Option<FavoriteMutationResult>,
     stamp: Option<Option<crate::favorite_store::FavoriteFileStamp>>,
+}
+
+impl FavoriteState {
+    fn index_snapshot(&mut self, snapshot: &FavoriteSnapshot) {
+        #[cfg(test)]
+        {
+            self.index_builds += 1;
+        }
+        let groups: std::collections::HashMap<_, _> = snapshot
+            .groups()
+            .iter()
+            .map(|group| (group.id.as_str(), group.name.as_str()))
+            .collect();
+        self.saved_folders.clear();
+        for record in snapshot.entries() {
+            match self.saved_folders.entry(record.target.clone()) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(helm_api::SavedFolderState::Saved {
+                        id: record.id.clone(),
+                        name: record.name.clone(),
+                        group: record
+                            .group_id
+                            .as_deref()
+                            .and_then(|id| groups.get(id))
+                            .map(|name| (*name).to_owned()),
+                        other_names: Vec::new(),
+                        other_count: 0,
+                    });
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    if let helm_api::SavedFolderState::Saved {
+                        other_names,
+                        other_count,
+                        ..
+                    } = entry.get_mut()
+                    {
+                        *other_count += 1;
+                        if other_names.len() < 3 {
+                            other_names.push(record.name.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct FavoriteUndo {
@@ -159,6 +207,21 @@ pub(super) fn default_label(path: &VPath) -> String {
 }
 
 impl Workspace {
+    pub(super) fn cached_saved_folder(
+        &self,
+        tab: &super::Tab,
+        listing_kind: helm_api::ListingKind,
+    ) -> Option<helm_api::SavedFolderState> {
+        if let Some(diagnostic) = self.favorite_diagnostic() {
+            return Some(helm_api::SavedFolderState::Unavailable { diagnostic });
+        }
+        if listing_kind == helm_api::ListingKind::FindResults {
+            return None;
+        }
+        let target = self.cached_folder_target(tab)?;
+        self.favorite_state.saved_folders.get(&target).cloned()
+    }
+
     pub(super) fn favorite_diagnostic(&self) -> Option<String> {
         self.favorite_state
             .diagnostic
@@ -171,13 +234,25 @@ impl Workspace {
                 self.hotlist = loaded;
                 self.hotlist_store = Some(store);
                 self.favorite_state = FavoriteState::default();
+                self.favorite_state.index_snapshot(&self.hotlist);
                 self.favorite_state.stamp = Some(stamp);
+                self.invalidate_saved_folder_chrome();
                 Ok(())
             }
             Err(error) => {
+                let current_store = self
+                    .hotlist_store
+                    .as_ref()
+                    .is_none_or(|current| current.path() == store.path());
                 if self.hotlist_store.is_none() {
                     self.hotlist_store = Some(store);
+                }
+                if current_store {
+                    let before = self.favorite_diagnostic();
                     self.favorite_state.diagnostic = Some(error.clone());
+                    if before != self.favorite_diagnostic() {
+                        self.invalidate_saved_folder_chrome();
+                    }
                 }
                 Err(error.into())
             }
@@ -216,6 +291,25 @@ impl Workspace {
                 tab.id() == capture.tab && tab.route_generation() == capture.route_generation
             })
             .ok_or(CoreError::FolderTargetStale)
+    }
+
+    pub(super) fn captured_folder_context_index(
+        &self,
+        context: &helm_api::FolderOpenContext,
+    ) -> Result<usize> {
+        if context.other.pane != context.source.pane.other() {
+            return Err(CoreError::FolderTargetStale);
+        }
+        let source = self.captured_folder_index(&context.source)?;
+        self.captured_folder_index(&context.other)?;
+        Ok(source)
+    }
+
+    pub(super) fn check_favorite_cache(&self) -> Result<()> {
+        if let Some(error) = &self.favorite_state.diagnostic {
+            return Err(error.clone().into());
+        }
+        Ok(())
     }
 
     fn favorite_store_for_write(&self) -> Result<HotlistStore> {
@@ -381,7 +475,11 @@ impl Workspace {
             Ok(outcome) => outcome,
             Err(failure) => {
                 if failure.store_invalid {
+                    let before = self.favorite_diagnostic();
                     self.favorite_state.diagnostic = Some(failure.error.clone());
+                    if before != self.favorite_diagnostic() {
+                        self.invalidate_saved_folder_chrome();
+                    }
                 }
                 return Err(failure.error.into());
             }
@@ -421,12 +519,23 @@ impl Workspace {
         {
             self.favorite_state.undo = None;
         }
+        let chrome_changed = self.favorite_state.diagnostic.is_some()
+            || outcome
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.revision() != self.hotlist.revision());
         if let Some(snapshot) = outcome.snapshot {
+            if snapshot.revision() != self.hotlist.revision() {
+                self.favorite_state.index_snapshot(&snapshot);
+            }
             self.hotlist = snapshot;
         }
         self.favorite_state.stamp = outcome.stamp;
         self.favorite_state.diagnostic = None;
         self.favorite_state.last_result = Some(result.clone());
+        if chrome_changed {
+            self.invalidate_saved_folder_chrome();
+        }
         Ok(result)
     }
 
@@ -572,18 +681,10 @@ impl Workspace {
             if !within_page {
                 continue;
             }
-            entries.push(helm_api::HotlistEntry {
-                id: record.id.clone(),
-                name: record.name.clone(),
-                path: display
-                    .unwrap_or_else(|| self.folder_target_display(&record.target))
-                    .into(),
-                target: record.target.clone(),
-                group_id: record.group_id.clone(),
-                alias: record.alias.clone(),
-                quick_key: record.quick_key,
-                destination: Some(self.cached_transfer_destination(&record.target)),
-            });
+            let mut entry = self.cached_favorite_row(record, display);
+            // F1 computes destination metadata only for this emitted page.
+            entry.destination = Some(self.cached_transfer_destination(&record.target));
+            entries.push(entry);
         }
         Ok(HotlistWindow {
             revision,
@@ -599,6 +700,27 @@ impl Workspace {
             mutations_available: self.hotlist_store.is_some()
                 && self.favorite_state.diagnostic.is_none(),
         })
+    }
+
+    /// Shared saved-record presentation; consumer adapters own their bounds
+    /// and destination work. This never probes a provider or rereads the store.
+    pub(super) fn cached_favorite_row(
+        &self,
+        record: &FavoriteRecord,
+        display: Option<String>,
+    ) -> helm_api::HotlistEntry {
+        helm_api::HotlistEntry {
+            id: record.id.clone(),
+            name: record.name.clone(),
+            path: display
+                .unwrap_or_else(|| self.folder_target_display(&record.target))
+                .into(),
+            target: record.target.clone(),
+            group_id: record.group_id.clone(),
+            alias: record.alias.clone(),
+            quick_key: record.quick_key,
+            destination: None,
+        }
     }
 
     pub fn hotlist_go(&mut self, name: &str) -> Result<()> {
