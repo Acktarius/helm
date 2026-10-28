@@ -10,6 +10,11 @@ function press(key: string, mods: Partial<KeyEventLike> = {}): KeyEventLike {
 }
 
 describe("transcribing a key event", () => {
+  it("retains Meta after the existing modifiers", () => {
+    expect(chordFromEvent(press("h", { metaKey: true }))).toBe("Meta+H");
+    expect(chordFromEvent(press("H", { ctrlKey: true, altKey: true, shiftKey: true, metaKey: true }))).toBe("Ctrl+Alt+Shift+Meta+H");
+    expect(chordFromEvent(press("Meta", { metaKey: true }))).toBeNull();
+  });
   /**
    * The §7.1 bindings a TC user reaches for first, spelled the way
    * `helm_core::keymap::chord` spells them. If any of these transcribes

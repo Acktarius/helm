@@ -85,10 +85,9 @@ use helm_vfs::{FileType, VPath};
 use crate::command::{phase2a_commands, Category as CoreCategory, Registry};
 use crate::connections::ConnectionKind as CoreConnectionKind;
 use crate::error::{CoreError, Result};
+#[cfg(test)]
 use crate::keymap::default_keymap_from_attached_stores;
-use crate::keymap::{
-    display_sequence, parse_chord_sequence, Binding, Chord, Keymap, KeymapSources, Resolution,
-};
+use crate::keymap::{parse_chord_sequence, Chord, Keymap, KeymapSources, Resolution};
 use crate::listing::{SortDirection as CoreSortDirection, SortKey as CoreSortKey};
 use crate::locations::{matching_smb_network_location, sftp_location_id};
 use crate::workspace::{
@@ -207,12 +206,73 @@ fn to_api_category(category: CoreCategory) -> ApiCategory {
 /// for "this changed something and has nothing to report"; a `CommandOutcome`
 /// enum of its own would strand `JobQueued` as dead wire and cost a second
 /// snapshot bump for no new information.
+///
+/// `hotlist.quick_menu` requires the caller's current effective keymap and is
+/// available through [`handle_command_with_keymap`]. This legacy entry point
+/// refuses it without reading settings or composing another map.
 pub fn handle_command(
     workspace: &mut Workspace,
     registry: &Registry<Workspace>,
     cmd: Command,
 ) -> std::result::Result<Option<QueryResult>, ApiError> {
-    handle_command_core(workspace, registry, cmd).map_err(ApiError::from)
+    handle_command_api(workspace, registry, None, cmd)
+}
+
+/// Normalize diagnostic shortcut text without resolving a binding or capturing
+/// navigation context. Hosts performing external writes before ordinary command
+/// dispatch must check this before preparing that work.
+pub fn normalize_binding_chord(chord: Option<&str>) -> Result<Option<String>> {
+    chord
+        .map(|chord| {
+            crate::keymap::parse_chord_sequence(chord)
+                .map(|sequence| crate::keymap::display_sequence(&sequence))
+        })
+        .transpose()
+}
+
+fn handle_command_api(
+    workspace: &mut Workspace,
+    registry: &Registry<Workspace>,
+    keymap: Option<&Keymap>,
+    cmd: Command,
+) -> std::result::Result<Option<QueryResult>, ApiError> {
+    let binding_chord = if let Command::Execute { binding_chord, .. } = &cmd {
+        normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?
+    } else {
+        None
+    };
+    let favorite = matches!(&cmd, Command::Execute { id, .. } if id == "hotlist.go");
+    handle_command_core(workspace, registry, keymap, cmd).map_err(|error| {
+        let needs_keymap =
+            matches!(&error, CoreError::CommandNotWired(id) if id == "hotlist.quick_menu");
+        let mut error = ApiError::from(error);
+        if needs_keymap {
+            error.action = Some(
+                "Use handle_command_with_keymap with the caller's current effective keymap".into(),
+            );
+        }
+        if favorite {
+            if let Some(chord) = binding_chord {
+                error.reason = format!("Shortcut `{chord}`: {}", error.reason);
+                if error.kind == helm_api::ApiErrorKind::FavoriteNotFound {
+                    error.action =
+                        Some("Open Favorites to choose or repair the shortcut target".into());
+                }
+            }
+        }
+        error
+    })
+}
+
+/// Dispatch with the caller's current effective keymap. Required by commands
+/// returning binding-aware observations; the legacy gateway refuses those.
+pub fn handle_command_with_keymap(
+    workspace: &mut Workspace,
+    registry: &Registry<Workspace>,
+    keymap: &Keymap,
+    cmd: Command,
+) -> std::result::Result<Option<QueryResult>, ApiError> {
+    handle_command_api(workspace, registry, Some(keymap), cmd)
 }
 
 /// The [`CoreError`]-returning implementation [`handle_command`] wraps —
@@ -220,6 +280,7 @@ pub fn handle_command(
 fn handle_command_core(
     workspace: &mut Workspace,
     registry: &Registry<Workspace>,
+    keymap: Option<&Keymap>,
     cmd: Command,
 ) -> Result<Option<QueryResult>> {
     match cmd {
@@ -272,16 +333,24 @@ fn handle_command_core(
             workspace.cancel_active_enumeration()?;
             Ok(None)
         }
-        Command::Execute { id, args } => {
+        Command::Execute { id, args, .. } => {
+            if id == "hotlist.quick_menu" {
+                registry.validate_args(&id, &args)?;
+                let keymap = keymap.ok_or_else(|| CoreError::CommandNotWired(id.clone()))?;
+                let context = workspace.capture_folder_context(None);
+                return workspace
+                    .folder_quick_menu(context, keymap)
+                    .map(|menu| Some(QueryResult::FolderQuickMenu(menu)));
+            }
             if id == "hotlist.go" {
                 registry.validate_args(&id, &args)?;
-                let args =
+                let args: helm_api::HotlistGoCommandArgs =
                     serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
                         id,
                         message: error.to_string(),
                     })?;
                 return workspace
-                    .begin_favorite_open(args)
+                    .begin_favorite_open(args.into_fields())
                     .map(|result| Some(QueryResult::FolderOpen(result)));
             }
             if matches!(
@@ -568,153 +637,29 @@ fn handle_command_core(
         }
 
         // ------------------------------------------------------- keymap ---
-        // `handle_command` has no keymap parameter (unlike `handle_query`,
-        // whose ONE consumer of it is `Query::ResolveChord` — see the
-        // module docs' "Workspace-optional queries" section and
-        // `handle_query`'s own doc comment), so every arm below composes
-        // its own view of the keymap from `user_keymap_store(workspace)?`
-        // — the seam `crate::workspace::Workspace::set_user_keymap_store`
-        // adds. `helm-api` is snapshot-guarded (ADR-0048/group-7 review),
-        // so widening `handle_command`'s signature to smuggle a `&Keymap`
-        // through was ruled out rather than done unilaterally.
-        Command::RebindKey { chord, command } => {
-            let sequence = parse_chord_sequence(&chord)?;
-            if crate::keymap::picker::is_picker_action(&command) {
-                crate::keymap::picker::audit_sequence(&sequence)?;
-                let store = user_keymap_store(workspace)?;
-                let mut overrides = store.load(&phase2a_commands())?;
-                let prior = crate::keymap::picker::compose_picker(
-                    overrides.layer(),
-                    workspace.keymap_variant(),
-                )?;
-                overrides.set_picker_binding(
-                    sequence.clone(),
-                    Binding {
-                        command: command.clone(),
-                        args: serde_json::Value::Null,
-                    },
-                );
-                crate::keymap::picker::compose_picker(
-                    overrides.layer(),
-                    workspace.keymap_variant(),
-                )?;
-                let displaced = displaced_by_rebind(&prior, &sequence, &command);
-                store.save(&overrides)?;
-                workspace.update_folder_picker_bindings(&overrides);
-                return Ok(Some(QueryResult::KeymapRebound { displaced }));
-            }
-            if !registry
-                .enumerate()
-                .iter()
-                .any(|meta| meta.id.as_str() == command)
-            {
-                // Refused before anything is read or written: `UnknownCommand`
-                // is the same refusal `Registry::dispatch`/`Execute` raise for
-                // an unregistered id, naming it (Task 7.5's `classify` maps it
-                // to `ApiErrorKind::UnknownCommand`).
-                //
-                // Two catalogs, one invariant: this checks `registry`, while
-                // `store.load` below validates the SAME ids against
-                // `phase2a_commands()`. They agree because
-                // `workspace::commands::build_registry` is built from that
-                // catalog and asserts so
-                // (`build_registry_registers_the_whole_catalog_without_duplicates`).
-                // If they ever diverged, this arm would accept an id, write
-                // it, and make the user's own `keymap.toml` unloadable on the
-                // next read — so that assertion is load-bearing here, not
-                // just there.
-                return Err(CoreError::UnknownCommand(command));
-            }
-            // A chord carries no arguments, so this arm writes `args: Null`
-            // (below) — and 31 of the 66 catalog commands cannot be
-            // dispatched with that. Refuse now rather than persist a binding
-            // that loads cleanly and then fails at KEYPRESS time with
-            // `InvalidArguments` (group-3 review, REJECT 2): a success whose
-            // domain effect is inert by construction is exactly what Runtime
-            // Integrity forbids. `Registry::validate_args` answers with the
-            // concrete argument type the handler was attached with, so
-            // commands that deliberately deserialize from `null`
-            // (`view.open`, `file.edit`, `file.multi_rename.preview` — the
-            // shipped map binds all three from a bare chord) stay bindable.
-            registry
-                .validate_args(&command, &serde_json::Value::Null)
-                .map_err(|err| match err {
-                    CoreError::InvalidArguments { id, message } => CoreError::InvalidArguments {
-                        id,
-                        message: format!(
-                            "a key binding dispatches with no arguments, but this command \
-                             requires them ({message})"
-                        ),
-                    },
-                    other => other,
-                })?;
-            let store = user_keymap_store(workspace)?;
-
-            // The COMPOSED map (default -> preset -> workspace variant ->
-            // user's PRIOR overrides) is what "displaced" is computed against —
-            // see `displaced_by_rebind`'s doc comment. `settings_store`
-            // is the same optional store `Query::Settings` reads; `None`
-            // is a legitimate "no preset persisted" case here, not a
-            // refusal (unlike the user store, which this arm already
-            // required above).
-            //
-            // `default_keymap_from_attached_stores`, NOT
-            // `default_keymap_with_user_overrides`: this arm answers about
-            // the stores THIS workspace holds, so an unattached settings
-            // store means "no preset layer", never "read
-            // `$XDG_DATA_HOME/helm/settings.toml`". The latter made this
-            // very call report different displaced ids depending on the
-            // developer's own config (group-3 review, Important) — the
-            // same class of bug `keymap::compose`'s module docs already
-            // record for `helm-cli`/`helm-desktop`.
-            let sources = KeymapSources {
-                settings: workspace.settings_store(),
-                user: Some(store),
-            };
-            let composed = match workspace.keymap_variant() {
-                crate::KeymapVariant::Base => default_keymap_from_attached_stores(sources),
-                variant => {
-                    crate::default_keymap_from_attached_stores_with_variant(sources, variant)
-                }
-            }?
-            .keymap;
-
-            // Dead on arrival: `Resolver::feed` checks exact bindings before
-            // prefixes, so if any proper prefix of `sequence` already
-            // resolves outright, `sequence` can never fire — the review's
-            // `Tab, Ctrl+U` case, which previously reported plain success
-            // (and a fabricated displacement). Refused with the chord as
-            // target, naming the prefix in the way; the alternatives (write
-            // it anyway, or silently unbind the shorter chord to make room)
-            // both leave the user's file in a state they did not ask for,
-            // and `KeymapRebound` has no field to carry a warning.
-            if let Some((prefix, prefix_binding)) = shadowing_prefix(&composed, &sequence) {
-                return Err(CoreError::InvalidChord {
-                    chord,
-                    reason: format!(
-                        "`{}` is already bound to `{}`, so this longer sequence could never \
-                         fire — a chord that resolves on its own never waits for the next key",
-                        display_sequence(&prefix),
-                        prefix_binding.command
-                    ),
-                });
-            }
-
-            let displaced = displaced_by_rebind(&composed, &sequence, &command);
-
-            let mut overrides = store.load(&phase2a_commands())?;
-            overrides.set_binding(
-                sequence,
-                Binding {
-                    command,
-                    args: serde_json::Value::Null,
+        Command::RebindKey {
+            chord,
+            command,
+            args,
+        } => {
+            let favorites = workspace.favorite_binding_cache();
+            let (displaced, displaced_bindings, overrides) = crate::rebind_key_detailed(
+                KeymapSources {
+                    settings: workspace.settings_store(),
+                    user: workspace.user_keymap_store(),
                 },
-            );
-            crate::keymap::picker::compose_picker(overrides.layer(), workspace.keymap_variant())?;
-            store.save(&overrides)?;
+                workspace.keymap_variant(),
+                registry,
+                favorites.as_ref().copied(),
+                &chord,
+                &command,
+                args.unwrap_or(serde_json::Value::Null),
+            )?;
             workspace.update_folder_picker_bindings(&overrides);
-
-            Ok(Some(QueryResult::KeymapRebound { displaced }))
+            Ok(Some(QueryResult::KeymapRebound {
+                displaced,
+                displaced_bindings,
+            }))
         }
         Command::UnbindKey { chord } => {
             let sequence = parse_chord_sequence(&chord)?;
@@ -795,82 +740,6 @@ fn user_keymap_store(workspace: &Workspace) -> Result<&crate::UserKeymapStore> {
     workspace
         .user_keymap_store()
         .ok_or_else(|| CoreError::KeymapIo("no user keymap store configured".into()))
-}
-
-/// What `sequence` currently resolves to in `composed` — the COMPOSED
-/// keymap (shipped default, then preset, then the user's PRIOR overrides),
-/// never the user override layer alone. See [`Command::RebindKey`]'s doc
-/// comment for why: a first-time rebind of a chord the shipped default
-/// binds must report that shipped command as displaced, and the shipped
-/// binding is invisible if this only consulted the user's own override
-/// layer.
-///
-/// Displacement is a question about the MAP, not about feeding keystrokes.
-/// Two mechanisms take a binding away, and both are read straight off
-/// `composed`'s bindings:
-///
-/// 1. **Exact replacement** — a binding at `sequence` itself is overwritten.
-/// 2. **Prefix shadowing** — every binding whose sequence has `sequence` as
-///    a proper prefix becomes unreachable, because [`Resolver::feed`]
-///    checks exact bindings before prefixes: once `sequence` resolves on
-///    its own, the resolver never waits for the keys that would complete
-///    the longer binding.
-///
-/// Mechanism 2 is why the wire type is `Vec<String>` — one rebind can
-/// shadow several bindings at once. The previous implementation fed the
-/// sequence into a [`Resolver`] and read the last [`Resolution`], which
-/// could not tell "the whole sequence resolved" from "an intermediate chord
-/// resolved and the resolver restarted": it under-reported mechanism 2
-/// entirely, and *fabricated* displacements for multi-chord sequences whose
-/// tail happened to be bound on its own (group-3 review, REJECT 1).
-///
-/// A binding that was ALREADY unreachable (some proper prefix of its own
-/// sequence is bound) is not counted: this rebind did not take it away,
-/// something else already had. `new_command` is excluded because a chord
-/// that still reaches the very command being bound has displaced nothing a
-/// user would recognize as lost — the no-op-rebind case.
-///
-/// The result is sorted and deduplicated, so the same rebind always answers
-/// the same way regardless of `HashMap` iteration order.
-///
-/// # The terminal variant is not composed in, and cannot be
-/// `composed` is the caller's `default -> preset -> user` stack; under
-/// `helm-tui` the terminal variant layer (`Phase 3½`) sits between preset
-/// and user, so a chord that layer supplies is not reported here.
-/// `handle_command` has no way to learn the frontend's variant — see this
-/// module's docs on why its signature was not widened — so the gap is
-/// stated in [`helm_api::QueryResult::KeymapRebound`]'s doc comment rather
-/// than papered over.
-fn displaced_by_rebind(composed: &Keymap, sequence: &[Chord], new_command: &str) -> Vec<String> {
-    let mut displaced: Vec<String> = composed
-        .bindings()
-        .filter(|(bound, _)| bound.starts_with(sequence))
-        .filter(|(bound, _)| shadowing_prefix(composed, bound).is_none())
-        .map(|(_, binding)| binding.command.clone())
-        .filter(|id| id != new_command)
-        .collect();
-    displaced.sort();
-    displaced.dedup();
-    displaced
-}
-
-/// The shortest PROPER prefix of `sequence` that `keymap` binds outright,
-/// with what it is bound to — the chord that makes `sequence` unreachable.
-///
-/// [`Resolver::feed`] matches an exact binding before consulting its prefix
-/// set, so a bound prefix ends the sequence there, every time. Used both to
-/// refuse a rebind that could never fire and to exclude already-dead
-/// bindings from [`displaced_by_rebind`].
-fn shadowing_prefix<'a>(
-    keymap: &'a Keymap,
-    sequence: &[Chord],
-) -> Option<(Vec<Chord>, &'a Binding)> {
-    (1..sequence.len()).find_map(|len| {
-        keymap
-            .bindings()
-            .find(|(bound, _)| *bound == &sequence[..len])
-            .map(|(bound, binding)| (bound.to_vec(), binding))
-    })
 }
 
 /// The queue a job command or query is answered from.
@@ -1012,6 +881,28 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
+        Query::BindingPreview {
+            chord,
+            command,
+            args,
+            host,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let favorites = workspace.favorite_binding_cache();
+            crate::binding_preview(
+                KeymapSources {
+                    settings: workspace.settings_store(),
+                    user: workspace.user_keymap_store(),
+                },
+                registry,
+                favorites.as_ref().copied(),
+                &chord,
+                &command,
+                args.unwrap_or(serde_json::Value::Null),
+                host,
+            )
+            .map(QueryResult::BindingPreview)
+        }
         Query::PrepareDroppedFavorite { source, intent } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let prepared = workspace.prepare_dropped_favorite(source, intent)?;
@@ -1075,10 +966,21 @@ fn handle_query_core(
             .ok_or(CoreError::NoWorkspace)?
             .folder_completion_window(&intent, generation)
             .map(QueryResult::FolderCompletion),
-        Query::FolderSearch { query } => workspace
-            .ok_or(CoreError::NoWorkspace)?
-            .folder_search(query)
-            .map(QueryResult::FolderSearch),
+        Query::FolderSearch { query } => {
+            let mut window = workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .folder_search(query)?;
+            let bindings = crate::keymap::favorite_bindings(keymap);
+            for row in &mut window.rows {
+                row.bindings = row
+                    .favorite_id
+                    .as_ref()
+                    .and_then(|id| bindings.get(id))
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            Ok(QueryResult::FolderSearch(window))
+        }
         Query::FolderQuickMenu { context } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .folder_quick_menu(context, keymap)
@@ -1278,11 +1180,23 @@ fn handle_query_core(
                 .folder_picker_bindings()
                 .clone(),
         )),
-        Query::Commands { query } => Ok(QueryResult::Commands(commands_snapshot(
-            registry,
-            keymap,
-            query.as_deref(),
-        ))),
+        Query::Commands { query } => {
+            let favorites = workspace.map_or_else(
+                || {
+                    Err(crate::FavoriteError::Io {
+                        path: "<hotlist cache>".into(),
+                        reason: "no favorite cache supplied".into(),
+                    })
+                },
+                |workspace| workspace.favorite_binding_cache(),
+            );
+            Ok(QueryResult::Commands(commands_snapshot(
+                registry,
+                keymap,
+                favorites.as_ref().copied(),
+                query.as_deref(),
+            )))
+        }
         Query::Hotlist {
             offset,
             len,
@@ -1290,18 +1204,20 @@ fn handle_query_core(
             filter,
         } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            workspace
-                .hotlist_window_filtered(
-                    offset,
-                    len,
-                    expected_revision.as_deref(),
-                    filter.as_deref(),
-                )
-                .map(QueryResult::Hotlist)
+            let mut window = workspace.hotlist_window_filtered(
+                offset,
+                len,
+                expected_revision.as_deref(),
+                filter.as_deref(),
+            )?;
+            observe_favorite_bindings(&mut window, keymap);
+            Ok(QueryResult::Hotlist(window))
         }
         Query::Favorite { id } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            workspace.favorite_window(&id).map(QueryResult::Hotlist)
+            let mut window = workspace.favorite_window(&id)?;
+            observe_favorite_bindings(&mut window, keymap);
+            Ok(QueryResult::Hotlist(window))
         }
         Query::Locations => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
@@ -2112,9 +2028,14 @@ fn workspace_snapshot(workspace: &Workspace) -> WorkspaceSnapshot {
 /// docs), which degenerates to exactly `enumerate`'s own id-ascending order
 /// — one code path for both shapes, so a caller can never observe a
 /// list-then-narrow inconsistency.
-fn commands_snapshot(
-    registry: &Registry<Workspace>,
+///
+/// The caller supplies its effective map and an already-loaded favorite cache
+/// or load error. Standalone clients can load once and borrow here without a
+/// Workspace; this service never reads a store or opens a provider.
+pub fn commands_snapshot<C>(
+    registry: &Registry<C>,
     keymap: &Keymap,
+    favorites: std::result::Result<&crate::FavoriteSnapshot, &crate::FavoriteError>,
     query: Option<&str>,
 ) -> Vec<CommandInfo> {
     registry
@@ -2126,6 +2047,23 @@ fn commands_snapshot(
             description: meta.description.map(str::to_owned),
             category: to_api_category(meta.category),
             bindings: bindings_for(keymap, meta.id.as_str()),
+            binding_details: {
+                let mut details: Vec<_> = keymap
+                    .bindings()
+                    .filter(|(_, binding)| binding.command == meta.id.as_str())
+                    .map(|(sequence, binding)| {
+                        crate::binding_detail(
+                            registry,
+                            favorites,
+                            sequence,
+                            binding,
+                            keymap.binding_is_user(sequence),
+                        )
+                    })
+                    .collect();
+                details.sort_by(|a, b| a.chord.cmp(&b.chord));
+                details
+            },
             // `meta.args_schema` is already computed once at catalog
             // registration time (`CommandMeta::new`) — rendered to plain
             // JSON here, not carried as the typed `schemars::RootSchema`,
@@ -2136,8 +2074,19 @@ fn commands_snapshot(
             // regardless — `Value::Null` is the harmless degenerate
             // fallback, never reached in exercised code.
             args_schema: serde_json::to_value(&meta.args_schema).unwrap_or(serde_json::Value::Null),
+            binding_args_schema: meta
+                .binding_args_schema
+                .as_ref()
+                .map(|schema| serde_json::to_value(schema).unwrap_or(serde_json::Value::Null)),
         })
         .collect()
+}
+
+fn observe_favorite_bindings(window: &mut helm_api::HotlistWindow, keymap: &Keymap) {
+    let bindings = crate::keymap::favorite_bindings(keymap);
+    for entry in &mut window.entries {
+        entry.bindings = bindings.get(&entry.id).cloned().unwrap_or_default();
+    }
 }
 
 /// Every chord `id` is currently bound at in `keymap` — the wire-facing
@@ -3967,6 +3916,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "nav.parent".into(),
                 args: serde_json::Value::Null,
             },
@@ -4037,6 +3987,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "select.toggle_at".into(),
                 args: serde_json::json!({ "index": toggle_index }),
             },
@@ -4073,6 +4024,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "cursor.to".into(),
                 args: serde_json::json!({ "index": anchor_index }),
             },
@@ -4082,6 +4034,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "select.range_to".into(),
                 args: serde_json::json!({ "index": target_index, "additive": false }),
             },
@@ -4156,6 +4109,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "nope.nope".into(),
                 args: serde_json::Value::Null,
             },
@@ -4425,6 +4379,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "view.quick_toggle".into(),
                 args: serde_json::Value::Null,
             },
@@ -4458,6 +4413,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "panel.switch".into(),
                 args: serde_json::Value::Null,
             },
@@ -4467,6 +4423,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "tab.new".into(),
                 args: serde_json::Value::Null,
             },
@@ -4476,6 +4433,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "panel.switch".into(),
                 args: serde_json::Value::Null,
             },
@@ -4502,6 +4460,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "tab.activate".into(),
                 args: serde_json::json!({ "tab": target.get() }),
             },
@@ -4590,6 +4549,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "hotlist.add".into(),
                 args: serde_json::Value::Null,
             },
@@ -4849,6 +4809,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "locations.list".into(),
                 args: serde_json::json!({"refresh": false}),
             },
@@ -5406,6 +5367,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "nav.history_back".into(),
                 args: serde_json::Value::Null,
             },
@@ -5461,6 +5423,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "cursor.down".into(),
                 args: serde_json::Value::Null,
             },
@@ -5599,6 +5562,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "view.open".into(),
                 args: serde_json::json!({ "path": "/notes.txt" }),
             },
@@ -5647,6 +5611,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "view.open".into(),
                 args: serde_json::json!({"path": "/notes.txt", "mode": "text"}),
             },
@@ -5726,6 +5691,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "view.open".into(),
                 args: serde_json::json!({ "path": "/bin.dat" }),
             },
@@ -5735,6 +5701,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "view.set_mode".into(),
                 args: serde_json::json!({ "mode": "hex" }),
             },
@@ -5790,6 +5757,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "view.open".into(),
                 args: serde_json::json!({ "path": "/tiny.png", "mode": "image" }),
             },
@@ -5881,6 +5849,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "view.quick_toggle".into(),
                 args: serde_json::Value::Null,
             },
@@ -5970,6 +5939,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "find.start".into(),
                 args: serde_json::json!({ "name": "*.txt", "root": "/search" }),
             },
@@ -6042,6 +6012,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "find.start".into(),
                 args: serde_json::json!({ "name": "*.txt", "root": "/" }),
             },
@@ -6052,6 +6023,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "find.feed_to_listbox".into(),
                 args: serde_json::Value::Null,
             },
@@ -6160,6 +6132,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "find.start".into(),
                 args: serde_json::json!({
                     "name": "*.txt",
@@ -6174,6 +6147,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "find.feed_to_listbox".into(),
                 args: serde_json::Value::Null,
             },
@@ -6250,6 +6224,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "find.start".into(),
                 args: serde_json::json!({ "name": "*.txt", "root": "/search" }),
             },
@@ -6308,6 +6283,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "find.start".into(),
                 args: serde_json::json!({ "name": "*.txt", "root": "/no-such-root" }),
             },
@@ -6404,6 +6380,7 @@ mod dispatch_tests {
             ws,
             registry,
             Command::Execute {
+                binding_chord: None,
                 id: "select.pattern".into(),
                 args: serde_json::json!({ "pattern": "*.txt" }),
             },
@@ -6462,6 +6439,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "file.multi_rename.preview".into(),
                 args: serde_json::json!({ "search": ".txt", "replace": ".bak" }),
             },
@@ -6536,6 +6514,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "file.multi_rename.apply".into(),
                 args: serde_json::json!({ "search": ".txt", "replace": ".bak" }),
             },
@@ -6606,6 +6585,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "file.multi_rename.apply".into(),
                 args: serde_json::json!({ "search": ".txt", "replace": ".bak" }),
             },
@@ -6685,8 +6665,20 @@ mod dispatch_tests {
             .iter()
             .find(|c| c.id == "hotlist.go")
             .expect("hotlist.go must be present");
-        assert!(hotlist_go.args_schema.pointer("/properties/id").is_some());
-        assert!(hotlist_go.args_schema.pointer("/properties/name").is_some());
+        assert_eq!(
+            hotlist_go.args_schema["anyOf"],
+            serde_json::json!([
+                {"$ref":"#/definitions/HotlistGoArgs"}, {"type":"null"}
+            ])
+        );
+        for field in ["id", "name"] {
+            assert_eq!(
+                hotlist_go.args_schema.pointer(&format!(
+                    "/definitions/HotlistGoArgs/properties/{field}/type"
+                )),
+                Some(&serde_json::json!(["string", "null"]))
+            );
+        }
 
         // A no-argument command's schema must be present too (not merely
         // absent/null-shaped by omission) — `nav.parent` takes `NoArgs`.
@@ -8079,6 +8071,7 @@ mod dispatch_tests {
                 &mut ws,
                 &registry,
                 Command::Execute {
+                    binding_chord: None,
                     id: "ui.theme_cycle".into(),
                     args: serde_json::Value::Null,
                 },
@@ -8109,6 +8102,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "ui.theme_cycle".into(),
                 args: serde_json::Value::Null,
             },
@@ -8169,6 +8163,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "tab.new".into(),
                 args: serde_json::Value::Null,
             },
@@ -8188,6 +8183,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "panel.switch".into(),
                 args: serde_json::Value::Null,
             },
@@ -8371,6 +8367,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "tab.new".into(),
                 args: serde_json::Value::Null,
             },
@@ -8390,6 +8387,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "select.pattern".into(),
                 args: serde_json::json!({ "pattern": "*.txt" }),
             },
@@ -8399,6 +8397,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "cursor.to".into(),
                 args: serde_json::json!({ "index": 0 }),
             },
@@ -8409,6 +8408,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "panel.switch".into(),
                 args: serde_json::Value::Null,
             },
@@ -8718,6 +8718,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: "Ctrl+Z".into(),
                 command: "nav.parent".into(),
             },
@@ -8756,6 +8757,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: chord.clone(),
                 command: command.clone(),
             },
@@ -8763,7 +8765,10 @@ mod dispatch_tests {
         .expect("rebinding an unused chord must succeed");
         assert_eq!(
             result,
-            Some(QueryResult::KeymapRebound { displaced: vec![] }),
+            Some(QueryResult::KeymapRebound {
+                displaced: vec![],
+                displaced_bindings: vec![]
+            }),
             "an unused chord must displace nothing"
         );
 
@@ -8807,16 +8812,18 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord,
                 command: replacement,
             },
         )
         .expect("rebinding a shipped chord must succeed");
         assert_eq!(
-            result,
-            Some(QueryResult::KeymapRebound {
-                displaced: vec![original_command],
+            result.map(|result| match result {
+                QueryResult::KeymapRebound { displaced, .. } => displaced,
+                other => panic!("expected rebound: {other:?}"),
             }),
+            Some(vec![original_command]),
             "the SHIPPED command must be reported as displaced, even though the user never \
              touched this chord before — the user override layer alone has nothing to say here"
         );
@@ -8845,6 +8852,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: chord.clone(),
                 command: first_command.clone(),
             },
@@ -8852,23 +8860,28 @@ mod dispatch_tests {
         .expect("first rebind must succeed");
         assert_eq!(
             first,
-            Some(QueryResult::KeymapRebound { displaced: vec![] })
+            Some(QueryResult::KeymapRebound {
+                displaced: vec![],
+                displaced_bindings: vec![]
+            })
         );
 
         let second = handle_command(
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord,
                 command: second_command,
             },
         )
         .expect("second rebind must succeed");
         assert_eq!(
-            second,
-            Some(QueryResult::KeymapRebound {
-                displaced: vec![first_command],
+            second.map(|result| match result {
+                QueryResult::KeymapRebound { displaced, .. } => displaced,
+                other => panic!("expected rebound: {other:?}"),
             }),
+            Some(vec![first_command]),
             "the user's own prior override must be reported as displaced"
         );
     }
@@ -8891,6 +8904,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: "NotAChord".into(),
                 command: "nav.parent".into(),
             },
@@ -8922,6 +8936,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord,
                 command: "nope.nope".into(),
             },
@@ -9035,6 +9050,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: chord.clone(),
                 command: replacement.clone(),
             },
@@ -9111,6 +9127,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: chord.clone(),
                 command: replacement,
             },
@@ -9120,6 +9137,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: unused_chord.clone(),
                 command: some_command,
             },
@@ -9188,13 +9206,14 @@ mod dispatch_tests {
             ws,
             registry,
             Command::RebindKey {
+                args: None,
                 chord: chord.to_string(),
                 command: command.to_string(),
             },
         )
         .unwrap_or_else(|e| panic!("rebinding `{chord}` to `{command}` must succeed, got {e:?}"))
         {
-            Some(QueryResult::KeymapRebound { displaced }) => displaced,
+            Some(QueryResult::KeymapRebound { displaced, .. }) => displaced,
             other => panic!("expected KeymapRebound, got {other:?}"),
         }
     }
@@ -9419,6 +9438,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: sequence.clone(),
                 command,
             },
@@ -9494,6 +9514,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord,
                 command: command.clone(),
             },
@@ -9545,6 +9566,7 @@ mod dispatch_tests {
                 &mut ws,
                 &registry,
                 Command::RebindKey {
+                    args: None,
                     chord: chord.clone(),
                     command: command.clone(),
                 },

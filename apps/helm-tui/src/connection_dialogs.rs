@@ -475,7 +475,7 @@ impl App {
                 next=next.checked_add(1).ok_or_else(||api_internal("Connection attempt identity exhausted.".into()))?;
             }
             if next >= 1u64<<63 { return Err(api_internal("Connection attempt identity exhausted.".into())); }
-            handle_command(ws,reg,Command::Execute { id:"connections.attempt.begin".into(),args:serde_json::json!({
+            handle_command(ws,reg,Command::Execute { binding_chord:None, id:"connections.attempt.begin".into(),args:serde_json::json!({
                 "attempt":next,"kind":if record.kind==helm_api::ConnectionKind::Smb {"smb"} else {"sftp"},
                 "host":record.host,"port":record.port,"username":record.username,"share":record.share,"remote_root":record.remote_root,
                 "password":password,"pane":entrance.pane,"store_secret":remember,"accept_new_host_key":trust,"save":save,
@@ -834,6 +834,7 @@ impl App {
                 ws,
                 reg,
                 Command::Execute {
+                    binding_chord: None,
                     id: id.into(),
                     args: serde_json::json!({"attempt":observed.attempt,"store_secret":consent}),
                 },

@@ -140,6 +140,7 @@ impl Fixture {
 
     fn execute(&mut self, id: &str, args: serde_json::Value) {
         self.send(Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         })

@@ -161,6 +161,7 @@ fn restoring_an_unresolved_unavailable_tab_keeps_the_unresolved_cause_and_refuse
         &mut ws,
         &registry,
         Command::Execute {
+            binding_chord: None,
             id: "file.copy".to_owned(),
             args: serde_json::Value::Null,
         },

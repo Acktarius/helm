@@ -47,6 +47,7 @@ fn execute(workspace: &mut Workspace, id: &str, args: Value) {
         workspace,
         &build_registry().expect("registry"),
         Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },
@@ -78,6 +79,7 @@ fn favorites_folder_context_add_revalidates_the_original_scope_and_never_changes
         &mut ws,
         &registry,
         Command::Execute {
+            binding_chord: None,
             id: "select.context_prepare".into(),
             args: json!({"folder":true}),
         },
@@ -99,6 +101,7 @@ fn favorites_folder_context_add_revalidates_the_original_scope_and_never_changes
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "hotlist.add".into(),
                 args: json!({"folder_context":scope.token}),
             }

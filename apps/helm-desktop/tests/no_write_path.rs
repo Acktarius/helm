@@ -131,6 +131,7 @@ fn file_mkdir_submits_a_job_when_the_engine_is_attached() {
     dispatch(
         &state,
         Command::Execute {
+            binding_chord: None,
             id: "file.mkdir".to_owned(),
             args: serde_json::json!({ "name": "made-by-shell" }),
         },
@@ -173,6 +174,7 @@ fn file_create_submits_a_job_when_the_engine_is_attached() {
     dispatch(
         &state,
         Command::Execute {
+            binding_chord: None,
             id: "file.create".to_owned(),
             args: serde_json::json!({ "name": "made-by-shell.txt" }),
         },
@@ -248,6 +250,7 @@ fn f7_chord_reaches_the_engine_via_resolved_command() {
     dispatch(
         &state,
         Command::Execute {
+            binding_chord: None,
             id,
             args: serde_json::json!({ "name": "from-f7" }),
         },
@@ -281,6 +284,7 @@ fn shift_f4_chord_reaches_the_engine_via_resolved_command() {
     dispatch(
         &state,
         Command::Execute {
+            binding_chord: None,
             id,
             args: serde_json::json!({ "name": "from-shift-f4.txt" }),
         },

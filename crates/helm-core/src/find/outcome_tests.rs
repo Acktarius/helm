@@ -86,6 +86,7 @@ impl Wire {
             &mut self.ws,
             &self.registry,
             Command::Execute {
+                binding_chord: None,
                 id: id.to_owned(),
                 args,
             },

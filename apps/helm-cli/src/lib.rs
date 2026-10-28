@@ -3584,6 +3584,7 @@ pub fn run_find(
         &mut ws,
         &ctx.registry,
         Command::Execute {
+            binding_chord: None,
             id: "find.start".into(),
             args,
         },
@@ -3680,6 +3681,7 @@ pub fn run_view(
         &mut ws,
         &ctx.registry,
         Command::Execute {
+            binding_chord: None,
             id: "view.open".into(),
             args,
         },
@@ -3706,6 +3708,7 @@ pub fn run_edit(path: &Path) -> Result<(), CliError> {
         &mut ws,
         &ctx.registry,
         Command::Execute {
+            binding_chord: None,
             id: "file.edit".into(),
             args: serde_json::json!({ "path": file_vpath.display() }),
         },
@@ -3734,6 +3737,7 @@ pub fn run_terminal(path: &Path) -> Result<(), CliError> {
         &mut ws,
         &ctx.registry,
         Command::Execute {
+            binding_chord: None,
             id: "shell.open_terminal".into(),
             args: serde_json::json!(null),
         },
@@ -3815,6 +3819,7 @@ pub fn run_multi_rename(
             &mut ws,
             &ctx.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "cursor.to".into(),
                 args: serde_json::json!({ "index": index as u64 }),
             },
@@ -3824,6 +3829,7 @@ pub fn run_multi_rename(
             &mut ws,
             &ctx.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "select.toggle".into(),
                 args: serde_json::Value::Null,
             },
@@ -3835,6 +3841,7 @@ pub fn run_multi_rename(
         &mut ws,
         &ctx.registry,
         Command::Execute {
+            binding_chord: None,
             id: "file.multi_rename.apply".into(),
             args: serde_json::json!({
                 "search": search,
@@ -5607,6 +5614,7 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
         QueryResult::TransferDestination(result) => json_record("transfer-destination", result),
         QueryResult::FolderOpen(result) => json_record("folder-open", result),
         QueryResult::FolderCompletion(result) => json_record("folder-completion", result),
+        QueryResult::FolderQuickMenu(result) => json_record("folder-quick-menu", result),
         _ => Ok(String::new()),
     }
 }
@@ -6173,7 +6181,12 @@ pub fn run_workspace_with_queue(
                             ..
                         }
                 );
-                let result = handle_command(&mut ws, &ctx.registry, command);
+                let result = helm_core::handle_command_with_keymap(
+                    &mut ws,
+                    &ctx.registry,
+                    &ctx.keymap,
+                    command,
+                );
                 let pending = ws.take_pending_executable_launch();
                 let result = helm_core::merge_pending_executable_launch(result, pending)
                     .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
@@ -6306,7 +6319,16 @@ pub fn run_workspace_with_queue(
                 } else {
                     None
                 };
-                let outcome = execute_workspace_command(&mut ws, Command::Execute { id, args })?;
+                let outcome = execute_workspace_command_inner(
+                    &mut ws,
+                    Command::Execute {
+                        id,
+                        args,
+                        binding_chord: None,
+                    },
+                    true,
+                    Some(&ctx),
+                )?;
                 if let Some(result) = outcome {
                     print!("{}", format_exec_result(&result)?);
                 }
@@ -6333,19 +6355,30 @@ pub fn run_workspace_with_queue(
                 } else {
                     args
                 };
-                let outcome =
-                    execute_workspace_command_inner(&mut ws, Command::Execute { id, args }, false)?;
+                let outcome = execute_workspace_command_inner(
+                    &mut ws,
+                    Command::Execute {
+                        id,
+                        args,
+                        binding_chord: None,
+                    },
+                    false,
+                    Some(&ctx),
+                )?;
                 if let Some(result) = outcome {
                     print!("{}", format_exec_result(&result)?);
                 }
             }
             Directive::ExecRefused { id, args } => {
-                match execute_workspace_command(
+                match execute_workspace_command_inner(
                     &mut ws,
                     Command::Execute {
+                        binding_chord: None,
                         id: id.clone(),
                         args,
                     },
+                    true,
+                    Some(&ctx),
                 ) {
                     Err(error) => print!(
                         "{}",
@@ -7705,13 +7738,14 @@ fn run_keymap_set_variant(
         &mut ws,
         &ctx.registry,
         Command::RebindKey {
+            args: None,
             chord: chord.to_owned(),
             command: command.to_owned(),
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     let displaced = match result {
-        Some(QueryResult::KeymapRebound { displaced }) => displaced,
+        Some(QueryResult::KeymapRebound { displaced, .. }) => displaced,
         other => unreachable!(
             "Command::RebindKey always answers with QueryResult::KeymapRebound, got {other:?}"
         ),
@@ -7957,6 +7991,7 @@ pub fn run_smb_assist(
         &mut ws,
         &ctx.registry,
         Command::Execute {
+            binding_chord: None,
             id: "locations.open_smb_assist".into(),
             args: serde_json::json!({ "host": host, "share": share }),
         },
@@ -8772,8 +8807,13 @@ impl QueueSession {
 
     /// Dispatch one command, exactly as a transport would.
     fn send(&mut self, cmd: Command) -> Result<Option<QueryResult>, CliError> {
-        handle_command(&mut self.ws, &self.ctx.registry, cmd)
-            .map_err(|err| CliError::Api(err.into()))
+        helm_core::handle_command_with_keymap(
+            &mut self.ws,
+            &self.ctx.registry,
+            &self.ctx.keymap,
+            cmd,
+        )
+        .map_err(|err| CliError::Api(err.into()))
     }
 
     /// Answer one query, exactly as a transport would.
@@ -8817,6 +8857,7 @@ impl QueueSession {
             }
         };
         self.send(Command::Execute {
+            binding_chord: None,
             id: "file.undo".into(),
             args: serde_json::Value::Null,
         })?;
@@ -9874,21 +9915,26 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
     }
 }
 
-/// Execute a workspace command through the same gateway as CLI `exec` directives.
+/// Execute without a held keymap. Binding-aware observations such as the new
+/// quick menu require the cache-aware gateway used by workspace `exec`.
 pub fn execute_workspace_command(
     workspace: &mut Workspace,
     command: Command,
 ) -> Result<Option<QueryResult>, CliError> {
-    execute_workspace_command_inner(workspace, command, true)
+    execute_workspace_command_inner(workspace, command, true, None)
 }
 
 fn execute_workspace_command_inner(
     workspace: &mut Workspace,
     command: Command,
     wait_folders: bool,
+    context: Option<&DispatchContext>,
 ) -> Result<Option<QueryResult>, CliError> {
-    let registry = build_registry()?;
-    let result = handle_command(workspace, &registry, command);
+    let result = if let Some(ctx) = context {
+        helm_core::handle_command_with_keymap(workspace, &ctx.registry, &ctx.keymap, command)
+    } else {
+        handle_command(workspace, &build_registry()?, command)
+    };
     let pending = workspace.take_pending_executable_launch();
     let outcome = helm_core::merge_pending_executable_launch(result, pending)
         .map_err(|e| CliError::Msg(describe_api_error(&e)));
@@ -10147,6 +10193,7 @@ mod tests {
             &mut ws,
             &ctx.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "locations.list".into(),
                 args: serde_json::json!({"refresh": false}),
             },
@@ -11392,6 +11439,7 @@ mod tests {
             &mut ws,
             &ctx.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "tab.new".into(),
                 args: serde_json::Value::Null,
             },
@@ -11412,6 +11460,7 @@ mod tests {
             &mut ws,
             &ctx.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "select.pattern".into(),
                 args: serde_json::json!({ "pattern": "*.txt" }),
             },
@@ -11421,6 +11470,7 @@ mod tests {
             &mut ws,
             &ctx.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "cursor.to".into(),
                 args: serde_json::json!({ "index": 0 }),
             },
@@ -11431,6 +11481,7 @@ mod tests {
             &mut ws,
             &ctx.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "panel.switch".into(),
                 args: serde_json::Value::Null,
             },
@@ -12143,6 +12194,7 @@ mod tests {
             &mut ws,
             &ctx.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "file.edit".into(),
                 args: serde_json::json!({ "path": file_vpath.display() }),
             },
@@ -12203,6 +12255,7 @@ mod tests {
             &mut ws,
             &ctx.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "file.edit".into(),
                 args: serde_json::json!({ "path": dir_vpath.display() }),
             },
@@ -12260,6 +12313,7 @@ mod tests {
             &mut ws,
             &ctx.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "shell.open_terminal".into(),
                 args: serde_json::json!(null),
             },

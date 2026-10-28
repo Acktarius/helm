@@ -312,6 +312,23 @@ impl Workspace {
         Ok(())
     }
 
+    /// No attached store is unavailable; an attached store whose missing file
+    /// loaded as an empty snapshot is still a valid loaded cache.
+    pub(crate) fn favorite_binding_cache(
+        &self,
+    ) -> std::result::Result<&FavoriteSnapshot, FavoriteError> {
+        if let Some(error) = &self.favorite_state.diagnostic {
+            return Err(error.clone());
+        }
+        if self.hotlist_store.is_none() {
+            return Err(FavoriteError::Io {
+                path: "<hotlist store>".into(),
+                reason: "no hotlist store configured".into(),
+            });
+        }
+        Ok(&self.hotlist)
+    }
+
     fn favorite_store_for_write(&self) -> Result<HotlistStore> {
         if let Some(error) = &self.favorite_state.diagnostic {
             return Err(error.clone().into());
@@ -719,6 +736,7 @@ impl Workspace {
             group_id: record.group_id.clone(),
             alias: record.alias.clone(),
             quick_key: record.quick_key,
+            bindings: Vec::new(),
             destination: None,
         }
     }
@@ -742,6 +760,7 @@ impl Workspace {
         &mut self,
         args: HotlistGoArgs,
     ) -> Result<helm_api::FolderOpenResult> {
+        self.check_favorite_cache()?;
         let record = match (&args.id, &args.name) {
             (Some(id), name) => {
                 let record = self

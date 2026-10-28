@@ -190,6 +190,7 @@ fn blocked(asynchronous: bool) {
     dispatch(
         &state,
         Command::Execute {
+            binding_chord: None,
             id: "hotlist.add".into(),
             args: serde_json::json!({"dropped_folder":draft.token}),
         },

@@ -74,6 +74,7 @@ impl Candidate {
             order,
             favorite_order: None,
             row: FolderSearchRow {
+                bindings: Vec::new(),
                 destination: None,
                 availability: helm_api::FolderAvailability::Ready,
                 id,
@@ -108,25 +109,7 @@ impl Workspace {
             .and_then(|tab| self.cached_folder_target(tab));
         // The effective keymap is supplied by dispatch, rather than recomposed
         // from settings or disk on every observation.
-        let mut bindings: HashMap<&str, Vec<String>> = HashMap::new();
-        for (sequence, binding) in keymap.bindings() {
-            if binding.command != "hotlist.go" {
-                continue;
-            }
-            let Some(args) = binding.args.as_object().filter(|args| args.len() == 1) else {
-                continue;
-            };
-            let Some(id) = args.get("id").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            bindings
-                .entry(id)
-                .or_default()
-                .push(crate::keymap::display_sequence(sequence));
-        }
-        for chords in bindings.values_mut() {
-            chords.sort();
-        }
+        let bindings = crate::keymap::favorite_bindings(keymap);
 
         let diagnostic = self.favorite_diagnostic();
         let store = match diagnostic {

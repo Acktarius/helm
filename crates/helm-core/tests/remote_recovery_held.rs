@@ -282,6 +282,7 @@ fn slow_remote_connect_does_not_hold_local_restore() {
         &mut workspace,
         &registry,
         Command::Execute {
+            binding_chord: None,
             id: "cursor.to".to_owned(),
             args: serde_json::json!({ "index": 0 }),
         },
@@ -365,6 +366,7 @@ fn unavailable_restored_remote_tab_refuses_stale_file_actions() {
         &mut workspace,
         &registry,
         Command::Execute {
+            binding_chord: None,
             id: "file.copy".to_owned(),
             args: Value::Null,
         },

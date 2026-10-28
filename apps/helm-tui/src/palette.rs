@@ -185,6 +185,8 @@ mod tests {
             description: None,
             category: Category::Palette,
             bindings: bindings.iter().map(|binding| (*binding).into()).collect(),
+            binding_details: Vec::new(),
+            binding_args_schema: None,
             args_schema: json!({"type": "null"}),
         }
     }

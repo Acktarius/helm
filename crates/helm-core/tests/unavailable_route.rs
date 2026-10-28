@@ -112,6 +112,7 @@ fn execute(ws: &mut Workspace, id: &str, args: serde_json::Value) -> Result<(), 
         ws,
         &build_registry().expect("registry"),
         Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },

@@ -348,6 +348,12 @@
 //!   still parses; a newer frontend then falls back to `[root]`. An older
 //!   frontend ignores the field.
 
+mod bindings;
+pub use bindings::{
+    BindingHostWarning, BindingPreview, BindingPreviewComposition, BindingPreviewHost,
+    BindingPreviewMap, BindingQuickKeyOverlap, CommandBindingDetail, DisplacedCommandBinding,
+    FavoriteBindingTarget,
+};
 mod catalogue;
 mod favorites;
 mod routes;
@@ -357,17 +363,18 @@ pub use catalogue::{
     DiscoveryStatusSnapshot, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
 };
 pub use favorites::{
-    CapturedFolderPane, DroppedFavoriteDraft, FavoriteCommandContracts, FavoriteGroup,
-    FavoriteMutation, FavoriteMutationArgs, FavoriteMutationResult, FavoritePathSegment,
-    FavoriteQuickKey, FavoriteRecord, FavoriteStoreState, FavoriteTarget, FolderAvailability,
-    FolderCancelArgs, FolderCompletionArgs, FolderCompletionRow, FolderCompletionWindow,
-    FolderDestinationArgs, FolderDestinationAvailability, FolderDestinationInput,
-    FolderDestinationResolution, FolderExistingTab, FolderFavoriteDraft, FolderOpenArgs,
-    FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderPickerBindings, FolderQuickMenu,
-    FolderQuickMenuRow, FolderQuickMenuSection, FolderRemoteDraft, FolderResolveArgs,
-    FolderSearchArgs, FolderSearchMode, FolderSearchRow, FolderSearchSource, FolderSearchWindow,
-    FolderTransferDestination, FolderWorkStatus, HotlistAddArgs, HotlistAddFields, HotlistGoArgs,
-    HotlistWindow, ResolvedFolderDestination,
+    CapturedFolderPane, DroppedFavoriteDraft, FavoriteBindingArgs, FavoriteCommandContracts,
+    FavoriteGroup, FavoriteMutation, FavoriteMutationArgs, FavoriteMutationResult,
+    FavoritePathSegment, FavoriteQuickKey, FavoriteRecord, FavoriteStoreState, FavoriteTarget,
+    FolderAvailability, FolderCancelArgs, FolderCompletionArgs, FolderCompletionRow,
+    FolderCompletionWindow, FolderDestinationArgs, FolderDestinationAvailability,
+    FolderDestinationInput, FolderDestinationResolution, FolderExistingTab, FolderFavoriteDraft,
+    FolderOpenArgs, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderPickerBindings,
+    FolderQuickMenu, FolderQuickMenuRow, FolderQuickMenuSection, FolderRemoteDraft,
+    FolderResolveArgs, FolderSearchArgs, FolderSearchMode, FolderSearchRow, FolderSearchSource,
+    FolderSearchWindow, FolderTransferDestination, FolderWorkStatus, HotlistAddArgs,
+    HotlistAddFields, HotlistGoArgs, HotlistGoCommandArgs, HotlistWindow,
+    ResolvedFolderDestination,
 };
 pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity, UnavailableCause};
 
@@ -644,6 +651,10 @@ pub enum Command {
         id: String,
         #[serde(default)]
         args: serde_json::Value,
+        /// Actual resolved shortcut, used only for diagnostics. It does not
+        /// select the command, its arguments, or the active pane/tab.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding_chord: Option<String>,
     },
 
     // ------------------------------------------------------------- jobs ---
@@ -855,8 +866,10 @@ pub enum Command {
     /// at all. Either refusal leaves the user's overrides file untouched.
     ///
     /// # Two further refusals, both about bindings that could never fire
-    /// A key binding carries no arguments, so a chord dispatches its
-    /// command with JSON `null`. A `command` whose argument type cannot be
+    /// Omitted or null `args` dispatches with JSON `null`. Nonnull arguments
+    /// require a binding-safe catalog schema; favorite captures contain only
+    /// an existing stable ID and require a safe initial stroke.
+    /// A `command` whose argument type cannot be
     /// deserialized from `null` is refused with
     /// [`ApiErrorKind::InvalidArguments`] naming the command, rather than
     /// persisted as a binding that loads cleanly and then fails at the
@@ -872,7 +885,12 @@ pub enum Command {
     ///
     /// Both refusals leave the overrides file untouched, like the two
     /// above.
-    RebindKey { chord: String, command: String },
+    RebindKey {
+        chord: String,
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args: Option<serde_json::Value>,
+    },
     /// Unbind `chord`, masking whatever lower layer (shipped default,
     /// preset, terminal variant) currently supplies it — the chord resolves
     /// to no command afterward, and raises no error. Persists: the mask
@@ -1196,6 +1214,15 @@ pub struct TransferValidation {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// Read-only conflict audit over both attached-store keymap compositions.
+    BindingPreview {
+        chord: String,
+        command: String,
+        #[serde(default)]
+        args: Option<serde_json::Value>,
+        #[serde(default)]
+        host: Option<BindingPreviewHost>,
+    },
     /// Hydrated folder-picker shortcuts, independent of folder-store health.
     FolderPickerBindings,
     /// Replaces the workspace's one retained transfer capture. No provider I/O.
@@ -1876,6 +1903,7 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    BindingPreview(BindingPreview),
     FolderPickerBindings(FolderPickerBindings),
     TransferDraft(TransferDraft),
     TransferValidation(TransferValidation),
@@ -1967,27 +1995,12 @@ pub enum QueryResult {
     Settings(SettingsSnapshot),
     /// Answers [`Query::Session`].
     Session(SessionSnapshot),
-    /// Answers [`Command::RebindKey`]: the command ids the rebound chord no
-    /// longer reaches, computed against the composed keymap (shipped
-    /// default, then preset, then the user's prior overrides) — not against
-    /// the user override layer alone, so a first-time rebind of a
-    /// shipped-default chord still reports what it displaced. Empty when
-    /// the chord had no existing binding.
-    ///
-    /// More than one id when the rebound chord is a PREFIX of longer
-    /// bindings: binding `Ctrl+K` makes every `Ctrl+K, …` sequence
-    /// unreachable at once, and each one's command is named here.
-    ///
-    /// # The terminal-variant layer is NOT composed in
-    /// A frontend that layers the terminal variant (`helm-tui`) resolves
-    /// some chords differently from what this computes: dispatch is told
-    /// which stores a workspace holds, never which frontend is asking, so
-    /// it cannot know whether that layer applies. A chord the variant layer
-    /// supplies is therefore absent from `displaced`. The layer order
-    /// above is what this answer reflects, not the full order in the
-    /// keymap-customization spec.
+    /// Displacements in the workspace's active desktop or terminal composition.
+    /// The legacy command ID vector remains sorted and deduplicated.
     KeymapRebound {
         displaced: Vec<String>,
+        #[serde(default)]
+        displaced_bindings: Vec<DisplacedCommandBinding>,
     },
     /// Answers [`Query::CursorPath`] — `None` when the active pane's active
     /// tab has no cursor entry. `None` is a successful answer naming
@@ -4532,6 +4545,9 @@ pub struct CommandInfo {
     /// chord's canonical `Display` string) for a deterministic wire order
     /// — a `HashMap`-backed keymap has no ordering of its own.
     pub bindings: Vec<String>,
+    /// One argument and target observation per legacy chord, in the same order.
+    #[serde(default)]
+    pub binding_details: Vec<CommandBindingDetail>,
     /// JSON Schema for this command's argument type, rendered as plain
     /// JSON (a `schemars`-generated document, the same one
     /// `helm_core::CommandMeta::args_schema` computes at registration
@@ -4541,6 +4557,9 @@ pub struct CommandInfo {
     /// command palette. A no-argument command's schema describes `null`
     /// (see `helm_core::NoArgs`).
     pub args_schema: serde_json::Value,
+    /// Binding-safe non-null argument schema; absent means null-only bindings.
+    #[serde(default)]
+    pub binding_args_schema: Option<serde_json::Value>,
 }
 
 /// One named hotlist shortcut — answers part of [`Query::Hotlist`].
@@ -4554,6 +4573,9 @@ pub struct HotlistEntry {
     pub group_id: Option<String>,
     pub alias: Option<String>,
     pub quick_key: Option<u8>,
+    /// Live exact-ID shortcuts from the caller's effective keymap.
+    #[serde(default)]
+    pub bindings: Vec<String>,
     /// Current cache-only observation for this emitted page row. A legacy core
     /// may omit it; callers must refuse destination actions until paired.
     #[serde(default)]
@@ -6477,6 +6499,7 @@ mod tests {
             group_id: None,
             alias: None,
             quick_key: None,
+            bindings: Vec::new(),
             destination: None,
         }
     }
@@ -6750,6 +6773,7 @@ mod tests {
     #[test]
     fn execute_round_trips_id_and_args() {
         let command = Command::Execute {
+            binding_chord: None,
             id: "nav.parent".into(),
             args: json!({"pane": "left"}),
         };
@@ -6769,9 +6793,29 @@ mod tests {
         assert_eq!(
             command,
             Command::Execute {
+                binding_chord: None,
                 id: "nav.parent".into(),
                 args: Value::Null,
             }
+        );
+    }
+
+    #[test]
+    fn execute_binding_origin_round_trips_and_old_requests_omit_it() {
+        let raw = json!({"Execute": {
+            "id": "hotlist.go", "args": {"id": "saved"},
+            "binding_chord": "Ctrl+K, Alt+J"
+        }});
+        let command: Command = serde_json::from_value(raw.clone()).expect("origin wire");
+        assert_eq!(
+            serde_json::to_value(command).expect("origin round trip"),
+            raw
+        );
+        let old: Command =
+            serde_json::from_value(json!({"Execute":{"id":"nav.parent"}})).expect("old request");
+        assert_eq!(
+            serde_json::to_value(old).expect("old wire"),
+            json!({"Execute":{"id":"nav.parent","args":null}})
         );
     }
 
@@ -6974,6 +7018,8 @@ mod tests {
             description: None,
             category: Category::Hotlist,
             bindings: Vec::new(),
+            binding_details: Vec::new(),
+            binding_args_schema: None,
             args_schema: json!({
                 "type": "object",
                 "required": ["name"],
@@ -7046,6 +7092,8 @@ mod tests {
                 description: None,
                 category: Category::Navigation,
                 bindings: vec!["Backspace".into(), "Ctrl+PgUp".into()],
+                binding_details: Vec::new(),
+                binding_args_schema: None,
                 args_schema: json!({"type": "null"}),
             },
             // An unbound command: empty, not a one-element list holding an
@@ -7056,6 +7104,8 @@ mod tests {
                 description: None,
                 category: Category::Hotlist,
                 bindings: Vec::new(),
+                binding_details: Vec::new(),
+                binding_args_schema: None,
                 args_schema: json!({
                     "type": "object",
                     "required": ["name"],
@@ -7278,12 +7328,12 @@ mod tests {
                     record: None,
                     expected_revision: Some("1:content".into()),
                 })),
-                go: HotlistGoArgs {
+                go: HotlistGoCommandArgs::Fields(HotlistGoArgs {
                     id: Some("favorite-projects".into()),
                     name: None,
                     context: Some(context.clone()),
                     mode: FolderOpenMode::Other,
-                },
+                }),
                 mutate: FavoriteMutationArgs {
                     expected_revision: "1:content".into(),
                     mutation: FavoriteMutation::Edit {
@@ -7381,6 +7431,7 @@ mod tests {
                 offset: 0,
                 total: 1,
                 rows: vec![FolderSearchRow {
+                    bindings: Vec::new(),
                     destination: None,
                     availability: FolderAvailability::Ready,
                     id: "favorite-projects".into(),
@@ -7409,6 +7460,7 @@ mod tests {
                 }],
             }),
             command: Command::Execute {
+                binding_chord: None,
                 id: "select.pattern".into(),
                 args: json!({"pattern": "*.rs"}),
             },
@@ -7542,6 +7594,8 @@ mod tests {
                 description: None,
                 category: Category::Hotlist,
                 bindings: vec!["Ctrl+D".to_string()],
+                binding_details: Vec::new(),
+                binding_args_schema: None,
                 args_schema: json!({
                     "type": "object",
                     "required": ["name"],
@@ -7798,6 +7852,7 @@ mod tests {
             }),
             query_result_keymap_rebound: QueryResult::KeymapRebound {
                 displaced: vec!["file.copy".into()],
+                displaced_bindings: vec![],
             },
             query_result_cursor_path: QueryResult::CursorPath(Some(VPathRepr::from(
                 "/home/me/projects/readme.md",
@@ -8229,6 +8284,7 @@ mod tests {
         assert_eq!(
             cmd,
             Command::RebindKey {
+                args: None,
                 chord: "NotAChord".into(),
                 command: "nav.parent".into(),
             }
@@ -8272,7 +8328,10 @@ mod tests {
     /// an empty array, not be omitted or collapse to `null`.
     #[test]
     fn keymap_rebound_result_round_trips_including_an_empty_displaced_set() {
-        let empty = QueryResult::KeymapRebound { displaced: vec![] };
+        let empty = QueryResult::KeymapRebound {
+            displaced: vec![],
+            displaced_bindings: vec![],
+        };
         let value = serde_json::to_value(&empty).expect("serialize");
         assert_eq!(value.pointer("/KeymapRebound/displaced"), Some(&json!([])));
         let round_tripped: QueryResult = serde_json::from_value(value).expect("round trip");
@@ -8280,6 +8339,7 @@ mod tests {
 
         let displaced = QueryResult::KeymapRebound {
             displaced: vec!["file.copy".into()],
+            displaced_bindings: vec![],
         };
         let value = serde_json::to_value(&displaced).expect("serialize");
         let round_tripped: QueryResult = serde_json::from_value(value).expect("round trip");

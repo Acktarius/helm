@@ -203,6 +203,7 @@ fn failed_attach_leaves_navigation_without_write_claim() {
 
     // Typed unavailable-engine error — not false success.
     let command = helm_api::Command::Execute {
+        binding_chord: None,
         id: "file.mkdir".to_owned(),
         args: serde_json::json!({ "name": "nope" }),
     };

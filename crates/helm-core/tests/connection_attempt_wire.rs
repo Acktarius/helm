@@ -270,6 +270,7 @@ fn command(
         ws,
         &registry,
         Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },

@@ -269,6 +269,7 @@ fn commands_7_4_executes_through_the_shared_path() {
     let chord = free_chord(&commands, first);
     app.shell
         .dispatch_command(helm_api::Command::RebindKey {
+            args: None,
             chord: chord.clone(),
             command: copy.id.clone(),
         })

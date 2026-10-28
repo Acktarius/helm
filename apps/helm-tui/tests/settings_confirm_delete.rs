@@ -56,6 +56,7 @@ fn cursor_to_only_entry(state: &ShellState) {
                 ws,
                 reg,
                 Command::Execute {
+                    binding_chord: None,
                     id: "cursor.down".to_string(),
                     args: serde_json::Value::Null,
                 },
@@ -71,6 +72,7 @@ fn dispatch_delete_permanent(state: &ShellState) -> Result<(), helm_api::ApiErro
                 ws,
                 reg,
                 Command::Execute {
+                    binding_chord: None,
                     id: "file.delete_permanent".to_string(),
                     args: serde_json::Value::Null,
                 },

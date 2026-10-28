@@ -178,7 +178,7 @@ impl FavoriteSnapshot {
     }
 }
 
-fn validate_id(id: &str) -> Result<(), FavoriteError> {
+pub(crate) fn validate_id(id: &str) -> Result<(), FavoriteError> {
     if id.is_empty()
         || id.len() > 128
         || !id

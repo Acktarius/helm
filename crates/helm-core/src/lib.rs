@@ -44,7 +44,10 @@ pub use command::{
 pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
 };
-pub use dispatch::{handle_command, handle_query, to_api_event};
+pub use dispatch::{
+    commands_snapshot, handle_command, handle_command_with_keymap, handle_query,
+    normalize_binding_chord, to_api_event,
+};
 pub use error::{ConfirmationSubject, CoreError, Result};
 pub use favorite_store::FavoriteStore;
 pub use favorites::{
@@ -62,9 +65,10 @@ pub use hotlist_store::{
     SCHEMA_VERSION as HOTLIST_SCHEMA_VERSION,
 };
 pub use keymap::{
-    compose as compose_keymap, default_keymap, default_keymap_from_attached_stores_with_variant,
-    default_keymap_with_terminal, default_keymap_with_terminal_and_user_overrides,
-    default_keymap_with_user_overrides, load_keymap, terminal_keymap, user_keymap_default_path,
+    binding_detail, binding_preview, binding_target, compose as compose_keymap, default_keymap,
+    default_keymap_from_attached_stores_with_variant, default_keymap_with_terminal,
+    default_keymap_with_terminal_and_user_overrides, default_keymap_with_user_overrides,
+    load_keymap, rebind_key, rebind_key_detailed, terminal_keymap, user_keymap_default_path,
     Binding, Chord, ComposedKeymap, Key, Keymap, KeymapConfigError, KeymapSources, KeymapVariant,
     Modifiers, Resolution, Resolver, UserKeymapStore, UserOverrides,
 };

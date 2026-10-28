@@ -116,6 +116,7 @@ fn exec(
         workspace,
         registry,
         Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },
@@ -133,6 +134,7 @@ fn exec_err(
         workspace,
         registry,
         Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },

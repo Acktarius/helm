@@ -8,11 +8,11 @@
 //! one grammar to keep in sync with `docs/ARCHITECTURE.md` §7.
 //!
 //! # Grammar
-//! `[Ctrl+][Alt+][Shift+]<key>`, where `<key>` is one of the named keys
+//! `[Ctrl+][Alt+][Shift+][Meta+]<key>`, where `<key>` is one of the named keys
 //! below or a single character (letter, digit, or symbol — normalized to
 //! uppercase, so `Ctrl+a` and `Ctrl+A` are the same chord). Modifier and
 //! key names are matched case-insensitively; [`Chord`]'s `Display` always
-//! renders the canonical form (`Ctrl` before `Alt` before `Shift`, key
+//! renders the canonical form (`Ctrl`, `Alt`, `Shift`, then `Meta`, key
 //! names title-cased), so `ctrl+tab` and `Ctrl+Tab` parse to the same value
 //! and both display as `Ctrl+Tab`.
 //!
@@ -32,7 +32,7 @@ use crate::error::{CoreError, Result};
 
 /// The modifier keys held down for a [`Chord`]. Order is not significant
 /// for equality — only for [`Chord`]'s canonical `Display` order (Ctrl,
-/// then Alt, then Shift).
+/// then Alt, then Shift, then Meta).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Modifiers {
     /// `Ctrl` held.
@@ -41,6 +41,8 @@ pub struct Modifiers {
     pub alt: bool,
     /// `Shift` held.
     pub shift: bool,
+    /// `Meta`/`Command`/`Super` held (distinct from Alt).
+    pub meta: bool,
 }
 
 /// A single named or character key, independent of modifiers.
@@ -134,6 +136,9 @@ impl fmt::Display for Chord {
         if self.modifiers.shift {
             write!(f, "Shift+")?;
         }
+        if self.modifiers.meta {
+            write!(f, "Meta+")?;
+        }
         write!(f, "{}", self.key)
     }
 }
@@ -221,6 +226,12 @@ impl FromStr for Chord {
             } else if let Some(r) = strip_prefix_ci(rest, "shift+") {
                 modifiers.shift = true;
                 rest = r;
+            } else if let Some(r) = strip_prefix_ci(rest, "meta+")
+                .or_else(|| strip_prefix_ci(rest, "cmd+"))
+                .or_else(|| strip_prefix_ci(rest, "command+"))
+            {
+                modifiers.meta = true;
+                rest = r;
             } else {
                 break;
             }
@@ -294,7 +305,8 @@ mod tests {
                 modifiers: Modifiers {
                     ctrl: true,
                     alt: false,
-                    shift: false
+                    shift: false,
+                    meta: false
                 },
                 key: Key::PgUp,
             }
@@ -310,7 +322,8 @@ mod tests {
                 modifiers: Modifiers {
                     ctrl: true,
                     alt: false,
-                    shift: true
+                    shift: true,
+                    meta: false
                 },
                 key: Key::Char('C'),
             }
@@ -463,11 +476,14 @@ mod tests {
         }
 
         fn arb_modifiers() -> impl Strategy<Value = Modifiers> {
-            (any::<bool>(), any::<bool>(), any::<bool>()).prop_map(|(ctrl, alt, shift)| Modifiers {
-                ctrl,
-                alt,
-                shift,
-            })
+            (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+                |(ctrl, alt, shift, meta)| Modifiers {
+                    ctrl,
+                    alt,
+                    shift,
+                    meta,
+                },
+            )
         }
 
         proptest! {

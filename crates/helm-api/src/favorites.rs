@@ -168,6 +168,9 @@ pub struct FolderExistingTab {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchRow {
+    /// Live shortcuts for this row's canonical favorite ID, if any.
+    #[serde(default)]
+    pub bindings: Vec<String>,
     #[serde(default)]
     pub destination: Option<FolderTransferDestination>,
     pub availability: FolderAvailability,
@@ -446,13 +449,57 @@ pub struct FolderOpenArgs {
     pub intent: String,
 }
 
+/// Arguments accepted by ordinary favorite command execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum HotlistGoCommandArgs {
+    Fields(HotlistGoArgs),
+    NoArgs(()),
+}
+
+impl<'de> Deserialize<'de> for HotlistGoCommandArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::Null => Ok(Self::NoArgs(())),
+            serde_json::Value::Object(_) => serde_json::from_value(value)
+                .map(Self::Fields)
+                .map_err(serde::de::Error::custom),
+            _ => Err(serde::de::Error::custom(
+                "expected null or a HotlistGoArgs object",
+            )),
+        }
+    }
+}
+
+impl HotlistGoCommandArgs {
+    pub fn into_fields(self) -> HotlistGoArgs {
+        match self {
+            Self::Fields(fields) => fields,
+            Self::NoArgs(()) => HotlistGoArgs::default(),
+        }
+    }
+
+    /// Classify only after deserializing the complete argument value.
+    pub fn has_target(&self) -> bool {
+        matches!(self, Self::Fields(fields) if fields.id.is_some() || fields.name.is_some())
+    }
+}
+
+/// The only argument object safe to persist in a favorite key binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FavoriteBindingArgs {
+    pub id: String,
+}
+
 /// Argument schemas registered under Execute's generic JSON boundary.
 /// Keeping them in the public schema generates the same typed contracts for
 /// frontend callers that registry handlers deserialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FavoriteCommandContracts {
     pub add: HotlistAddArgs,
-    pub go: HotlistGoArgs,
+    pub go: HotlistGoCommandArgs,
     pub mutate: FavoriteMutationArgs,
     pub resolve: FolderResolveArgs,
     pub open: FolderOpenArgs,

@@ -61,7 +61,7 @@ describe("5.3 finding 11: Refresh in a fed pane", () => {
     const folder = resolverFor("directory");
     resolves({ Command: { id: "nav.refresh", args: {} } });
     await folder.resolver.feed(ctrlR);
-    expect(executeMock).toHaveBeenCalledWith("nav.refresh", {});
+    expect(executeMock).toHaveBeenCalledWith("nav.refresh", {}, "Ctrl+R");
     expect(folder.said).toEqual([]);
     expect(fedPaneRestrictionFor("nav.refresh", "directory")).toBeNull();
 
@@ -70,7 +70,7 @@ describe("5.3 finding 11: Refresh in a fed pane", () => {
     const fed = resolverFor("find_results");
     resolves({ Command: { id: "view.sort", args: { key: "Size" } } });
     await fed.resolver.feed({ ...ctrlR, key: "F6" });
-    expect(executeMock).toHaveBeenCalledWith("view.sort", { key: "Size" });
+    expect(executeMock).toHaveBeenCalledWith("view.sort", { key: "Size" }, "Ctrl+F6");
     expect(fed.next, "other shell actions still get their turn").toHaveBeenCalledWith("view.sort");
   });
 

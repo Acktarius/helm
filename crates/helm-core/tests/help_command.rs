@@ -67,6 +67,7 @@ fn help_is_registered_enumerated_and_executes_without_changing_workspace() {
         &mut ws,
         &registry,
         Command::Execute {
+            binding_chord: None,
             id: "ui.help_open".into(),
             args: serde_json::Value::Null,
         },

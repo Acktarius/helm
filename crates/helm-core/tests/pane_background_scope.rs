@@ -129,6 +129,7 @@ fn try_exec(
         workspace,
         registry,
         Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },

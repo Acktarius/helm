@@ -505,6 +505,7 @@ fn connections_update_is_still_a_registered_command_id_on_the_wire() {
     // The stable-ID mutation surface stays reachable through the same
     // `Command::Execute` entry point, with the tri-state payload intact.
     let command = Command::Execute {
+        binding_chord: None,
         id: "connections.update".into(),
         args: json!({ "id": "c1", "remote_root": null }),
     };

@@ -113,14 +113,13 @@ use crate::command::{
     ConnectionsConnectArgs, ConnectionsCreateArgs, ConnectionsDeleteArgs, ConnectionsForgetArgs,
     ConnectionsRenameArgs, ConnectionsSaveArgs, ConnectionsUpdateArgs, CursorToArgs,
     DeletePermanentArgs, FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs,
-    FindJumpArgs, FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
-    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    Registry, RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
-    SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs,
-    TabCloseArgs, TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg,
-    ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
-    ViewTargetArgs,
+    FindJumpArgs, FindStartArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, RenameArgs,
+    SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TransferArgs,
+    TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
+    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{ConfirmationSubject, CoreError, Result, LARGE_TRASH_TARGETS};
@@ -485,10 +484,13 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("hotlist.add"),
         |ws, args| ws.hotlist_add_args(args),
     )?;
-    registry.attach_handler::<HotlistTargetArgs, _>(
+    registry.attach_handler::<helm_api::HotlistGoCommandArgs, _>(
         CommandId::new("hotlist.go"),
-        |ws, args: HotlistTargetArgs| ws.hotlist_go_args(args),
+        |ws, args| ws.hotlist_go_args(args.into_fields()),
     )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.quick_menu"), |_ws, NoArgs| {
+        Err(CoreError::CommandNotWired("hotlist.quick_menu".into()))
+    })?;
     for id in [
         "hotlist.edit",
         "hotlist.remove",
@@ -4239,6 +4241,7 @@ mod tests {
             &mut ws,
             &registry,
             Command::Execute {
+                binding_chord: None,
                 id: "file.rename".into(),
                 args,
             },

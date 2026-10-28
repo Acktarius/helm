@@ -20,7 +20,7 @@ const DEFAULT_KEYMAP_TOML: &str = include_str!("default.toml");
 /// binding to a since-renamed/removed command id. That would be a bug in
 /// this crate, not something a caller can trigger.
 pub fn default_keymap() -> Result<Keymap> {
-    load(DEFAULT_KEYMAP_TOML, &phase2a_commands())
+    load(DEFAULT_KEYMAP_TOML, &phase2a_commands()).map(Keymap::with_shipped_bindings)
 }
 
 #[cfg(test)]
@@ -326,6 +326,7 @@ mod tests {
         struct RegistryEntry {
             id: &'static str,
             args_schema: serde_json::Value,
+            binding_args_schema: Option<serde_json::Value>,
             bindings: Vec<String>,
         }
 
@@ -343,6 +344,9 @@ mod tests {
                     id: meta.id.as_str(),
                     args_schema: serde_json::to_value(&meta.args_schema)
                         .expect("args_schema must serialize"),
+                    binding_args_schema: meta.binding_args_schema.as_ref().map(|schema| {
+                        serde_json::to_value(schema).expect("binding schema must serialize")
+                    }),
                     bindings,
                 }
             })

@@ -301,14 +301,22 @@ impl ShellState {
         &self,
         f: impl FnOnce(&mut Workspace, &Registry<Workspace>) -> T,
     ) -> T {
+        self.with_workspace_mut_keymap(|workspace, registry, _| f(workspace, registry))
+    }
+
+    pub fn with_workspace_mut_keymap<T>(
+        &self,
+        f: impl FnOnce(&mut Workspace, &Registry<Workspace>, &Keymap) -> T,
+    ) -> T {
         let (result, pending) = {
             let mut inner = lock(&self.inner);
             let Inner {
                 workspace,
                 registry,
+                keymap,
                 ..
             } = &mut *inner;
-            let result = f(workspace, registry);
+            let result = f(workspace, registry, keymap);
             let pending = workspace.take_pending_executable_launch();
             (result, pending)
         };

@@ -196,6 +196,42 @@ impl<C> Registry<C> {
         }
     }
 
+    /// Check binding captures separately from ordinary command arguments.
+    /// Null preserves each command's existing argument-free binding contract.
+    pub fn validate_binding_args(&self, id: &str, args: &Value) -> Result<()> {
+        if args.is_null() {
+            return self.validate_args(id, args);
+        }
+        let entry = self
+            .entries
+            .get(id)
+            .ok_or_else(|| CoreError::UnknownCommand(id.into()))?;
+        let invalid = |message: String| CoreError::InvalidArguments {
+            id: id.into(),
+            message,
+        };
+        if id != "hotlist.go" || entry.meta.binding_args_schema.is_none() {
+            let field = args
+                .as_object()
+                .and_then(|object| object.keys().next())
+                .map(String::as_str)
+                .unwrap_or("args");
+            return Err(invalid(format!(
+                "field `{field}` is not allowed in a binding"
+            )));
+        }
+        if !args.is_object() {
+            return Err(invalid(
+                "field `id` requires a binding argument object".into(),
+            ));
+        }
+        let parsed: helm_api::FavoriteBindingArgs = serde_json::from_value(args.clone())
+            .map_err(|error| invalid(format!("field `id`: {error}")))?;
+        crate::favorites::validate_id(&parsed.id)
+            .map_err(|error| invalid(format!("field `id`: {error}")))?;
+        self.validate_args(id, args)
+    }
+
     /// Dispatch `id` with `args` against `ctx`.
     ///
     /// - Unregistered `id`: [`CoreError::UnknownCommand`], `ctx` untouched.

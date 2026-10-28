@@ -15,7 +15,7 @@
  *
  * # Grammar
  *
- * `[Ctrl+][Alt+][Shift+]<key>`, matching `helm_core::keymap::chord` exactly —
+ * `[Ctrl+][Alt+][Shift+][Meta+]<key>`, matching `helm_core::keymap::chord` exactly —
  * named keys `Tab Enter Backspace Insert Space Delete PgUp PgDn Up Down Left
  * Right Home End F1..F12`, the numeric pad as `Num +` / `Num -` / `Num *`
  * (the space is part of the key name), or a single character normalised to
@@ -98,6 +98,7 @@ export function chordFromEvent(event: KeyEventLike): string | null {
   // emitting "Shift+?" would be a chord core cannot parse and no keymap
   // contains, so the shift is dropped where the character already reflects it.
   if (event.shiftKey && shiftIsModifier(key)) parts.push("Shift");
+  if (event.metaKey) parts.push("Meta");
   parts.push(key);
   return parts.join("+");
 }

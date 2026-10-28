@@ -45,6 +45,7 @@ fn execute(
         ws,
         registry,
         Command::Execute {
+            binding_chord: None,
             id: id.into(),
             args,
         },

@@ -50,9 +50,12 @@
 mod chord;
 mod compose;
 mod default;
+mod details;
 mod loader;
 pub(crate) mod picker;
 mod presets;
+mod preview;
+mod rebind;
 mod resolve;
 mod terminal;
 mod user;
@@ -74,7 +77,11 @@ pub use compose::{
     ComposedKeymap, KeymapConfigError, KeymapSources, KeymapVariant,
 };
 pub use default::default_keymap;
+pub(crate) use details::favorite_bindings;
+pub use details::{binding_detail, binding_target};
 pub use loader::load as load_keymap;
+pub use preview::binding_preview;
+pub use rebind::{rebind_key, rebind_key_detailed};
 pub use resolve::{Binding, Keymap, Resolution, Resolver};
 pub use terminal::{default_keymap_with_terminal, terminal_keymap};
 pub use user::{default_path as user_keymap_default_path, UserKeymapStore, UserOverrides};

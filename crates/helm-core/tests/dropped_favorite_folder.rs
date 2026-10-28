@@ -60,6 +60,7 @@ fn command(
         ws,
         &build_registry().expect("registry"),
         Command::Execute {
+            binding_chord: None,
             id: id.into(),
             args,
         },

@@ -29,6 +29,16 @@ function heldPress(key: string, code: string) {
   return { ...press(key), code };
 }
 
+it("forwards the actual resolved candidate as binding origin before clearing its sequence", async () => {
+  const resolver = new ChordResolver();
+  resolves("Pending");
+  await resolver.feed(press("k", { ctrlKey: true }));
+  resolves({ Command: { id: "nav.parent", args: {} } });
+  await resolver.feed(press("j", { altKey: true }));
+  expect(executeMock).toHaveBeenCalledWith("nav.parent", {}, "Ctrl+K, Alt+J");
+  expect(resolver.sequence).toEqual([]);
+});
+
 beforeEach(() => {
   queryMock.mockReset();
   executeMock.mockReset();
@@ -43,7 +53,7 @@ describe("feeding chords to core", () => {
     const outcome = await resolver.feed(press("Backspace"));
 
     expect(queryMock).toHaveBeenCalledWith({ ResolveChord: { sequence: ["Backspace"] } });
-    expect(executeMock).toHaveBeenCalledWith("nav.parent", {});
+    expect(executeMock).toHaveBeenCalledWith("nav.parent", {}, "Backspace");
     expect(outcome).toEqual({ kind: "executed", id: "nav.parent" });
     expect(resolver.sequence).toEqual([]);
   });
@@ -112,7 +122,7 @@ describe("feeding chords to core", () => {
 
     const outcome = await resolver.feed(press("PageDown"));
 
-    expect(executeMock).toHaveBeenCalledWith("cursor.page_down", { rows: 36 });
+    expect(executeMock).toHaveBeenCalledWith("cursor.page_down", { rows: 36 }, "PgDn");
     expect(outcome).toEqual({ kind: "executed", id: "cursor.page_down", rows: 36 });
   });
 
@@ -129,7 +139,7 @@ describe("feeding chords to core", () => {
     expect(executeMock).toHaveBeenCalledWith("cursor.page_down", {
       pane: "right",
       rows: 31,
-    });
+    }, "PgDn");
     expect(outcome).toEqual({
       kind: "executed",
       id: "cursor.page_down",
@@ -144,7 +154,7 @@ describe("feeding chords to core", () => {
 
     await resolver.feed(press("PageUp"));
 
-    expect(executeMock).toHaveBeenCalledWith("cursor.page_up", { rows: 5 });
+    expect(executeMock).toHaveBeenCalledWith("cursor.page_up", { rows: 5 }, "PgUp");
   });
 
   it("leaves page commands alone when no page size is measurable yet", async () => {
@@ -153,7 +163,7 @@ describe("feeding chords to core", () => {
 
     await resolver.feed(press("PageDown"));
 
-    expect(executeMock).toHaveBeenCalledWith("cursor.page_down", undefined);
+    expect(executeMock).toHaveBeenCalledWith("cursor.page_down", undefined, "PgDn");
   });
 
   it("does not inject page rows into non-page commands", async () => {
@@ -162,7 +172,7 @@ describe("feeding chords to core", () => {
 
     await resolver.feed(press("ArrowDown"));
 
-    expect(executeMock).toHaveBeenCalledWith("cursor.down", undefined);
+    expect(executeMock).toHaveBeenCalledWith("cursor.down", undefined, "Down");
   });
 
   it("reports an unbound chord without dispatching anything", async () => {
@@ -270,7 +280,7 @@ describe("name-requiring file commands", () => {
 
     const outcome = await resolver.feed(press("F5"));
 
-    expect(executeMock).toHaveBeenCalledWith("file.copy", {});
+    expect(executeMock).toHaveBeenCalledWith("file.copy", {}, "F5");
     expect(outcome).toEqual({ kind: "executed", id: "file.copy" });
   });
 
@@ -282,14 +292,14 @@ describe("name-requiring file commands", () => {
       kind: "executed",
       id: "file.move",
     });
-    expect(executeMock).toHaveBeenCalledWith("file.move", {});
+    expect(executeMock).toHaveBeenCalledWith("file.move", {}, "F6");
 
     resolves({ Command: { id: "file.delete_permanent", args: {} } });
     expect(await resolver.feed(press("Delete", { shiftKey: true }))).toEqual({
       kind: "executed",
       id: "file.delete_permanent",
     });
-    expect(executeMock).toHaveBeenCalledWith("file.delete_permanent", {});
+    expect(executeMock).toHaveBeenCalledWith("file.delete_permanent", {}, "Shift+Delete");
   });
 });
 
@@ -328,7 +338,7 @@ describe("permanent delete confirmation", () => {
     const outcome = await resolver.feed(press("Delete", { shiftKey: true }));
 
     // The chord dispatched with no args — core reads that as unconfirmed.
-    expect(executeMock).toHaveBeenCalledWith("file.delete_permanent", undefined);
+    expect(executeMock).toHaveBeenCalledWith("file.delete_permanent", undefined, "Shift+Delete");
     expect(outcome).toEqual({
       kind: "needsConfirmation",
       id: "file.delete_permanent",
@@ -462,7 +472,7 @@ describe("executed outcome pane carry", () => {
 
     const outcome = await resolver.feed(press("F1", { altKey: true }));
 
-    expect(executeMock).toHaveBeenCalledWith("panel.drive_menu", { pane: "left" });
+    expect(executeMock).toHaveBeenCalledWith("panel.drive_menu", { pane: "left" }, "Alt+F1");
     expect(outcome).toEqual({
       kind: "executed",
       id: "panel.drive_menu",
@@ -817,8 +827,8 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
     resolver.release(down);
     await waitForDispatches(2);
     expect(executeMock.mock.calls).toEqual([
-      ["cursor.down", {}],
-      ["cursor.page_down", { rows: outcomes.length - 1 }],
+      ["cursor.down", {}, "Down"],
+      ["cursor.page_down", { rows: outcomes.length - 1 }, "Down"],
     ]);
     landings[1]?.();
     await expect(Promise.all(outcomes)).resolves.toEqual([
@@ -852,9 +862,9 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
     await waitForDispatches(3);
 
     expect(executeMock.mock.calls).toEqual([
-      ["cursor.down", {}],
-      ["cursor.page_up", { rows: queuedUp.length }],
-      ["cursor.page_down", { rows: queuedDown.length }],
+      ["cursor.down", {}, "Down"],
+      ["cursor.page_up", { rows: queuedUp.length }, "Up"],
+      ["cursor.page_down", { rows: queuedDown.length }, "Down"],
     ]);
     landings[2]?.();
     await Promise.all(feeds);
@@ -892,10 +902,10 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
     landings[2]?.();
     await waitForDispatches(4);
     expect(executeMock.mock.calls).toEqual([
-      ["cursor.down", { pane: "left", mode: "anchor" }],
-      ["cursor.page_down", { pane: "right", mode: "keep", rows: 2 }],
-      ["cursor.page_down", { pane: "right", mode: "extend", rows: 1 }],
-      ["cursor.page_down", { pane: "left", mode: "extend", rows: 1 }],
+      ["cursor.down", { pane: "left", mode: "anchor" }, "Down"],
+      ["cursor.page_down", { pane: "right", mode: "keep", rows: 2 }, "J"],
+      ["cursor.page_down", { pane: "right", mode: "extend", rows: 1 }, "K"],
+      ["cursor.page_down", { pane: "left", mode: "extend", rows: 1 }, "L"],
     ]);
     expect(previews).toEqual([
       { id: "cursor.down", rows: 1, pane: "left" },
@@ -954,9 +964,9 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
     landings[1]?.();
     await waitForDispatches(3);
     expect(executeMock.mock.calls).toEqual([
-      ["cursor.down", { pane: "left" }],
-      ["cursor.page_down", { pane: "left", rows: 1 }],
-      ["cursor.first", { pane: "right" }],
+      ["cursor.down", { pane: "left" }, "J"],
+      ["cursor.page_down", { pane: "left", rows: 1 }, "K"],
+      ["cursor.first", { pane: "right" }, "Home"],
     ]);
     landings[2]?.();
     await expect(discardedRight).resolves.toEqual({ kind: "ignored" });
@@ -1036,8 +1046,8 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
 
       const expectedRows = args === undefined ? measuredRows : bindingRows;
       expect(executeMock.mock.calls).toEqual([
-        [id, { rows: expectedRows }],
-        [combinedId, { rows: expectedRows }],
+        [id, { rows: expectedRows }, key === "PageDown" ? "PgDn" : "PgUp"],
+        [combinedId, { rows: expectedRows }, key === "PageDown" ? "PgDn" : "PgUp"],
       ]);
       landings[1]?.();
       await Promise.all([first, repeat]);
@@ -1067,9 +1077,9 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
     landings[1]?.();
     await waitForDispatches(3);
     expect(executeMock.mock.calls).toEqual([
-      ["cursor.down", {}],
-      ["cursor.first", {}],
-      ["cursor.page_down", { rows: laterEvents.length }],
+      ["cursor.down", {}, "Down"],
+      ["cursor.first", {}, "Home"],
+      ["cursor.page_down", { rows: laterEvents.length }, "Down"],
     ]);
     landings[2]?.();
     await expect(discarded).resolves.toEqual({ kind: "ignored" });
@@ -1148,7 +1158,7 @@ describe("coalescing delivered movement while a dispatch is in flight", () => {
     expect(queryMock).toHaveBeenLastCalledWith({
       ResolveChord: { sequence: ["Ctrl+K", "Down"] },
     });
-    expect(executeMock).toHaveBeenCalledWith("select.toggle", {});
+    expect(executeMock).toHaveBeenCalledWith("select.toggle", {}, "Ctrl+K, Down");
   });
 
   it("previews every delivered page contribution once at input rate", async () => {
@@ -1250,6 +1260,6 @@ describe("find.start chord opens the panel without executing", () => {
       kind: "executed",
       id: "find.start",
     });
-    expect(executeMock).toHaveBeenCalledWith("find.start", { name: "*.log" });
+    expect(executeMock).toHaveBeenCalledWith("find.start", { name: "*.log" }, "Alt+F7");
   });
 });

@@ -75,6 +75,7 @@ impl Harness {
             &mut self.ws,
             &self.reg,
             Command::Execute {
+                binding_chord: None,
                 id: id.into(),
                 args,
             },
@@ -797,6 +798,7 @@ fn clipboard_registry_commands_return_chosen_capture_and_keep_other_pane_binding
             &mut h.ws,
             &h.reg,
             Command::Execute {
+                binding_chord: None,
                 id: id.into(),
                 args: Value::Null,
             },
@@ -832,6 +834,7 @@ fn clipboard_registry_commands_return_chosen_capture_and_keep_other_pane_binding
             &mut h.ws,
             &h.reg,
             Command::Execute {
+                binding_chord: None,
                 id: "file.clipboard_paste".into(),
                 args: Value::Null
             }

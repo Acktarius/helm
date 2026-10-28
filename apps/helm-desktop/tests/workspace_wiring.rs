@@ -88,6 +88,7 @@ fn wait_for_listing(state: &ShellState) {
 /// Run a registered command by id — what a keystroke turns into.
 fn execute(state: &ShellState, id: &str) {
     let command = Command::Execute {
+        binding_chord: None,
         id: id.to_owned(),
         args: serde_json::Value::Null,
     };
@@ -103,6 +104,7 @@ fn execute(state: &ShellState, id: &str) {
 /// ordinary commands continue proving that their wire arguments are null.
 fn execute_with_args(state: &ShellState, id: &str, args: serde_json::Value) {
     let command = Command::Execute {
+        binding_chord: None,
         id: id.to_owned(),
         args,
     };

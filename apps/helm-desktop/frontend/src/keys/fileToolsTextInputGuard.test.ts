@@ -180,7 +180,7 @@ describe("file clipboard and file-tool shortcuts yield to text-editing controls"
 
     await routeKeyDown(keyEvent({ tagName: "DIV" }) as never, h.deps as never);
 
-    expect(executeMock).toHaveBeenCalledWith("file.properties", {});
+    expect(executeMock).toHaveBeenCalledWith("file.properties", {}, "Ctrl+C");
     expect(h.executed).toEqual(["file.properties"]);
   });
 });

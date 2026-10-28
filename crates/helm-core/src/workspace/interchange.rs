@@ -225,6 +225,7 @@ mod pending_cut_identity_tests {
             &mut ws,
             &registry,
             helm_api::Command::Execute {
+                binding_chord: None,
                 id: "file.clipboard_offer_lost".into(),
                 args: serde_json::json!({"offer": offer}),
             },
@@ -250,6 +251,7 @@ mod pending_cut_identity_tests {
         assert_ne!(older, newer);
         let registry = crate::build_registry().expect("registry");
         let lost = |offer| helm_api::Command::Execute {
+            binding_chord: None,
             id: "file.clipboard_offer_lost".into(),
             args: serde_json::json!({"offer": offer}),
         };

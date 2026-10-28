@@ -108,6 +108,7 @@ impl Panel {
             &mut self.ws,
             &self.registry,
             helm_api::Command::Execute {
+                binding_chord: None,
                 id: id.to_owned(),
                 args,
             },

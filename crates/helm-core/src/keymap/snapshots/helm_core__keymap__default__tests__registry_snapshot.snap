@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 353
 expression: rendered
 ---
 [
@@ -208,6 +207,7 @@ expression: rendered
       "title": "ConnectionAttemptBeginArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -229,6 +229,7 @@ expression: rendered
       "title": "ConnectionAttemptCancelArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -250,6 +251,7 @@ expression: rendered
       "title": "ConnectionAttemptOpenArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -276,6 +278,7 @@ expression: rendered
       "title": "ConnectionAttemptKeychainArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -297,6 +300,7 @@ expression: rendered
       "title": "ConnectionAttemptRetryArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -318,6 +322,7 @@ expression: rendered
       "title": "ConnectionAttemptRetryArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -339,6 +344,7 @@ expression: rendered
       "title": "ConnectionAttemptRetryArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -409,6 +415,7 @@ expression: rendered
       "title": "ConnectionsConnectArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -470,6 +477,7 @@ expression: rendered
       "title": "ConnectionsCreateArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -489,6 +497,7 @@ expression: rendered
       "title": "ConnectionsDeleteArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -508,6 +517,7 @@ expression: rendered
       "title": "ConnectionsForgetArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -518,6 +528,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -528,6 +539,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -552,6 +564,7 @@ expression: rendered
       "title": "ConnectionsRenameArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -613,6 +626,7 @@ expression: rendered
       "title": "ConnectionsSaveArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -690,6 +704,7 @@ expression: rendered
       "title": "ConnectionsUpdateArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -700,6 +715,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Down"
     ]
@@ -712,6 +728,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Home"
     ]
@@ -724,6 +741,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "End"
     ]
@@ -745,6 +763,7 @@ expression: rendered
       "title": "PageArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "PgDn"
     ]
@@ -766,6 +785,7 @@ expression: rendered
       "title": "PageArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "PgUp"
     ]
@@ -796,6 +816,7 @@ expression: rendered
       "title": "CursorToArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -806,6 +827,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Up"
     ]
@@ -883,6 +905,7 @@ expression: rendered
       "title": "FileActivateArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Enter"
     ]
@@ -907,6 +930,7 @@ expression: rendered
       "title": "ClipboardCaptureArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+C"
     ]
@@ -931,6 +955,7 @@ expression: rendered
       "title": "ClipboardCaptureArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+X"
     ]
@@ -966,6 +991,7 @@ expression: rendered
       },
       "title": "Nullable_ClipboardOfferLostArgs"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -976,6 +1002,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+V"
     ]
@@ -1102,6 +1129,7 @@ expression: rendered
       },
       "title": "Nullable_TransferArgs"
     },
+    "binding_args_schema": null,
     "bindings": [
       "F5"
     ]
@@ -1126,6 +1154,7 @@ expression: rendered
       "title": "ClipboardCaptureArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -1148,6 +1177,7 @@ expression: rendered
       "title": "ClipboardCaptureArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -1166,6 +1196,7 @@ expression: rendered
       "title": "NameArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Shift+F4"
     ]
@@ -1314,6 +1345,7 @@ expression: rendered
       "title": "DeletePermanentArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Shift+Delete"
     ]
@@ -1336,6 +1368,7 @@ expression: rendered
       "title": "FileEditArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "F4"
     ]
@@ -1356,6 +1389,7 @@ expression: rendered
       "title": "NameArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "F7"
     ]
@@ -1482,6 +1516,7 @@ expression: rendered
       },
       "title": "Nullable_TransferArgs"
     },
+    "binding_args_schema": null,
     "bindings": [
       "F6"
     ]
@@ -1548,6 +1583,7 @@ expression: rendered
       "title": "MultiRenameArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -1612,6 +1648,7 @@ expression: rendered
       "title": "MultiRenameArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+M"
     ]
@@ -1624,6 +1661,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -1644,6 +1682,7 @@ expression: rendered
       "title": "FileOpenSystemArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -1654,6 +1693,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -1672,6 +1712,7 @@ expression: rendered
       "title": "NameArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Alt+F5"
     ]
@@ -1684,6 +1725,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -1880,6 +1922,7 @@ expression: rendered
       "title": "RenameArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Shift+F6"
     ]
@@ -2028,6 +2071,7 @@ expression: rendered
       "title": "TrashArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Delete",
       "F8"
@@ -2041,6 +2085,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Z"
     ]
@@ -2053,6 +2098,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -2075,6 +2121,7 @@ expression: rendered
       "title": "FindCloseResultsArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -2085,6 +2132,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -2128,6 +2176,7 @@ expression: rendered
       "title": "FindJumpArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -2138,6 +2187,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -2211,6 +2261,7 @@ expression: rendered
       "title": "FindRefineArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -2231,6 +2282,7 @@ expression: rendered
       "title": "FindSavedDeleteArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -2256,6 +2308,7 @@ expression: rendered
       "title": "FindSavedRenameArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -2914,6 +2967,7 @@ expression: rendered
       "title": "FindSavedSaveArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -2943,6 +2997,7 @@ expression: rendered
       "title": "FindSetCursorArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -3573,6 +3628,7 @@ expression: rendered
       "title": "FindStartArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Alt+F7"
     ]
@@ -3585,6 +3641,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -3603,6 +3660,7 @@ expression: rendered
       "title": "FolderCancelArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -3703,6 +3761,7 @@ expression: rendered
       "title": "FolderCompletionArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -4022,6 +4081,7 @@ expression: rendered
       "title": "FolderOpenArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -4032,6 +4092,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -4278,6 +4339,7 @@ expression: rendered
       "title": "FolderResolveArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -4564,6 +4626,7 @@ expression: rendered
       "description": "Null retains the existing no-argument Add command; objects capture a pane or supply an explicit typed record from the manager.",
       "title": "HotlistAddArgs"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -4934,13 +4997,21 @@ expression: rendered
       "title": "FavoriteMutationArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
     "id": "hotlist.go",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false,
+      "anyOf": [
+        {
+          "$ref": "#/definitions/HotlistGoArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "definitions": {
         "CapturedFolderPane": {
           "additionalProperties": false,
@@ -4992,6 +5063,45 @@ expression: rendered
           ],
           "type": "string"
         },
+        "HotlistGoArgs": {
+          "additionalProperties": false,
+          "properties": {
+            "context": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FolderOpenContext"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/FolderOpenMode"
+                }
+              ],
+              "default": "current"
+            },
+            "name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "PaneSide": {
           "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
           "oneOf": [
@@ -5012,42 +5122,22 @@ expression: rendered
           ]
         }
       },
+      "description": "Arguments accepted by ordinary favorite command execution.",
+      "title": "HotlistGoCommandArgs"
+    },
+    "binding_args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "description": "The only argument object safe to persist in a favorite key binding.",
       "properties": {
-        "context": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/FolderOpenContext"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
         "id": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "mode": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/FolderOpenMode"
-            }
-          ],
-          "default": "current"
-        },
-        "name": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
-      "title": "HotlistGoArgs",
+      "required": [
+        "id"
+      ],
+      "title": "FavoriteBindingArgs",
       "type": "object"
     },
     "bindings": [
@@ -5422,6 +5512,7 @@ expression: rendered
       "title": "FavoriteMutationArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -5792,6 +5883,7 @@ expression: rendered
       "title": "FavoriteMutationArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -6162,6 +6254,7 @@ expression: rendered
       "title": "FavoriteMutationArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -6172,6 +6265,18 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "hotlist.quick_menu",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -6182,6 +6287,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -6552,6 +6658,7 @@ expression: rendered
       "title": "FavoriteMutationArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -6922,6 +7029,7 @@ expression: rendered
       "title": "FavoriteMutationArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7292,6 +7400,7 @@ expression: rendered
       "title": "FavoriteMutationArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7336,6 +7445,7 @@ expression: rendered
       "title": "PaneArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7378,6 +7488,7 @@ expression: rendered
       "title": "LocationsBrowseSharesArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7475,6 +7586,7 @@ expression: rendered
       "title": "LocationsConnectArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7494,6 +7606,7 @@ expression: rendered
       "title": "LocationsDisconnectArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7513,6 +7626,7 @@ expression: rendered
       "title": "LocationsDiscoverArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7530,6 +7644,7 @@ expression: rendered
       "title": "LocationsListArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7579,6 +7694,7 @@ expression: rendered
       "title": "LocationsOpenArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7636,6 +7752,7 @@ expression: rendered
       "title": "LocationsOpenSmbAssistArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7657,6 +7774,7 @@ expression: rendered
       "title": "DiscoverySubscriberArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7678,6 +7796,7 @@ expression: rendered
       "title": "DiscoverySubscriberArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7688,6 +7807,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+PgDn"
     ]
@@ -7700,6 +7820,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Alt+Left"
     ]
@@ -7712,6 +7833,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Alt+Right"
     ]
@@ -7724,6 +7846,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Alt+Down"
     ]
@@ -7770,6 +7893,7 @@ expression: rendered
       "title": "PaneArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Left",
       "Ctrl+Right"
@@ -7783,6 +7907,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Backspace",
       "Ctrl+PgUp"
@@ -7805,6 +7930,7 @@ expression: rendered
       "title": "PatternArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7815,6 +7941,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+R"
     ]
@@ -7827,6 +7954,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+\\"
     ]
@@ -7839,6 +7967,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+P"
     ]
@@ -7885,6 +8014,7 @@ expression: rendered
       "title": "PaneArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Alt+F1",
       "Alt+F2"
@@ -7898,6 +8028,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+U"
     ]
@@ -7910,6 +8041,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Tab"
     ]
@@ -7922,6 +8054,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+H"
     ]
@@ -7934,6 +8067,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7955,6 +8089,7 @@ expression: rendered
       "title": "JobIdArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -7965,6 +8100,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+A"
     ]
@@ -7977,6 +8113,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8055,6 +8192,7 @@ expression: rendered
       "title": "SelectContextPrepareArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8075,6 +8213,7 @@ expression: rendered
       "title": "SelectContextValidateArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8085,6 +8224,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Num *"
     ]
@@ -8106,6 +8246,7 @@ expression: rendered
       "title": "PatternArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Num +"
     ]
@@ -8127,6 +8268,7 @@ expression: rendered
       "title": "PatternArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Num -"
     ]
@@ -8145,6 +8287,7 @@ expression: rendered
       "title": "SelectRangeMoveArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Shift+Down",
       "Shift+Down"
@@ -8164,6 +8307,7 @@ expression: rendered
       "title": "SelectRangeMoveArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Shift+Home",
       "Shift+Home"
@@ -8183,6 +8327,7 @@ expression: rendered
       "title": "SelectRangeMoveArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Shift+End",
       "Shift+End"
@@ -8208,6 +8353,7 @@ expression: rendered
       "title": "SelectRangePageArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Shift+PgDn",
       "Shift+PgDn"
@@ -8233,6 +8379,7 @@ expression: rendered
       "title": "SelectRangePageArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Shift+PgUp",
       "Shift+PgUp"
@@ -8260,6 +8407,7 @@ expression: rendered
       "title": "SelectRangeToArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8276,6 +8424,7 @@ expression: rendered
       "title": "SelectRangeMoveArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Shift+Up",
       "Shift+Up"
@@ -8289,6 +8438,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8299,6 +8449,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Insert"
     ]
@@ -8321,6 +8472,7 @@ expression: rendered
       "title": "SelectToggleAtArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8331,6 +8483,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Space"
     ]
@@ -8343,6 +8496,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "F9"
     ]
@@ -8366,6 +8520,7 @@ expression: rendered
       "title": "TabActivateArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8387,6 +8542,7 @@ expression: rendered
       "title": "TabCloseArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+W"
     ]
@@ -8399,6 +8555,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Shift+W"
     ]
@@ -8411,6 +8568,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+T"
     ]
@@ -8423,6 +8581,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Tab"
     ]
@@ -8435,6 +8594,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Shift+Tab"
     ]
@@ -8447,6 +8607,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "F1"
     ]
@@ -8459,6 +8620,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8469,6 +8631,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+F"
     ]
@@ -8481,6 +8644,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8491,6 +8655,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8501,6 +8666,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8522,6 +8688,7 @@ expression: rendered
       "title": "ViewGotoArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8571,6 +8738,7 @@ expression: rendered
       "title": "ViewGotoLineArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8615,6 +8783,7 @@ expression: rendered
       "title": "ViewOpenArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "F3"
     ]
@@ -8627,6 +8796,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Shift+F"
     ]
@@ -8639,6 +8809,7 @@ expression: rendered
       "title": "NoArgs",
       "type": "null"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+Q"
     ]
@@ -8701,6 +8872,7 @@ expression: rendered
       "title": "ViewSearchArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8742,6 +8914,7 @@ expression: rendered
       "title": "ViewTargetArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8788,6 +8961,7 @@ expression: rendered
       "title": "ViewSearchNavigateArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8834,6 +9008,7 @@ expression: rendered
       "title": "ViewSearchNavigateArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8869,6 +9044,7 @@ expression: rendered
       "title": "ViewSetModeArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": []
   },
   {
@@ -8933,6 +9109,7 @@ expression: rendered
       "title": "SortArgs",
       "type": "object"
     },
+    "binding_args_schema": null,
     "bindings": [
       "Ctrl+F3",
       "Ctrl+F4",

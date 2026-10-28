@@ -44,6 +44,7 @@ fn picker_defaults_and_actual_rebind_are_live_without_global_leaks_or_query_io()
         &mut ws,
         &registry,
         Command::RebindKey {
+            args: None,
             chord: "Ctrl+Shift+C".into(),
             command: "folders.copy_here".into(),
         },
@@ -51,7 +52,7 @@ fn picker_defaults_and_actual_rebind_are_live_without_global_leaks_or_query_io()
     .expect("scoped action rebind");
     assert_eq!(
         serde_json::to_value(result).expect("result"),
-        json!({"KeymapRebound":{"displaced":[]}})
+        json!({"KeymapRebound":{"displaced":[],"displaced_bindings":[]}})
     );
     assert_eq!(bindings(&ws)["copy_here"], json!("Ctrl+Shift+C"));
 
@@ -100,6 +101,7 @@ fn picker_and_global_overrides_share_a_chord_and_unbind_keeps_chord_semantics() 
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: "Ctrl+Shift+C".into(),
                 command: command.into(),
             },
@@ -157,6 +159,7 @@ fn picker_conflict_audit_refuses_reserved_input_and_prefixes_before_store_write(
         &mut ws,
         &registry,
         Command::RebindKey {
+            args: None,
             chord: "Ctrl+K, Ctrl+C".into(),
             command: "folders.copy_here".into(),
         },
@@ -182,6 +185,7 @@ fn picker_conflict_audit_refuses_reserved_input_and_prefixes_before_store_write(
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: chord.into(),
                 command: "folders.move_here".into(),
             },
@@ -220,6 +224,7 @@ fn picker_binding_over_a_global_mask_survives_restart_and_next_unbind_removes_it
         &mut ws,
         &registry,
         Command::RebindKey {
+            args: None,
             chord: "F5".into(),
             command: "folders.copy_here".into(),
         },
@@ -272,7 +277,7 @@ fn every_keymap_write_audits_scoped_defaults_that_its_chord_change_would_restore
     let registry = build_registry().expect("registry");
     let cases = [
         ("[[unbind]]\nchord='F5'\n[[binding]]\nchord='F5, Ctrl+M'\ncommand='folders.move_here'\n",
-            Command::RebindKey { chord: "F5".into(), command: "nav.parent".into() }),
+            Command::RebindKey { args: None, chord: "F5".into(), command: "nav.parent".into() }),
         ("[[unbind]]\nchord='F5'\n[[binding]]\nchord='F5, Ctrl+M'\ncommand='folders.move_here'\n",
             Command::ResetKeymap { chord: Some("F5".into()) }),
         ("[[binding]]\nchord='Ctrl+K'\ncommand='folders.copy_here'\n[[binding]]\nchord='F5, Ctrl+M'\ncommand='folders.move_here'\n",
@@ -305,6 +310,7 @@ fn picker_displacement_stays_scoped_and_global_registry_never_exposes_picker_act
         &mut ws,
         &registry,
         Command::RebindKey {
+            args: None,
             chord: "F6".into(),
             command: "folders.copy_here".into(),
         },
@@ -312,13 +318,14 @@ fn picker_displacement_stays_scoped_and_global_registry_never_exposes_picker_act
     .expect("scoped displacement");
     assert_eq!(
         serde_json::to_value(displaced).expect("result"),
-        json!({"KeymapRebound":{"displaced":["folders.move_here"]}})
+        json!({"KeymapRebound":{"displaced":["folders.move_here"],"displaced_bindings":[{"command":"folders.move_here","binding":{"chord":"F6","args":null,"target":null}}]}})
     );
     assert_eq!(bindings(&ws)["move_here"], Value::Null);
     handle_command(
         &mut ws,
         &registry,
         Command::RebindKey {
+            args: None,
             chord: "F6".into(),
             command: "nav.parent".into(),
         },
@@ -347,6 +354,7 @@ fn picker_displacement_stays_scoped_and_global_registry_never_exposes_picker_act
         &mut ws,
         &registry,
         Command::Execute {
+            binding_chord: None,
             id: "folders.copy_here".into(),
             args: Value::Null,
         },
@@ -390,6 +398,7 @@ fn assert_native_editing_chords_are_refused(chords: &[&str]) {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: "Ctrl+Shift+C".into(),
                 command: "folders.copy_here".into(),
             },
@@ -400,6 +409,7 @@ fn assert_native_editing_chords_are_refused(chords: &[&str]) {
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: (*chord).into(),
                 command: "folders.move_here".into(),
             },
@@ -459,6 +469,7 @@ fn picker_review_editing_audit_preserves_global_overrides_and_safe_modified_sequ
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: chord.into(),
                 command: "nav.parent".into(),
             },
@@ -476,6 +487,7 @@ fn picker_review_editing_audit_preserves_global_overrides_and_safe_modified_sequ
             &mut ws,
             &registry,
             Command::RebindKey {
+                args: None,
                 chord: chord.into(),
                 command: "folders.copy_here".into(),
             },

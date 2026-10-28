@@ -108,6 +108,7 @@ impl Harness {
             &mut self.ws,
             &build_registry().unwrap(),
             Command::Execute {
+                binding_chord: None,
                 id: id.into(),
                 args: json!(null),
             },

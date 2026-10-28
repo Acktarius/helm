@@ -126,6 +126,7 @@ fn exec(workspace: &mut Workspace, registry: &Registry<Workspace>, id: &str, arg
         workspace,
         registry,
         Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },

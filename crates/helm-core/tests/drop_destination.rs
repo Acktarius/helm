@@ -138,6 +138,7 @@ impl Panel {
             &mut self.ws,
             &self.registry,
             Command::Execute {
+                binding_chord: None,
                 id: id.to_owned(),
                 args,
             },
@@ -793,6 +794,7 @@ fn import_with_a_stale_row_identity_refuses() {
         &mut disk.ws,
         &disk.reg,
         Command::Execute {
+            binding_chord: None,
             id: "panel.switch".into(),
             args: Value::Null,
         },
@@ -802,6 +804,7 @@ fn import_with_a_stale_row_identity_refuses() {
         &mut disk.ws,
         &disk.reg,
         Command::Execute {
+            binding_chord: None,
             id: "nav.refresh".into(),
             args: Value::Null,
         },

@@ -945,11 +945,13 @@ impl App {
 
     /// Dispatch a registered command by id (test helper and prompt confirm in 2.3).
     pub fn execute_command(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
-        let (result, pending) = self.shell.with_workspace_mut(|ws, reg| {
-            let result = handle_command(
+        let (result, pending) = self.shell.with_workspace_mut_keymap(|ws, reg, keymap| {
+            let result = helm_core::handle_command_with_keymap(
                 ws,
                 reg,
+                keymap,
                 Command::Execute {
+                    binding_chord: None,
                     id: id.to_string(),
                     args,
                 },
@@ -973,6 +975,7 @@ impl App {
                     ws,
                     reg,
                     Command::Execute {
+                        binding_chord: None,
                         id: "select.context_prepare".to_string(),
                         args: serde_json::Value::Null,
                     },
@@ -1057,12 +1060,21 @@ impl App {
             }
             ChordResolution::Command { id, args } => {
                 self.pending_chords.clear();
-                self.route_resolved_command(id, args)
+                self.route_resolved_command_with_origin(id, args, Some(candidate.join(", ")))
             }
         }
     }
 
     fn route_resolved_command(&mut self, id: String, args: serde_json::Value) -> FeedOutcome {
+        self.route_resolved_command_with_origin(id, args, None)
+    }
+
+    fn route_resolved_command_with_origin(
+        &mut self,
+        id: String,
+        args: serde_json::Value,
+        binding_chord: Option<String>,
+    ) -> FeedOutcome {
         if matches!(id.as_str(), "file.copy" | "file.move")
             && args
                 .get("destination")
@@ -1076,7 +1088,7 @@ impl App {
         }
         if id == "ui.pane_details_open" {
             return match self
-                .dispatch_execute(&id, args)
+                .dispatch_execute_with_origin(&id, args, binding_chord)
                 .and_then(|()| self.open_pane_details())
             {
                 Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
@@ -1236,7 +1248,7 @@ impl App {
                 };
             }
         }
-        self.execute_or_confirm(&id, args)
+        self.execute_or_confirm_with_origin(&id, args, binding_chord)
     }
 
     fn open_locations_picker(&mut self, args: serde_json::Value) -> Result<(), ApiError> {
@@ -1737,6 +1749,7 @@ impl App {
                 ws,
                 reg,
                 Command::Execute {
+                    binding_chord: None,
                     id: command.to_string(),
                     args: value,
                 },
@@ -2247,10 +2260,11 @@ impl App {
             }
             return false;
         };
-        match self
-            .shell
-            .dispatch_command(Command::RebindKey { chord, command })
-        {
+        match self.shell.dispatch_command(Command::RebindKey {
+            args: None,
+            chord,
+            command,
+        }) {
             Ok(_) => {
                 if let Some(screen) = self.settings.as_mut() {
                     screen.accept_rebind();
@@ -2409,6 +2423,15 @@ impl App {
     /// default; confirm-trash-delete task 4.1 extends the same parked-confirm
     /// flow to `file.trash`).
     fn execute_or_confirm(&mut self, id: &str, args: serde_json::Value) -> FeedOutcome {
+        self.execute_or_confirm_with_origin(id, args, None)
+    }
+
+    fn execute_or_confirm_with_origin(
+        &mut self,
+        id: &str,
+        args: serde_json::Value,
+        binding_chord: Option<String>,
+    ) -> FeedOutcome {
         let (args, result) = if matches!(id, "file.trash" | "file.delete_permanent") {
             self.shell.with_workspace_mut(|ws, reg| {
                 let mut args = args;
@@ -2430,6 +2453,7 @@ impl App {
                         ws,
                         reg,
                         Command::Execute {
+                            binding_chord,
                             id: id.to_owned(),
                             args: args.clone(),
                         },
@@ -2439,7 +2463,7 @@ impl App {
                 (args, result)
             })
         } else {
-            let result = self.dispatch_execute(id, args.clone());
+            let result = self.dispatch_execute_with_origin(id, args.clone(), binding_chord);
             (args, result)
         };
         match result {
@@ -2815,6 +2839,7 @@ impl App {
                 ws,
                 reg,
                 Command::Execute {
+                    binding_chord: None,
                     id: "locations.open".into(),
                     args: serde_json::json!({ "id": id, "pane": pane }),
                 },
@@ -3438,6 +3463,7 @@ impl App {
                     ws,
                     reg,
                     Command::Execute {
+                        binding_chord: None,
                         id: "connections.attempt.cancel".into(),
                         args: serde_json::json!({"attempt":attempt}),
                     },
@@ -3767,6 +3793,7 @@ impl App {
                 ws,
                 registry,
                 Command::Execute {
+                    binding_chord: None,
                     id: "find.start".into(),
                     args,
                 },
@@ -4490,6 +4517,7 @@ impl App {
                     ws,
                     registry,
                     Command::Execute {
+                        binding_chord: None,
                         id: "find.set_cursor".into(),
                         args: serde_json::json!({"session":session,"hit":hit}),
                     },
@@ -4543,6 +4571,7 @@ impl App {
                 ws,
                 registry,
                 Command::Execute {
+                    binding_chord: None,
                     id: id.into(),
                     args: serde_json::Value::Null,
                 },
@@ -5270,6 +5299,7 @@ impl App {
                         ws,
                         reg,
                         Command::Execute {
+                            binding_chord: None,
                             id: command_id.clone(),
                             args,
                         },
@@ -10940,11 +10970,22 @@ impl App {
     }
 
     fn dispatch_execute(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
-        let (result, pending) = self.shell.with_workspace_mut(|ws, reg| {
-            let result = handle_command(
+        self.dispatch_execute_with_origin(id, args, None)
+    }
+
+    fn dispatch_execute_with_origin(
+        &mut self,
+        id: &str,
+        args: serde_json::Value,
+        binding_chord: Option<String>,
+    ) -> Result<(), ApiError> {
+        let (result, pending) = self.shell.with_workspace_mut_keymap(|ws, reg, keymap| {
+            let result = helm_core::handle_command_with_keymap(
                 ws,
                 reg,
+                keymap,
                 Command::Execute {
+                    binding_chord,
                     id: id.to_string(),
                     args,
                 },
@@ -11697,6 +11738,31 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn favorite_shortcut_forwards_actual_binding_origin_and_raw_execution_omits_it() {
+        let root = fixture();
+        let mut app = crate::test_support::open_isolated_app_with_keymap(
+            root.path(),
+            "[[binding]]\nchord = \"Alt+Shift+H\"\ncommand = \"hotlist.go\"\nargs = { id = \"removed\" }\n\n[[binding]]\nchord = \"Alt+Shift+J\"\ncommand = \"hotlist.go\"\nargs = { id = \"removed\" }\n",
+        );
+        let before = app.workspace_snapshot().expect("before");
+        let FeedOutcome::Failed { message } =
+            app.handle_chord("Alt+Shift+J".parse().expect("chord"))
+        else {
+            panic!("removed favorite must fail");
+        };
+        assert!(message.contains("Alt+Shift+J"), "{message}");
+        assert!(!message.contains("Alt+Shift+H"));
+        assert_eq!(app.mode(), &UiMode::Normal);
+        assert_eq!(app.workspace_snapshot().expect("after"), before);
+        let FeedOutcome::Failed { message } =
+            app.route_resolved_command("hotlist.go".into(), serde_json::json!({"id":"removed"}))
+        else {
+            panic!("raw removed favorite must fail");
+        };
+        assert!(!message.contains("Alt+Shift+"));
+    }
 
     #[test]
     fn clipboard_palette_refuses_native_actions_and_ctrl_c_still_quits() {
@@ -19439,6 +19505,7 @@ theme = \"dark\"
             }
             app.shell
                 .dispatch_command(Command::RebindKey {
+                    args: None,
                     chord: rebound.into(),
                     command: id.into(),
                 })
@@ -19490,12 +19557,13 @@ theme = \"dark\"
         let result = app
             .shell
             .dispatch_command(Command::RebindKey {
+                args: None,
                 chord: "F12".into(),
                 command: "panel.switch".into(),
             })
             .unwrap();
         assert!(
-            matches!(result, Some(QueryResult::KeymapRebound { displaced })
+            matches!(result, Some(QueryResult::KeymapRebound { displaced, .. })
             if displaced == ["ui.pane_details_open"]),
             "terminal intent must be reported as displaced"
         );
@@ -19508,6 +19576,7 @@ theme = \"dark\"
         let error = app
             .shell
             .dispatch_command(Command::RebindKey {
+                args: None,
                 chord: "F12, Ctrl+U".into(),
                 command: "panel.switch".into(),
             })
@@ -19633,6 +19702,7 @@ theme = \"dark\"
         apply(
             &mut app,
             Command::RebindKey {
+                args: None,
                 chord: "F12".into(),
                 command: "panel.switch".into(),
             },

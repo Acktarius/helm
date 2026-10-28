@@ -1872,6 +1872,7 @@ fn deliberate_disconnect_from_a_local_tab_captures_no_names() {
         &mut ws,
         &registry,
         Command::Execute {
+            binding_chord: None,
             id: "select.pattern".to_owned(),
             args: serde_json::json!({ "pattern": "local-only.txt" }),
         },

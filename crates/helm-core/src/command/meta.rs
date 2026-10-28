@@ -103,6 +103,8 @@ pub struct CommandMeta {
     /// `schemars` at construction time (see [`Self::new`]) — Task 3.1's
     /// "typed argument schema registration".
     pub args_schema: RootSchema,
+    /// Non-null arguments allowed in a persisted user binding, if opted in.
+    pub binding_args_schema: Option<RootSchema>,
     /// A plain chord string for group 4's parser to consume, e.g.
     /// `"Ctrl+PgUp"`. Chord *parsing and resolution* is deliberately not
     /// this module's job — see `docs/ARCHITECTURE.md` §7 and the
@@ -137,6 +139,7 @@ impl CommandMeta {
             title,
             category,
             args_schema,
+            binding_args_schema: None,
             default_binding,
             description: None,
         }
@@ -146,6 +149,12 @@ impl CommandMeta {
     #[must_use]
     pub fn with_description(mut self, description: &'static str) -> Self {
         self.description = Some(description);
+        self
+    }
+
+    #[must_use]
+    pub fn with_binding_args<A: JsonSchema>(mut self) -> Self {
+        self.binding_args_schema = Some(SchemaGenerator::default().into_root_schema_for::<A>());
         self
     }
 }

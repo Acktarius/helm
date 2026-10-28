@@ -112,6 +112,7 @@ mod tests {
                 workspace,
                 registry,
                 Command::Execute {
+                    binding_chord: None,
                     id: "find.saved.save".to_owned(),
                     args: serde_json::json!({ "name": "Added", "criteria": { "name": "*.md" } }),
                 },

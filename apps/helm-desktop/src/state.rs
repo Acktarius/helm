@@ -613,15 +613,34 @@ impl ShellState {
         command: Command,
         f: impl FnOnce(&mut Workspace, &Registry<Workspace>, Command) -> T,
     ) -> T {
+        self.with_workspace_mut_inner(command, |workspace, registry, _, command| {
+            f(workspace, registry, command)
+        })
+    }
+
+    pub fn with_workspace_mut_keymap<T>(
+        &self,
+        command: Command,
+        f: impl FnOnce(&mut Workspace, &Registry<Workspace>, &Keymap, Command) -> T,
+    ) -> T {
+        self.with_workspace_mut_inner(command, f)
+    }
+
+    fn with_workspace_mut_inner<T>(
+        &self,
+        command: Command,
+        f: impl FnOnce(&mut Workspace, &Registry<Workspace>, &Keymap, Command) -> T,
+    ) -> T {
         let recompose_after = command_mutates_keymap(&command);
         let (result, pending) = {
             let mut inner = lock(&self.inner);
             let Inner {
                 workspace,
                 registry,
+                keymap,
                 ..
             } = &mut *inner;
-            let result = f(workspace, registry, command);
+            let result = f(workspace, registry, keymap, command);
             let pending = workspace.take_pending_executable_launch();
             (result, pending)
         };
@@ -1165,6 +1184,7 @@ mod tests {
         crate::bridge::dispatch(
             &state,
             helm_api::Command::Execute {
+                binding_chord: None,
                 id: "find.saved.save".to_owned(),
                 args: serde_json::json!({ "name": "Added", "criteria": { "name": "*.md" } }),
             },
@@ -1250,6 +1270,7 @@ mod tests {
         let add_error = crate::bridge::dispatch(
             &state,
             helm_api::Command::Execute {
+                binding_chord: None,
                 id: "hotlist.add".to_owned(),
                 args: serde_json::Value::Null,
             },
@@ -1776,6 +1797,7 @@ mod tests {
         crate::bridge::dispatch(
             &state,
             helm_api::Command::RebindKey {
+                args: None,
                 chord: chord.to_owned(),
                 command: "nav.parent".to_owned(),
             },
@@ -1848,6 +1870,7 @@ mod tests {
         crate::bridge::dispatch(
             &state,
             helm_api::Command::RebindKey {
+                args: None,
                 chord: chord.to_owned(),
                 command: "nav.parent".to_owned(),
             },
@@ -1902,6 +1925,7 @@ mod tests {
         crate::bridge::dispatch(
             &state,
             helm_api::Command::RebindKey {
+                args: None,
                 chord: chord.to_owned(),
                 command: "nav.parent".to_owned(),
             },
@@ -1943,6 +1967,7 @@ mod tests {
         crate::bridge::dispatch(
             &state,
             helm_api::Command::RebindKey {
+                args: None,
                 chord: chord.to_owned(),
                 command: "nav.parent".to_owned(),
             },

@@ -24,7 +24,7 @@ const TERMINAL_KEYMAP_TOML: &str = include_str!("terminal.toml");
 /// Same contract as [`super::load_keymap`]: malformed TOML, unparseable
 /// chord, or binding to an unregistered command id.
 pub fn terminal_keymap() -> Result<Keymap> {
-    load(TERMINAL_KEYMAP_TOML, &phase2a_commands())
+    load(TERMINAL_KEYMAP_TOML, &phase2a_commands()).map(Keymap::with_shipped_bindings)
 }
 
 /// Build the shipped default [`Keymap`] layered with the terminal variant:

@@ -363,6 +363,7 @@ fn discover_command_replaces_a_bounded_observable_snapshot_and_query_only_reads(
         &mut ws,
         &registry,
         Command::Execute {
+            binding_chord: None,
             id: "locations.discover".into(),
             args: json!({"timeout_ms": 17}),
         },

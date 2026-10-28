@@ -396,6 +396,7 @@ fn a_command_runs_while_the_shell_waits_on_an_event() {
         let outcome = Arc::clone(&outcome);
         std::thread::spawn(move || {
             let command = Command::Execute {
+                binding_chord: None,
                 id: "panel.switch".to_owned(),
                 args: serde_json::Value::Null,
             };

@@ -75,11 +75,15 @@ export class CoreCommandGateway {
     return this.#enqueue((raw) => raw(command));
   }
 
-  execute(id: string, args?: Record<string, unknown>): Promise<QueryResult | null> {
+  execute(id: string, args?: Record<string, unknown>, bindingChord?: string): Promise<QueryResult | null> {
     if ((id === "file.copy" || id === "file.move") && args?.destination == null) {
       return this.transfers.open(id === "file.copy" ? "Copy" : "Move");
     }
-    return trackStarting(id, this.dispatch({ Execute: { id, ...(args === undefined ? {} : { args }) } }));
+    return trackStarting(id, this.dispatch({ Execute: {
+      id,
+      ...(args === undefined ? {} : { args }),
+      ...(bindingChord === undefined ? {} : { binding_chord: bindingChord }),
+    } }));
   }
 
   addressed<C, W>(intent: AddressedCommand<C, W>): Promise<AddressedOutcome> {

@@ -61,7 +61,7 @@ describe("ChordResolver + file.trash", () => {
 
     const outcome = await resolver.feed(press("F8"));
 
-    expect(executeMock).toHaveBeenCalledWith("file.trash", undefined);
+    expect(executeMock).toHaveBeenCalledWith("file.trash", undefined, "F8");
     expect(outcome).toEqual({ kind: "needsConfirmation", id: "file.trash", target: TARGET });
   });
 
@@ -101,7 +101,7 @@ describe("ChordResolver + file.trash", () => {
 
     // Only the one unconfirmed attempt was dispatched; nothing confirmed.
     expect(executeMock).toHaveBeenCalledTimes(1);
-    expect(executeMock).toHaveBeenCalledWith("file.trash", undefined);
+    expect(executeMock).toHaveBeenCalledWith("file.trash", undefined, "F8");
   });
 
   it("executes file.trash with no prompt when core does not refuse (setting off)", async () => {

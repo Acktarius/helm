@@ -94,6 +94,7 @@ impl Fx {
             &mut self.ws,
             &self.registry,
             Command::Execute {
+                binding_chord: None,
                 id: id.into(),
                 args,
             },

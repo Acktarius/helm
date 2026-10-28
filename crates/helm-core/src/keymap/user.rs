@@ -150,7 +150,7 @@ impl UserOverrides {
     /// precisely so nothing outside this crate can construct a document that
     /// isn't genuinely an override set (see the module docs); a `pub`
     /// mutator would reopen that hole from a different angle. The only
-    /// caller is `crate::dispatch`'s `RebindKey` arm.
+    /// caller is the shared [`super::rebind_key`] write service.
     pub(crate) fn set_binding(&mut self, sequence: Vec<Chord>, binding: Binding) {
         let picker = self
             .0

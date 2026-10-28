@@ -42,6 +42,7 @@ mod tests {
         crate::bridge::dispatch(
             &state,
             Command::Execute {
+                binding_chord: None,
                 id: "hotlist.add".into(),
                 args: serde_json::Value::Null,
             },

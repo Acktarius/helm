@@ -110,6 +110,7 @@ fn undo_query_and_result_round_trip_through_the_socket_shape() {
 #[test]
 fn global_undo_uses_the_stable_no_argument_execute_shape() {
     let command = Command::Execute {
+        binding_chord: None,
         id: "file.undo".to_owned(),
         args: Value::Null,
     };

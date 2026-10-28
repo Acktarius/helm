@@ -109,6 +109,7 @@ fn opening_a_shell_never_writes_the_real_session_file() {
     state
         .with_workspace_mut(
             helm_api::Command::Execute {
+                binding_chord: None,
                 id: "tab.new".to_owned(),
                 args: serde_json::Value::Null,
             },

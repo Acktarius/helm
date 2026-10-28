@@ -127,6 +127,7 @@ impl Wire {
 
     fn execute(&mut self, id: &str, args: serde_json::Value) {
         self.send(Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         })
@@ -137,6 +138,7 @@ impl Wire {
     /// closed rather than panicking on the refusal.
     fn try_execute(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
         self.send(Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         })

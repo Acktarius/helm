@@ -753,6 +753,7 @@ fn execute_queue_resume_recovered_starts_the_named_recovered_job() {
     assert_eq!(wire.state(id), JobState::Queued);
 
     wire.send(Command::Execute {
+        binding_chord: None,
         id: "queue.resume_recovered".into(),
         args: serde_json::json!({ "job": id.get() }),
     })
@@ -805,6 +806,7 @@ fn execute_queue_resume_recovered_without_job_id_is_refused() {
     ] {
         let err = wire
             .send(Command::Execute {
+                binding_chord: None,
                 id: "queue.resume_recovered".into(),
                 args: bad.clone(),
             })

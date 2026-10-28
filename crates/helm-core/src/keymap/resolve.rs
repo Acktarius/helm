@@ -32,6 +32,9 @@ pub struct Binding {
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {
     bindings: HashMap<Vec<Chord>, Binding>,
+    /// Exact winning user rows, retained through layering even when their
+    /// arguments happen to equal a shipped binding's fixed arguments.
+    user_bindings: HashSet<Vec<Chord>>,
     /// The existing TOML grammar can bind a chord once in each scope.
     /// These entries never enter the workspace resolver or its audit.
     picker_bindings: HashMap<Vec<Chord>, Binding>,
@@ -72,12 +75,24 @@ impl Keymap {
         masked: HashSet<Vec<Chord>>,
     ) -> Self {
         let prefixes = derive_prefixes(&bindings);
+        let user_bindings = bindings.keys().cloned().collect();
         Self {
             bindings,
+            user_bindings,
             picker_bindings: HashMap::new(),
             masked,
             prefixes,
         }
+    }
+
+    pub(crate) fn with_shipped_bindings(mut self) -> Self {
+        self.user_bindings.clear();
+        self
+    }
+
+    /// Whether this effective row originated in an opaque user document.
+    pub fn binding_is_user(&self, sequence: &[Chord]) -> bool {
+        self.user_bindings.contains(sequence)
     }
 
     pub(crate) fn with_picker_bindings(mut self, bindings: HashMap<Vec<Chord>, Binding>) -> Self {
@@ -117,13 +132,22 @@ impl Keymap {
     /// why nothing outside `super::user` can build one from a `Keymap`.
     pub fn layered(base: &Keymap, variant: &Keymap) -> Keymap {
         let mut bindings = base.bindings.clone();
+        let mut user_bindings = base.user_bindings.clone();
         for chord in &variant.masked {
             bindings.remove(chord);
+            user_bindings.remove(chord);
         }
         for (chord, binding) in &variant.bindings {
             bindings.insert(chord.clone(), binding.clone());
+            if variant.binding_is_user(chord) {
+                user_bindings.insert(chord.clone());
+            } else {
+                user_bindings.remove(chord);
+            }
         }
-        Keymap::from_bindings(bindings, HashSet::new())
+        let mut effective = Keymap::from_bindings(bindings, HashSet::new());
+        effective.user_bindings = user_bindings;
+        effective
     }
 
     /// Start a fresh chord-resolution session against this map (Task 4.3).

@@ -164,8 +164,14 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
                 .map_err(ApiError::from)
         });
     }
-    if let Command::Execute { id, args } = &command {
+    if let Command::Execute {
+        id,
+        args,
+        binding_chord,
+    } = &command
+    {
         if id.starts_with("hotlist.") {
+            helm_core::normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?;
             let prepared =
                 state.with_workspace_mut(command.clone(), |workspace, registry, _| {
                     workspace
@@ -185,10 +191,11 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
             }
         }
     }
-    let (result, pending) = state.with_workspace_mut(command, |workspace, registry, command| {
-        let result = dispatch_in_workspace(workspace, registry, command);
-        (result, workspace.take_pending_executable_launch())
-    });
+    let (result, pending) =
+        state.with_workspace_mut_keymap(command, |workspace, registry, keymap, command| {
+            let result = dispatch_in_workspace(workspace, registry, keymap, command);
+            (result, workspace.take_pending_executable_launch())
+        });
     helm_core::merge_pending_executable_launch(result, pending)
 }
 
@@ -197,21 +204,23 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
 fn dispatch_in_workspace(
     workspace: &mut helm_core::Workspace,
     registry: &helm_core::Registry<helm_core::Workspace>,
+    keymap: &helm_core::Keymap,
     command: Command,
 ) -> BridgeResult<Option<QueryResult>> {
-    helm_core::handle_command(workspace, registry, command)
+    helm_core::handle_command_with_keymap(workspace, registry, keymap, command)
 }
 
 /// Forward the scoped loss command and report whether core changed its offer.
 /// The command handler owns the token check; both snapshots share its lock.
 pub(crate) fn clipboard_offer_lost(state: &ShellState, offer: u64) -> bool {
     let command = Command::Execute {
+        binding_chord: None,
         id: "file.clipboard_offer_lost".into(),
         args: serde_json::json!({"offer": offer}),
     };
-    state.with_workspace_mut(command, |workspace, registry, command| {
+    state.with_workspace_mut_keymap(command, |workspace, registry, keymap, command| {
         let before = workspace.clipboard_offer();
-        dispatch_in_workspace(workspace, registry, command).is_ok()
+        dispatch_in_workspace(workspace, registry, keymap, command).is_ok()
             && workspace.clipboard_offer() != before
     })
 }
@@ -225,6 +234,7 @@ pub(crate) fn install_networking_fixture(
 ) {
     state.with_workspace_mut(
         Command::Execute {
+            binding_chord: None,
             id: "locations.list".into(),
             args: serde_json::json!({}),
         },
@@ -244,6 +254,7 @@ pub(crate) fn observe_favorites(state: &ShellState) -> bool {
     let outcome = prepared.perform();
     state.with_workspace_mut(
         Command::Execute {
+            binding_chord: None,
             id: "hotlist.refresh".into(),
             args: serde_json::Value::Null,
         },
@@ -443,6 +454,39 @@ mod transfer_confirmation_tests;
 #[cfg(test)]
 mod tests {
     #[test]
+    fn malformed_binding_origin_refuses_intercepted_favorite_writes_before_work() {
+        let root = tempfile::tempdir().expect("root");
+        let stores = tempfile::tempdir().expect("stores");
+        let state = crate::test_support::open_isolated(root.path(), stores.path());
+        let favorite_path = state
+            .with_workspace(|ws, _, _| ws.hotlist_store().expect("favorites").path().to_path_buf());
+        let before_file = std::fs::read(&favorite_path).ok();
+        let before_jobs = super::ask(&state, helm_api::Query::Jobs).expect("jobs");
+        for args in [
+            serde_json::Value::Null,
+            serde_json::json!({"unexpected": true}),
+        ] {
+            let command = serde_json::from_value(serde_json::json!({"Execute":{
+                "id":"hotlist.add", "args":args, "binding_chord":"Ctrl+NotAKey"
+            }}))
+            .expect("wire");
+            let error = super::dispatch(&state, command)
+                .expect_err("origin must refuse before write preparation");
+            assert_eq!(error.kind, helm_api::ApiErrorKind::InvalidChord);
+            assert_eq!(error.target.as_deref(), Some("Ctrl+NotAKey"));
+            assert_eq!(std::fs::read(&favorite_path).ok(), before_file);
+            assert_eq!(
+                state.with_workspace(|ws, _, _| ws.hotlist().entries().len()),
+                0
+            );
+            assert_eq!(
+                super::ask(&state, helm_api::Query::Jobs).expect("jobs"),
+                before_jobs
+            );
+        }
+    }
+
+    #[test]
     fn desktop_refuses_terminal_pane_details_intent() {
         let root = tempfile::tempdir().expect("root");
         let stores = tempfile::tempdir().expect("stores");
@@ -460,6 +504,7 @@ mod tests {
         let error = super::dispatch(
             &state,
             helm_api::Command::Execute {
+                binding_chord: None,
                 id: "ui.pane_details_open".into(),
                 args: serde_json::Value::Null,
             },
@@ -664,6 +709,27 @@ mod tests {
         assert!(dispatches > 0, "the bridge must still dispatch commands");
     }
 
+    fn command_path_offenders(name: &str, code: &str) -> Vec<String> {
+        [
+            "helm_core::handle_command",
+            ".with_workspace_mut(",
+            ".with_workspace_mut_keymap(",
+        ]
+        .into_iter()
+        .filter(|door| code.contains(*door))
+        .map(|door| format!("{name} reaches `{door}`"))
+        .collect()
+    }
+
+    #[test]
+    fn mutable_keymap_gateway_is_a_guarded_command_door() {
+        let offenders = command_path_offenders("outside.rs", "state.with_workspace_mut_keymap(command, |workspace, registry, keymap, command| dispatch(workspace, registry, keymap, command))");
+        assert_eq!(
+            offenders,
+            ["outside.rs reaches `.with_workspace_mut_keymap(`"]
+        );
+    }
+
     /// The bridge is the *only* module in the crate that reaches the command
     /// path.
     ///
@@ -673,10 +739,8 @@ mod tests {
     /// `handle_command`, would be a second command path outside this thin
     /// forwarder.
     ///
-    /// So the property is stated over the whole crate. Two doors are checked
-    /// because a write needs either: `helm_core::handle_command`, and the
-    /// `&mut Workspace` that `with_workspace_mut` is the crate's only source
-    /// of.
+    /// So the property is stated over the whole crate: the command gateway
+    /// and both public mutable workspace accessors are checked.
     ///
     /// Rooted at `CARGO_MANIFEST_DIR` because the working directory differs
     /// between `cargo test` and some runners, and the tree is *walked* —
@@ -725,13 +789,8 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join("\n");
 
-                // `.with_workspace_mut(` rather than the bare name: `state.rs`
-                // *defines* it, and a definition is not a door.
-                for door in ["helm_core::handle_command", ".with_workspace_mut("] {
-                    if code.contains(door) {
-                        offenders.push(format!("{name} reaches `{door}`"));
-                    }
-                }
+                // Match accessor calls rather than definitions in state.rs.
+                offenders.extend(command_path_offenders(&name, &code));
             }
         }
 

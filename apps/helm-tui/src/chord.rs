@@ -29,6 +29,7 @@ pub fn chord_from_key(event: KeyEvent) -> Option<Chord> {
                 ctrl: modifiers.ctrl,
                 alt: modifiers.alt,
                 shift: true,
+                meta: modifiers.meta,
             },
             key,
         })
@@ -42,6 +43,12 @@ fn map_modifiers(bits: KeyModifiers) -> Modifiers {
         ctrl: bits.contains(KeyModifiers::CONTROL),
         alt: bits.contains(KeyModifiers::ALT),
         shift: false,
+        // Only distinguish what the terminal protocol actually delivered.
+        // Current startup does not request enhanced keyboard reporting, so
+        // a real Meta shortcut may be unavailable in this terminal session.
+        // Legacy terminal escape sequences commonly encode Meta as Alt;
+        // those remain Alt rather than inventing a distinct Meta event.
+        meta: bits.intersects(KeyModifiers::SUPER | KeyModifiers::META),
     }
 }
 
@@ -93,6 +100,23 @@ fn map_key(code: KeyCode) -> Option<Key> {
 mod tests {
     use super::*;
     use std::str::FromStr;
+
+    #[test]
+    fn distinguished_terminal_meta_is_not_alt_or_an_unmodified_key() {
+        for modifier in [KeyModifiers::META, KeyModifiers::SUPER] {
+            let chord = chord_from_key(KeyEvent::new(KeyCode::Char('h'), modifier)).expect("chord");
+            assert_eq!(chord.to_string(), "Meta+H");
+        }
+        let alt =
+            chord_from_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT)).expect("Alt");
+        assert_eq!(alt.to_string(), "Alt+H");
+        let combined = chord_from_key(KeyEvent::new(
+            KeyCode::Char('H'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::SUPER,
+        ))
+        .expect("combined modifiers");
+        assert_eq!(combined.to_string(), "Ctrl+Alt+Shift+Meta+H");
+    }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent {

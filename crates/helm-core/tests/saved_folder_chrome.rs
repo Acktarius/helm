@@ -227,6 +227,7 @@ fn saved_chrome_find_overlay_excludes_saved_underlying_directory_and_close_resto
             &mut workspace,
             &registry,
             helm_api::Command::Execute {
+                binding_chord: None,
                 id: id.into(),
                 args,
             },
@@ -238,6 +239,7 @@ fn saved_chrome_find_overlay_excludes_saved_underlying_directory_and_close_resto
         &mut workspace,
         &registry,
         helm_api::Command::Execute {
+            binding_chord: None,
             id: "find.close_results".into(),
             args: serde_json::Value::Null,
         },

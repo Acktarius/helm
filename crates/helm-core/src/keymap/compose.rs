@@ -144,6 +144,8 @@ pub struct ComposedKeymap {
     pub keymap: Keymap,
     /// Actionable reasons a configured layer was skipped.
     pub errors: Vec<KeymapConfigError>,
+    /// Scoped picker metadata from the same accepted user layer and variant.
+    pub picker_bindings: helm_api::FolderPickerBindings,
 }
 
 /// Compose the full keymap layer stack. See the module docs for the layer
@@ -352,9 +354,18 @@ fn compose_from_sources(
         }
     };
 
+    let picker_variant = if variant.is_some() {
+        KeymapVariant::Terminal
+    } else {
+        KeymapVariant::Base
+    };
+    let picker = super::picker::compose_picker(user.layer(), picker_variant)?;
+    let mut picker_bindings = super::picker::metadata(&picker);
+    super::picker::apply_variant(&mut picker_bindings, picker_variant);
     Ok(ComposedKeymap {
         keymap: compose(&default, preset.as_ref(), variant, user.layer()),
         errors,
+        picker_bindings,
     })
 }
 

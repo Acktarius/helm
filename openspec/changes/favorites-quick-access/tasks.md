@@ -29,17 +29,17 @@
 
 ## 3. Core keymap: binding-safe arguments, missing targets, preview and listing
 
-- [ ] 3.1 Add binding-safe argument metadata to the catalog, with `hotlist.go` allowing exactly `{ id }`. Verify with catalog snapshot and registry tests that refuse `name`, paths, modes and pane or tab IDs, and that leave every other command's argument-free rule unchanged.
-- [ ] 3.2 Extend `RebindKey` with optional `args`, validated against the binding-safe shape. Enforce the rebind-time favorite-existence check and the modifier-or-function-key chord guardrail. Verify with keymap-customization tests covering the `keymap.toml` round trip across a fresh load, unknown-ID and unavailable-store refusals that leave the file unchanged, reset restoring the lower layer, unbind, and old argument-free requests behaving as before.
+- [x] 3.1 Add binding-safe argument metadata to the catalog, with `hotlist.go` allowing exactly `{ id }`. Verify with catalog snapshot and registry tests that refuse `name`, paths, modes and pane or tab IDs, and that leave every other command's argument-free rule unchanged.
+- [x] 3.2 Extend `RebindKey` with optional `args`, validated against the binding-safe shape. Enforce the rebind-time favorite-existence check and the modifier-or-function-key chord guardrail. Verify with keymap-customization tests covering the `keymap.toml` round trip across a fresh load, unknown-ID and unavailable-store refusals that leave the file unchanged, reset restoring the lower layer, unbind, and old argument-free requests behaving as before.
 
   Implement the existing Ctrl/Alt/Meta guard through the shared chord grammar/display and existing desktop/TUI adapters; preserve non-Meta canonical strings, argument-free sequences and default maps; add failing core/adapter regressions and report terminal Meta delivery limits without new input infrastructure.
-- [ ] 3.3 Route a chord-dispatched `hotlist.go { id }` to the active pane's active tab, resolved once at dispatch. Verify with dispatch tests covering:
+- [x] 3.3 Route a chord-dispatched `hotlist.go { id }` to the active pane's active tab, resolved once at dispatch. Verify with dispatch tests covering:
   - navigation to the target;
   - a typed favorite-not-found error that names the chord, with no navigation, picker or lower-layer command;
   - needs-repair entering 8b's repair flow;
   - Undo of the removal reconnecting the chord.
-- [ ] 3.4 Implement the read-only binding preview over the desktop composition (default → preset → user) and the terminal composition (default → preset → terminal → user). It reports prefix shadowing, overlap with picker-scoped Alt+1…9, and a hook for the per-host OS-intercepted table. Also add the displaced-with-arguments details to `KeymapRebound`. Verify with tests showing Ctrl+F displacing quick filter in both compositions, F2 displacing the terminal queue panel only, Alt+2 overlapping another favorite's slot, and the preview leaving the overrides file byte-identical.
-- [ ] 3.5 Add `binding_details` to `Query::Commands`: arguments plus a favorite target of label and ID, missing, needs-repair or unavailable. Add bound chords to favorite records and quick-menu rows, and flag hand-edited bindings with unsupported arguments. Verify with tests on the Ctrl+D and favorite-chord listing, a store failure yielding unavailable, and an unchanged `bindings` chord list.
+- [x] 3.4 Implement the read-only binding preview over the desktop composition (default → preset → user) and the terminal composition (default → preset → terminal → user). It reports prefix shadowing, overlap with picker-scoped Alt+1…9, and a hook for the per-host OS-intercepted table. Also add the displaced-with-arguments details to `KeymapRebound`. Verify with tests showing Ctrl+F displacing quick filter in both compositions, F2 displacing the terminal queue panel only, Alt+2 overlapping another favorite's slot, and the preview leaving the overrides file byte-identical.
+- [x] 3.5 Add `binding_details` to `Query::Commands`: arguments plus a favorite target of label and ID, missing, needs-repair or unavailable. Add bound chords to favorite records and quick-menu rows, and flag hand-edited bindings with unsupported arguments. Verify with tests on the Ctrl+D and favorite-chord listing, a store failure yielding unavailable, and an unchanged `bindings` chord list.
 
 ## 4. API and helm-cli product loop
 

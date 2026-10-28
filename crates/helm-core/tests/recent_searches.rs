@@ -133,6 +133,7 @@ impl Wire {
 
     fn exec(&mut self, id: &str, args: Value) -> Result<Option<QueryResult>, ApiError> {
         self.command(Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         })

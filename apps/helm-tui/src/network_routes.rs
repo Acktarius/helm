@@ -171,6 +171,7 @@ impl App {
                     ws,
                     reg,
                     Command::Execute {
+                        binding_chord: None,
                         id: "locations.browse_network".into(),
                         args: serde_json::json!({"pane":pane}),
                     },
@@ -701,6 +702,7 @@ impl App {
         }
         let command = if let Some(mount) = row.mounts.first() {
             Command::Execute {
+                binding_chord: None,
                 id: if disconnect {
                     "locations.disconnect"
                 } else {
@@ -737,6 +739,7 @@ impl App {
             }
         } else if row.protocol == CatalogueProtocol::Smb && row.capabilities.connect_supported {
             Command::Execute {
+                binding_chord: None,
                 id: "locations.open_smb_assist".into(),
                 args: serde_json::json!({"host":row.host,"share":row.share,"pane":state.pane}),
             }
@@ -883,15 +886,18 @@ impl App {
                 return Some(FeedOutcome::Ignored);
             }
             KeyCode::Char('s') => Command::Execute {
+                binding_chord: None,
                 id: "locations.stop_discovery".into(),
                 args: serde_json::json!({"subscriber":discovery_subscriber(state.tab)}),
             },
             KeyCode::Char('r') => match &state.route {
                 PaneRoute::Server { host, .. } => Command::Execute {
+                    binding_chord: None,
                     id: "locations.browse_shares".into(),
                     args: serde_json::json!({"host":host,"request_id":state.server.as_ref().and_then(|server| server.browse.as_ref()).map_or(1,|browse| browse.request_id.saturating_add(1))}),
                 },
                 _ => Command::Execute {
+                    binding_chord: None,
                     id: "locations.refresh_discovery".into(),
                     args: serde_json::json!({"subscriber":discovery_subscriber(state.tab)}),
                 },
@@ -1053,7 +1059,7 @@ impl App {
                 KeyCode::Char(character) if matches!(event.modifiers,KeyModifiers::NONE|KeyModifiers::SHIFT)=>{if *share_focus {share.push(character);} else {host.push(character);}},
                 KeyCode::Backspace=>{if *share_focus {share.pop();} else {host.pop();}},
                 KeyCode::Enter=>{
-                    let command=if share.is_empty() {Command::NavigateRoute {pane:dialog.owner.pane,route:PaneRoute::Server {host:host.clone(),filter:String::new(),cursor:None}}} else {Command::Execute {id:"locations.open_smb_assist".into(),args:serde_json::json!({"host":host,"share":share,"pane":dialog.owner.pane})}};
+                    let command=if share.is_empty() {Command::NavigateRoute {pane:dialog.owner.pane,route:PaneRoute::Server {host:host.clone(),filter:String::new(),cursor:None}}} else {Command::Execute { binding_chord:None,id:"locations.open_smb_assist".into(),args:serde_json::json!({"host":host,"share":share,"pane":dialog.owner.pane})}};
                     outcome=self.network_command(&dialog.owner,command,false);close=matches!(outcome,FeedOutcome::Executed {..});
                 },
                 _=>{},
@@ -1061,7 +1067,7 @@ impl App {
             DialogKind::Mount {row,selected,disconnect} => match event.code {
                 KeyCode::Up => *selected=selected.saturating_sub(1),
                 KeyCode::Down => *selected=selected.saturating_add(1).min(row.mounts.len().saturating_sub(1)),
-                KeyCode::Enter => {if let Some(mount)=row.mounts.get(*selected) {outcome=self.network_command(&dialog.owner,Command::Execute {id:if *disconnect {"locations.disconnect"} else {"locations.open"}.into(),args:if *disconnect {serde_json::json!({"id":mount.location_id})} else {serde_json::json!({"id":mount.location_id,"pane":dialog.owner.pane})}},true);close=matches!(outcome,FeedOutcome::Executed {..});}},
+                KeyCode::Enter => {if let Some(mount)=row.mounts.get(*selected) {outcome=self.network_command(&dialog.owner,Command::Execute { binding_chord:None,id:if *disconnect {"locations.disconnect"} else {"locations.open"}.into(),args:if *disconnect {serde_json::json!({"id":mount.location_id})} else {serde_json::json!({"id":mount.location_id,"pane":dialog.owner.pane})}},true);close=matches!(outcome,FeedOutcome::Executed {..});}},
                 _ => {}
             },
             DialogKind::Actions {row,scroll,selected} => match event.code {
@@ -1078,8 +1084,8 @@ impl App {
                         0=>if let Some(row)=row {outcome=self.open_network_endpoint(&dialog.owner,row,false);close=matches!(outcome,FeedOutcome::Executed {..})||self.network_dialog.is_some();},
                         1=>if let Some(row)=row {if row.capabilities.browsable_server {outcome=self.network_command(&dialog.owner,Command::NavigateRoute {pane:dialog.owner.pane,route:PaneRoute::Server {host:row.host.clone(),filter:String::new(),cursor:None}},true);close=matches!(outcome,FeedOutcome::Executed {..});} else {outcome=self.record_outcome(FeedOutcome::Failed {message:row.capabilities.reason.clone().unwrap_or_else(||"Server browsing is unavailable for this endpoint.".into())});}},
                         2=>if let Some(row)=row {outcome=self.open_network_endpoint(&dialog.owner,row,true);close=matches!(outcome,FeedOutcome::Executed {..})||self.network_dialog.is_some();},
-                        3=>{let command=match &dialog.owner.route {PaneRoute::Server {host,..}=>Command::Execute {id:"locations.browse_shares".into(),args:serde_json::json!({"host":host,"request_id":dialog.owner.server.as_ref().and_then(|server|server.browse.as_ref()).map_or(1,|browse|browse.request_id.saturating_add(1))})},_=>Command::Execute {id:"locations.refresh_discovery".into(),args:serde_json::json!({"subscriber":discovery_subscriber(dialog.owner.tab)})}};outcome=self.network_command(&dialog.owner,command,false);close=matches!(outcome,FeedOutcome::Executed {..});},
-                        4=>{outcome=self.network_command(&dialog.owner,Command::Execute {id:"locations.stop_discovery".into(),args:serde_json::json!({"subscriber":discovery_subscriber(dialog.owner.tab)})},false);close=matches!(outcome,FeedOutcome::Executed {..});},
+                        3=>{let command=match &dialog.owner.route {PaneRoute::Server {host,..}=>Command::Execute { binding_chord:None,id:"locations.browse_shares".into(),args:serde_json::json!({"host":host,"request_id":dialog.owner.server.as_ref().and_then(|server|server.browse.as_ref()).map_or(1,|browse|browse.request_id.saturating_add(1))})},_=>Command::Execute { binding_chord:None,id:"locations.refresh_discovery".into(),args:serde_json::json!({"subscriber":discovery_subscriber(dialog.owner.tab)})}};outcome=self.network_command(&dialog.owner,command,false);close=matches!(outcome,FeedOutcome::Executed {..});},
+                        4=>{outcome=self.network_command(&dialog.owner,Command::Execute { binding_chord:None,id:"locations.stop_discovery".into(),args:serde_json::json!({"subscriber":discovery_subscriber(dialog.owner.tab)})},false);close=matches!(outcome,FeedOutcome::Executed {..});},
                         5=>{let host=match &dialog.owner.route {PaneRoute::Server {host,..}=>host.clone(),_=>String::new()};self.network_dialog=Some(NetworkDialog {owner:dialog.owner.clone(),kind:DialogKind::Manual {host,share:String::new(),share_focus:false}});close=true;},
                         6=>{outcome=self.enter_network_connections(ConnectionEntrance {pane:dialog.owner.pane,tab:dialog.owner.tab,route_generation:dialog.owner.route_generation,saved_id:None,source_route:dialog.owner.route.clone(),endpoint:row.clone()});close=matches!(outcome,FeedOutcome::Executed {..});},
                         _=>outcome=self.record_outcome(FeedOutcome::Failed {message:"TUI clipboard writer unavailable. Use terminal selection to copy the exact displayed address.".into()}),

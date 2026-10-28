@@ -135,6 +135,7 @@ fn exec(ws: &mut Workspace, registry: &Registry<Workspace>, id: &str, args: Valu
         ws,
         registry,
         Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },
@@ -154,6 +155,7 @@ fn exec_err(
         ws,
         registry,
         Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },

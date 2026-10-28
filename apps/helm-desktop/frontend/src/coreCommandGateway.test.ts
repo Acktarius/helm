@@ -3,6 +3,17 @@ import { describe, expect, it } from "vitest";
 import { CoreCommandGateway, type AddressedRefresh, type TransferIntent } from "./coreCommandGateway";
 import type { Command, PaneSide, WorkspaceSnapshot } from "./generated/api";
 
+it("preserves the supplied binding origin through the serialized gateway", async () => {
+  const sent: Command[] = [];
+  const gateway = new CoreCommandGateway(async command => { sent.push(command); return null; });
+  await gateway.execute("hotlist.go", { id: "saved" }, "Ctrl+K, Alt+J");
+  await gateway.execute("hotlist.go", { id: "saved" });
+  expect(sent).toEqual([
+    { Execute: { id: "hotlist.go", args: { id: "saved" }, binding_chord: "Ctrl+K, Alt+J" } },
+    { Execute: { id: "hotlist.go", args: { id: "saved" } } },
+  ]);
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;

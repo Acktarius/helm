@@ -153,6 +153,7 @@ fn exec(ws: &mut Workspace, registry: &Registry<Workspace>, id: &str, args: Valu
         ws,
         registry,
         helm_api::Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },
@@ -171,6 +172,7 @@ fn exec_err(
         ws,
         registry,
         helm_api::Command::Execute {
+            binding_chord: None,
             id: id.to_owned(),
             args,
         },
@@ -713,6 +715,7 @@ fn activate_executable_launch_runs_after_workspace_mutex_is_dropped() {
             &mut guard,
             &registry,
             helm_api::Command::Execute {
+                binding_chord: None,
                 id: "file.activate".to_owned(),
                 args: json!({}),
             },

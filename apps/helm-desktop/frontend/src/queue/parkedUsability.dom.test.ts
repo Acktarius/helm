@@ -44,7 +44,7 @@ it.each([false, true])("6.4 automatic presentation keeps pane keys usable and Es
     feed: (event) => resolver.feed(event), setPending: noop, onExecuted: noop, onNeedsName: noop, onNeedsRename: noop,
     onNeedsHotlist: noop, onFailed: noop, onUnbound: noop };
   await routeKeyDown({ key: "ArrowDown", target: pane, ctrlKey: false, shiftKey: false, altKey: false, preventDefault: noop }, deps);
-  expect(execute).toHaveBeenCalledWith("cursor.down", {});
+  expect(execute).toHaveBeenCalledWith("cursor.down", {}, "Down");
   const dismiss = host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss conflict card"]')!;
   dismiss.focus(); dismiss.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   expect(queue.focusedConflictId()).toBeNull(); expect(sent).toEqual([]); expect(queue.jobs()[0]).toBe(job);

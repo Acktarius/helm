@@ -57,6 +57,7 @@ impl Harness {
             &mut self.workspace,
             &self.registry,
             Command::Execute {
+                binding_chord: None,
                 id: "file.undo".to_owned(),
                 args: serde_json::Value::Null,
             },

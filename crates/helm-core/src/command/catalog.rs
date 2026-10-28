@@ -52,7 +52,7 @@ use super::args::{
     ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs,
     FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs,
     FindRefineArgs, FindSavedDeleteArgs, FindSavedRenameArgs, FindSavedSaveArgs, FindSetCursorArgs,
-    FindStartArgs, HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
+    FindStartArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
     LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
     RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
@@ -291,12 +291,15 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Hotlist,
             None,
         ),
-        CommandMeta::new::<HotlistTargetArgs>(
+        CommandMeta::new::<helm_api::HotlistGoCommandArgs>(
             CommandId::new("hotlist.go"),
             "Go to Favorite",
             Category::Hotlist,
             Some("Ctrl+D"),
-        ).with_description("Search Favorites & folders: bookmarks, hotlist, recent folders and open tabs; enter a path or choose where to open it."),
+        ).with_description("Search Favorites & folders: bookmarks, hotlist, recent folders and open tabs; enter a path or choose where to open it.")
+            .with_binding_args::<helm_api::FavoriteBindingArgs>(),
+        CommandMeta::new::<NoArgs>(CommandId::new("hotlist.quick_menu"), "Favorites Quick Menu", Category::Hotlist, None)
+            .with_description("Open the bookmarks menu: favorites, hotlist and recent folders."),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.edit"), "Edit Favorite", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.remove"), "Remove Favorite", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.reorder"), "Move Favorite", Category::Hotlist, None),

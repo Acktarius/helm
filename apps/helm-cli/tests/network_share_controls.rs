@@ -80,6 +80,7 @@ fn send(ws: &mut Workspace, id: &str, args: serde_json::Value) {
     helm_cli::execute_workspace_command(
         ws,
         Command::Execute {
+            binding_chord: None,
             id: id.into(),
             args,
         },
@@ -260,6 +261,7 @@ fn share_controls_browse_disconnect_and_keep_sibling_contents() {
     let refusal = helm_cli::execute_workspace_command(
         &mut ws,
         Command::Execute {
+            binding_chord: None,
             id: "locations.disconnect".into(),
             args: json!({"id":storage_id}),
         },
@@ -300,6 +302,7 @@ fn share_controls_browse_disconnect_and_keep_sibling_contents() {
     let denied = helm_cli::execute_workspace_command(
         &mut ws,
         Command::Execute {
+            binding_chord: None,
             id: "locations.disconnect".into(),
             args: json!({"id":storage_id}),
         },
@@ -394,6 +397,7 @@ fn share_controls_browse_disconnect_and_keep_sibling_contents() {
     let refused = helm_cli::execute_workspace_command(
         &mut ws,
         Command::Execute {
+            binding_chord: None,
             id: "file.copy".into(),
             args: serde_json::Value::Null,
         },
@@ -582,6 +586,7 @@ impl NetworkFixture {
         helm_cli::execute_workspace_command(
             &mut self.ws,
             Command::Execute {
+                binding_chord: None,
                 id: "locations.disconnect".into(),
                 args: json!({"id":id}),
             },

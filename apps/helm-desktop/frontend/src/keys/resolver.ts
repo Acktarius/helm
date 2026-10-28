@@ -110,7 +110,7 @@ export type FeedOutcome =
  * is state, and making it explicit is what stops it being smuggled into a
  * module-level variable that two panes would then share.
  */
-type MovementDispatch = CursorMovementDispatch;
+type MovementDispatch = CursorMovementDispatch & { bindingChord: string };
 
 interface QueuedMovement extends MovementDispatch {
   finish: (outcome: FeedOutcome) => void;
@@ -304,6 +304,7 @@ export class ChordResolver {
       return { kind: "unbound", sequence: unbound };
     }
 
+    const bindingChord = (candidate ?? [...this.#sequence, chord]).join(", ");
     this.#sequence = [];
     const { id, args } = resolution.Command;
     if (shellAction !== undefined && await shellAction(id)) {
@@ -345,12 +346,12 @@ export class ChordResolver {
       ) {
         return await this.#resolveAndExecute(chord, generation, holdKey, delivery, shellAction);
       }
-      const outcome = this.#queueOrExecuteMovement(movement, delivery?.repeat === true);
+      const outcome = this.#queueOrExecuteMovement({ ...movement, bindingChord }, delivery?.repeat === true);
       delivery?.release();
       return await outcome;
     }
     delivery?.release();
-    return await this.#executeResolved(id, record);
+    return await this.#executeResolved(id, record, undefined, true, bindingChord);
   }
 
   #clearHeldThrough(generation: number): void {
@@ -477,6 +478,7 @@ export class ChordResolver {
       movement.args,
       movement.rows,
       preview,
+      movement.bindingChord,
     );
     // A later keydown may already have been delivered while its shared core
     // resolution is still settling. Let every delivery reserved before this
@@ -498,12 +500,13 @@ export class ChordResolver {
     args: Record<string, unknown> | undefined,
     rows?: number,
     preview = true,
+    bindingChord?: string,
   ): Promise<FeedOutcome> {
     try {
       if (preview) {
         this.#onWillExecute?.(id, rows, false, undefined, paneFromArgs(args));
       }
-      await execute(id, args);
+      await execute(id, args, bindingChord);
       const pane = paneFromArgs(args);
       return {
         kind: "executed",
