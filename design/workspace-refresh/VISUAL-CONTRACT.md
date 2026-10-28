@@ -75,7 +75,7 @@ The approved [F2 change](../../openspec/changes/favorites-quick-access/proposal.
 adds interactions to the existing Favorites entrance. This section records the
 required states and current source design; it does not accept a capture or
 replace the immutable inputs above. Current native runtime and capture evidence
-is linked below. Technical suites and the [formal four-step loop](evidence/favorites-quick-access/execution-receipts/final-native-20261028T233404Z/e2e-results.json) are verified; independent whole-session review and human visual acceptance remain pending. Existing F1 evidence
+is linked below. Technical suites and the [formal four-step loop](evidence/favorites-quick-access/execution-receipts/final-native-20261028T233404Z/e2e-results.json) are verified. Independent whole-session technical review is complete with no findings; overall NOT READY (27/29 tasks), with human visual approval (5.7) and dependent completion (8.4) pending. The review does not accept appearance. Existing F1 evidence
 retains its own scope; F2 proposals and TestBackend cell captures are not
 canonical goldens.
 

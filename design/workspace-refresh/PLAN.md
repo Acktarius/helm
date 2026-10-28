@@ -91,8 +91,9 @@ schema change. See the [interaction contract](VISUAL-CONTRACT.md#favorites-quick
 [CLI/keymap reference](../../docs/running-helm.md#favorite-shortcuts) and
 [migration guide](../../docs/tc-migration.md#directory-hotlist-quick-access).
 
-**Status: technical suites and formal four-step e2e verified; independent
-whole-session review and human visual acceptance pending.** The [Linux desktop receipt](evidence/favorites-quick-access/linux-native/20261028T232959Z/runtime.json)
+**Status: technical suites, formal four-step e2e and independent technical
+review complete, no findings. Overall NOT READY: visual approval/finish pending
+(27/29 tasks).** The [Linux desktop receipt](evidence/favorites-quick-access/linux-native/20261028T232959Z/runtime.json)
 records the successful default 20-test F1/F2/toolbar run. The
 [Windows proposal receipt](evidence/favorites-quick-access/windows-ui/2026-10-28T21-06-00-312Z/results.json)
 records 54 captures and 13 passing checks; the separate
@@ -125,8 +126,10 @@ exist; 80/120-cell TestBackend captures remain reviewed proposals. The
 [formal four-step loop](evidence/favorites-quick-access/execution-receipts/final-native-20261028T233404Z/e2e-results.json)
 is GREEN. The [current-binary 1,000-favorite observation](evidence/favorites-quick-access/measurements/2026-10-28T23-34-12-212Z/results.json)
 records p95 open 67.3ms and view update 39.4ms against proposed targets, not gates.
-Technical suites and corrected frontend checks are verified; independent
-whole-session review and human visual acceptance remain pending. Raw failures,
+Technical suites and corrected frontend checks are verified. Independent
+whole-session technical review is complete with no findings or implementation
+blocker; its overall verdict remains NOT READY solely for unanswered human
+visual approval (5.7) and dependent completion (8.4). Raw failures,
 readiness corrections and exact executed bytes remain in the evidence. The
 [active tasks](../../openspec/changes/favorites-quick-access/tasks.md) remain
 authoritative for completion, and active F2 links remain until actual archive
