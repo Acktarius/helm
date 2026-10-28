@@ -1,7 +1,7 @@
 import type { TauriPage } from "@srsholmes/tauri-playwright";
-import {nativeDragInput} from "./nativeInput.ts";
+import {nativeDragInput, type NativeDwellReceipt} from "./nativeInput.ts";
 export interface DragModifiers {ctrlKey?: boolean; shiftKey?: boolean}
-const gestures = new WeakMap<TauriPage, {target: number[]; scale: number}>();
+const gestures = new WeakMap<TauriPage, {target: number[]; scale: number; shiftKey?: boolean; ctrlKey?: boolean}>();
 export async function beginInAppDrag(page: TauriPage, sourceSelector: string, targetSelector: string, modifiers: DragModifiers = {}): Promise<void> {
   const script = `JSON.stringify((() => {
     const point = selector => {
@@ -13,8 +13,35 @@ export async function beginInAppDrag(page: TauriPage, sourceSelector: string, ta
     return {source: point(${JSON.stringify(sourceSelector)}), target: point(${JSON.stringify(targetSelector)}), scale: window.devicePixelRatio};
   })())`;
   const geometry = JSON.parse(await page.evaluate<string>(script)) as {source: number[]; target: number[]; scale: number};
-  gestures.set(page, geometry);
-  await nativeDragInput({phase: "begin", ...geometry, ...modifiers});
+  gestures.set(page, {target: geometry.target, scale: geometry.scale, ...modifiers});
+  try { await nativeDragInput({phase: "begin", ...geometry, ...modifiers}); }
+  catch (error) { await endInAppDrag(page); throw error; }
+}
+/** Retain the held native button without sending any motion events. */
+export async function dwellInAppDrag(page: TauriPage, durationMs: number): Promise<NativeDwellReceipt> {
+  if (!gestures.has(page)) throw Error("No native drag gesture is active");
+  try {
+    const receipt = await nativeDragInput({phase: "dwell", durationMs});
+    if (!receipt) throw Error("Native dwell returned no timing receipt");
+    return receipt;
+  } catch (error) { await endInAppDrag(page); throw error; }
+}
+/** Resolve a newly opened waypoint while button 1 remains down. */
+export async function moveInAppDragTo(page: TauriPage, selector: string, modifiers: DragModifiers = {}): Promise<void> {
+  const gesture = gestures.get(page);
+  if (!gesture) throw Error("No native drag gesture is active");
+  try {
+    const geometry = JSON.parse(await page.evaluate<string>(`JSON.stringify((() => {
+      const element = document.querySelector(${JSON.stringify(selector)});
+      if (!(element instanceof HTMLElement)) throw Error("Native drag waypoint is unavailable");
+      const rect = element.getBoundingClientRect();
+      if (!rect.width || !rect.height) throw Error("Native drag waypoint is not visible");
+      return {target:[rect.left + rect.width / 2,rect.top + rect.height / 2],scale:window.devicePixelRatio};
+    })())`)) as {target: number[]; scale:number};
+    const next = {...gesture, ...geometry, ...modifiers};
+    await nativeDragInput({phase:"waypoint", ...next});
+    gestures.set(page,next);
+  } catch (error) { await endInAppDrag(page); throw error; }
 }
 export async function updateInAppDrag(page: TauriPage, modifiers: DragModifiers): Promise<void> {
   const gesture = gestures.get(page);
@@ -24,16 +51,20 @@ export async function updateInAppDrag(page: TauriPage, modifiers: DragModifiers)
 export async function dropInAppDrag(page: TauriPage, modifiers: DragModifiers = {}): Promise<void> {
   const gesture = gestures.get(page);
   if (gesture == null) throw Error("No native drag gesture is active");
-  await nativeDragInput({phase: "drop", ...gesture, ...modifiers});
-  gestures.delete(page);
+  try { await nativeDragInput({phase: "drop", ...gesture, ...modifiers}); }
+  catch (error) { await endInAppDrag(page); throw error; }
+  finally { gestures.delete(page); }
 }
 export async function endInAppDrag(page: TauriPage): Promise<void> {
+  if (!gestures.has(page)) return;
   await nativeDragInput({phase: "end"});
   gestures.delete(page);
 }
 export async function dragInApp(page: TauriPage, sourceSelector: string, targetSelector: string, modifiers: DragModifiers = {}): Promise<void> {
-  await beginInAppDrag(page, sourceSelector, targetSelector, modifiers);
-  await dropInAppDrag(page, modifiers);
+  try {
+    await beginInAppDrag(page, sourceSelector, targetSelector, modifiers);
+    await dropInAppDrag(page, modifiers);
+  } finally { await endInAppDrag(page); }
 }
 
 /** Navigate one pane through the row users see, then wait for its live breadcrumb. */

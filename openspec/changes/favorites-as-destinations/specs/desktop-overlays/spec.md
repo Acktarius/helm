@@ -43,6 +43,8 @@ The menu SHALL close:
 
 Opening and scrolling the menu SHALL perform no listing, metadata or network I/O. Hovering SHALL NOT navigate any pane or open any folder. An empty collection SHALL show that no favorites exist yet and that dropping one folder on Favorites saves it.
 
+During the mandatory 600 ms continuous control hover, the shell MAY privately prepare one cache-only page of 50 favorites. It SHALL publish no menu, rows or entry feedback before the spring fires. Leaving before opening or replacing the gesture SHALL discard that preparation; reentry SHALL start a new full dwell and fresh observation. A slow preparation SHALL use the ordinary loading state after the spring without duplicating its query. The prepared availability is advisory at query time; actual drop SHALL resolve the current stable favorite ID and validate before writing.
+
 #### Scenario: A held hover opens the menu
 - **WHEN** a drag rests over the toolbar Favorites control for 600 ms without moving
 - **THEN** the drop menu opens listing favorites in saved order with group sections

@@ -144,6 +144,39 @@ it("Copy selection here records the inactive right invoking pane, never active l
   expect(commands).toEqual([]);
 });
 
+it("bounds the picker menu to its clipping dialog and updates after content and viewport resizing", async () => {
+  let pickerTop = 94, menuBottom = 293;
+  let resized: (() => void) | undefined;
+  const observed: Element[] = [];
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resized = callback; }
+    observe(element: Element) { observed.push(element); } disconnect() {}
+  });
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains("favorites-picker")) return new DOMRect(38, pickerTop, 600, 308);
+    if (this.classList.contains("favorites-picker__menu")) return new DOMRect(346, menuBottom - 282, 280, 282);
+    return new DOMRect();
+  });
+  try {
+    disposers.push(render(() => createComponent(HotlistOverlay, { pane: "right", capture: Promise.resolve(context), onConfirm: () => {}, onCancel: () => {} }), host()));
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="More folder actions"]')!.click(); await settle();
+    const menu = document.querySelector<HTMLElement>('[aria-label="Folder actions"]')!;
+    expect(observed).toContain(document.querySelector(".favorites-picker__footer"));
+    const available = () => menu.style.getPropertyValue("--favorites-menu-available-height");
+    expect(available()).toBe(`${menuBottom - pickerTop}px`);
+    pickerTop = 124; menuBottom = 245;
+    resized!(); await settle();
+    expect(available()).toBe(`${menuBottom - pickerTop}px`);
+    pickerTop = 8; menuBottom = 412;
+    window.dispatchEvent(new Event("resize")); await settle();
+    expect(available()).toBe(`${menuBottom - pickerTop}px`);
+    expect([...menu.querySelectorAll("button")].map(button => button.textContent)).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^Copy selection here/), expect.stringMatching(/^Move selection here/), "Reload favorites",
+    ]));
+  } finally { rect.mockRestore(); }
+});
+
 it("typing a rename after visible suggestions removes them and Enter confirms report-v2.docx literally", async () => {
   await coreCommands.execute("file.copy"); mountTransfer(); await settle();
   const input = transferInput(); inputText(input, "archive"); await settle();

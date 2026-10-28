@@ -752,8 +752,79 @@ Use the returned capture number, rather than the example `1`; `Move` is also
 supported. Preparation captures the active chosen set and the inactive pane's
 directory. Its bounded summary includes the operation, item count and
 `total_bytes` (`null` means Unknown, including directories and symlinks).
-These queries submit no job and perform no writes. Confirmed submission and the
-transfer dialog are separate parts of the copy/move change.
+These queries submit no job and perform no writes. Confirm through
+`command-nowait {"ConfirmTransfer":{"capture":1,"destination":"/out/new-name","interpretation":"ExactPath"}}`
+only after reviewing the returned validation, substituting the actual capture,
+destination and interpretation. A refusal returns no job.
+
+### Favorites as transfer destinations
+
+Desktop and TUI offer favorites when an edited destination contains nonempty
+plain text. The unchanged prefill and explicit paths have no suggestions. No
+row is highlighted initially. Down then Enter, or a desktop pointer choice,
+fills the exact directory text without submitting; a separate confirmation is
+required. Literal Enter leaves input unchanged and uses the absolute-only
+parser: bare `archive` and `report-v2.docx` are refused. Escape closes suggestions
+first. Unavailable remotes carry a reason and never auto-connect. `@alias`
+syntax in this field is future F4 work, not supported here.
+
+The Favorites picker also offers Copy selection here / Move selection here,
+using the invoking pane even when inactive. Shared core metadata supplies the
+actions and live scoped bindings (F5/F6 by default); visible menu actions remain
+usable after rebinding. Cancel returns to the picker query and selected result;
+confirm closes both dialogs and focuses the invoking pane. Outside the picker,
+the ordinary global Copy/Move bindings apply. Keyboard Help already shows these
+picker-scoped bindings. TUI consumes the same core store and ranking.
+
+The following is the headless protocol used by
+[`favorite_destinations.rs`](../apps/helm-cli/tests/favorite_destinations.rs).
+Run a live `helm-cli workspace --root <source-directory> --queue <private-queue>
+--hotlist-store <private-hotlist.toml>`. Use an existing saved favorite and files
+matching `chosen-*`. Enter each directive separately and substitute values from
+the preceding responses: the favorite ID, the left active tab, its window's
+`source_id` and `generation`, and the resolved `editable_text`. The numeric IDs
+and `/out/` below are illustrative, not fixed runtime values.
+
+```text
+query hotlist {"offset":0,"len":50}
+query-api {"FolderSearch":{"query":{"mode":"destination","source":"favorites","generation":7,"text":"Archive","len":20}}}
+query-api {"ResolveTransferDestination":{"query":{"input":{"kind":"favorite","id":"saved-id"},"context":null,"generation":7}}}
+exec select.pattern {"pattern":"chosen-*"}
+query-api "Workspace"
+query-api {"ListWindow":{"tab":1,"offset":0,"len":50}}
+exec panel.switch
+query-api {"PrepareRecordedTransfer":{"operation":"Copy","source":{"kind":"pane","source":{"source_id":1,"pane":"left","tab":1,"generation":1,"fallback_index":null}},"destination":"/out/"}}
+query-api {"ValidateTransfer":{"capture":1,"destination":"/out/"}}
+query-api "Jobs"
+```
+
+Resolution returns `TransferDestination.destination`: require
+`availability.kind` = `available` before using `editable_text`. Preparation
+returns `TransferDraft` with a `capture`, count, byte summary and `origin` naming
+the left pane. The switch demonstrates that the recorded source can be inactive.
+Validate the actual capture and require `TransferValidation.refusal` = `null`
+and `interpretation` = `Directory`. A fresh private queue still answers
+`{"Jobs":[]}`: neither search, resolution, preparation nor validation submits.
+
+After review, confirm once, then poll the returned job ID:
+
+```text
+command-nowait {"ConfirmTransfer":{"capture":1,"destination":"/out/","interpretation":"Directory"}}
+query-api {"Job":{"job":1}}
+query-api "Jobs"
+```
+
+`TransferConfirmation.job` identifies the accepted job; it is `null` on refusal.
+Require a clean `Completed` state, exactly one new job, and exact destination
+bytes with original sources still present for Copy. `CompletedWithErrors` is
+not clean success. Use `Move` in preparation to request Move and verify source
+removal after success. Once recorded, changing pane focus, marks or navigation
+does not substitute a different set. To abandon instead, issue
+`query-api {"ReleaseTransfer":{"capture":1}}` with the actual capture; no job
+is created. See the [user guide](user-guide.md#favorites--folders-desktop) for
+the desktop Favorites drop menu and explicit folder-save offer, and the
+[native evidence](../design/workspace-refresh/evidence/favorites-as-destinations/README.md)
+for platform verification limits.
 
 Destination text accepts absolute logical paths and, on Windows, drive-rooted
 native paths. Dot and parent components are normalized; input is limited to

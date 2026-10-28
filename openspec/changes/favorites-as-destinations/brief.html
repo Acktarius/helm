@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:edaf9cf947c8b725 -->
+<!-- forge-brief-specs-hash:3e1ecaed32f348aa -->
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Favorites as copy and move destinations</title>
@@ -9,7 +9,7 @@
 <h2>How it works</h2><p>Choosing a destination records the source items and fills the existing transfer dialog. Confirming runs the normal operation engine. Cancelling leaves the source and queue unchanged. Search uses cached favorites; disconnected remote favorites explain that they must be opened first.</p>
 <pre>Choose favorite → record source items → review destination → confirm → transfer files
                                                     └→ cancel → no transfer</pre>
-<h2>What changes for you</h2><p>F5 then Enter keeps its existing meaning. Suggestions start without a highlighted row, so a rename is never silently replaced by a favorite. Picker F5/F6 act on the pane that opened the picker. Cancelling returns to the same picker query and selection.</p>
+<h2>What changes for you</h2><p>F5 then Enter keeps its existing meaning. Suggestions start without a highlighted row, so Enter keeps the text you typed. Existing full-path rules still apply: a bare filename is refused; a full destination path can rename a copied item. Choosing a suggestion fills the folder and still needs confirmation. Picker F5/F6 act on the pane that opened the picker. Cancelling returns to the same picker query and selection.</p>
 <h2>Risks and open questions</h2><p>Recorded sources must survive harmless listing changes without switching files. Favorite drops require confirmation even though ordinary pane drops submit directly. Native drag behavior needs Linux harness coverage and a recorded Windows check; unavailable platforms will be named explicitly. Visual captures need acceptance before any golden is created.</p>
 <h2>Out of scope</h2><p>No alias-path syntax, remote connection from the destination dialog, folder completion in that field, new favorite-store format, or new dependency.</p>
 <h2>Work overview</h2><ol><li>Reconcile completed foundations and freeze contracts (5 tasks).</li><li>Core destination search and resolution (2).</li><li>Recorded sources, confirmed submission and dropped-folder Add (3).</li><li>API and headless product loops (3).</li><li>Desktop destination suggestions (2).</li><li>Desktop picker actions and focus return (3).</li><li>Toolbar drop menu, handshake and save offer (4).</li><li>Terminal picker consumer (2).</li><li>Native and visual acceptance (4).</li><li>Documentation and discoverability (2).</li><li>Verification, measurements, review and archive (4).</li></ol>

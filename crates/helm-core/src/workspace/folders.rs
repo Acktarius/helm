@@ -781,6 +781,19 @@ mod destination_tests {
                 "live".into(),
                 super::super::folder_remotes::saved_identity(&saved, String::new()),
             );
+            // 11.2: the same saved-order page must observe the current mount,
+            // including a reconnect, without a per-row bridge query.
+            let page = workspace.hotlist_window(0, 50, None).expect("hotlist page");
+            let inline = serde_json::to_value(&page.entries[0]).expect("wire row");
+            assert_eq!(
+                inline["destination"]["target"],
+                serde_json::to_value(&target).expect("target")
+            );
+            assert_eq!(
+                inline["destination"]["editable_text"],
+                format!("{root}/deep{}", std::path::MAIN_SEPARATOR)
+            );
+            assert_eq!(inline["destination"]["availability"]["kind"], "available");
             assert!(matches!(
                 workspace.resolve_transfer_destination(helm_api::FolderDestinationArgs {
                     input: helm_api::FolderDestinationInput::SearchResult {

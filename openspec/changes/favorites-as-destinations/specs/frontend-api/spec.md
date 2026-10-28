@@ -26,6 +26,15 @@ Errors SHALL be typed: invalid limit, oversized query, unknown ID, stale result 
 - **WHEN** destination search or resolution is queried without a workspace
 - **THEN** dispatch returns typed `NoWorkspace`
 
+### Requirement: Bounded favorite pages carry cached destination observations
+Each emitted `HotlistEntry` SHALL carry an optional typed transfer destination computed by core from current in-memory favorite and mount/connection state. Core SHALL compute this data only for the emitted page, without provider, metadata, listing, store or network I/O. Existing Hotlist query shapes, bounds, saved order, groups and store-revision semantics SHALL remain unchanged; the persisted favorite record and store schema SHALL remain unchanged.
+
+The desktop drop menu SHALL make its 50-row page usable from that single Hotlist response without per-entry bridge queries. A legacy row without destination data SHALL decode as absent and SHALL be refused with an actionable matching-core message. Actual drop SHALL still resolve the current stable favorite ID and validate the confirmed transfer afresh.
+
+#### Scenario: One bounded page supplies current destination availability
+- **WHEN** the drop menu requests 50 favorites from a collection of 1,000, including after a cached remote mount changes
+- **THEN** one response contains the requested saved-order entries and their current typed destinations, no per-entry bridge calls or provider work occur, and no workspace or store state changes
+
 ### Requirement: A confirmed request submits its recorded source set
 The API SHALL let a confirmed transfer request carry its recorded source set together with the confirmed destination. The source set is either a pane chosen set recorded through the existing bounded capture, or explicitly dropped items. Core SHALL submit exactly those sources through the existing operation engine. Existing conflict, error, progress and undo semantics SHALL apply, and no new operation kind or queue path SHALL be introduced.
 

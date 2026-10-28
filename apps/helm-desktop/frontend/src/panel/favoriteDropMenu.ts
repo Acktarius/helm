@@ -14,6 +14,7 @@ export interface FavoriteDropMenuSnapshot {
   rows: FavoriteDropRow[]; groups: FavoriteGroup[];
   hoveredId: string | null;
 }
+type FavoriteDropPage = Pick<FavoriteDropMenuSnapshot, "offset" | "total" | "revision" | "rows" | "groups">;
 export function emptyFavoriteDropMenu(): FavoriteDropMenuSnapshot {
   return {open: false, loading: false, offset: 0, total: 0, rows: [], groups: [], hoveredId: null};
 }
@@ -29,6 +30,7 @@ export function clampFavoriteDropMenu(trigger: Rect, viewport: ViewportSize): Se
 export class FavoriteDropMenuController {
   state = emptyFavoriteDropMenu();
   #epoch = 0;
+  #prepared: {epoch: number; page: Promise<FavoriteDropPage>} | null = null;
   #gesture: number | null = null;
   #target: FavoriteDropTarget | null = null;
   #move = false;
@@ -56,6 +58,10 @@ export class FavoriteDropMenuController {
     if (this.#gesture !== gesture) { this.finish(); this.#gesture = gesture; }
     this.#target = target; this.#move = move; this.#x = x; this.#y = y;
     this.#hover.over(gesture, target);
+    if (!this.state.open) {
+      if (target?.kind === "control") this.#prepare();
+      else this.#discardPrepared();
+    }
     this.#markHovered();
     this.#feedback(); this.#updateEdge();
   }
@@ -107,40 +113,40 @@ export class FavoriteDropMenuController {
       this.#rehit();
     }
   }
+  #prepare(): void {
+    if (this.#prepared != null) return;
+    const epoch = ++this.#epoch, page = this.#readPage(0);
+    // Only the spring's load path may expose a preparation failure.
+    void page.catch(() => {});
+    this.#prepared = {epoch, page};
+  }
+  #discardPrepared(): void {
+    if (this.#prepared == null) return;
+    this.#epoch++; this.#prepared = null;
+  }
+  async #readPage(offset: number, revision?: string): Promise<FavoriteDropPage> {
+    const response = await this.deps.query({Hotlist: {offset, len: 50, expected_revision: revision}});
+    if (typeof response === "string" || !("Hotlist" in response)) throw new Error("Favorites could not be loaded. Try again.");
+    const page = response.Hotlist;
+    const rows: FavoriteDropRow[] = page.entries.slice(0, 50).map(entry => {
+      const destination = entry.destination ?? null;
+      return {entry, destination, reason: destination == null
+        ? "Destination data is unavailable. Restart Helm with the matching core and try again."
+        : destinationRefusal(destination)};
+    });
+    return {offset: page.offset, total: page.total, revision: page.revision, groups: page.groups, rows};
+  }
   async #load(offset: number, direction = 0): Promise<void> {
     if (!this.state.open || this.state.loading) return;
+    const prepared = offset === 0 && this.#prepared?.epoch === this.#epoch ? this.#prepared.page : null;
+    this.#prepared = null;
     const epoch = ++this.#epoch;
     const current = () => epoch === this.#epoch && this.state.open;
     this.#publish({...this.state, loading: true});
     try {
-      const response = await this.deps.query({Hotlist: {offset, len: 50, expected_revision: this.state.revision}});
+      const page = await (prepared ?? this.#readPage(offset, this.state.revision));
       if (!current()) return;
-      if (typeof response === "string" || !("Hotlist" in response)) throw new Error("Favorites could not be loaded. Try again.");
-      const page = response.Hotlist;
-      const rows: FavoriteDropRow[] = page.entries.slice(0, 50).map(entry => ({entry, destination: null, reason: "Checking destination…"}));
-      this.#publish({...this.state, offset: page.offset, total: page.total, revision: page.revision, groups: page.groups, rows});
-      let next = 0;
-      const resolve = async () => {
-        while (current() && next < rows.length) {
-          const index = next++, entry = rows[index]!.entry;
-          try {
-            const resolved = await this.deps.query({ResolveTransferDestination: {query: {generation: epoch, input: {kind: "favorite", id: entry.id}}}});
-            if (!current()) return;
-            if (typeof resolved === "string" || !("TransferDestination" in resolved)
-              || resolved.TransferDestination.generation !== epoch || resolved.TransferDestination.favorite_id !== entry.id) {
-              throw new Error("The favorite changed. Choose it again.");
-            }
-            const destination = resolved.TransferDestination.destination;
-            rows[index] = {entry, destination, reason: destinationRefusal(destination)};
-          } catch (error) {
-            if (!current()) return;
-            rows[index] = {entry, destination: null, reason: String(error)};
-          }
-        }
-      };
-      await Promise.all(Array.from({length: Math.min(4, rows.length)}, resolve));
-      if (!current()) return;
-      this.#publish({...this.state, rows: [...rows], loading: false});
+      this.#publish({...this.state, ...page, loading: false});
       if (this.#scroller != null && direction !== 0) this.#scroller.scrollTop = direction > 0 ? 0 : this.#scroller.scrollHeight;
       this.#feedback(); this.#updateEdge(); this.#rehit();
     } catch (error) {
@@ -148,7 +154,7 @@ export class FavoriteDropMenuController {
     }
   }
   #close(): void {
-    this.#epoch++; this.#stopEdge(); this.#target = null; this.#gesture = null;
+    this.#epoch++; this.#prepared = null; this.#stopEdge(); this.#target = null; this.#gesture = null;
     this.#publish(emptyFavoriteDropMenu()); this.deps.feedback(null);
   }
   finish(): void { this.#hover.finish(); this.#close(); }

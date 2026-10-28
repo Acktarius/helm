@@ -46,6 +46,25 @@ helm-cli keymap list
 | Ctrl+H | (often custom) | Toggle hidden files |
 | Alt+F5 | Pack | Pack to other pane |
 
+## Favorites as Copy/Move destinations
+
+TC users can keep treating **Ctrl+D** as the directory hotlist. Helm also offers
+favorites directly in the **F5** Copy / **F6** Move destination field on desktop
+and TUI: edit to a nonempty plain name, press **Down**, then **Enter** to fill
+the exact directory. No result is highlighted initially, and filling never
+starts a job; confirm again to submit. Bare Enter keeps the literal text and
+ordinary absolute-path validation, so `archive` or `report-v2.docx` alone is
+refused. Explicit paths and the unchanged initial destination do not open
+suggestions. `@alias` in this field is future F4 work.
+
+Inside Favorites & folders, **Copy selection here** / **Move selection here**
+(default F5/F6) use the pane that opened the picker, even when inactive, and
+open the same confirmation. Cancel restores the picker query and selected
+result; confirmation closes it and returns focus to that pane. Visible menu
+actions and Keyboard Help show live scoped bindings after a rebind. Outside
+the picker, the ordinary F5/F6 bindings still apply. Unavailable remote
+destinations show why and do not connect automatically.
+
 ## Deliberate deviations (§7.2)
 
 Inside the desktop Favorites picker, **Ctrl+Enter** means New tab and

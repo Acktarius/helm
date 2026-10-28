@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 9191
 expression: rendered
 ---
 {
@@ -8484,6 +8483,18 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "destination": {
+          "description": "Current cache-only observation for this emitted page row. A legacy core may omit it; callers must refuse destination actions until paired.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderTransferDestination"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "group_id": {

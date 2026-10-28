@@ -40,12 +40,14 @@ export async function nativeExternalDragInput(input: {
   await nativeDragInput({phase: "external", ...input});
 }
 
-export async function nativeDragInput(input: Record<string, unknown>): Promise<void> {
+export interface NativeDwellReceipt { requestedMs: number; elapsedMs: number }
+export async function nativeDragInput(input: Record<string, unknown>): Promise<NativeDwellReceipt | undefined> {
   if (process.platform !== "linux" || !process.env.DISPLAY || pid == null)
     throw new Error("Native drag tests require the running Linux/X11 Helm fixture and DISPLAY");
   if (input.phase === "begin" || input.phase === "external") dragging = true;
-  await run("/usr/bin/python3", [fileURLToPath(new URL("./nativePointer.py", import.meta.url)), JSON.stringify({pid, ...input})]);
+  const result = await run("/usr/bin/python3", [fileURLToPath(new URL("./nativePointer.py", import.meta.url)), JSON.stringify({pid, ...input})]);
   if (input.phase === "drop" || input.phase === "end") dragging = false;
+  return input.phase === "dwell" ? JSON.parse(result.stdout) as NativeDwellReceipt : undefined;
 }
 export async function releaseNativeDragInput(): Promise<void> {
   if (dragging) await nativeDragInput({phase: "end"});

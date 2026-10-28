@@ -7,7 +7,9 @@ import { FavoriteDropMenuController, emptyFavoriteDropMenu, clampFavoriteDropMen
 import { FavoriteDropMenu } from "./FavoriteDropMenuView";
 import { NativeDragController } from "./nativeDrag";
 const target = {kind: "local" as const, segments: [{kind: "text" as const, value: "archive"}]};
-const entries: HotlistEntry[] = Array.from({length: 103}, (_, i) => ({id: `stable-${i}`, name: `Favorite ${i}`, path: `/folder-${i}`, target, group_id: i < 2 ? "work" : null}));
+const entries: HotlistEntry[] = Array.from({length: 103}, (_, i) => ({id: `stable-${i}`, name: `Favorite ${i}`, path: `/folder-${i}`, target, group_id: i < 2 ? "work" : null,
+  destination: {target, display: `/resolved-stable-${i}`, editable_text: i === 1 ? null : `/resolved-stable-${i}/`,
+    availability: i === 1 ? {kind: "not_connected", connection_id: "saved", label: "Saved"} : {kind: "available"}}}));
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.useRealTimers(); });
 async function settle() { for (let i = 0; i < 100; i++) await Promise.resolve(); }
@@ -22,28 +24,22 @@ function fixture(options: {empty?: boolean; pending?: boolean} = {}) {
       return {Hotlist: {entries: all.slice(offset, offset + len), offset,
         total: all.length, groups: [{id: "work", name: "Work"}], revision: "rev-3", mutations_available: true}};
     }
-    if (typeof q !== "string" && "ResolveTransferDestination" in q) {
-      const args = q.ResolveTransferDestination.query;
-      const id = args.input.kind === "favorite" ? args.input.id : "unexpected";
-      return {TransferDestination: {generation: args.generation, favorite_id: id, destination: {target,
-        display: `/resolved-${id}`, editable_text: `/resolved-${id}/`,
-        availability: id === "stable-1" ? {kind: "not_connected"} : {kind: "available"}}}} as QueryResult;
-    }
     throw new Error(`Unexpected query ${JSON.stringify(q)}`);
   });
   const controller = new FavoriteDropMenuController({query, changed, feedback, message: vi.fn()});
   return {controller, queries, feedback, changed, release: (r: QueryResult) => release!(r)};
 }
-it("springs to saved-order pages of 50, resolving only visible ids, with typed copy/move/refusal feedback", async () => {
+it("springs to saved-order pages of 50 with inline typed copy/move/refusal feedback", async () => {
   vi.useFakeTimers(); const f = fixture();
   f.controller.hover(1, {kind: "control"}, false, 100, 50);
-  vi.advanceTimersByTime(599); expect(f.queries).toEqual([]);
+  vi.advanceTimersByTime(599); await settle(); expect(f.queries).toHaveLength(1);
+  expect(f.controller.state.open).toBe(false); expect(f.controller.state.rows).toEqual([]);
   vi.advanceTimersByTime(1); await settle();
   expect(f.queries[0]).toEqual({Hotlist: {offset: 0, len: 50, expected_revision: undefined}});
   expect(f.controller.state.rows.map(row => row.entry.id)).toEqual(entries.slice(0, 50).map(row => row.id));
   const resolved = f.queries.filter(q => typeof q !== "string" && "ResolveTransferDestination" in q);
-  expect(resolved).toHaveLength(50);
-  expect(resolved.map(q => (q as any).ResolveTransferDestination.query.input)).toEqual(entries.slice(0, 50).map(row => ({kind: "favorite", id: row.id})));
+  expect(resolved).toHaveLength(0);
+  expect(f.queries).toHaveLength(1);
   f.controller.hover(1, {kind: "favorite", id: entries[0]!.id}, false, 100, 100);
   expect(f.feedback).toHaveBeenLastCalledWith(`Copy to ${entries[0]!.name}…`);
   f.controller.hover(1, {kind: "favorite", id: entries[0]!.id}, true, 100, 100);
@@ -137,15 +133,14 @@ it.each(["drop", "end", "error", "dispose"] as const)("native %s closes the real
   await settle(); vi.advanceTimersByTime(1000); expect(f.controller.state.open).toBe(false);
   expect(f.queries).toHaveLength(1); expect(importFiles).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
 });
-it("bounds availability concurrency to4 and stops further cache queries after cancellation", async () => {
+it("discards a cancelled page before publishing inline availability", async () => {
   vi.useFakeTimers(); const pending: ((result: QueryResult) => void)[] = [];
-  const query = vi.fn(async (request: Query): Promise<QueryResult> => {
-    if (typeof request !== "string" && "Hotlist" in request) return {Hotlist: {entries: entries.slice(0, 50), groups: [], offset: 0, total: entries.length, revision: "rev", mutations_available: true}};
+  const query = vi.fn(async (): Promise<QueryResult> => {
     return new Promise(resolve => pending.push(resolve));
   });
   const controller = new FavoriteDropMenuController({query, changed: vi.fn(), feedback: vi.fn(), message: vi.fn()});
   controller.hover(1, {kind: "control"}, false, 0, 0); vi.advanceTimersByTime(600); await settle();
-  expect(pending).toHaveLength(4); controller.finish();
-  pending.forEach(resolve => resolve({TransferDestination: {generation: 1, favorite_id: "obsolete", destination: {target, display: "/obsolete", availability: {kind: "available"}}}}));
-  await settle(); expect(pending).toHaveLength(4); expect(controller.state.rows).toEqual([]);
+  expect(pending).toHaveLength(1); controller.finish();
+  pending[0]!({Hotlist: {entries: entries.slice(0, 50), groups: [], offset: 0, total: entries.length, revision: "rev", mutations_available: true}});
+  await settle(); expect(query).toHaveBeenCalledTimes(1); expect(controller.state.rows).toEqual([]);
 });

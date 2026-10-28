@@ -67,6 +67,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   let completionIssued = false, pathRead = 0, confirmed = false, alive = true, composing = false;
   let controller: FolderPickerController | undefined;
   let dialog: HTMLDialogElement | undefined, search: HTMLInputElement | undefined;
+  let menuElement: HTMLDivElement | undefined, footer: HTMLElement | undefined;
 
   const explicit = () => isExplicitFolderPath(text());
   const selectedRow = () => { state(); return controller?.selected() ?? null; };
@@ -149,7 +150,15 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
       dialog.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - bounds.width - 8)) + "px";
       dialog.style.top = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - bounds.height - 8)) + "px";
     } else { dialog.style.margin = "auto"; dialog.style.left = ""; dialog.style.top = ""; }
+    if (menu() && menuElement) {
+      // The shell clips descendants. Measure the space above the footer,
+      // rather than letting a short picker use half the entire viewport.
+      const top = Math.max(0, dialog.getBoundingClientRect().top + dialog.clientTop);
+      const bottom = Math.min(window.innerHeight, menuElement.getBoundingClientRect().bottom);
+      menuElement.style.setProperty("--favorites-menu-available-height", Math.max(0, bottom - top) + "px");
+    }
   }
+  createEffect(() => { if (menu()) queueMicrotask(position); });
   onMount(() => {
     dialog?.showModal(); search?.focus(); position();
     void loadPaletteCommands("hotlist.go").then(commands => {
@@ -161,6 +170,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     void onFavoritesInvalidated(() => { void controller?.refresh(); void refreshCurrent(); })
       .then(stop => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
     if (dialog) observer.observe(dialog);
+    if (footer) observer.observe(footer);
     onCleanup(() => { unlisten?.(); observer.disconnect(); window.removeEventListener("resize", position); });
   });
   onCleanup(() => {
@@ -406,7 +416,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             <Show when={selectedRow()?.favorite_id}><button type="button" class="favorites-picker__link" onClick={() => void manage(selectedRow()!.favorite_id!)}>Repair favorite…</button></Show>
           </Show></p></Show>
       </div>
-      <footer class="favorites-picker__footer">
+      <footer ref={footer} class="favorites-picker__footer">
         <Show when={feedback()}>{saved => <p class="favorites-picker__feedback" role="status" data-testid="favorite-saved">
           {saved().changed ? "Saved" : "Already saved"}<button type="button" class="favorites-picker__link" onClick={() => void manage(saved().record_id ?? undefined)}>Edit</button>
           <Show when={saved().undo_token}><button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void undo()}>Undo</button></Show></p>}</Show>
@@ -429,7 +439,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             <button type="button" class="shell-overlay__btn" aria-label="More folder actions" aria-expanded={menu()} disabled={busy() || !context()}
               onClick={() => setMenu(open => !open)}><Glyph path={phosphorPaths.caretDown} /></button></span>
         </div>
-        <Show when={menu()}><div class="favorites-picker__menu" aria-label="Folder actions">
+        <Show when={menu()}><div ref={menuElement} class="favorites-picker__menu" aria-label="Folder actions">
           <For each={[["Copy", "Copy selection here…"], ["Move", "Move selection here…"]] as const}>{([operation, label]) =>
             <button type="button" disabled={busy() || state().loading || !!transferReason()} title={transferReason() ?? undefined}
               aria-describedby={transferReason() ? "picker-transfer-reason" : undefined}

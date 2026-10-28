@@ -122,6 +122,16 @@ in the other pane, Copy path and explicit switching to an existing tab.
 An Open tabs result switches to the exact named tab. These dialog keys stay
 inside the picker; your live Ctrl+D binding appears in its footer.
 
+The same result menu offers **Copy selection here** and **Move selection here**
+(default **F5** / **F6** while the picker owns input). These use the chosen files
+from the pane that opened the picker, even if that pane is inactive. Choosing
+an action records that set and opens the ordinary transfer confirmation; it
+does not navigate either pane or start a job. Cancel returns to the same picker
+query and selected result. Confirm closes both dialogs and focuses the invoking
+pane. The menu and its live shortcut hints remain usable after rebinding; outside
+the picker, F5/F6 keep their ordinary Copy/Move meaning. The TUI picker uses the
+same core favorites and actions, with no separate store or ranking.
+
 Paste a full native folder path, `~/…`, `./…` or `../…`; relative paths use
 the invoking folder. **Tab** accepts an offered local folder completion and
 otherwise moves focus. Remote addresses connect only on explicit Open.
@@ -151,6 +161,23 @@ recent folders**, or disabling recording in **Settings → General**, clears
 them without changing favorites or tab history. An unreadable favorite store
 keeps the last valid cache and disables writes until **Reload favorites** succeeds.
 See [Favorites storage](favorites-store.md) for migration, limits and rollback.
+
+On desktop, hold a file drag over the toolbar's **Favorites** control for
+**600 ms**, then move onto an available favorite and release. This opens a
+transfer confirmation for that directory. A Helm drag requests Move when Shift
+is held without Ctrl; Ctrl wins and requests Copy. An external drag always
+requests Copy, including with Shift. The OS handoff never deletes sources;
+Helm performs the job only after confirmation. Unavailable remote favorites
+show their reason and never connect automatically.
+
+Dropping exactly one folder on the Favorites control offers **Save folder as
+favorite?** instead. Review the offer and choose **Save** explicitly; Cancel
+leaves the store unchanged. An existing target is revealed rather than duplicated, and
+**Saved**, **Edit** and **Undo** appear after persistence. A remote folder uses
+the ordinary Save connection flow when needed. See the
+[native evidence](../design/workspace-refresh/evidence/favorites-as-destinations/README.md)
+for platform verification limits; Windows physical drag and macOS remain
+unverified.
 
 The window's own titlebar, minimise, maximise and close remain the ones your
 operating system draws. Helm does not paint its own.
@@ -276,7 +303,23 @@ Use an absolute Helm path, or on Windows a drive-rooted path such as
 environment variables are not expanded. Use the path of an already mounted
 location. Directory symlink destinations are refused rather than followed.
 
-The request captures the chosen files when it opens. A changed selection,
+### Favorites in the destination field
+
+On desktop and TUI, editing the Copy/Move destination to nonempty plain text
+such as `archive` offers matching favorites. The initial other-pane path and
+explicit paths show no suggestions. No result starts highlighted: **Down**
+then **Enter**, or a pointer choice on desktop, fills the favorite's exact
+directory path. It never submits; review the filled path and confirm separately.
+**Escape** closes the suggestion list first. Unavailable remotes show a reason
+and cannot be chosen; suggestions never connect them automatically.
+
+Pressing Enter without a highlighted suggestion preserves the literal input
+and uses ordinary validation. Bare `archive` and `report-v2.docx` are therefore
+refused by the absolute-only parser; they are not silently expanded into a
+favorite or a new name. Use a full absolute path to rename one item at the
+destination. `@alias` syntax is future F4 work and is not supported in this field.
+
+An ordinary pane F5/F6 request captures the chosen files when it opens. A changed selection,
 source listing or mount can make that capture stale; cancel and reopen to
 choose again. If the destination's meaning changes after it was checked, from
 **Exact path** to **Directory** or the reverse, the first confirmation refuses
@@ -288,7 +331,7 @@ focus to the invoking surface. Initial focus is in the destination field; Tab
 and Shift+Tab reach the actions. Confirmation creates exactly one job; Escape
 leaves no job, queue entry or partial destination. In the TUI,
 use Left/Right, Home/End, Backspace/Delete to edit, and Ctrl+U to clear the path.
-Other jobs keep running while the request is open. Desktop drop and paste
+Other jobs keep running while the request is open. Desktop pane drops and paste
 transfers retain their direct submission behavior.
 
 Both delete confirmations can be turned off independently in Settings → General
@@ -301,8 +344,9 @@ On desktop, drag a rendered file or directory row to the opposite pane's current
 directory. Normal and Ctrl-modified drops copy; Shift-modified drops move, and
 Ctrl wins when both are held. An existing selection wins over the dragged row.
 When the selection is empty, the dragged row is used. F5/F6 open an editable
-transfer request dialog and start only after confirmation. Drag and drop submit
-directly without opening that dialog.
+transfer request dialog and start only after confirmation. For pane targets:
+Drag and drop submit directly without opening that dialog. Favorites targets
+use the confirmation flow described above.
 
 A drop on a real child directory row targets that child; background or an
 ordinary file row targets the pane's current directory. The `..` parent row
@@ -880,6 +924,10 @@ confirmation.
 command registry and keymap. It includes every command, all alternate bindings and
 unbound commands. A binding changed in Settings appears when you close and
 reopen Help; there is no separate shortcut list that can drift.
+
+Its **Favorites & folders picker** section shows the live scoped Copy selection
+here / Move selection here bindings (F5/F6 by default). They apply only while
+the picker owns keyboard input, separately from the ordinary workspace actions.
 
 Help leads with the action name and its keys:
 

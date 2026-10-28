@@ -582,6 +582,7 @@ impl Workspace {
                 group_id: record.group_id.clone(),
                 alias: record.alias.clone(),
                 quick_key: record.quick_key,
+                destination: Some(self.cached_transfer_destination(&record.target)),
             });
         }
         Ok(HotlistWindow {

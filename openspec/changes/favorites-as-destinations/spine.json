@@ -4,12 +4,12 @@
   "rows": [
     {
       "capability": "Cache-only favorite destination search and resolution",
-      "library": "crates/helm-core/src/workspace/folders.rs and folder_navigation.rs",
+      "library": "crates/helm-core/src/workspace/folders.rs, folder_navigation.rs and folder_remotes.rs",
       "runtimeOwner": "dispatch::handle_query: FolderSearch to Workspace::folder_search; ResolveTransferDestination to Workspace::resolve_transfer_destination; existing helm-cli workspace query-api transport",
       "writes": "Bounded serialized destination observations, no workspace or provider effects",
       "reads": "In-memory favorites, cached OS SMB identity/access and current SFTP mount identity",
       "uiConsumer": "Desktop TransferRequestDialog/TransferRequests and TUI App.refresh_transfer_suggestions/choose_transfer_suggestion issue shared destination-mode search/resolution; choices fill literal editable text only",
-      "evidence": "Core destination search/resolution counter tests and actual CLI byte/refusal loops; desktop scoped key/race tests; current release TUI PTY suggestion/literal/absolute-rename journeys pass with exact bytes and zero pre-confirmation submissions. Real desktop native acceptance remains pending9."
+      "evidence": "Core destination search/resolution zero-provider counters and actual CLI byte/refusal loops; desktop scoped key/race tests; release TUI PTY suggestion/literal/absolute-rename journeys with exact bytes and zero pre-confirmation submissions. Real Linux WebKitGTK field choice and trusted literal Enter pass; Windows WebView2 ordinary UI proves literal refusal, fill-only exact native path and a clean byte-checked Copy. Whole-change four-step run and measured 1000-favorite budgets remain pending11."
     },
     {
       "capability": "Confirmed frozen-source picker and favorite-drop transfers",
@@ -18,7 +18,7 @@
       "writes": "One confirmed copy/move job and exact destination bytes, zero jobs before confirmation",
       "reads": "Captured invoking-pane entries or validated dropped paths and destination text",
       "uiConsumer": "Desktop HotlistOverlay.transferHere/FavoriteDropTransfers use TransferRequests.openRecorded; native/pointer threshold capture and authenticated drag_claim hand off exact sources. TUI App.open_favorite_transfer records the invoking pane's current FileSource at action, keeps picker on cancel and focuses source on acceptance",
-      "evidence": "Core recorded/native-export tests and actual CLI byte/refusal loops; desktop ownership/COM identity and handoff guards; current release TUI Copy/Move/Escape/rebind journeys assert durable Completed while TUI owns queue, exact bytes and zero pre-confirmation submissions. Linux desktop compilation is proven; real desktop native loops remain pending9."
+      "evidence": "Core recorded/native-export tests, CLI byte/refusal loops and release TUI Copy/Move/Escape/rebind durable outcomes. Actual Linux XTest authenticates internal Shift-Move through matching drag IDs and exact Completed bytes; foreign Shift drops finish Copy with data-delete zero, and Cancel creates no job/write. Physical picker Copy/Move from inactive right pane, cancellation/search focus, native F5/F6 and invoking-pane focus pass. GTK context and clipped-menu regressions each failed before correction and pass with unchanged expectations. Windows native OLE remains a pending human check; ordinary CDP input does not prove it."
     },
     {
       "capability": "One dropped folder offers an ordinary persisted favorite Add",
@@ -27,7 +27,7 @@
       "writes": "hotlist.toml only after explicit Save, unchanged on refusal/cancel",
       "reads": "Captured listed folder kind or one external metadata read off workspace lock",
       "uiConsumer": "App FavoriteDropTransfers.controlDrop calls DroppedFavoriteOffer; DroppedFavoriteOverlay renders pending status, typed folder-only Save and ordinary remote Save connection. Draft and source ownership are independent",
-      "evidence": "Core dropped_favorite_folder.rs and desktop dropped_favorite_tests.rs prove persisted Add, duplicate, Undo, refusal, retry and off-lock cancellation; CLI refuses dropped files unchanged. Actual frontend controller/rendered tests prove intent fences, delayed pending, Save focus, persistence feedback and retries. Real native save/restart remains pending9.2."
+      "evidence": "Core dropped_favorite_folder.rs and desktop dropped_favorite_tests.rs prove persisted Add, duplicate, Undo, refusal, retry and off-lock cancellation; CLI refuses dropped files unchanged. Frontend tests prove intent fences, delayed pending, Save focus, persistence feedback and retries. Actual Linux XTest proves offer cancellation, explicit Save, a complete process restart, persisted favorite and duplicate reveal without another write. Windows human Save check remains pending."
     },
     {
       "capability": "Live picker-scoped transfer shortcuts without global binding leakage",
@@ -36,7 +36,7 @@
       "writes": "Existing keymap.toml format only after explicit valid mutation; no write or file read during metadata observation",
       "reads": "Hydrated typed overrides, shipped picker defaults and scope conflict rules",
       "uiConsumer": "Desktop picker sequence router/Keyboard Help and TUI scoped picker sequence dispatcher use live shared hints, preserving global F5/F6 outside the picker",
-      "evidence": "Core keymap audit and actual CLI persistence/global resolution; desktop key/hint/lifecycle/boundary tests. TUI unit/control and release PTY prove persisted Ctrl+K/C sequence, F5 disabled after rebind and ordinary global F5 absolute rename. Real desktop native F5/F6 acceptance remains pending9."
+      "evidence": "Core keymap audit, actual CLI persistence/global resolution and desktop key/hint/lifecycle/boundary tests. TUI unit/control and release PTY prove persisted Ctrl+K/C sequence, F5 disabled after rebind and ordinary global F5 absolute rename. Actual Linux XTest picker F5/F6 open the correct invoking-right request and complete exact Copy/Move without reload; cancellation restores search focus and confirmation restores the right pane."
     },
     {
       "capability": "Spring-loaded bounded Favorites drop menu over cached observations",
@@ -44,8 +44,8 @@
       "runtimeOwner": "App nativeDropTarget resolves both NativeDragController and PointerDrag targets; FavoriteDropMenuController owns elapsed spring/grace, bounded pages and physical edge scrolling",
       "writes": "Transient drag feedback and a page of UI rows; hover creates no job, navigation, connection or favorite mutation",
       "reads": "Paged Hotlist saved order/groups and cache-only visible favorite destination resolutions",
-      "uiConsumer": "Existing toolbar Favorites control and passive drop menu with stable favorite IDs and typed refusal feedback",
-      "evidence": "Stepped-clock and actual component tests prove spring/grace, edge pages, cleanup and stale reply fences. Core folder_destination_search.rs decodes the exact menu query composition and counts zero provider calls with unchanged workspace/connection/store state; a real metadata mutation made its guard fail. Native waypoint and performance acceptance remain pending9/11.2."
+      "uiConsumer": "Existing toolbar Favorites control and passive drop menu with stable favorite IDs and typed refusal feedback; picker menu bounds are measured within its clipping dialog with internal scrolling",
+      "evidence": "Stepped-clock/component tests prove spring/grace, edge pages, cleanup and stale replies. Core folder_destination_search.rs decodes the exact menu query composition with zero provider calls and unchanged workspace/connection/store; a real metadata mutation made the guard fail. Actual Linux XTest proves stationary spring, early crossing, cleanup, live destination feedback and non-deleting handoff. Twenty raw captures cover five states in both themes/sizes, with nested action hit-tests, real wheel reachability and stacked-request geometry. Human visual acceptance and 1000-favorite timing remain pending."
     }
   ]
 }

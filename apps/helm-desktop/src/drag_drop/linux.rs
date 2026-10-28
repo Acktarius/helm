@@ -11,6 +11,7 @@ struct Outgoing {
     source: Arc<Source>,
     uris: String,
     context: gdk::DragContext,
+    widget: gtk::Widget,
 }
 struct Incoming {
     id: u64,
@@ -44,10 +45,12 @@ fn motion(
     }
     NATIVE.with(|state| {
         let mut state = state.borrow_mut();
-        let own = state
-            .outgoing
-            .as_ref()
-            .filter(|out| out.context == *context);
+        // GTK creates a destination context even for a same-application drag.
+        // Bind it to this active source through GTK's source widget and window.
+        let own = state.outgoing.as_ref().filter(|out| {
+            context.drag_get_source_widget().as_ref() == Some(&out.widget)
+                && context.source_window() == out.context.source_window()
+        });
         let source = own.map(|out| (out.source.id, out.source.pane));
         if state
             .incoming
@@ -289,6 +292,7 @@ pub(super) fn start(window: WebviewWindow, source: Arc<Source>, x: f64, y: f64) 
                         source: source.clone(),
                         uris,
                         context,
+                        widget: widget.clone().upcast(),
                     })
                 });
                 Ok::<_, String>(())

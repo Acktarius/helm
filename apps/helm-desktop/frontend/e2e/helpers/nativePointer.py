@@ -116,7 +116,16 @@ try:
             time.sleep(.025)
         time.sleep(.2)
         keep_down = True
-    elif phase == "over":
+    elif phase == "dwell":
+        duration = args["durationMs"]
+        if not isinstance(duration, (int, float)) or not 0 <= duration <= 10000:
+            raise ValueError("Native dwell must be between 0 and 10000 ms")
+        # No motion, modifier or button events: this proves elapsed hover.
+        started = time.monotonic()
+        time.sleep(duration / 1000)
+        print(json.dumps({"requestedMs": duration, "elapsedMs": (time.monotonic() - started) * 1000}))
+        keep_down = True
+    elif phase in ("over", "waypoint"):
         modifiers()
         move([args["target"][0] + 1, args["target"][1]])
         move(args["target"])

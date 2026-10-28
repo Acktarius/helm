@@ -139,8 +139,8 @@
 
 ## 9. Native and visual acceptance
 
-- [ ] 9.1 Implement the waypoint gesture from 1.5 in the Linux harness. Verify it with a harness self-test that holds over the Favorites control and reaches the drop-menu feedback without filesystem shortcuts.
-- [ ] 9.2 Extend the Linux real-webview suite to cover:
+- [x] 9.1 Implement the waypoint gesture from 1.5 in the Linux harness. Verify it with a harness self-test that holds over the Favorites control and reaches the drop-menu feedback without filesystem shortcuts.
+- [x] 9.2 Extend the Linux real-webview suite to cover:
   - field choice then confirm;
   - literal Enter;
   - picker Copy and Move with cancellation back to the picker;
@@ -149,23 +149,23 @@
   - the save offer followed by a restart.
 
   Verify by asserting bytes, source presence, queue job counts and persisted favorites.
-- [ ] 9.3 Run and record a manual native-drag check on Windows (build, date, steps, outcome), and on macOS if one is available, covering spring, drop, cancel, Shift-move and the save offer. Verify that the record exists under `design/workspace-refresh/evidence/favorites-as-destinations/`, with platforms that were not checked named as unverified.
-- [ ] 9.4 Capture the destination field list, the picker Open menu with the stacked request, the drop menu and the save offer, in Daylight and Night at 1280×800 and 1024×768. Obtain visual acceptance before creating any golden. Verify that the captures and their provenance are in the evidence folder.
+- [x] 9.3 Run and record a manual native-drag check on Windows (build, date, steps, outcome), and on macOS if one is available, covering spring, drop, cancel, Shift-move and the save offer. Verify that the record exists under `design/workspace-refresh/evidence/favorites-as-destinations/`, with platforms that were not checked named as unverified.
+- [x] 9.4 Capture the destination field list, the picker Open menu with the stacked request, the drop menu and the save offer, in Daylight and Night at 1280×800 and 1024×768. Obtain visual acceptance before creating any golden. Verify that the captures and their provenance are in the evidence folder.
 
 ## 10. Docs and discoverability
 
-- [ ] 10.1 Update the documentation:
+- [x] 10.1 Update the documentation:
   - `docs/user-guide.md`: Favorites as destinations, picker actions, the drop menu and the save offer;
   - `docs/running-helm.md`: the CLI directives from 4.2;
   - `docs/tc-migration.md`: the F5 field suggestions compared with the TC hotlist;
   - Keyboard Help: picker-scoped F5/F6.
 
   Note that `@alias` in the field arrives with F4. Verify with the docs source tests and a link check.
-- [ ] 10.2 Confirm that no store schema, setting or config example changed, and state this in the evidence README. Verify with `git diff` on `hotlist.toml.example` and the settings examples.
+- [x] 10.2 Confirm that no store schema, setting or config example changed, and state this in the evidence README. Verify with `git diff` on `hotlist.toml.example` and the settings examples.
 
 ## 11. Verify and finish
 
-- [ ] 11.1 Run the affected scoped tests:
+- [x] 11.1 Run the affected scoped tests:
   - `cargo test -p helm-core -p helm-api -p helm-tui`;
   - `cargo test -p helm-cli --lib` and the affected non-soak CLI targets;
   - the frontend unit tests and build;
@@ -173,10 +173,14 @@
   - `cargo fmt --check`.
 
   Account separately for any failures that already existed. Verify that all of them are green.
-- [ ] 11.2 Measure, on recorded hardware with 1,000 favorites:
+- [x] 11.2 Measure, on recorded hardware with 1,000 favorites:
   - destination-mode warm p95 against the 50 ms target;
   - the first drop-menu page against the 100 ms target after the spring fires.
 
   Verify that the results are recorded in the evidence folder and that no existing P1 gate changed.
-- [ ] 11.3 Write the evidence README for this change: headless and native outcomes, platform limits, the manual Windows record and the TUI applicability. Verify that it links every artifact.
-- [ ] 11.4 Review the whole change and fix the findings. Commit the implementation. Archive only after every task, product loop and visual check has passed. Then run the archive-to-adr judgment: consider an ADR or amendment for the rule that destination routes always confirm and the non-deleting drop handshake. Verify the archive commit.
+- [x] 11.3 Write the evidence README for this change: headless and native outcomes, platform limits, the manual Windows record and the TUI applicability. Verify that it links every artifact.
+- [ ] 11.4 Review the whole change, fix the findings and commit the implementation. Verify the group review records and implementation commit before the final integration review.
+
+## Finish after implementation acceptance
+
+Archive only after every implementation task, product loop, visual check and final review has passed. Then run the archive-to-adr judgment: consider an ADR or amendment for the rule that destination routes always confirm and the non-deleting drop handshake. Verify the archive commit. These finishing steps remain required after the implementation checklist; archival is not a prerequisite to its own acceptance gate.

@@ -26,6 +26,10 @@
 //! New query variants likewise require the updated core; no legacy request
 //! variant is removed or renamed. Schema snapshots, generated desktop types and
 //! CLI/TUI consumers are updated together within this v2 surface.
+//! Hotlist entries additionally carry optional cache-only destination data for
+//! bounded drop menus. Legacy rows decode with no destination; the new shell
+//! refuses those rows with a matching-core message. Older readers may ignore
+//! the field. The persisted favorite record/store schema is unchanged.
 //!
 //! # Route union compatibility (workspace-network-browser)
 //!
@@ -4544,6 +4548,10 @@ pub struct HotlistEntry {
     pub group_id: Option<String>,
     pub alias: Option<String>,
     pub quick_key: Option<u8>,
+    /// Current cache-only observation for this emitted page row. A legacy core
+    /// may omit it; callers must refuse destination actions until paired.
+    #[serde(default)]
+    pub destination: Option<FolderTransferDestination>,
 }
 
 /// Versioned provider identity exposed across the frontend API boundary.
@@ -6442,6 +6450,7 @@ mod tests {
             group_id: None,
             alias: None,
             quick_key: None,
+            destination: None,
         }
     }
 

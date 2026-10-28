@@ -8,7 +8,7 @@
       "timeoutMs": 900000
     },
     {
-      "name": "Current native desktop field, picker, favorite drops and saved-folder persistence",
+      "name": "Windows real WebView2 literal destination, fill-only favorite choice and confirmed copy",
       "cmd": "node design/workspace-refresh/evidence/favorites-as-destinations/native-acceptance.cjs",
       "timeoutMs": 900000
     },
