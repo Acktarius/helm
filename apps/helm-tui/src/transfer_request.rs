@@ -7,6 +7,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 pub(super) struct TransferDialog {
     owner: u64,
+    return_to_picker: bool,
+    suggestions: Option<helm_api::FolderSearchWindow>,
+    suggestion_index: Option<usize>,
     pub(super) draft: TransferDraft,
     destination: String,
     revision: u64,
@@ -35,6 +38,9 @@ impl App {
                 self.transfer_owner = self.transfer_owner.wrapping_add(1);
                 self.transfer_dialog = Some(TransferDialog {
                     owner: self.transfer_owner,
+                    return_to_picker: false,
+                    suggestions: None,
+                    suggestion_index: None,
                     destination: draft.destination.clone(),
                     cursor: draft.destination.len(),
                     draft,
@@ -61,11 +67,108 @@ impl App {
         }
     }
 
+    pub(super) fn open_favorite_transfer(&mut self, operation: TransferOperation) -> FeedOutcome {
+        if self.transfer_dialog.is_some() {
+            return FeedOutcome::Ignored;
+        }
+        let Some((args, context)) = self
+            .favorites
+            .as_ref()
+            .and_then(|picker| Some((picker.destination_args()?, picker.context().clone())))
+        else {
+            return FeedOutcome::Ignored;
+        };
+        let result = self.shell.with_workspace(|ws, reg, km| {
+            let QueryResult::FolderContext(current) = handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::FolderContext {
+                    pane: Some(context.source.pane),
+                },
+            )?
+            else {
+                return Err(api_internal("expected folder context".into()));
+            };
+            if current.source != context.source {
+                return Err(api_internal(
+                    "The source location changed. Reopen Favorites to choose it again.".into(),
+                ));
+            }
+            let window = query_list_window(
+                ws,
+                reg,
+                km,
+                context.source.tab,
+                &WindowRequest { offset: 0, len: 0 },
+            )?;
+            let source = helm_api::FileSource {
+                source_id: window.source_id,
+                pane: context.source.pane,
+                tab: context.source.tab,
+                generation: window.generation,
+                fallback_index: window.cursor_index,
+            };
+            let QueryResult::TransferDestination(resolved) = handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::ResolveTransferDestination { query: args },
+            )?
+            else {
+                return Err(api_internal("expected destination".into()));
+            };
+            let destination = destination_text(&resolved.destination).map_err(api_internal)?;
+            ws.prepare_recorded_transfer(
+                operation,
+                helm_api::RecordedTransferSource::Pane { source },
+                destination,
+            )
+            .map_err(ApiError::from)
+        });
+        match result {
+            Ok(draft) => {
+                self.transfer_owner = self.transfer_owner.wrapping_add(1);
+                self.transfer_dialog = Some(TransferDialog {
+                    owner: self.transfer_owner,
+                    return_to_picker: true,
+                    suggestions: None,
+                    suggestion_index: None,
+                    destination: draft.destination.clone(),
+                    cursor: draft.destination.len(),
+                    draft,
+                    revision: 0,
+                    validation: None,
+                    error: None,
+                    dirty: true,
+                    confirming: false,
+                });
+                self.mode = UiMode::TransferRequest;
+                self.start_transfer_probe(None);
+                FeedOutcome::NeedsConfirmation {
+                    id: if operation == TransferOperation::Copy {
+                        "file.copy"
+                    } else {
+                        "file.move"
+                    }
+                    .into(),
+                }
+            }
+            Err(error) => self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&error),
+            }),
+        }
+    }
+
     fn dismiss_transfer(&mut self) {
         if let Some(dialog) = self.transfer_dialog.take() {
             self.shell
                 .with_workspace_mut(|ws, _| ws.release_transfer(dialog.draft.capture));
-            self.mode = UiMode::Normal;
+            self.mode = if dialog.return_to_picker && self.favorites.is_some() {
+                UiMode::Favorites
+            } else {
+                UiMode::Normal
+            };
         }
         // Retain the one worker slot until its actual provider call has returned.
     }
@@ -121,6 +224,15 @@ impl App {
                             ws.finish_transfer_confirmation(outcome, interpretation)
                         }) {
                             Ok(confirmation) if confirmation.job.is_some() => {
+                                if let Some(dialog) = &self.transfer_dialog {
+                                    if let helm_api::TransferSourceOrigin::Pane { pane } =
+                                        dialog.draft.origin
+                                    {
+                                        self.shell
+                                            .with_workspace_mut(|ws, _| ws.set_active_side(pane));
+                                    }
+                                }
+                                self.favorites = None;
                                 self.dismiss_transfer()
                             }
                             Ok(confirmation) => {
@@ -150,8 +262,12 @@ impl App {
                 }
             }
             Some(Err(TryRecvError::Disconnected)) => {
-                self.transfer_worker = None;
-                if let Some(dialog) = &mut self.transfer_dialog {
+                let worker = self.transfer_worker.take();
+                if let Some(dialog) = self.transfer_dialog.as_mut().filter(|dialog| {
+                    worker.as_ref().is_some_and(|worker| {
+                        worker.owner == dialog.owner && worker.revision == dialog.revision
+                    })
+                }) {
                     dialog.error = Some(
                         "Destination check worker stopped. Edit the destination to retry.".into(),
                     );
@@ -163,14 +279,158 @@ impl App {
         self.start_transfer_probe(None);
     }
 
+    fn refresh_transfer_suggestions(&mut self) {
+        let Some(dialog) = &self.transfer_dialog else {
+            return;
+        };
+        let (owner, generation, text) = (dialog.owner, dialog.revision, dialog.destination.clone());
+        let query = helm_api::FolderSearchArgs {
+            mode: helm_api::FolderSearchMode::Destination,
+            generation,
+            text: text.clone(),
+            source: helm_api::FolderSearchSource::Favorites,
+            offset: 0,
+            len: 20,
+            expected_revision: None,
+        };
+        let reply = if text.trim().is_empty() {
+            None
+        } else {
+            Some(self.query_folder_search(query))
+        };
+        let Some(dialog) = &mut self.transfer_dialog else {
+            return;
+        };
+        if dialog.owner != owner || dialog.revision != generation || dialog.destination != text {
+            return;
+        }
+        dialog.suggestion_index = None;
+        dialog.suggestions = None;
+        match reply {
+            Some(Ok(window))
+                if window.generation == generation
+                    && window.text == text
+                    && window.mode == helm_api::FolderSearchMode::Destination
+                    && !window.rows.is_empty() =>
+            {
+                dialog.suggestions = Some(window);
+            }
+            Some(Err(error)) => {
+                dialog.error = Some(format_api_error(&error));
+            }
+            _ => {}
+        }
+    }
+
+    fn choose_transfer_suggestion(&mut self) {
+        let Some((owner, revision, query)) = self.transfer_dialog.as_ref().and_then(|dialog| {
+            let window = dialog.suggestions.as_ref()?;
+            let row = window.rows.get(dialog.suggestion_index?)?;
+            Some((
+                dialog.owner,
+                dialog.revision,
+                helm_api::FolderDestinationArgs {
+                    input: helm_api::FolderDestinationInput::SearchResult {
+                        id: row.id.clone(),
+                        query: helm_api::FolderSearchArgs {
+                            mode: helm_api::FolderSearchMode::Destination,
+                            generation: dialog.revision,
+                            text: dialog.destination.clone(),
+                            source: helm_api::FolderSearchSource::Favorites,
+                            offset: 0,
+                            len: 20,
+                            expected_revision: None,
+                        },
+                        revision: window.revision.clone(),
+                    },
+                    context: None,
+                    generation: dialog.revision,
+                },
+            ))
+        }) else {
+            return;
+        };
+        let result = self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::ResolveTransferDestination { query },
+            )? {
+                QueryResult::TransferDestination(resolved) if resolved.generation == revision => {
+                    destination_text(&resolved.destination).map_err(api_internal)
+                }
+                _ => Err(api_internal(
+                    "The destination changed. Choose it again.".into(),
+                )),
+            }
+        });
+        let Some(dialog) = &mut self.transfer_dialog else {
+            return;
+        };
+        if dialog.owner != owner || dialog.revision != revision {
+            return;
+        }
+        match result {
+            Ok(text) => {
+                dialog.destination = text;
+                dialog.cursor = dialog.destination.len();
+                dialog.revision = dialog.revision.wrapping_add(1);
+                dialog.validation = None;
+                dialog.error = None;
+                dialog.dirty = true;
+                dialog.suggestions = None;
+                dialog.suggestion_index = None;
+                self.start_transfer_probe(None);
+            }
+            Err(error) => dialog.error = Some(format_api_error(&error)),
+        }
+    }
+
     pub(super) fn handle_transfer_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
         if event.kind != crossterm::event::KeyEventKind::Press {
             return FeedOutcome::Ignored;
         }
         match event.code {
-            KeyCode::Esc => self.dismiss_transfer(),
+            KeyCode::Esc => {
+                if let Some(dialog) = self
+                    .transfer_dialog
+                    .as_mut()
+                    .filter(|dialog| dialog.suggestions.is_some())
+                {
+                    dialog.suggestions = None;
+                    dialog.suggestion_index = None;
+                } else {
+                    self.dismiss_transfer();
+                }
+            }
+            KeyCode::Down | KeyCode::Up => {
+                if let Some(dialog) = &mut self.transfer_dialog {
+                    if let Some(window) = &dialog.suggestions {
+                        dialog.suggestion_index = if event.code == KeyCode::Down {
+                            Some(
+                                dialog
+                                    .suggestion_index
+                                    .map_or(0, |index| (index + 1).min(window.rows.len() - 1)),
+                            )
+                        } else {
+                            dialog
+                                .suggestion_index
+                                .and_then(|index| index.checked_sub(1))
+                        };
+                    }
+                }
+            }
             KeyCode::Enter => {
+                if self
+                    .transfer_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.suggestion_index.is_some())
+                {
+                    self.choose_transfer_suggestion();
+                    return FeedOutcome::Ignored;
+                }
                 let interpretation = self
                     .transfer_dialog
                     .as_ref()
@@ -232,6 +492,7 @@ impl App {
                         dialog.dirty = true;
                     }
                 }
+                self.refresh_transfer_suggestions();
                 self.start_transfer_probe(None);
             }
             _ => {}
@@ -244,7 +505,9 @@ impl App {
             return;
         };
         let width = area.width.min(78);
-        let height = area.height.min(11);
+        let height = area
+            .height
+            .min(if dialog.suggestions.is_some() { 17 } else { 11 });
         let outer = Rect::new(
             area.x + area.width.saturating_sub(width) / 2,
             area.y + area.height.saturating_sub(height) / 2,
@@ -293,8 +556,17 @@ impl App {
             field_width,
             "",
         );
-        let text = format!(
-            "{count} {} | Total: {total}\nDestination: {field}\n{}\n{}\n{}",
+        let origin = match dialog.draft.origin {
+            helm_api::TransferSourceOrigin::Pane {
+                pane: PaneSide::Left,
+            } => "Left pane",
+            helm_api::TransferSourceOrigin::Pane {
+                pane: PaneSide::Right,
+            } => "Right pane",
+            helm_api::TransferSourceOrigin::Dropped => "Dropped items",
+        };
+        let mut text = format!(
+            "{origin} | {count} {} | Total: {total}\nDestination: {field}\n{}\n{}\n{}",
             if count == 1 { "item" } else { "items" },
             meaning,
             refusal,
@@ -304,6 +576,35 @@ impl App {
                 .map(presentation::escape)
                 .unwrap_or_default()
         );
+        if let Some(window) = &dialog.suggestions {
+            text.push_str("\nFavorites suggestions (Down to choose):");
+            let start = dialog.suggestion_index.unwrap_or(0).saturating_sub(4);
+            for (index, row) in window.rows.iter().enumerate().skip(start).take(5) {
+                let reason = row
+                    .destination
+                    .as_ref()
+                    .and_then(|destination| destination_text(destination).err())
+                    .unwrap_or_default();
+                let width = usize::from(inner.width);
+                let name_width = if reason.is_empty() {
+                    width.saturating_sub(3)
+                } else {
+                    width / 2
+                };
+                let name = presentation::clip(&presentation::escape(&row.name), name_width, "…");
+                let line = format!(
+                    "{} {name} {}",
+                    if dialog.suggestion_index == Some(index) {
+                        ">"
+                    } else {
+                        " "
+                    },
+                    presentation::escape(&reason)
+                );
+                text.push('\n');
+                text.push_str(&presentation::clip(&line, width, "…"));
+            }
+        }
         let body = Rect::new(
             inner.x,
             inner.y,
@@ -372,5 +673,62 @@ fn transfer_refusal(reason: TransferRefusal) -> &'static str {
         TransferRefusal::IdentityUnavailable => {
             "Cannot establish whether these directory locations share storage."
         }
+    }
+}
+
+fn destination_text(destination: &helm_api::FolderTransferDestination) -> Result<String, String> {
+    use helm_api::FolderDestinationAvailability as Availability;
+    match &destination.availability {
+        Availability::Available => destination
+            .editable_text
+            .clone()
+            .ok_or_else(|| "This destination cannot be represented as editable text.".into()),
+        Availability::NotConnected { .. } => Err("Not connected. Open this favorite first.".into()),
+        Availability::NeedsRepair { reason } | Availability::Unsupported { reason } => {
+            Err(reason.clone())
+        }
+        Availability::NotRepresentable => {
+            Err("This destination cannot be represented as editable text.".into())
+        }
+    }
+}
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    #[test]
+    fn group8_field_obsolete_disconnected_worker_cannot_error_new_dialog() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("chosen"), b"source").unwrap();
+        let mut app = crate::test_support::open_isolated_app(root.path());
+        app.shell.with_workspace_mut(|ws, _| {
+            while !ws
+                .column(PaneSide::Left)
+                .active()
+                .file()
+                .unwrap()
+                .session()
+                .is_complete()
+            {
+                std::thread::yield_now();
+            }
+            ws.select_all().unwrap();
+        });
+        app.open_transfer(TransferOperation::Copy);
+        let old_owner = app.transfer_dialog.as_ref().unwrap().owner;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        drop(sender);
+        app.transfer_worker = Some(TransferWorker {
+            owner: old_owner,
+            revision: 0,
+            interpretation: None,
+            receiver,
+        });
+        app.dismiss_transfer();
+        app.open_transfer(TransferOperation::Copy);
+        app.poll_transfer();
+        assert!(
+            app.transfer_dialog.as_ref().unwrap().error.is_none(),
+            "obsolete owner's disconnected reply must be ignored"
+        );
     }
 }

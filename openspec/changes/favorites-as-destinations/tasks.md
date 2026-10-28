@@ -134,8 +134,8 @@
 
 ## 8. TUI consumer
 
-- [ ] 8.1 Add Copy/Move selection here to the order 9 terminal picker, with terminal-safe hints from the shared metadata. The actions open a terminal confirmation (operation, source pane, recorded count, destination), Enter confirms and Escape returns to the picker. Verify with a release-binary TUI test asserting the bytes in the favorite's folder, and with a test that Escape creates no job.
-- [ ] 8.2 If 1.1 found an editable terminal destination, wire favorite suggestions with the same fill-only and literal-Enter rules. Otherwise record the gap as not applicable in the evidence README. Verify with a TUI test, or with the recorded note.
+- [x] 8.1 Add Copy/Move selection here to the order 9 terminal picker, with terminal-safe hints from the shared metadata. The actions open a terminal confirmation (operation, source pane, recorded count, destination), Enter confirms and Escape returns to the picker. Verify with a release-binary TUI test asserting the bytes in the favorite's folder, and with a test that Escape creates no job.
+- [x] 8.2 If 1.1 found an editable terminal destination, wire favorite suggestions with the same fill-only and literal-Enter rules. Otherwise record the gap as not applicable in the evidence README. Verify with a TUI test, or with the recorded note.
 
 ## 9. Native and visual acceptance
 

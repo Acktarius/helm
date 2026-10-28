@@ -8,8 +8,8 @@
       "runtimeOwner": "dispatch::handle_query: FolderSearch to Workspace::folder_search; ResolveTransferDestination to Workspace::resolve_transfer_destination; existing helm-cli workspace query-api transport",
       "writes": "Bounded serialized destination observations, no workspace or provider effects",
       "reads": "In-memory favorites, cached OS SMB identity/access and current SFTP mount identity",
-      "uiConsumer": "Desktop TransferRequestDialog and TransferRequests issue typed destination-mode search/resolution; TUI remains registered pending task8",
-      "evidence": "Core folder_destination_search.rs and folder_destination_resolution.rs plus Forge tasks2.1/2.2 ledgers; actual CLI favorite_destinations.rs proves connected/disconnected/repair observations and unchanged live snapshots. UI/native acceptance remains pending."
+      "uiConsumer": "Desktop TransferRequestDialog/TransferRequests and TUI App.refresh_transfer_suggestions/choose_transfer_suggestion issue shared destination-mode search/resolution; choices fill literal editable text only",
+      "evidence": "Core destination search/resolution counter tests and actual CLI byte/refusal loops; desktop scoped key/race tests; current release TUI PTY suggestion/literal/absolute-rename journeys pass with exact bytes and zero pre-confirmation submissions. Real desktop native acceptance remains pending9."
     },
     {
       "capability": "Confirmed frozen-source picker and favorite-drop transfers",
@@ -17,8 +17,8 @@
       "runtimeOwner": "handle_query PrepareRecordedTransfer and ValidateTransfer; handle_command ConfirmTransfer through the existing operation engine",
       "writes": "One confirmed copy/move job and exact destination bytes, zero jobs before confirmation",
       "reads": "Captured invoking-pane entries or validated dropped paths and destination text",
-      "uiConsumer": "Desktop HotlistOverlay.transferHere and FavoriteDropTransfers use existing TransferRequests.openRecorded; native/pointer threshold capture and authenticated drag_claim hand off exact retained sources. Terminal transfer execution remains registered pending8.1",
-      "evidence": "Core recorded_transfer.rs, recorded_transfer_confirmation.rs and recorded_drag_export.rs; actual CLI favorite_destinations.rs proves exact Copy/Move and SFTP bytes. Native ownership/COM identity, source-change byte job and frontend handoff lifecycle guards have executed RED/GREEN; Linux instrumented release compiles. Real native/release PTY loops remain pending8/9."
+      "uiConsumer": "Desktop HotlistOverlay.transferHere/FavoriteDropTransfers use TransferRequests.openRecorded; native/pointer threshold capture and authenticated drag_claim hand off exact sources. TUI App.open_favorite_transfer records the invoking pane's current FileSource at action, keeps picker on cancel and focuses source on acceptance",
+      "evidence": "Core recorded/native-export tests and actual CLI byte/refusal loops; desktop ownership/COM identity and handoff guards; current release TUI Copy/Move/Escape/rebind journeys assert durable Completed while TUI owns queue, exact bytes and zero pre-confirmation submissions. Linux desktop compilation is proven; real desktop native loops remain pending9."
     },
     {
       "capability": "One dropped folder offers an ordinary persisted favorite Add",
@@ -35,8 +35,8 @@
       "runtimeOwner": "RebindKey/UnbindKey/ResetKeymap validate and persist typed scoped overrides; FolderPickerBindings and FolderSearch queries read cached metadata; CLI startup and successful mutations refresh the same attached stores",
       "writes": "Existing keymap.toml format only after explicit valid mutation; no write or file read during metadata observation",
       "reads": "Hydrated typed overrides, shipped picker defaults and scope conflict rules",
-      "uiConsumer": "Desktop picker sequence router and Keyboard Help use live hints; TUI hint/navigation consumers use shared metadata, with transfer dispatch still pending8.1",
-      "evidence": "Core picker_scoped_bindings and keymap tests; isolated CLI scoped persistence/global resolution; desktop key/hint/lifecycle and boundary tests; TUI picker hints/navigation. Native F5/F6 and release terminal transfer journeys remain required."
+      "uiConsumer": "Desktop picker sequence router/Keyboard Help and TUI scoped picker sequence dispatcher use live shared hints, preserving global F5/F6 outside the picker",
+      "evidence": "Core keymap audit and actual CLI persistence/global resolution; desktop key/hint/lifecycle/boundary tests. TUI unit/control and release PTY prove persisted Ctrl+K/C sequence, F5 disabled after rebind and ordinary global F5 absolute rename. Real desktop native F5/F6 acceptance remains pending9."
     },
     {
       "capability": "Spring-loaded bounded Favorites drop menu over cached observations",

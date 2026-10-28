@@ -78,6 +78,7 @@ pub(crate) struct FolderActivation {
 
 #[derive(Debug, Clone)]
 pub(crate) struct FavoritesPicker {
+    pub(crate) pending_chords: Vec<String>,
     query: String,
     source: FolderSearchSource,
     selected_id: Option<String>,
@@ -93,6 +94,7 @@ pub(crate) struct FavoritesPicker {
 impl FavoritesPicker {
     pub(crate) fn new(context: FolderOpenContext, requested_len: u32) -> Self {
         Self {
+            pending_chords: Vec::new(),
             query: String::new(),
             source: FolderSearchSource::All,
             selected_id: None,
@@ -104,6 +106,19 @@ impl FavoritesPicker {
             completion_generation: 0,
             want_completion: false,
         }
+    }
+
+    pub(crate) fn destination_args(&self) -> Option<helm_api::FolderDestinationArgs> {
+        let window = self.window.as_ref()?;
+        Some(helm_api::FolderDestinationArgs {
+            input: helm_api::FolderDestinationInput::SearchResult {
+                id: self.selected_id.clone()?,
+                query: self.search_args(),
+                revision: window.revision.clone(),
+            },
+            context: Some(self.context.clone()),
+            generation: 0,
+        })
     }
 
     pub(crate) fn selected_id(&self) -> Option<&str> {

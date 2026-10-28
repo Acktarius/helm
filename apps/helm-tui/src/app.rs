@@ -41,6 +41,9 @@ mod transfer_request;
 #[path = "transfer_request_tests.rs"]
 mod transfer_request_tests;
 use transfer_request::{TransferDialog, TransferWorker};
+#[cfg(test)]
+#[path = "favorite_destination_tests.rs"]
+mod favorite_destination_tests;
 
 #[cfg(test)]
 #[path = "commands_screen_tests.rs"]
@@ -1259,6 +1262,7 @@ impl App {
         let context = self.query_folder_context()?;
         let len = favorites_query_len(self.favorites_height.get());
         let mut picker = FavoritesPicker::new(context, len);
+        self.pending_chords.clear();
         if len > 0 {
             let window = self.query_folder_search(picker.search_args())?;
             picker.apply_search(window);
@@ -1377,20 +1381,58 @@ impl App {
         use crossterm::event::{KeyCode, KeyModifiers};
         use helm_api::FolderOpenMode;
 
+        if event.kind != crossterm::event::KeyEventKind::Press {
+            return FeedOutcome::Ignored;
+        }
         if event.code == KeyCode::Esc {
+            self.pending_chords.clear();
             self.favorites = None;
             self.mode = UiMode::Normal;
             return FeedOutcome::Ignored;
         }
-        if let Some(keys) = self.favorites.as_ref().and_then(FavoritesPicker::bindings) {
-            if let Some(chord) = crate::chord::chord_from_key(event).map(|chord| chord.to_string())
-            {
-                if chord == keys.new_tab {
-                    return self.activate_favorite_selection(FolderOpenMode::NewTab);
+        if let Some(chord) = crate::chord::chord_from_key(event) {
+            let action = self.favorites.as_mut().and_then(|picker| {
+                let keys = picker.bindings()?.clone();
+                let had_prefix = !picker.pending_chords.is_empty();
+                let mut candidate = picker.pending_chords.clone();
+                candidate.push(chord.to_string());
+                picker.pending_chords.clear();
+                for (binding, action) in [
+                    (keys.copy_here.as_deref(), "copy"),
+                    (keys.move_here.as_deref(), "move"),
+                    (Some(keys.new_tab.as_str()), "new"),
+                    (Some(keys.other.as_str()), "other"),
+                    (Some(keys.open.as_str()), "open"),
+                ] {
+                    let Some(binding) = binding else { continue };
+                    let sequence: Option<Vec<_>> = binding
+                        .split(',')
+                        .map(|key| key.trim().parse::<Chord>().ok().map(|key| key.to_string()))
+                        .collect();
+                    let Some(sequence) = sequence else { continue };
+                    if sequence == candidate {
+                        return Some(action);
+                    }
+                    if sequence.starts_with(&candidate) {
+                        picker.pending_chords = candidate;
+                        return Some("pending");
+                    }
                 }
-                if chord == keys.other {
-                    return self.activate_favorite_selection(FolderOpenMode::Other);
+                had_prefix.then_some("consumed")
+            });
+            match action {
+                Some("copy") => {
+                    return self.open_favorite_transfer(helm_api::TransferOperation::Copy)
                 }
+                Some("move") => {
+                    return self.open_favorite_transfer(helm_api::TransferOperation::Move)
+                }
+                Some("new") => return self.activate_favorite_selection(FolderOpenMode::NewTab),
+                Some("other") => return self.activate_favorite_selection(FolderOpenMode::Other),
+                Some("open") => return self.activate_favorite_selection(FolderOpenMode::Current),
+                Some("pending") => return FeedOutcome::Pending,
+                Some("consumed") => return FeedOutcome::Ignored,
+                _ => {}
             }
         }
         if event.modifiers.contains(KeyModifiers::CONTROL) {
@@ -2551,6 +2593,9 @@ impl App {
         if self.saved_details.is_some() {
             return self.handle_saved_details_key(event);
         }
+        if matches!(self.mode, UiMode::Favorites) {
+            return self.handle_favorites_key(event);
+        }
         if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
             self.clear_pending_connect();
             self.should_quit = true;
@@ -2558,9 +2603,6 @@ impl App {
         }
         if matches!(self.mode, UiMode::Locations) {
             return self.handle_locations_key(event);
-        }
-        if matches!(self.mode, UiMode::Favorites) {
-            return self.handle_favorites_key(event);
         }
         if matches!(self.mode, UiMode::FavoriteManager) {
             return self.handle_manager_key(event);
