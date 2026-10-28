@@ -421,6 +421,18 @@ describe("permanent delete confirmation", () => {
 });
 
 describe("hotlist.go name-needed", () => {
+  it("favorites quick access dispatches a targeted hotlist.go binding without opening the picker", async () => {
+    const args = { id: "favorite-archive" };
+    resolves({ Command: { id: "hotlist.go", args } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(press("h", { altKey: true, shiftKey: true }));
+
+    expect(outcome).toEqual({ kind: "executed", id: "hotlist.go" });
+    expect(executeMock.mock.calls.map((call) => call.slice(0, 2))).toEqual([["hotlist.go", args]]);
+    expect(resolver.sequence).toEqual([]);
+  });
+
   it("returns needsHotlist without executing when the chord resolves to hotlist.go", async () => {
     resolves({ Command: { id: "hotlist.go", args: {} } });
     const resolver = new ChordResolver();

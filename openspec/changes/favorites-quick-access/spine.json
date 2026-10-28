@@ -1,0 +1,42 @@
+{
+  "change": "favorites-quick-access",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Bounded quick menu, complete slots and stable activation",
+      "library": "crates/helm-core/src/workspace/folders.rs and folder_navigation.rs",
+      "runtimeOwner": "Shared query dispatch, CLI workspace quick-menu query and captured folder activation",
+      "writes": "Ordered typed menu observation and actual captured-pane navigation",
+      "reads": "Cached typed favorites, recent folders and captured pane/tab identity",
+      "uiConsumer": "Desktop Favorites menu and TUI quick menu",
+      "evidence": "Tasks2.1/2.2/4.3/5.4/6.1 and final executed product loop"
+    },
+    {
+      "capability": "Saved-folder index and pane observations",
+      "library": "crates/helm-core/src/workspace/hotlist.rs and pane chrome query",
+      "runtimeOwner": "Shared pane chrome dispatch after navigation and favorite changes",
+      "writes": "Saved/none/unavailable state with stable favorite identity",
+      "reads": "Per-revision typed-target index and current durable pane route",
+      "uiConsumer": "Desktop existing star entrance, TUI pane header, CLI pane-chrome query",
+      "evidence": "Tasks2.3/5.5/6.2 and real navigation/store refresh outcomes"
+    },
+    {
+      "capability": "Binding-safe arguments, preview, persistence and missing-target dispatch",
+      "library": "crates/helm-core/src/command and keymap modules",
+      "runtimeOwner": "RebindKey, binding-preview and Commands dispatch plus chord resolution",
+      "writes": "Ordinary keymap overrides, resolved binding details and actual navigation or typed refusal",
+      "reads": "Desktop/terminal keymap layers, current favorite identities and host warning table",
+      "uiConsumer": "CLI keymap/commands, desktop manager/Settings/Help, TUI help and shortcuts",
+      "evidence": "Tasks3.1-3.5/4.3/5.6/6.2; fresh-process bind/remove/undo/reset lifecycle"
+    },
+    {
+      "capability": "Desktop split button, menu lifecycle and existing drop compatibility",
+      "library": "apps/helm-desktop/frontend/src/toolbar and overlays",
+      "runtimeOwner": "Toolbar body/chevron, palette/chord routing and native/pointer drop target resolution",
+      "writes": "Accessible menu/focus state, typed navigation and preserved confirmed drop requests",
+      "reads": "Core quick-menu snapshot, live scoped keys and bounded drag destination page",
+      "uiConsumer": "Desktop toolbar, menu and pane entrance",
+      "evidence": "Tasks5.1-5.7; native listing/focus/no-leakage/drop regression and accepted capture matrix"
+    }
+  ]
+}

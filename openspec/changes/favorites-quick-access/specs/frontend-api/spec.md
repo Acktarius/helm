@@ -21,6 +21,8 @@ Pane chrome observations SHALL include an optional saved-folder field for the ac
 ### Requirement: Rebinding and command listings carry binding arguments
 `RebindKey` SHALL accept an optional `args` value; an omitted value SHALL keep the existing argument-free behavior and wire compatibility. `Query::Commands` SHALL keep its chord list unchanged and SHALL add, per chord, the binding's arguments and, for favorite bindings, a resolved target of label and ID, missing, needs-repair or unavailable. `KeymapRebound` SHALL additively report displaced commands with their arguments and resolved targets. A read-only binding preview query SHALL return the conflict audit for a chord and proposed binding without writing anything. Schema snapshots, generated desktop types and the API version narrative SHALL be updated together.
 
+`Execute` SHALL additionally accept an optional `binding_chord` for the actual resolved key sequence, defaulting to none for old requests. Core SHALL normalize this diagnostic origin with its chord grammar and preserve the underlying typed error kind and favorite ID while naming the triggering chord. Origin SHALL NOT cause command/target re-resolution or a second active-pane capture and SHALL NOT authorize binding writes. Ordinary API or palette execution SHALL NOT invent a chord origin. Runtime bound-chord fields SHALL live on observed `HotlistEntry`, `FolderSearchRow` and quick-menu rows, leaving persisted `FavoriteRecord` and store schema unchanged.
+
 #### Scenario: Old rebind requests still work
 - **WHEN** a client sends `RebindKey` with only `chord` and `command`
 - **THEN** it deserializes and behaves exactly as before this change

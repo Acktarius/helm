@@ -1,6 +1,6 @@
 ## Context
 
-See proposal.md for motivation. This design is grounded in the code as of September 29, 2026 and in the contracts that 8b (`workspace-favorites-navigation`) and order 9 (`workspace-tui-redesign`) will add. None of those contracts exist in code yet.
+See proposal.md for motivation. The original baseline below was recorded September 29, 2026. **October 28 reconciliation:** 8b (`workspace-favorites-navigation`), order 9 (`workspace-tui-redesign`) and F1 (`favorites-as-destinations`) are now archived and synced into main specs. The [source contract inventory](../../../design/workspace-refresh/evidence/favorites-quick-access/README.md) supersedes the historical “today” descriptions where they differ. It records actual names, ordering, pane entrance, mode bindings, API compatibility and F1 timing. New F2 wire names remain provisional until task 1.2.
 
 **Toolbar today.** `apps/helm-desktop/frontend/src/toolbar/Toolbar.tsx` renders Favorites with the generic `GroupButton` helper: one `<button>` containing the star icon, the word and a `caretDown` glyph with class `toolbar__caret`. It dispatches `hotlist.go`, which the resolver turns into `needsHotlist` and so opens the picker.
 
@@ -80,7 +80,9 @@ The body keeps `toolbar-hotlist-go`. The chevron gets `toolbar-hotlist-quick-men
 
 ### 2. The quick menu is a core view of 8b's folder query
 
-Core computes the quick menu for an explicit captured pane/tab. It reuses 8b's result identities, typed-target dedupe, activation and pick-only resolution, and reads only in-memory store, recent and tab state.
+Core computes the quick menu for an explicit captured pane/tab. It reuses 8b's typed-target equality and direct favorite-ID/typed-target activation and pick-only resolution, and reads only in-memory store, recent and tab state. Its grouped projection has its own duplicate winner; it does not pretend that winner is a Browse search-result identity.
+
+**Reconciled shared seam (October 28).** The shipped `FolderSearchWindow` picker uses global saved record order and source/group badges, rather than typed group sections. F1 already consumes 50-row `HotlistWindow` pages in global saved record order, with inline cached transfer destinations. Share a narrow core favorite-record projection (stable identity, group metadata, saved ordinal, typed target, display and current cached availability), then retain separate adapters: existing picker/search order; F1's paged saved destinations; and F2's grouped 12-favorite navigation view with recent/suggested rows. Never replace F1 pages with F2's cap or add per-row bridge queries. Preserve F1's captured source, 600 ms continuous-hover spring, private first-page preparation without early publication, stable-ID re-resolution and confirmed non-deleting handshake. The inventory identifies duplicate-target count semantics and valid omitted-target routing shapes for task 1.2 to freeze; shared helper/API names are provisional.
 
 **Order:**
 1. Ungrouped favorites, with no header.
@@ -90,6 +92,8 @@ Core computes the quick menu for an explicit captured pane/tab. It reuses 8b's r
 5. More….
 
 The favorites cap of **12** applies to that flattened favorite sequence. Recent holds at most **5** entries, excludes displayed favorites and the captured tab's current folder, and is absent when recording is disabled. Suggested holds at most **5** rows and is empty until F5 supplies a source. F2 defines only its position, bound and dedupe priority: favorites, then recent, then suggested.
+
+**Frozen in task 1.2.** Grouping precedes typed-target dedupe, which precedes the cap; the first record in that sequence supplies its ID/name/group/slot. The view's `favorites_total`, `favorites_shown` and `favorites_omitted` count unique destinations in this projection, so More reports actual omitted rows. Raw stored-record count remains the existing `HotlistWindow.total`. All raw slot assignments survive independently of dedupe/cap. Existing Browse global-first winners and F1 raw global 50-record pages are unchanged. Exact typed shapes, discriminating duplicate example and reviewed proposed snapshot differences are in [the contract freeze](../../../design/workspace-refresh/evidence/favorites-quick-access/contract-freeze.md).
 
 Suggested comes after Recent so that F5's arrival never moves rows users have already learned.
 
@@ -113,7 +117,7 @@ Other printable characters use standard menu type-ahead: they move focus to the 
 
 `hotlist.quick_menu` is registered with no default chord in any layer, so the default keymap snapshot does not change. Ctrl+D stays the picker (8b).
 
-The desktop chevron captures the active pane at invocation. When the command runs from the palette or a user binding, the menu anchors under the active pane's header. Activation uses the result identity with 8b's current-tab mode. The picker-scoped new-tab and other-pane bindings derive from the same scoped metadata, so rebinding them carries over. More… opens the picker for the same capture, with the All filter and an empty query.
+The desktop chevron captures the active pane at invocation. When the command runs from the palette or a user binding, the menu anchors under the active pane's header. Favorite rows and all slots activate by current cached favorite ID; Recent rows activate by their observed typed target, always with the original `FolderOpenContext`. `store_revision` describes the view and is not an activation precondition. Removed IDs return typed not-found; closed/replaced captured tabs or route-generation changes return typed stale-target. New-tab and other-pane hints consume the existing composition-specific `FolderPickerBindings` metadata; F2 adds no mode-rebinding feature. F1's Copy/Move actions remain separately rebindable. More… opens the picker for the same capture, with the All filter and an empty query.
 
 The menu is a snapshot taken at open and does not re-render under the pointer. Activating a result whose favorite has disappeared returns 8b's typed not-found or stale-target error, which is shown inline. While the menu is open, the overlay suppression state includes it, so no workspace chord executes. Geometry and dismissal reuse the file context-menu conventions: viewport clamp, outside press, Escape, and focus return.
 
@@ -156,7 +160,7 @@ What changes:
 - **Catalog metadata marks binding-safe argument shapes.** The only one is `hotlist.go` with exactly `{ id }`. `name`, paths, modes, and pane or tab IDs are refused, because a binding must survive renames, and captured tab IDs are not durable.
 - **Rebind-time validation** checks that the ID exists in the loaded store. It refuses an unavailable store, and it refuses chords that lack Ctrl, Alt or Meta unless they are function keys. This keeps typing, type-ahead and core navigation keys intact.
 - **The loader keeps `args` opaque.** Keymap composition must not depend on the hotlist store loading. A hand-edited argument-bearing binding that is not binding-safe still loads, is flagged "unsupported arguments" in listings, and is validated by the command's own schema at dispatch.
-- **Picker routing becomes argument-aware.** The desktop `requiresHotlistPicker` and the TUI equivalent open the picker only when the arguments carry neither `id` nor `name`. The per-favorite target pane is the active pane's active tab, resolved once at dispatch, using 8b's omitted-capture semantics.
+- **Picker routing becomes argument-aware.** The registered `HotlistGoCommandArgs` contract accepts null or the existing `HotlistGoArgs` object. Desktop/TUI validate the entire raw argument value before routing only legitimate omitted-target requests (including `{}`) to the picker; malformed types/unknown fields never become pickers because an ID/name is absent. Ordinary name/context/mode command uses remain valid; persistent binding-safe arguments remain exactly `{id}`. The per-favorite target pane is the active pane's active tab, resolved once at dispatch, using 8b's omitted-capture semantics.
 
 **Alternatives considered:**
 - Auto-binding quick-key slots globally, such as Ctrl+Alt+1…9. Rejected: that is a global chord reservation.
@@ -185,13 +189,13 @@ A new preview query takes a chord and a proposed binding and returns:
 - overlap with picker-scoped Alt+1…9 when the slot belongs to another favorite;
 - a warning when the chord appears in a documented per-host table of OS-intercepted chords. Examples are Alt+F4, Alt+Tab and Ctrl+Alt+Del on Windows, and Cmd+Q, Cmd+Tab and Cmd+Space on macOS. The Linux table is limited to what the desktop environment documents.
 
-GUI frontends require confirmation when the preview is non-empty. `RebindKey` itself still succeeds unconditionally, as the existing spec requires, and reports the displacement with arguments and targets. helm-cli gains `keymap preview`, while `keymap set` keeps its scripting behavior.
+GUI frontends require confirmation when the preview is non-empty. `RebindKey` carries no UI-confirmation token; normal typed argument/chord/prefix/store/ID validation still applies. It reports displacement with arguments and targets in the active composition. helm-cli gains `keymap preview`, while `keymap set` keeps its scripting behavior. Slot-overlap preview uses each composition's live picker metadata (desktop Alt+digit, terminal Ctrl+digit), including hidden or duplicate assigned IDs. The typed host input is advisory and reserves no chord family.
 
 No chord family is reserved.
 
 ### 9. Listings gain per-chord details; the key hint uses argument-free chords
 
-`CommandInfo` keeps `bindings: Vec<String>` and adds `binding_details: Vec<{ chord, args, target }>`, where `target` is the resolved favorite label and ID, missing, needs-repair or unavailable. It is computed by core from the composed keymap and the in-memory favorites cache. 8b's favorite records and the quick-menu rows also carry each favorite's bound chords.
+`CommandInfo` keeps every chord in `bindings: Vec<String>` and adds `binding_details: Vec<CommandBindingDetail>`, where `target` is the resolved favorite name and ID, missing, needs-repair, unavailable or unsupported user arguments. It is computed by core from the composed keymap and the in-memory favorites cache. Runtime chords live in `HotlistEntry.bindings`, `FolderSearchRow.bindings` and quick-menu rows, never in persisted `FavoriteRecord`. Picker hints use only null-argument details; a legitimate hand-edited `{}` invocation can open the picker without being advertised as parameter-free.
 
 Shortcut hints for opening the picker take the first argument-free chord, which fixes the `bindings[0]` lexicographic bug.
 
@@ -222,10 +226,11 @@ The wire changes are:
 - a new quick-menu query;
 - a new binding-preview query;
 - an optional `args` field on `RebindKey`;
+- an optional `binding_chord` on `Execute` for the actual resolved sequence, preserving typed error kind/ID while core attributes the chord; ordinary old Execute requests omit it;
 - additive fields on `CommandInfo`, `KeymapRebound` and the pane-chrome observation;
 - a new command ID in the catalog.
 
-Schema and insta snapshots, generated TypeScript, CLI grammar and exhaustive TUI matches are updated together under the repository's API version narrative. Exact field and variant names are frozen in task 1.
+Schema and insta snapshots, generated TypeScript, CLI grammar and exhaustive TUI matches are updated together under the repository's existing v2 API narrative. Task 1.2 freezes `Query::FolderQuickMenu`, `Query::BindingPreview`, `CommandInfo.binding_args_schema`, `CommandInfo.binding_details`, `PaneChromeSnapshot.saved_folder` and the related exact shapes in [contract-freeze.md](../../../design/workspace-refresh/evidence/favorites-quick-access/contract-freeze.md). Its proposed snapshots are documentation expectations, not generated or implemented output. One-shot CLI listing/preview/rebind must load a standalone favorite cache once and use shared core binding logic without opening provider listings merely to validate an ID. Source currently lacks Meta chord grammar/transcription; satisfying the approved Meta guard requires an explicit additive implementation, with existing non-Meta strings/defaults preserved.
 
 ## Risks / Trade-offs
 
@@ -236,14 +241,14 @@ Schema and insta snapshots, generated TypeScript, CLI grammar and exhaustive TUI
 - [Shared `keymap.toml` breaks a terminal-only binding] → The dual-composition preview, plus terminal help marking displaced or undeliverable chords.
 - [Dangling bindings accumulate after removals or imports] → Missing state in every listing, a one-click Remove shortcut, and F9 imports never carrying bindings.
 - [Hand-edited unsupported arguments] → Flagged in listings, validated at dispatch with a typed error, and never silently rerouted to the picker.
-- [F1's spring-open drop menu duplicates the quick menu] → Whichever change lands second reuses the core quick-menu view (task 1.1). F2 keeps group headers non-actionable, leaving room for F3 group actions.
+- [F1's shipped spring-open drop menu shares favorite projection] → Use the reconciled common core projection with distinct F1 paged-50 and F2 capped-12 navigation adapters (task 1.1 inventory); retain F1 source/timing/confirmation contracts. F2 keeps group headers non-actionable, leaving room for F3 group actions.
 - [Index memory] → At most 10,000 records; the index is rebuilt only on store revision and never on search or pane query.
 
 ## Migration Plan
 
-1. Land after 8b and order 9 sync, and reconcile names. There is no store migration: `hotlist.toml` is unchanged, and `keymap.toml` only gains optional `args` entries that the existing loader already accepts.
+1. Land after 8b and order 9 sync, and reconcile names. There is no store migration: `hotlist.toml` is unchanged. The keymap document keeps its format and opaque optional `args`, while the chord grammar gains Meta support. Existing non-Meta chords and defaults keep their canonical strings.
 2. Deliver the core view, index, binding validation, preview and listing with CLI proof. Then deliver the desktop split button, menu, entrance state, Help, Settings and manager. Then the TUI consumers.
-3. **Rollback.** An older build still loads `keymap.toml`, because arguments are opaque. A favorite chord then fails with that build's typed invalid-arguments error. Users can remove such chords with `helm-cli keymap reset --chord <chord>`, and the docs say so. The toolbar reverts to a single button with no data impact.
+3. **Rollback.** Before downgrading, use this build's `helm-cli keymap reset --chord <chord>` to remove each favorite shortcut, especially Meta sequences. Older loaders accept opaque arguments on chords they already parse, but this does not guarantee favorite dispatch: the measured predecessor desktop opens its picker for targeted `hotlist.go`, and other entry points may refuse the arguments. Older parsers reject Meta sequences and may ignore the complete user layer; their CLI cannot reliably reset a chord it cannot parse. If already downgraded, return to this build to reset those entries, or back up and edit the overrides file before reopening the older build. The toolbar reverts to a single button; the favorite store needs no rollback.
 
 ## Open Questions
 

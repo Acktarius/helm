@@ -1,0 +1,23 @@
+<!-- forge-brief-specs-hash:df551f521ca8e6bc -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Favorites quick access</title>
+<style>body{font:16px/1.55 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem;color:#20242b;background:#fafafa}h1,h2{line-height:1.2}li{margin:.4rem 0}code{background:#eee;padding:.1rem .25rem}</style>
+<h1>Favorites quick access</h1>
+<h2>TL;DR</h2>
+<p>Open a daily folder from a compact Favorites menu, see when the current folder is saved, or assign it a keyboard shortcut. The Favorites button body still opens the full picker; its chevron opens the new menu.</p>
+<h2>What you'll get</h2>
+<ul><li>Saved-order favorites with group headings, recent folders, slot digits and More to reach the full picker.</li><li>A filled star and saved label in the existing pane entrance. It always opens the picker.</li><li>Favorite shortcuts stored in the ordinary keymap, with conflict previews for desktop and terminal, truthful missing-target states and reset recovery.</li><li>The same core observations in CLI, desktop and terminal, with no provider or network work when opening the menu.</li></ul>
+<h2>How it works</h2>
+<p>Core captures the invoking pane, returns bounded cached menu data, and resolves the chosen folder through the existing navigation path. Shortcut assignment previews the affected bindings before the interface asks you to confirm. Saved-folder state comes from an index rebuilt when favorites change.</p>
+<pre>Favorite store + session recents --&gt; core menu --&gt; choice --&gt; captured pane
+Favorite ID + chord --&gt; conflict preview --&gt; confirmation --&gt; keymap --&gt; navigation</pre>
+<h2>What changes for you</h2>
+<p>Click Favorites for the picker, or its chevron for quick access. Digits activate fixed favorite slots; letters move menu focus. Create shortcuts in the favorite manager or CLI, and inspect them in Help and Settings. CLI gains quick-menu queries, shortcut arguments and conflict preview.</p>
+<h2>Risks and open questions</h2>
+<p>Shared shortcuts can displace terminal bindings, so the preview must cover both compositions. The split button must preserve its resting geometry and remain usable when narrow. The shipped drag menu pages saved favorites differently from the quick menu; their common core model will be reconciled without changing drag confirmation. Host-intercepted chord warnings need a recorded host audit. Visual acceptance will use real captures before any golden.</p>
+<h2>Out of scope</h2>
+<p>No default favorite chords, global hotkeys, favorite store migration, alias paths, learned suggestions or changes to the confirmed drag handoff. The Suggested section remains absent until its separate change supplies a source.</p>
+<h2>Work overview</h2>
+<ol><li>Reconcile contracts and reproduce existing routing/hint/rebinding failures (3 tasks).</li><li>Core menu, slot map and saved-folder index (3).</li><li>Binding arguments, dispatch, conflict preview and listings (5).</li><li>API compatibility and real CLI lifecycle (3).</li><li>Desktop controls, menu, Help/Settings/manager and native/visual proof (7).</li><li>Terminal consumers and PTY proof (2).</li><li>Documentation and design records (2).</li><li>Verification, measurements, evidence, independent review and archive (4).</li></ol>
+</html>

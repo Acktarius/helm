@@ -1,0 +1,26 @@
+{
+  "change": "favorites-quick-access",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Headless quick-menu, saved-folder and binding persistence lifecycle",
+      "cmd": "cargo test --locked -p helm-cli --test favorites_quick_access --jobs 2 -- --nocapture",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "Windows WebView2 real menu, shortcuts, saved indicator and manager lifecycle",
+      "cmd": "node design/workspace-refresh/evidence/favorites-quick-access/native-acceptance.cjs",
+      "timeoutMs": 900000
+    },
+    {
+      "name": "Linux WebKitGTK native menu journeys, drop compatibility and visual matrix",
+      "cmd": "node design/workspace-refresh/evidence/favorites-quick-access/linux-acceptance.cjs",
+      "timeoutMs": 1800000
+    },
+    {
+      "name": "Release terminal quick-menu, saved header, shortcuts and CLI parity",
+      "cmd": "wsl -d Ubuntu -- python3 /mnt/s/Projects/helm/design/workspace-refresh/evidence/favorites-quick-access/tui-acceptance.py",
+      "timeoutMs": 900000
+    }
+  ]
+}

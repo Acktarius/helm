@@ -1,14 +1,14 @@
 ## 1. Reconcile foundations and add failing regressions
 
-- [ ] 1.1 Confirm that `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (order 9) are completed and synced into `openspec/specs/`, then reconcile their final contracts:
+- [x] 1.1 Confirm that `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (order 9) are completed and synced into `openspec/specs/`, then reconcile their final contracts:
   - folder-query result identity, the slot domain, and group and record order;
   - the picker's sectioned All order, the per-pane entrance markup, and the manager fields;
   - picker-scoped mode bindings, the TUI menu and help primitives, and the API version mechanism;
   - whether `favorites-as-destinations` (F1) already shipped a drop spring-open menu that must share the quick-menu view.
 
   Verify by recording each name or order difference, and how it was resolved, in `design/workspace-refresh/evidence/favorites-quick-access/README.md`.
-- [ ] 1.2 Freeze the exact names of `hotlist.quick_menu`, the quick-menu and binding-preview queries, `RebindKey.args`, `CommandInfo.binding_details`, the pane-chrome saved-folder field and the binding-safe catalog metadata. Verify with reviewed failing diffs in the catalog and API schema snapshots.
-- [ ] 1.3 Add three regressions and confirm each fails on the reconciled baseline:
+- [x] 1.2 Freeze the exact names of `hotlist.quick_menu`, the quick-menu and binding-preview queries, `RebindKey.args`, `CommandInfo.binding_details`, the pane-chrome saved-folder field and the binding-safe catalog metadata. Verify with reviewed failing diffs in the catalog and API schema snapshots.
+- [x] 1.3 Add three regressions and confirm each fails on the reconciled baseline:
   - the desktop resolver opens the picker for `hotlist.go` with `{ id }`;
   - `Toolbar.keyCapFor` shows a lexicographically earlier favorite chord instead of `Ctrl+D`;
   - `RebindKey` cannot persist `hotlist.go` with an ID.
@@ -31,6 +31,8 @@
 
 - [ ] 3.1 Add binding-safe argument metadata to the catalog, with `hotlist.go` allowing exactly `{ id }`. Verify with catalog snapshot and registry tests that refuse `name`, paths, modes and pane or tab IDs, and that leave every other command's argument-free rule unchanged.
 - [ ] 3.2 Extend `RebindKey` with optional `args`, validated against the binding-safe shape. Enforce the rebind-time favorite-existence check and the modifier-or-function-key chord guardrail. Verify with keymap-customization tests covering the `keymap.toml` round trip across a fresh load, unknown-ID and unavailable-store refusals that leave the file unchanged, reset restoring the lower layer, unbind, and old argument-free requests behaving as before.
+
+  Implement the existing Ctrl/Alt/Meta guard through the shared chord grammar/display and existing desktop/TUI adapters; preserve non-Meta canonical strings, argument-free sequences and default maps; add failing core/adapter regressions and report terminal Meta delivery limits without new input infrastructure.
 - [ ] 3.3 Route a chord-dispatched `hotlist.go { id }` to the active pane's active tab, resolved once at dispatch. Verify with dispatch tests covering:
   - navigation to the target;
   - a typed favorite-not-found error that names the chord, with no navigation, picker or lower-layer command;
