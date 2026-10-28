@@ -1,6 +1,6 @@
 # 0123. Core owns confirmed transfer intents
 
-- **Status**: Accepted
+- **Status**: Accepted; destination-route scope amended by [ADR-0124](0124-favorite-destinations-confirm-recorded-sources.md)
 - **Date**: 2026-10-16
 - **Area**: Core, frontend API and transfer presentation
 - **Related**: [ADR-0109](0109-single-rename-is-one-captured-inline-edit-intent.md), [ADR-0110](0110-pointer-scopes-cross-as-validated-captures.md), [ADR-0120](0120-core-owns-bounded-folder-navigation-and-captured-intents.md), [ADR-0122](0122-parked-answers-require-durable-identity-and-retry-proof.md)

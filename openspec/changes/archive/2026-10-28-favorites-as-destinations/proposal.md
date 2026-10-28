@@ -48,3 +48,8 @@ None. Each concern extends a capability that exists today or that a dependency i
 - Drop targets on the pane path-bar stars, Locations or the picker.
 - A setting to skip the pre-flight.
 - Changing how drops onto panes or folder rows behave.
+
+## Decision record
+
+This change is recorded as [ADR-0124](../../../../docs/adr/0124-favorite-destinations-confirm-recorded-sources.md), amending ADR-0123's direct-drop scope and extending ADR-0096's separation between native acknowledgement and completed transfer.
+

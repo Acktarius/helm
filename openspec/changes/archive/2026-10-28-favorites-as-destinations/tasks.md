@@ -179,7 +179,7 @@
 
   Verify that the results are recorded in the evidence folder and that no existing P1 gate changed.
 - [x] 11.3 Write the evidence README for this change: headless and native outcomes, platform limits, the manual Windows record and the TUI applicability. Verify that it links every artifact.
-- [ ] 11.4 Review the whole change, fix the findings and commit the implementation. Verify the group review records and implementation commit before the final integration review.
+- [x] 11.4 Review the whole change, fix the findings and commit the implementation. Verify the group review records and implementation commit before the final integration review.
 
 ## Finish after implementation acceptance
 

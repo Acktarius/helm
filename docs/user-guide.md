@@ -176,8 +176,8 @@ leaves the store unchanged. An existing target is revealed rather than duplicate
 **Saved**, **Edit** and **Undo** appear after persistence. A remote folder uses
 the ordinary Save connection flow when needed. See the
 [native evidence](../design/workspace-refresh/evidence/favorites-as-destinations/README.md)
-for platform verification limits; Windows physical drag and macOS remain
-unverified.
+for builds and platform verification limits. Windows physical drag is verified
+in that record; macOS remains unverified.
 
 The window's own titlebar, minimise, maximise and close remain the ones your
 operating system draws. Helm does not paint its own.
