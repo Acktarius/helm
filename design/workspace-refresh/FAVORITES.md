@@ -363,13 +363,14 @@ Each follow-on is a separate OpenSpec change. Implementation starts after 8b
 **and** order 9 (TUI) complete and sync, so every follow-on updates the shared
 core, CLI, desktop and TUI consumers together; each change names any further
 dependency. Suggested order is F1–F4, then F5–F9 as the earlier ones prove their
-value. F2 is implemented and natively verified; human visual acceptance and
-final verification/review remain open. The remaining rows retain their recorded scope.
+value. F2 technical suites and the [formal four-step product loop](evidence/favorites-quick-access/execution-receipts/final-native-20261028T233404Z/e2e-results.json)
+are verified; independent whole-session review and human visual acceptance
+remain open. The remaining rows retain their recorded scope.
 
 | Order | OpenSpec change | Outcome | Extra dependencies |
 | --- | --- | --- | --- |
 | F1 | [favorites-as-destinations](../../openspec/changes/archive/2026-10-28-favorites-as-destinations/proposal.md) | F5/F6 destination field searches favorites; picker Copy/Move selection here; drop files on the toolbar button | copy-move-dialog |
-| F2 | [favorites-quick-access](../../openspec/changes/favorites-quick-access/proposal.md) · [tasks](../../openspec/changes/favorites-quick-access/tasks.md) · [status](PLAN.md#favorites-quick-access-f2) | **Implemented and natively verified; human visual acceptance and final verification/review pending.** Toolbar body keeps the picker; chevron opens the bounded saved-order menu; saved-folder star/label; stable-ID favorite shortcuts in the shared keymap. | — |
+| F2 | [favorites-quick-access](../../openspec/changes/favorites-quick-access/proposal.md) · [tasks](../../openspec/changes/favorites-quick-access/tasks.md) · [status](PLAN.md#favorites-quick-access-f2) | **Technical suites and formal e2e verified; independent whole-session review and human visual acceptance pending.** Toolbar body keeps the picker; chevron opens the bounded saved-order menu; saved-folder star/label; stable-ID favorite shortcuts in the shared keymap. | — |
 | F3 | [favorite-places](../../openspec/changes/favorite-places/proposal.md) | Entries that restore a left/right pair, a group opened as tabs, or per-entry view (sort, filter, hidden files, cursor) | — |
 | F4 | [favorite-alias-paths](../../openspec/changes/favorite-alias-paths/proposal.md) | `@alias/sub/path` accepted by the path bar, Go to folder, F5/F6, TUI and `helm-cli` | F1 for the F5/F6 field |
 | F5 | [folder-suggestions](../../openspec/changes/folder-suggestions/proposal.md) | Durable, decayed visit ranking shown as Suggested, default on with the guardrails above | Measurement gate against recency |

@@ -92,7 +92,7 @@
 
 ## 8. Verify, measure and finish
 
-- [ ] 8.1 Run the affected `helm-core`, `helm-api`, `helm-cli` and `helm-tui` tests, scoped Clippy and rustfmt, and the desktop vitest, typecheck and lint. Use only the affected non-soak integration targets and the free-space guard. Verify that everything is green, with any pre-existing failures listed separately.
+- [x] 8.1 Run the affected `helm-core`, `helm-api`, `helm-cli` and `helm-tui` tests, scoped Clippy and rustfmt, and the desktop vitest, typecheck and lint. Use only the affected non-soak integration targets and the free-space guard. Verify that everything is green, with any pre-existing failures listed separately.
 - [x] 8.2 Measure warm quick-menu open against the proposed 100 ms p95 and the view update against 50 ms, with 1,000 favorites on recorded reference hardware, and confirm zero provider calls. Verify by recording the numbers and hardware in the evidence README. These are targets, not new P1 gates.
 - [x] 8.3 Store the headless and native e2e evidence, captures, audit tables and platform limits under `design/workspace-refresh/evidence/favorites-quick-access/`. Verify that every spec scenario maps to a test or capture in the README.
 - [ ] 8.4 Review and fix the findings, then commit the complete implementation. Verify that every product and visual check passes and the independent final review is ready for completion.

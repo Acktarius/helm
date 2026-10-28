@@ -75,7 +75,7 @@ The approved [F2 change](../../openspec/changes/favorites-quick-access/proposal.
 adds interactions to the existing Favorites entrance. This section records the
 required states and current source design; it does not accept a capture or
 replace the immutable inputs above. Current native runtime and capture evidence
-is linked below. Human visual acceptance remains pending. Existing F1 evidence
+is linked below. Technical suites and the [formal four-step loop](evidence/favorites-quick-access/execution-receipts/final-native-20261028T233404Z/e2e-results.json) are verified; independent whole-session review and human visual acceptance remain pending. Existing F1 evidence
 retains its own scope; F2 proposals and TestBackend cell captures are not
 canonical goldens.
 
@@ -102,13 +102,17 @@ grouped and Recent sections, and empty/large/unavailable states. Its four matche
 rest comparisons retain exact geometry and zero changed toolbar/Favorites
 pixels. The 52rem/24rem stages and DPR2 are WebView2 renderer emulation; native
 minimum width is 900px and host scale was not changed. The separate
-[55-capture supplement](evidence/favorites-quick-access/windows-ui/2026-10-28T21-48-51-998Z/gallery.html)
+[final 55-capture technical gallery](evidence/favorites-quick-access/windows-ui/2026-10-28T23-28-36-247Z/gallery.html)
 records 18 passing checks, including real Windows Ctrl+F/Alt+Shift+H destination
 navigation, Help mapping, and toolbar-body Enter/Space opening the captured-pane
 picker with unchanged workspace/store and no workspace-command leakage.
-The original proposal remains the human review target.
+The original proposal remains the unanswered human review target. Final settled
+captures follow the independently approved readiness barriers. Preserved
+transient picker overflow and cache-publication races are documented in the
+[evidence](evidence/favorites-quick-access/README.md#final-formal-product-loop-and-current-binary-measurement);
+these captures do not claim every intermediate frame fit.
 
-The current [Linux native receipt](evidence/favorites-quick-access/linux-native/20261028T215503Z/runtime.json)
+The current [Linux native receipt](evidence/favorites-quick-access/linux-native/20261028T232959Z/runtime.json)
 records 20 passing F1/F2/toolbar tests. Bound favorite commands consume their
 actual folder-open receipt before success; late completion respects newer
 overlay focus, typed repair opens the existing manager at the exact ID, and a
