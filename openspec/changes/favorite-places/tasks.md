@@ -6,9 +6,9 @@
 
 ## 2. Store: pairs, presets and on-demand v3
 
-- [ ] 2.1 Test first, then implement pair records (two typed sides, same-pair reveal, side-named validation, no unresolved sides) and per-target presets (sort together with direction, filter of 1–256 bytes with no control characters, show or hide, `newest-file`, empty preset collapses to none). Verify with round-trip and invalid-input tests through fresh store handles.
-- [ ] 2.2 Implement the lowest-version writer (v2 when there are no places, v3 otherwise) with an exclusive `hotlist.toml.v2-backup` before the first v3 publish under 8b's transaction lock. Implement the return to v2 when the last pair or preset is removed. Reject v2 documents that contain place fields and versions above 3. Verify with tests for ordinary edits staying v2, the upgrade with a backup, the untouched existing backup, backup failure preserving v2, and the downgrade write.
-- [ ] 2.3 Ship v2 and v3 sections in `crates/helm-core/hotlist.toml.example` and the schema docs, covering bounds, on-demand v3 and both downgrade paths. Verify with a test that loads both example documents through the store.
+- [x] 2.1 Test first, then implement pair records (two typed sides, same-pair reveal, side-named validation, no unresolved sides) and per-target presets (sort together with direction, filter of 1–256 bytes with no control characters, show or hide, `newest-file`, empty preset collapses to none). Verify with round-trip and invalid-input tests through fresh store handles.
+- [x] 2.2 Implement the lowest-version writer (v2 when there are no places, v3 otherwise) with an exclusive `hotlist.toml.v2-backup` before the first v3 publish under 8b's transaction lock. Implement the return to v2 when the last pair or preset is removed. Reject v2 documents that contain place fields and versions above 3. Verify with tests for ordinary edits staying v2, the upgrade with a backup, the untouched existing backup, backup failure preserving v2, and the downgrade write.
+- [x] 2.3 Ship v2 and v3 sections in `crates/helm-core/hotlist.toml.example` and the schema docs, covering bounds, on-demand v3 and both downgrade paths. Verify with a test that loads both example documents through the store.
 
 ## 3. Core activation, presets and Undo open
 

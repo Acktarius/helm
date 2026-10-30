@@ -53,7 +53,8 @@ pub use favorite_store::FavoriteStore;
 pub use favorites::{
     favorite_local_path, favorite_local_target, favorite_target_display, FavoriteError,
     FavoriteSnapshot, MAX_FAVORITES, MAX_FAVORITES_FILE_BYTES, MAX_FAVORITE_ALIAS_BYTES,
-    MAX_FAVORITE_GROUPS, MAX_FAVORITE_NAME_BYTES, MAX_FAVORITE_TARGET_BYTES,
+    MAX_FAVORITE_FILTER_BYTES, MAX_FAVORITE_GROUPS, MAX_FAVORITE_NAME_BYTES,
+    MAX_FAVORITE_TARGET_BYTES,
 };
 pub use find::{
     day_start, extension_group_table, resolve_modified, FindFilters, FindHit, FindOptions,

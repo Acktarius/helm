@@ -1,11 +1,17 @@
-//! V2 favorites transactions, v1 migration and exclusive rollback backup.
+//! V2/V3 favorites transactions, v1 migration and exclusive rollback backups.
+//!
+//! Every write publishes the lowest version its content needs: v3 while any
+//! pair or preset exists, otherwise v2. The first v3 publish over a v2
+//! document backs that document up as `<file>.v2.bak` first.
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use helm_api::{FavoriteMutation, FavoriteMutationResult, FavoriteRecord, FavoriteTarget};
+use helm_api::{
+    FavoriteMutation, FavoriteMutationResult, FavoritePlace, FavoriteRecord, FavoriteTarget,
+};
 use helm_vfs::VPath;
 use serde::Deserialize;
 
@@ -106,8 +112,8 @@ impl FavoriteStore {
         let Some((body, stamp)) = self.read_observed()? else {
             return Ok((FavoriteSnapshot::default(), None));
         };
-        if self.version(&body)? == 2 {
-            return Ok((self.parse_v2(&body)?, Some(stamp)));
+        if self.version(&body)? >= 2 {
+            return Ok((self.parse_current(&body)?, Some(stamp)));
         }
         let _lock = self.lock()?;
         self.load_locked()?;
@@ -116,7 +122,7 @@ impl FavoriteStore {
         let Some((body, stamp)) = self.read_observed()? else {
             return Ok((FavoriteSnapshot::default(), None));
         };
-        Ok((self.parse_v2(&body)?, Some(stamp)))
+        Ok((self.parse_current(&body)?, Some(stamp)))
     }
 
     pub fn mutate(
@@ -156,7 +162,7 @@ impl FavoriteStore {
                 .revision
                 .checked_add(1)
                 .ok_or_else(|| invalid("revision", "Store revision exhausted"))?;
-            self.publish(&snapshot)?;
+            self.publish_lowest_version(&mut snapshot, before.version)?;
         }
         let result = FavoriteMutationResult {
             revision: snapshot.revision(),
@@ -184,7 +190,7 @@ impl FavoriteStore {
             .checked_add(1)
             .ok_or_else(|| invalid("revision", "Store revision exhausted"))?;
         restored.validate()?;
-        self.publish(&restored)?;
+        self.publish_lowest_version(&mut restored, current.version)?;
         Ok(restored)
     }
 
@@ -195,23 +201,22 @@ impl FavoriteStore {
     ) -> Result<Option<String>, FavoriteError> {
         match mutation {
             FavoriteMutation::Add { mut record } => {
-                if record
-                    .place
-                    .targets()
-                    .any(|place| matches!(place.target, FavoriteTarget::UnresolvedLegacy { .. }))
-                {
+                crate::favorites::normalize_place(&mut record.place);
+                // A new pair names the offending side; a folder keeps `target`.
+                if let Some(FavoriteTarget::UnresolvedLegacy { .. }) = record.folder_target() {
                     return Err(invalid("target", "Choose a durable local folder or saved connection; unresolved targets are retained only by migration"));
                 }
-                // Refuse unsupported place content before the duplicate reveal,
-                // so a preset on an already saved target is never "unchanged".
-                crate::favorites::validate_v2_place(&record.place)?;
-                // Folder identity only; a pair's own identity rule is task 2.1.
-                if let Some(existing) = record.folder_target().and_then(|target| {
-                    snapshot
-                        .favorite
-                        .iter()
-                        .find(|saved| saved.folder_target() == Some(target))
-                }) {
+                // Validate before the duplicate reveal, so an invalid preset or
+                // side on an already saved target is never "unchanged".
+                crate::favorites::validate_place(&record.place)?;
+                // Same kind and the same typed targets (presets and metadata
+                // never take part); the first saved match wins. A pair and a
+                // folder that share a target stay independent records.
+                if let Some(existing) = snapshot
+                    .favorite
+                    .iter()
+                    .find(|saved| same_place_identity(&saved.place, &record.place))
+                {
                     return Ok(Some(existing.id.clone()));
                 }
                 if record.id.is_empty() {
@@ -226,7 +231,8 @@ impl FavoriteStore {
                 snapshot.favorite.push(record);
                 Ok(Some(id))
             }
-            FavoriteMutation::Edit { record } => {
+            FavoriteMutation::Edit { mut record } => {
+                crate::favorites::normalize_place(&mut record.place);
                 let existing = snapshot
                     .favorite
                     .iter_mut()
@@ -348,22 +354,26 @@ impl FavoriteStore {
                 .and_then(|value| u64::try_from(value).ok())
                 .ok_or_else(|| self.syntax("version must be a nonnegative integer".into()))?,
         };
-        if !matches!(version, 1 | 2) {
+        if !matches!(version, 1..=3) {
             return Err(FavoriteError::UnsupportedVersion {
                 found: version,
-                supported: 2,
+                supported: crate::hotlist_store::SCHEMA_VERSION,
             });
         }
         Ok(version)
     }
 
-    fn parse_v2(&self, body: &str) -> Result<FavoriteSnapshot, FavoriteError> {
-        let snapshot: FavoriteSnapshot =
+    /// Parses a v2 or v3 document. Only v3 may hold pairs and presets.
+    fn parse_current(&self, body: &str) -> Result<FavoriteSnapshot, FavoriteError> {
+        let mut snapshot: FavoriteSnapshot =
             toml::from_str(body).map_err(|error| self.syntax(error.to_string()))?;
-        if snapshot.has_places() {
+        if snapshot.version == 2 && snapshot.has_places() {
             // Same typed rejection as before the model could hold places.
             return Err(self
                 .syntax("a version 2 document cannot hold pair favorites or view presets".into()));
+        }
+        for record in &mut snapshot.favorite {
+            crate::favorites::normalize_place(&mut record.place);
         }
         snapshot.validate()?;
         Ok(snapshot)
@@ -373,8 +383,8 @@ impl FavoriteStore {
         let Some(body) = self.read()? else {
             return Ok(FavoriteSnapshot::default());
         };
-        if self.version(&body)? == 2 {
-            return self.parse_v2(&body);
+        if self.version(&body)? >= 2 {
+            return self.parse_current(&body);
         }
         let legacy: LegacyDocument =
             toml::from_str(&body).map_err(|error| self.syntax(error.to_string()))?;
@@ -408,36 +418,73 @@ impl FavoriteStore {
                 .push(FavoriteRecord::folder(id, entry.name, target));
         }
         snapshot.validate()?;
-        let backup = self.backup_path();
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&backup)
-        {
+        self.write_backup(
+            &self.backup_path(),
+            body.as_bytes(),
+            ExistingBackup::MustMatch,
+        )?;
+        self.publish(&snapshot)?;
+        Ok(snapshot)
+    }
+
+    /// Creates `backup` holding `body`, exclusively; an existing backup is
+    /// never overwritten. `existing` decides whether one must hold `body`.
+    fn write_backup(
+        &self,
+        backup: &Path,
+        body: &[u8],
+        existing: ExistingBackup,
+    ) -> Result<(), FavoriteError> {
+        match OpenOptions::new().write(true).create_new(true).open(backup) {
             Ok(mut file) => {
-                if let Err(error) = file
-                    .write_all(body.as_bytes())
-                    .and_then(|()| file.sync_all())
-                {
+                if let Err(error) = file.write_all(body).and_then(|()| file.sync_all()) {
                     drop(file);
-                    let _ = std::fs::remove_file(&backup);
-                    return Err(self.io(&backup, error));
+                    let _ = std::fs::remove_file(backup);
+                    return Err(self.io(backup, error));
                 }
             }
+            // A directory at the path is not a backup: creating it failed.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && existing == ExistingBackup::Keep
+                    && backup.is_file() => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let file = File::open(&backup).map_err(|error| self.io(&backup, error))?;
+                let file = File::open(backup).map_err(|error| self.io(backup, error))?;
                 let mut bytes = Vec::new();
                 file.take(MAX_FAVORITES_FILE_BYTES + 1)
                     .read_to_end(&mut bytes)
-                    .map_err(|error| self.io(&backup, error))?;
-                if bytes != body.as_bytes() {
-                    return Err(self.io(&backup, std::io::Error::new(std::io::ErrorKind::AlreadyExists, "The rollback backup contains different data; keep it and choose another store path")));
+                    .map_err(|error| self.io(backup, error))?;
+                if bytes != body {
+                    return Err(self.io(backup, std::io::Error::new(std::io::ErrorKind::AlreadyExists, "The rollback backup contains different data; keep it and choose another store path")));
                 }
             }
-            Err(error) => return Err(self.io(&backup, error)),
+            Err(error) => return Err(self.io(backup, error)),
         }
-        self.publish(&snapshot)?;
-        Ok(snapshot)
+        Ok(())
+    }
+
+    /// Publishes `snapshot` as the lowest version its content needs. The
+    /// first v3 publish over a v2 document backs that document up first,
+    /// under the caller's lock; if the backup cannot be created nothing is
+    /// published. A backup kept from an earlier upgrade is left untouched.
+    /// `on_disk` is the version of the document the caller loaded.
+    fn publish_lowest_version(
+        &self,
+        snapshot: &mut FavoriteSnapshot,
+        on_disk: u32,
+    ) -> Result<(), FavoriteError> {
+        snapshot.version = snapshot.required_version();
+        if snapshot.version == 3 && on_disk == 2 {
+            // No file means no v2 document to keep.
+            if let Some(body) = self.read()? {
+                self.write_backup(
+                    &sibling(&self.path, ".v2.bak"),
+                    body.as_bytes(),
+                    ExistingBackup::Keep,
+                )?;
+            }
+        }
+        self.publish(snapshot)
     }
 
     fn publish(&self, snapshot: &FavoriteSnapshot) -> Result<(), FavoriteError> {
@@ -521,6 +568,33 @@ fn reorder<T>(
         .unwrap_or(entries.len());
     entries.insert(to, entry);
     Ok(())
+}
+
+/// Identity for Add's reveal: records of the same kind with equal typed
+/// targets, each on its own side for a pair.
+fn same_place_identity(saved: &FavoritePlace, requested: &FavoritePlace) -> bool {
+    match (saved, requested) {
+        (FavoritePlace::Folder(saved), FavoritePlace::Folder(requested)) => {
+            saved.target == requested.target
+        }
+        (
+            FavoritePlace::Pair {
+                left: saved_left,
+                right: saved_right,
+            },
+            FavoritePlace::Pair { left, right },
+        ) => saved_left.target == left.target && saved_right.target == right.target,
+        _ => false,
+    }
+}
+
+/// What an already existing backup file means to [`FavoriteStore::write_backup`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExistingBackup {
+    /// v1 migration: the existing backup must hold the same bytes.
+    MustMatch,
+    /// v2 before an upgrade: any existing backup is kept as it is.
+    Keep,
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {

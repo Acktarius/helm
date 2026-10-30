@@ -1,4 +1,18 @@
-# Helm Favorites (schema v2). See docs/favorites-store.md for bounds/rollback.
+# Helm Favorites. See docs/favorites-store.md for bounds, backups and downgrade.
+#
+# This file holds two example documents, because one TOML file holds one
+# document:
+#   1. The live document below is a valid schema v2 file: folder favorites only.
+#   2. The commented block at the end is a valid schema v3 file. Uncomment it
+#      (drop the leading "# ") and use it alone; do not append it to this one.
+#
+# Helm writes v2 unless a favorite needs v3 (a pair, or a view preset on any
+# folder or pair side). Adding the first of either upgrades the file to v3 and
+# keeps a copy of the v2 file as hotlist.toml.v2.bak next to it.
+#
+# Bounds: name and group name 1-256 UTF-8 bytes; alias 1-64 UTF-8 bytes; ids 128
+# ASCII letters, digits, hyphen or underscore; quick_key 1-9; at most 10,000
+# favorites and 256 groups; file 16 MiB.
 version = 2
 revision = 0
 
@@ -22,3 +36,59 @@ name = "Downloads"
 [favorite.target]
 kind = "local"
 segments = [{ kind = "text", value = "home" }, { kind = "text", value = "user" }, { kind = "text", value = "downloads" }]
+
+# --- BEGIN v3 EXAMPLE (schema v3: a pair and view presets) ---
+# version = 3
+# revision = 4
+#
+# [[group]]
+# id = "group-photos"
+# name = "Photos"
+#
+# # A single folder with a partial preset. Every preset field is optional; set
+# # fields apply when the favorite opens, unset fields leave the pane as it is.
+# #   sort     key = name | ext | size | mtime, direction = asc | desc (both required)
+# #   filter   1-256 UTF-8 bytes, no control characters
+# #   hidden   "show" or "hide"
+# #   landing  "newest-file" (the only value): select the newest file on arrival
+# # An empty [view] table means no preset.
+# [[favorite]]
+# id = "favorite-logs"
+# name = "Logs"
+# quick_key = 2
+# [favorite.target]
+# kind = "local"
+# segments = [{ kind = "text", value = "var" }, { kind = "text", value = "log" }]
+# [favorite.target.view]
+# landing = "newest-file"
+# [favorite.target.view.sort]
+# key = "mtime"
+# direction = "desc"
+#
+# # A pair opens two folders at once, left and right pane, each with its own
+# # optional preset. Each side is a local or saved_connection target
+# # (unresolved_legacy is only kept on migrated single folders). A pair has no
+# # top-level target.
+# [[favorite]]
+# id = "pair-import"
+# name = "Import to library"
+# kind = "pair"
+# group_id = "group-photos"
+# alias = "imp"
+# quick_key = 5
+# [favorite.left]
+# kind = "local"
+# segments = [{ kind = "text", value = "home" }, { kind = "text", value = "me" }, { kind = "text", value = "camera" }, { kind = "text", value = "import" }]
+# [favorite.left.view]
+# hidden = "show"
+# [favorite.right]
+# kind = "saved_connection"
+# connection_id = "conn-nas"
+# relative_path = "photos/2026"
+# [favorite.right.view]
+# filter = ".jpg"
+# hidden = "hide"
+# [favorite.right.view.sort]
+# key = "size"
+# direction = "asc"
+# --- END v3 EXAMPLE ---

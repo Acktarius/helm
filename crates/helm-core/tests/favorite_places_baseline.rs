@@ -740,7 +740,6 @@ fn newest_file_landing_puts_the_cursor_on_the_latest_file_not_a_newer_folder() {
 /// edit that leaves a place in the file keeps v3; removing the last place returns
 /// the file to v2. Layout as frozen by task 1.3.
 #[test]
-#[ignore = "red until task 2.2: the store rejects a v3 document (UnsupportedVersion found 3, supported 2); the frozen pair layout decodes since 1.3, but validation refuses pairs until 2.1"]
 fn v3_is_selected_while_a_pair_exists_and_v2_returns_when_it_is_removed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = FavoriteStore::at(dir.path().join("hotlist.toml"));

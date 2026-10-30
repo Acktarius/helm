@@ -8,7 +8,10 @@ directory. A configured malformed or inaccessible file reports its path and
 cause. Desktop keeps the last valid cached page and disables writes until a
 successful refresh; CLI startup reports the typed error.
 
-The checked [example](../crates/helm-core/hotlist.toml.example) shows version 2.
+The checked [example](../crates/helm-core/hotlist.toml.example) is a valid
+version 2 document followed by a commented, valid version 3 document (see
+[Pairs and view presets](#pairs-and-view-presets-version-3)). A test loads both
+through the store's own validation.
 `version` and nonnegative numeric `revision` are required. Ordered `group` and
 `favorite` arrays default empty. Unknown document/record/target fields are
 rejected. Records carry opaque stable `id`, display `name`, typed `target`, and
@@ -46,6 +49,55 @@ also retains potentially mounted archive paths for repair rather than guessing
 that their displayed path is a physical folder. It
 cannot be added as a new shortcut. Repair edits its target while retaining its
 record ID.
+
+## Pairs and view presets (version 3)
+
+A favorite is a single folder (no `kind`, one `target`) or a pair
+(`kind = "pair"` with `left` and `right` target tables and no `target`; the only
+accepted `kind` value is `"pair"`). Each folder target and each pair side may
+carry an optional `view` preset. Every preset field is optional, so a partial
+preset sets only what it names; an empty `view` table means no preset.
+
+| Preset field | Bound |
+| --- | --- |
+| `sort` | `key` = `name`, `ext`, `size` or `mtime`, and `direction` = `asc` or `desc`; both required |
+| `filter` | 1-256 UTF-8 bytes, no control characters |
+| `hidden` | `show` or `hide` |
+| `landing` | exactly `newest-file` (a hyphen, not an underscore) |
+
+Pair sides are local or saved-connection targets with the same bounds as a
+folder; an unresolved legacy target is kept only on migrated single-folder
+records and is refused on a pair side. Unknown keys are
+rejected at record, target, `view` and `sort` level, and a v2 file holding
+`kind = "pair"` or a `view` table is refused with a syntax error and never
+replaced.
+
+**v3 is written only when needed.** Helm writes version 2 unless at least one
+favorite is a pair or any target has a non-empty `view`; then it writes
+version 3. Helm reads versions 1, 2 and 3 and refuses anything newer. Removing
+the last pair and the last preset makes the next write version 2 again.
+
+**v2 backup.** Before the first version 3 write over a version 2 file, Helm
+creates `<file>.v2.bak` (for example `hotlist.toml.v2.bak`) holding the version 2
+bytes, and only then replaces the file. If the backup cannot be created, nothing
+is written. An existing `.v2.bak` is left untouched and the write goes ahead:
+after a downgrade, every later re-upgrade would otherwise fail on the stale
+backup. The backup therefore holds the file as it was before the first upgrade,
+not before the latest one. The `.v1.bak` migration backup described below is
+unchanged and keeps its identical-or-fail rule.
+
+**Downgrade to an older Helm build (v2 only).** Older builds reject version 3.
+Either:
+
+1. Remove every pair and every preset in a current Helm. The next write is
+   version 2, so the older build can read the file and only the removed pairs
+   and presets are lost; or
+2. Close every writer and explicitly restore `hotlist.toml.v2.bak` over
+   `hotlist.toml`. This loses every edit made since the backup was taken,
+   including favorites added after the upgrade. Keep the version 3 file
+   elsewhere if you may want it back.
+
+Destination folders are unaffected either way.
 
 Versionless files are explicitly treated as version 1. Migration rechecks the
 complete document under an OS writer lock, validates all entries, then writes

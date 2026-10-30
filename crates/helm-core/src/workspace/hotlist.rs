@@ -6,7 +6,7 @@ use helm_api::{
 use helm_vfs::VPath;
 
 use crate::error::{CoreError, Result};
-use crate::favorites::{favorite_local_path, invalid};
+use crate::favorites::{favorite_local_path, invalid, validate_place};
 use crate::{FavoriteError, FavoriteSnapshot, HotlistStore};
 
 use super::Workspace;
@@ -346,6 +346,27 @@ impl Workspace {
             })
     }
 
+    /// Cache-only checks that a target can be saved: a saved connection must
+    /// be known, and a local path must not sit on a runtime-only route.
+    fn check_add_target(&self, place: &helm_api::FavoritePlaceTarget) -> Result<()> {
+        if let helm_api::FavoriteTarget::SavedConnection { connection_id, .. } = &place.target {
+            self.cached_saved_folder_connection(connection_id)?;
+        }
+        if matches!(&place.target, helm_api::FavoriteTarget::Local { .. }) {
+            let path = favorite_local_path(&place.target)?;
+            if self.mounts.resolve(&path).is_ok_and(|(provider, _)| {
+                !matches!(provider.kind(), helm_vfs::ProviderKind::Local)
+            }) {
+                return Err(invalid(
+                    "target",
+                    "This runtime route has no durable local-folder identity",
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn prepare_hotlist_add(&self, args: HotlistAddArgs) -> Result<FavoriteWrite> {
         let mut fields = match args {
             HotlistAddArgs::Fields(fields) => *fields,
@@ -364,10 +385,10 @@ impl Workspace {
             .into());
         }
         if fields.both_panes.is_some() {
-            // Frozen argument; capture lands with favorite-places 2.1/4.2.
+            // Frozen argument; capture lands with favorite-places 4.2.
             return Err(invalid(
                 "both_panes",
-                "Adding both panes as a pair needs favorites store version 3, which this build cannot write yet",
+                "Adding both panes as a pair is not available yet; add an explicit pair record",
             )
             .into());
         }
@@ -418,20 +439,21 @@ impl Workspace {
                 FavoriteRecord::folder(String::new(), default_label(path), target)
             }
         };
-        for place in record.place.targets() {
-            if let helm_api::FavoriteTarget::SavedConnection { connection_id, .. } = &place.target {
-                self.cached_saved_folder_connection(connection_id)?;
-            }
-            if matches!(&place.target, helm_api::FavoriteTarget::Local { .. }) {
-                let path = favorite_local_path(&place.target)?;
-                if self.mounts.resolve(&path).is_ok_and(|(provider, _)| {
-                    !matches!(provider.kind(), helm_vfs::ProviderKind::Local)
-                }) {
-                    return Err(invalid(
-                        "target",
-                        "This runtime route has no durable local-folder identity",
-                    )
-                    .into());
+        // Every side and preset is checked before the cache lookups below, so
+        // the first problem is reported against its own field (`left`, `right`).
+        validate_place(&record.place)?;
+        match &record.place {
+            helm_api::FavoritePlace::Folder(folder) => self.check_add_target(folder)?,
+            // An unusable side rejects the whole pair and is named, like the
+            // content errors above.
+            helm_api::FavoritePlace::Pair { left, right } => {
+                for (side, place) in [("left", left), ("right", right)] {
+                    self.check_add_target(place).map_err(|error| match error {
+                        CoreError::Favorite(FavoriteError::Validation { reason, .. }) => {
+                            invalid(side, reason).into()
+                        }
+                        other => CoreError::from(invalid(side, other.to_string())),
+                    })?;
                 }
             }
         }

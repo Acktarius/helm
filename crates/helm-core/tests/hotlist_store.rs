@@ -120,7 +120,9 @@ fn add_reloads_latest_file_preserves_same_name_targets_and_ignores_stale_temp() 
     );
 
     let persisted = fs::read_to_string(path).expect("read saved document");
-    assert!(persisted.starts_with(&format!("version = {HOTLIST_SCHEMA_VERSION}")));
+    // Folders without presets need only version 2 (favorite-places 2.2), which
+    // is below the newest version this build writes.
+    assert!(persisted.starts_with("version = 2\n"));
 }
 
 #[test]

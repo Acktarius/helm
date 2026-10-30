@@ -222,47 +222,70 @@ fn pair_arguments_on_a_folder_favorite_are_refused_by_name() {
     assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
 }
 
-/// Pairs and presets parse under their frozen names but this build's v2 store
-/// refuses them with a typed field error and leaves the file untouched.
+/// Task 2.2 replaced the fail-closed write: pairs and presets sent under their
+/// frozen names through the shared dispatch are published as a v3 document,
+/// after the v2 document is backed up. `hotlist.add { both_panes }` stays
+/// refused until task 4.2 and changes nothing.
 #[test]
-fn pair_and_preset_writes_fail_closed_until_the_v3_store() {
+fn pair_and_preset_writes_publish_v3_through_the_shared_dispatch() {
     let (mut ws, store, id, _dir) = workspace_with_folder_favorite();
     let before = std::fs::read(store.path()).expect("file");
+    let declared = |store: &helm_core::FavoriteStore| {
+        toml::from_str::<toml::Table>(&std::fs::read_to_string(store.path()).expect("file"))
+            .expect("toml")["version"]
+            .as_integer()
+            .expect("version")
+    };
+    assert_eq!(declared(&store), 2);
     let target = serde_json::to_value(helm_core::favorite_local_target(
         &VPath::parse("/fav").expect("path"),
     ))
     .expect("target");
-    let revision = store.load().expect("load").revision();
 
     let both_panes = ws.capture_folder_context(None);
     assert_field_error(
         execute(&mut ws, "hotlist.add", json!({"both_panes": both_panes})),
         "both_panes",
     );
-    assert_field_error(
-        execute(
-            &mut ws,
-            "hotlist.add",
-            json!({"record": {"id": "", "name": "P", "kind": "pair", "left": target, "right": target}}),
-        ),
-        "kind",
+    assert_eq!(std::fs::read(store.path()).expect("file"), before);
+
+    execute(
+        &mut ws,
+        "hotlist.add",
+        json!({"record": {"id": "", "name": "P", "kind": "pair", "left": target, "right": target}}),
+    )
+    .expect("a pair is published");
+    assert_eq!(declared(&store), 3);
+    assert_eq!(
+        std::fs::read(store.path().with_file_name("hotlist.toml.v2.bak")).expect("v2 backup"),
+        before
     );
+    let revision = store.load().expect("load").revision();
     let mut with_view = target.clone();
     with_view["view"] = json!({"landing": "newest-file"});
-    assert_field_error(
-        execute(
-            &mut ws,
-            "hotlist.edit",
-            json!({"expected_revision": revision, "mutation": {"kind": "edit", "record": {"id": id, "name": "Fav", "target": with_view}}}),
-        ),
-        "view",
-    );
-    assert_eq!(std::fs::read(store.path()).expect("file"), before);
+    execute(
+        &mut ws,
+        "hotlist.edit",
+        json!({"expected_revision": revision, "mutation": {"kind": "edit", "record": {"id": id, "name": "Fav", "target": with_view}}}),
+    )
+    .expect("a preset is published");
+    let loaded = store.load().expect("load");
+    assert_eq!(loaded.entries().len(), 2);
+    assert!(matches!(
+        &loaded.get_id(&id).expect("folder").place,
+        helm_api::FavoritePlace::Folder(folder) if folder.view.is_some()
+    ));
+    assert!(matches!(
+        loaded.entries()[1].place,
+        helm_api::FavoritePlace::Pair { .. }
+    ));
 }
 
-/// Adding a preset to an already saved folder target must not slip through the
-/// duplicate-target reveal: unsupported place content is refused before the
-/// store looks for an existing record. A plain duplicate is still revealed.
+/// An invalid preset on an already saved folder target must not slip through
+/// the duplicate-target reveal: place content is validated before the store
+/// looks for an existing record. A plain duplicate, and a duplicate whose
+/// preset is valid (a preset never takes part in target identity), are still
+/// revealed unchanged.
 #[test]
 fn duplicate_target_add_with_a_preset_is_refused_before_the_reveal() {
     let (mut ws, store, id, _dir) = workspace_with_folder_favorite();
@@ -274,7 +297,13 @@ fn duplicate_target_add_with_a_preset_is_refused_before_the_reveal() {
     ))
     .expect("target");
     let plain = target.clone();
-    for view in [json!({"filter": "a\nb"}), json!({"hidden": "show"})] {
+    let too_long = "f".repeat(helm_core::MAX_FAVORITE_FILTER_BYTES + 1);
+    for view in [
+        json!({"filter": "a
+b"}),
+        json!({"filter": ""}),
+        json!({"filter": too_long}),
+    ] {
         target["view"] = view;
         assert_field_error(
             execute(
@@ -288,20 +317,22 @@ fn duplicate_target_add_with_a_preset_is_refused_before_the_reveal() {
         assert_eq!(std::fs::read(store.path()).expect("file"), before);
     }
 
-    let command: Command = serde_json::from_value(json!({"Execute": {
-        "id": "hotlist.add",
-        "args": {"record": {"id": "", "name": "Fav again", "target": plain}},
-    }}))
-    .expect("wire");
-    match handle_command(&mut ws, &build_registry().expect("registry"), command) {
-        Ok(Some(helm_api::QueryResult::FavoriteMutation(result))) => {
-            assert_eq!(result.record_id.as_deref(), Some(id.as_str()));
-            assert!(
-                !result.changed,
-                "a plain duplicate reveals the saved record"
-            );
+    // Valid presets (and none) reveal the saved record without changing it.
+    target["view"] = json!({"hidden": "show", "landing": "newest-file"});
+    for target in [target, plain] {
+        let command: Command = serde_json::from_value(json!({"Execute": {
+            "id": "hotlist.add",
+            "args": {"record": {"id": "", "name": "Fav again", "target": target}},
+        }}))
+        .expect("wire");
+        match handle_command(&mut ws, &build_registry().expect("registry"), command) {
+            Ok(Some(helm_api::QueryResult::FavoriteMutation(result))) => {
+                assert_eq!(result.record_id.as_deref(), Some(id.as_str()));
+                assert!(!result.changed, "a duplicate reveals the saved record");
+            }
+            other => panic!("expected the existing record, got {other:?}"),
         }
-        other => panic!("expected the existing record, got {other:?}"),
+        assert_eq!(live(&ws), revision);
+        assert_eq!(std::fs::read(store.path()).expect("file"), before);
     }
-    assert_eq!(std::fs::read(store.path()).expect("file"), before);
 }

@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
 use helm_api::{
-    FavoriteGroup, FavoritePathSegment, FavoritePlace, FavoriteRecord, FavoriteTarget, PairSide,
+    FavoriteGroup, FavoritePathSegment, FavoritePlace, FavoritePlaceTarget, FavoriteRecord,
+    FavoriteTarget, FavoriteViewPreset, PairSide,
 };
 use helm_vfs::{VPath, VfsName};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ pub const MAX_FAVORITES_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub enum FavoriteError {
     #[error("favorites file `{path}` is invalid: {reason}")]
     Syntax { path: String, reason: String },
-    #[error("favorites file version {found} is unsupported; this build writes version 2")]
+    #[error("favorites file version {found} is unsupported; this build reads versions up to {supported}")]
     UnsupportedVersion { found: u64, supported: u32 },
     #[error("favorites store I/O at `{path}`: {reason}")]
     Io { path: String, reason: String },
@@ -133,10 +134,10 @@ impl FavoriteSnapshot {
     }
 
     pub(crate) fn validate(&self) -> Result<(), FavoriteError> {
-        if self.version != 2 {
+        if !matches!(self.version, 2 | 3) {
             return Err(FavoriteError::UnsupportedVersion {
                 found: self.version.into(),
-                supported: 2,
+                supported: crate::hotlist_store::SCHEMA_VERSION,
             });
         }
         if self.favorite.len() > MAX_FAVORITES {
@@ -163,7 +164,7 @@ impl FavoriteSnapshot {
         for record in &self.favorite {
             validate_id(&record.id)?;
             validate_name("name", &record.name, MAX_FAVORITE_NAME_BYTES)?;
-            validate_v2_place(&record.place)?;
+            validate_place(&record.place)?;
             if !ids.insert(record.id.as_str()) {
                 return Err(invalid("id", "Duplicate favorite ID"));
             }
@@ -193,20 +194,77 @@ impl FavoriteSnapshot {
     }
 }
 
-/// Schema v2 holds only single-folder records without presets. Pairs and
-/// presets are representable in the model so their wire contract is frozen,
-/// but this build refuses them until the v3 store (favorite-places 2.1/2.2).
-pub(crate) fn validate_v2_place(place: &FavoritePlace) -> Result<(), FavoriteError> {
+/// Bound on a preset's quick-filter pattern, in UTF-8 bytes.
+pub const MAX_FAVORITE_FILTER_BYTES: usize = 256;
+
+/// Full content rules for one record's place, shared by Add, Edit, the
+/// workspace's pre-checks and document loading. A single folder reports
+/// problems under `target` and `view`; a pair names the offending side
+/// (`left`, then `right`) for every problem with it, so a caller can point at
+/// the field. The document version is not checked here; see
+/// [`FavoriteSnapshot::required_version`].
+pub(crate) fn validate_place(place: &FavoritePlace) -> Result<(), FavoriteError> {
     match place {
-        FavoritePlace::Folder(folder) if folder.view.is_none() => validate_target(&folder.target),
-        FavoritePlace::Folder(_) => Err(invalid(
-            "view",
-            "View presets need favorites store version 3, which this build cannot write yet",
-        )),
-        FavoritePlace::Pair { .. } => Err(invalid(
-            "kind",
-            "Pair favorites need favorites store version 3, which this build cannot write yet",
-        )),
+        FavoritePlace::Folder(folder) => {
+            validate_target(&folder.target)?;
+            validate_view(folder.view.as_ref(), "view")
+        }
+        FavoritePlace::Pair { left, right } => {
+            validate_side("left", left)?;
+            validate_side("right", right)
+        }
+    }
+}
+
+fn validate_side(side: &str, place: &FavoritePlaceTarget) -> Result<(), FavoriteError> {
+    if matches!(place.target, FavoriteTarget::UnresolvedLegacy { .. }) {
+        return Err(invalid(
+            side,
+            "Choose a durable local folder or saved connection; unresolved targets are retained only by migration",
+        ));
+    }
+    validate_target(&place.target).map_err(|error| match error {
+        FavoriteError::Validation { reason, .. } => invalid(side, reason),
+        FavoriteError::Limit { max, .. } => FavoriteError::Limit {
+            field: side.into(),
+            max,
+        },
+        other => other,
+    })?;
+    validate_view(place.view.as_ref(), side)
+}
+
+/// Sort key and direction, the show/hide switch and the landing are enums that
+/// cannot hold an invalid value; only the filter has content rules.
+fn validate_view(view: Option<&FavoriteViewPreset>, field: &str) -> Result<(), FavoriteError> {
+    let Some(filter) = view.and_then(|view| view.filter.as_deref()) else {
+        return Ok(());
+    };
+    if filter.is_empty() || filter.len() > MAX_FAVORITE_FILTER_BYTES {
+        return Err(invalid(
+            field,
+            format!("A preset filter is 1 to {MAX_FAVORITE_FILTER_BYTES} bytes"),
+        ));
+    }
+    if filter.chars().any(char::is_control) {
+        return Err(invalid(
+            field,
+            "A preset filter cannot contain control characters",
+        ));
+    }
+    Ok(())
+}
+
+/// A preset with no fields means no preset, so it is never stored.
+pub(crate) fn normalize_place(place: &mut FavoritePlace) {
+    let (first, second) = match place {
+        FavoritePlace::Folder(folder) => (folder, None),
+        FavoritePlace::Pair { left, right } => (left, Some(right)),
+    };
+    for target in std::iter::once(first).chain(second) {
+        if target.view.as_ref() == Some(&FavoriteViewPreset::default()) {
+            target.view = None;
+        }
     }
 }
 
@@ -218,6 +276,16 @@ impl FavoriteSnapshot {
             matches!(record.place, FavoritePlace::Pair { .. })
                 || record.place.targets().any(|target| target.view.is_some())
         })
+    }
+
+    /// The lowest document version that can hold this content: 3 while any
+    /// pair or preset exists, otherwise 2. Every write publishes this version.
+    pub(crate) fn required_version(&self) -> u32 {
+        if self.has_places() {
+            3
+        } else {
+            2
+        }
     }
 }
 
@@ -500,13 +568,14 @@ mod place_tests {
     }
 
     #[test]
-    fn version_two_refuses_pairs_and_presets_and_the_revision_covers_them() {
+    fn pairs_and_presets_require_version_three_and_the_revision_covers_them() {
         let mut snapshot = FavoriteSnapshot::new();
         snapshot
             .favorite
             .push(FavoriteRecord::folder("a", "A", local("a")));
-        snapshot.validate().expect("a plain folder is v2 content");
+        snapshot.validate().expect("a plain folder is valid");
         assert!(!snapshot.has_places());
+        assert_eq!(snapshot.required_version(), 2);
         let plain = snapshot.revision();
 
         let mut preset = snapshot.clone();
@@ -518,17 +587,94 @@ mod place_tests {
         }
         assert!(preset.has_places());
         assert_ne!(preset.revision(), plain, "a preset edit changes the token");
-        assert!(matches!(
-            preset.validate(),
-            Err(FavoriteError::Validation { ref field, .. }) if field == "view"
-        ));
+        preset.validate().expect("a valid preset is valid content");
+        assert_eq!(preset.required_version(), 3);
 
         let mut paired = snapshot.clone();
         paired.favorite.push(pair());
         assert!(paired.has_places());
-        assert!(matches!(
-            paired.validate(),
-            Err(FavoriteError::Validation { ref field, .. }) if field == "kind"
-        ));
+        paired.validate().expect("a valid pair is valid content");
+        assert_eq!(paired.required_version(), 3);
+    }
+
+    #[test]
+    fn place_validation_names_the_pair_side_and_applies_the_filter_bounds() {
+        let field_of = |place: &FavoritePlace| match validate_place(place) {
+            Err(FavoriteError::Validation { field, .. } | FavoriteError::Limit { field, .. }) => {
+                Some(field)
+            }
+            Err(other) => panic!("unexpected {other:?}"),
+            Ok(()) => None,
+        };
+        let filtered = |filter: &str| helm_api::FavoritePlaceTarget {
+            target: local("a"),
+            view: Some(helm_api::FavoriteViewPreset {
+                filter: Some(filter.into()),
+                ..Default::default()
+            }),
+        };
+        let pair_of = |left, right| FavoritePlace::Pair { left, right };
+
+        // 1 and 256 bytes pass; 0 and 257 do not; neither do control characters.
+        for ok in ["x", &"x".repeat(MAX_FAVORITE_FILTER_BYTES)] {
+            assert_eq!(field_of(&FavoritePlace::Folder(filtered(ok))), None);
+        }
+        for bad in [
+            "",
+            &"x".repeat(MAX_FAVORITE_FILTER_BYTES + 1),
+            "a\nb",
+            "a\u{7}b",
+            "a\u{85}b",
+        ] {
+            assert_eq!(
+                field_of(&FavoritePlace::Folder(filtered(bad))).as_deref(),
+                Some("view"),
+                "{bad:?}"
+            );
+            assert_eq!(
+                field_of(&pair_of(local("b").into(), filtered(bad))).as_deref(),
+                Some("right")
+            );
+            assert_eq!(
+                field_of(&pair_of(filtered(bad), local("b").into())).as_deref(),
+                Some("left")
+            );
+        }
+        // The same target on both sides is allowed.
+        assert_eq!(
+            field_of(&pair_of(local("a").into(), local("a").into())),
+            None
+        );
+    }
+
+    #[test]
+    fn an_empty_preset_normalizes_to_none_and_other_presets_are_kept() {
+        let empty = Some(helm_api::FavoriteViewPreset::default());
+        let kept = Some(helm_api::FavoriteViewPreset {
+            hidden: Some(helm_api::FavoriteHiddenEntries::Hide),
+            ..Default::default()
+        });
+        let mut place = FavoritePlace::Pair {
+            left: helm_api::FavoritePlaceTarget {
+                target: local("a"),
+                view: empty.clone(),
+            },
+            right: helm_api::FavoritePlaceTarget {
+                target: local("b"),
+                view: kept.clone(),
+            },
+        };
+        normalize_place(&mut place);
+        let FavoritePlace::Pair { left, right } = &place else {
+            panic!("pair");
+        };
+        assert_eq!(left.view, None);
+        assert_eq!(right.view, kept);
+        let mut folder = FavoritePlace::Folder(helm_api::FavoritePlaceTarget {
+            target: local("a"),
+            view: empty,
+        });
+        normalize_place(&mut folder);
+        assert_eq!(folder, FavoritePlace::Folder(local("a").into()));
     }
 }

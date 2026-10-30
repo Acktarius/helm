@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 pub use crate::favorite_store::FavoriteStore as HotlistStore;
 pub use crate::favorites::FavoriteError as HotlistError;
-pub const SCHEMA_VERSION: u32 = 2;
+/// Newest favorites document version this build reads and writes. A
+/// collection with no pair and no preset is still written as version 2.
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Same location and environment override policy as v1.
 pub fn default_path() -> Result<PathBuf, HotlistError> {
