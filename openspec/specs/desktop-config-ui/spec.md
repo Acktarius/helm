@@ -5,7 +5,9 @@ Desktop Config UI: a modal four-section overlay (Appearance, Keymap, Tools, Gene
 with sidebar search, visual theme tiles, independent density/icon-size controls, a
 bounded live sample, and existing keymap/tools/general editing contracts. Product
 logic stays in core settings and keymap commands.
+
 ## Requirements
+
 ### Requirement: A Config UI overlay presents settings in named sections
 
 The desktop shell SHALL provide a modal Config UI overlay presenting the user-configurable
@@ -457,3 +459,13 @@ All commands and Without shortcuts off.
 - **WHEN** the user chooses Done in Settings and later opens Help independently
 - **THEN** the workspace regained origin focus and the new Help visit uses its initial filters
 
+### Requirement: The keymap editor shows and removes argument-bearing bindings
+The Settings Keymap section SHALL list every chord of a command, including argument-bearing chords, with each argument-bearing chord's resolved target (favorite label, missing, needs repair or unavailable). A favorite chord SHALL offer Remove shortcut, which resets that chord, and Change, which re-captures a chord for the same favorite ID after the core binding preview. Capturing a new chord from the command-level control SHALL continue to create argument-free bindings only; new favorite shortcuts SHALL be created from the favorites manager or helm-cli. Keymap search SHALL match favorite labels of bound chords.
+
+#### Scenario: Favorite chord is listed with its target
+- **WHEN** the Keymap section is opened with `Alt+Shift+H` bound to favorite `Helm`
+- **THEN** the Go to Favorite command shows `Ctrl+D` and `Alt+Shift+H → Helm`, each with its own controls
+
+#### Scenario: Removing a missing favorite's chord
+- **WHEN** a chord points to a missing favorite and the user chooses Remove shortcut
+- **THEN** the chord is reset, the row no longer lists it and the chord resolves to its lower-layer binding or to nothing

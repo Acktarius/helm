@@ -71,7 +71,7 @@ word lowers the toolbar's minimum content width
 
 ## Favorites quick access (F2) — interaction contract
 
-The approved [F2 change](../../openspec/changes/favorites-quick-access/proposal.md)
+The approved [F2 change](../../openspec/changes/archive/2026-10-30-favorites-quick-access/proposal.md)
 adds interactions to the existing Favorites entrance. This section records the
 required states and current source design; it does not accept a capture or
 replace the immutable inputs above. Current native runtime and capture evidence

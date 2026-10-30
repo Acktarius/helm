@@ -57,3 +57,7 @@ None. Every concern extends a capability that exists today or that 8b introduces
 - Per-favorite bindings that carry destination modes, pane or tab IDs, names or paths.
 - Default or reserved per-favorite chords, and global OS hotkeys.
 - F5 ranking, F3 group-as-tabs actions, F1 drop behavior on the button, a permanent favorites strip, and cross-device sync.
+
+## Decision record
+
+This change is recorded as [ADR-0125](../../../../docs/adr/0125-key-bindings-carry-validated-favorite-arguments.md). The quick menu and saved-folder state stay within [ADR-0120](../../../../docs/adr/0120-core-owns-bounded-folder-navigation-and-captured-intents.md).

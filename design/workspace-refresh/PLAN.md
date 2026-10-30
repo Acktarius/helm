@@ -79,7 +79,7 @@ dependency named in the roadmap. They do not change orders 0–9.
 
 ### Favorites quick access (F2)
 
-[favorites-quick-access](../../openspec/changes/favorites-quick-access/proposal.md)
+[favorites-quick-access](../../openspec/changes/archive/2026-10-30-favorites-quick-access/proposal.md)
 extends F1 with the Favorites split button, bounded saved-order quick menu,
 saved-folder pane state and stable-ID workspace shortcuts. The body and Ctrl+D
 keep the full picker; the chevron and unbound `hotlist.quick_menu` command open
@@ -130,10 +130,9 @@ Technical suites and corrected frontend checks are verified. Independent
 whole-session technical review is complete with no findings or implementation
 blocker; its NOT READY verdict was solely for human visual approval (5.7), given
 2026-10-30, and dependent completion (8.4), now done. Raw failures,
-readiness corrections and exact executed bytes remain in the evidence. The
-[active tasks](../../openspec/changes/favorites-quick-access/tasks.md) remain
-authoritative for completion, and active F2 links remain until actual archive
-and ADR judgment.
+readiness corrections and exact executed bytes remain in the evidence. The change was
+[archived](../../openspec/changes/archive/2026-10-30-favorites-quick-access/tasks.md)
+on 2026-10-30 with [ADR-0125](../../docs/adr/0125-key-bindings-carry-validated-favorite-arguments.md).
 
 ## Desktop Find extension — updated September 9, 2026
 

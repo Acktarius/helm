@@ -128,3 +128,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0122 | Parked answers require durable identity and positive retry proof | Accepted | 2026-10-16 |
 | 0123 | Core owns confirmed transfer intents | Accepted; amended by ADR-0124 | 2026-10-16 |
 | 0124 | Favorite destinations confirm recorded sources | Accepted | 2026-10-28 |
+| 0125 | Key bindings carry validated favorite arguments | Accepted | 2026-10-30 |
