@@ -254,14 +254,7 @@ impl Workspace {
             }
         };
         Ok((
-            FavoriteRecord {
-                id: String::new(),
-                name: draft.name.clone(),
-                target,
-                group_id: None,
-                alias: None,
-                quick_key: None,
-            },
+            FavoriteRecord::folder(String::new(), draft.name.clone(), target),
             pending.revision.clone(),
         ))
     }

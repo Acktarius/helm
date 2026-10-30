@@ -151,11 +151,15 @@ impl Workspace {
             for (group, records) in groups {
                 let mut rows = Vec::new();
                 for record in records {
-                    if !seen.insert(record.target.clone()) || displayed.len() == 12 {
+                    // Pairs join the quick menu with favorite-places task 3.6.
+                    let Some(target) = record.folder_target() else {
+                        continue;
+                    };
+                    if !seen.insert(target.clone()) || displayed.len() == 12 {
                         continue;
                     }
-                    displayed.insert(record.target.clone());
-                    let entry = self.cached_favorite_row(record, None);
+                    displayed.insert(target.clone());
+                    let entry = self.cached_favorite_row(record, target, None);
                     rows.push(FolderQuickMenuRow {
                         availability: self.cached_folder_availability(&entry.target),
                         bindings: bindings.get(entry.id.as_str()).cloned().unwrap_or_default(),
@@ -348,17 +352,21 @@ impl Workspace {
         let mut identities = HashMap::new();
         let mut quick_keys = Vec::new();
         for (order, record) in self.hotlist.entries().iter().enumerate() {
+            // Pair search results are favorite-places task 3.6.
+            let Some(target) = record.folder_target() else {
+                continue;
+            };
             let group = record
                 .group_id
                 .as_deref()
                 .and_then(|id| groups.get(id))
                 .copied();
-            let index = *identities.entry(record.target.clone()).or_insert_with(|| {
+            let index = *identities.entry(target.clone()).or_insert_with(|| {
                 let index = candidates.len();
                 let mut candidate = Candidate::new(
                     record.id.clone(),
                     record.name.clone(),
-                    record.target.clone(),
+                    target.clone(),
                     order,
                 );
                 candidate.row.favorite_id = Some(record.id.clone());
@@ -591,8 +599,12 @@ impl Workspace {
         // Only emitted rows (or the single requested resolution) project the
         // canonical record, by its retained ordinal rather than an ID scan.
         let project = |mut row: FolderSearchRow, ordinal: Option<usize>| {
-            if let Some(record) = ordinal.and_then(|order| self.hotlist.entries().get(order)) {
-                let entry = self.cached_favorite_row(record, Some(row.path.as_str().to_owned()));
+            if let Some((record, target)) = ordinal
+                .and_then(|order| self.hotlist.entries().get(order))
+                .and_then(|record| Some((record, record.folder_target()?)))
+            {
+                let entry =
+                    self.cached_favorite_row(record, target, Some(row.path.as_str().to_owned()));
                 row.name = entry.name;
                 row.path = entry.path;
                 row.target = entry.target;
@@ -789,14 +801,10 @@ mod destination_tests {
     }
 
     fn seed_destination(workspace: &mut Workspace, target: FavoriteTarget) {
-        workspace.hotlist.favorite.push(helm_api::FavoriteRecord {
-            id: "favorite".into(),
-            name: "Team".into(),
-            target,
-            group_id: None,
-            alias: None,
-            quick_key: None,
-        });
+        workspace
+            .hotlist
+            .favorite
+            .push(helm_api::FavoriteRecord::folder("favorite", "Team", target));
     }
 
     #[test]

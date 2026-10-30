@@ -1,0 +1,11 @@
+{
+  "change": "favorite-places",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Headless pair, group, preset, Undo open and v2/v3 store lifecycle",
+      "cmd": "cargo test --locked -p helm-cli --test favorite_places --jobs 1 -- --nocapture",
+      "timeoutMs": 900000
+    }
+  ]
+}

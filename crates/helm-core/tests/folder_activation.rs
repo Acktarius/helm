@@ -48,6 +48,7 @@ fn args(ws: &Workspace, intent: &str, mode: FolderOpenMode, value: &str) -> Fold
             path: None,
             source: Default::default(),
             context: None,
+            side: None,
         },
         context: ws.capture_folder_context(Some(PaneSide::Left)),
         mode,
@@ -149,6 +150,7 @@ fn pick_only_relative_path_uses_captured_source_without_io_or_any_state_change()
             path: Some("../design".into()),
             source: Default::default(),
             context: Some(context),
+            side: None,
         })
         .expect("relative");
     assert_eq!(resolved.target, favorite_local_target(&path("/design")));
@@ -169,7 +171,8 @@ fn pick_only_relative_path_uses_captured_source_without_io_or_any_state_change()
                 target: None,
                 path: Some(value.into()),
                 source: Default::default(),
-                context: None
+                context: None,
+                side: None,
             })
             .is_err());
     }
@@ -474,7 +477,8 @@ fn explicit_paths_refuse_root_escape_and_smb_ports_including_bracketed_ipv6() {
                     target: None,
                     source: Default::default(),
                     path: Some(value.into()),
-                    context: Some(ws.capture_folder_context(None))
+                    context: Some(ws.capture_folder_context(None)),
+                    side: None,
                 }),
                 Err(helm_core::CoreError::Favorite(
                     helm_core::FavoriteError::Validation { .. }
@@ -490,7 +494,8 @@ fn explicit_paths_refuse_root_escape_and_smb_ports_including_bracketed_ipv6() {
             target: None,
             source: Default::default(),
             path: Some("C:\\..\\outside".into()),
-            context: None
+            context: None,
+            side: None,
         })
         .is_err());
 }

@@ -66,14 +66,11 @@ fn fixture() -> (
         .with_workspace_mut(|ws, _| ws.select_all().unwrap());
     let path = helm_vfs::VPath::from_os_path(&std::fs::canonicalize(&out).unwrap()).unwrap();
     let args = helm_api::HotlistAddArgs::Fields(Box::new(helm_api::HotlistAddFields {
-        record: Some(helm_api::FavoriteRecord {
-            id: String::new(),
-            name: "Archive".into(),
-            target: helm_core::favorite_local_target(&path),
-            group_id: None,
-            alias: None,
-            quick_key: None,
-        }),
+        record: Some(helm_api::FavoriteRecord::folder(
+            "",
+            "Archive",
+            helm_core::favorite_local_target(&path),
+        )),
         ..Default::default()
     }));
     app.execute_command("hotlist.add", serde_json::to_value(args).unwrap())
@@ -480,14 +477,11 @@ fn group8_field_narrow_suggestions_keep_the_highlighted_row_visible() {
         std::fs::create_dir(&folder).unwrap();
         let path = helm_vfs::VPath::from_os_path(&std::fs::canonicalize(&folder).unwrap()).unwrap();
         let args = helm_api::HotlistAddArgs::Fields(Box::new(helm_api::HotlistAddFields {
-            record: Some(helm_api::FavoriteRecord {
-                id: String::new(),
-                name: format!("Archive-{index}-{}", "x".repeat(80)),
-                target: helm_core::favorite_local_target(&path),
-                group_id: None,
-                alias: None,
-                quick_key: None,
-            }),
+            record: Some(helm_api::FavoriteRecord::folder(
+                "",
+                format!("Archive-{index}-{}", "x".repeat(80)),
+                helm_core::favorite_local_target(&path),
+            )),
             ..Default::default()
         }));
         app.execute_command("hotlist.add", serde_json::to_value(args).unwrap())

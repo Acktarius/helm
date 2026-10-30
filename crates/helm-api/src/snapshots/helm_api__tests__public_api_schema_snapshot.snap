@@ -43,6 +43,7 @@ expression: rendered
     "query_result_folder_open",
     "query_result_folder_quick_menu",
     "query_result_folder_search",
+    "query_result_group_open",
     "query_result_hotlist",
     "query_result_job",
     "query_result_job_errors",
@@ -51,6 +52,7 @@ expression: rendered
     "query_result_keymap_rebound",
     "query_result_locations",
     "query_result_multi_rename_preview",
+    "query_result_pair_open",
     "query_result_pane_chrome",
     "query_result_queue_summary",
     "query_result_queue_window",
@@ -65,6 +67,7 @@ expression: rendered
     "query_result_smb_mount_assistance",
     "query_result_tab_history",
     "query_result_transfer_detail",
+    "query_result_undo_open",
     "query_result_view",
     "query_result_window",
     "query_result_workspace",
@@ -181,6 +184,9 @@ expression: rendered
     "query_result_folder_search": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_group_open": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_hotlist": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -203,6 +209,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_multi_rename_preview": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_pair_open": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_pane_chrome": {
@@ -245,6 +254,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_transfer_detail": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_undo_open": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_view": {
@@ -614,6 +626,86 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Pair activation refused before any pane changed: each listed side failed its synchronous checks. `reason` carries each side's cause.",
+          "type": "object",
+          "required": [
+            "PairSideInvalid"
+          ],
+          "properties": {
+            "PairSideInvalid": {
+              "type": "object",
+              "required": [
+                "sides"
+              ],
+              "properties": {
+                "sides": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/PairSide"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Pick-only resolution of a pair without `side`; both display forms let the caller ask which one. Boxed like the host-key kinds so `ApiError` stays small; the wire shape is still `{\"PairSideRequired\":{\"left\":…,\"right\":…}}`.",
+          "type": "object",
+          "required": [
+            "PairSideRequired"
+          ],
+          "properties": {
+            "PairSideRequired": {
+              "$ref": "#/definitions/PairSideDisplays"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Open group as tabs without `accept_truncation` for a group with more eligible entries than `limit`. Nothing was opened.",
+          "type": "object",
+          "required": [
+            "GroupExceedsTabLimit"
+          ],
+          "properties": {
+            "GroupExceedsTabLimit": {
+              "type": "object",
+              "required": [
+                "eligible",
+                "limit"
+              ],
+              "properties": {
+                "eligible": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "limit": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The group has no single-folder favorite to open as tabs.",
+          "type": "string",
+          "enum": [
+            "GroupEmpty"
+          ]
+        },
+        {
+          "description": "Undo open without a receipt, or after it was used or replaced.",
+          "type": "string",
+          "enum": [
+            "NothingToUndoOpen"
+          ]
         },
         {
           "description": "`locations.open` named an id not in the current locations registry.",
@@ -4859,6 +4951,7 @@ expression: rendered
         "go",
         "mutate",
         "open",
+        "open_group",
         "resolve"
       ],
       "properties": {
@@ -4880,6 +4973,9 @@ expression: rendered
         "open": {
           "$ref": "#/definitions/FolderOpenArgs"
         },
+        "open_group": {
+          "$ref": "#/definitions/HotlistOpenGroupArgs"
+        },
         "resolve": {
           "$ref": "#/definitions/FolderResolveArgs"
         }
@@ -4900,6 +4996,20 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "FavoriteHiddenEntries": {
+      "type": "string",
+      "enum": [
+        "show",
+        "hide"
+      ]
+    },
+    "FavoriteLanding": {
+      "description": "Cursor landing after the arrival listing completes. The wire literal is exactly `newest-file` (hotlist-store spec), not the snake_case convention.",
+      "type": "string",
+      "enum": [
+        "newest-file"
+      ]
     },
     "FavoriteMutation": {
       "description": "Every explicit mutation carries the revision the editor actually read.",
@@ -5113,6 +5223,13 @@ expression: rendered
         }
       }
     },
+    "FavoritePairKind": {
+      "description": "The only `kind` value a stored record may carry; absence means folder.",
+      "type": "string",
+      "enum": [
+        "pair"
+      ]
+    },
     "FavoritePathSegment": {
       "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
       "oneOf": [
@@ -5160,6 +5277,109 @@ expression: rendered
         }
       ]
     },
+    "FavoritePlaceTarget": {
+      "description": "A typed target as stored in a favorite, with its optional arrival `view`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "segments"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "local"
+              ]
+            },
+            "segments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FavoritePathSegment"
+              }
+            },
+            "view": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FavoriteViewPreset"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "connection_id",
+            "kind",
+            "relative_path"
+          ],
+          "properties": {
+            "connection_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "saved_connection"
+              ]
+            },
+            "relative_path": {
+              "type": "string"
+            },
+            "view": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FavoriteViewPreset"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "path",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unresolved_legacy"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "view": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FavoriteViewPreset"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "FavoriteQuickKey": {
       "type": "object",
       "required": [
@@ -5183,45 +5403,113 @@ expression: rendered
       }
     },
     "FavoriteRecord": {
-      "description": "A shortcut's metadata. Vec order in its document is its saved order.",
-      "type": "object",
-      "required": [
-        "id",
-        "name",
-        "target"
-      ],
-      "properties": {
-        "alias": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "group_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "quick_key": {
-          "type": [
-            "integer",
-            "null"
+      "description": "A shortcut's metadata. Vec order in its document is its saved order. A folder record has one `target`; a pair has `kind: \"pair\"`, `left` and `right`.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "target"
           ],
-          "format": "uint8",
-          "minimum": 0.0
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "quick_key": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint8",
+              "minimum": 0.0
+            },
+            "target": {
+              "$ref": "#/definitions/FavoritePlaceTarget"
+            }
+          },
+          "additionalProperties": false
         },
-        "target": {
-          "$ref": "#/definitions/FavoriteTarget"
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "left",
+            "name",
+            "right"
+          ],
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "group_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/definitions/FavoritePairKind"
+            },
+            "left": {
+              "$ref": "#/definitions/FavoritePlaceTarget"
+            },
+            "name": {
+              "type": "string"
+            },
+            "quick_key": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint8",
+              "minimum": 0.0
+            },
+            "right": {
+              "$ref": "#/definitions/FavoritePlaceTarget"
+            }
+          },
+          "additionalProperties": false
         }
-      },
-      "additionalProperties": false
+      ]
+    },
+    "FavoriteSortDirection": {
+      "type": "string",
+      "enum": [
+        "asc",
+        "desc"
+      ]
+    },
+    "FavoriteSortKey": {
+      "type": "string",
+      "enum": [
+        "name",
+        "ext",
+        "size",
+        "mtime"
+      ]
     },
     "FavoriteStoreState": {
       "description": "Availability of the current cached favorite store, independent of recents.",
@@ -5346,6 +5634,67 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "FavoriteViewPreset": {
+      "description": "Arrival view applied once by a favorite activation. Every field is optional; an absent field leaves that aspect of the view unchanged.",
+      "type": "object",
+      "properties": {
+        "filter": {
+          "description": "Quick-filter pattern, 1 to 256 UTF-8 bytes, no control characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hidden": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteHiddenEntries"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "landing": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteLanding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sort": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteViewSort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoriteViewSort": {
+      "description": "A preset sort always names both the column and the direction.",
+      "type": "object",
+      "required": [
+        "direction",
+        "key"
+      ],
+      "properties": {
+        "direction": {
+          "$ref": "#/definitions/FavoriteSortDirection"
+        },
+        "key": {
+          "$ref": "#/definitions/FavoriteSortKey"
+        }
+      },
+      "additionalProperties": false
     },
     "FileDestination": {
       "description": "Directory captured before a clipboard read or a drag completes.\n\n`pane`/`tab`/`path` name the pane folder the capture saw. A drop also sends the listing it was captured from (`source_id`) and, when the pointer was over a row, that row's identity (`row`). Core resolves it once for `ImportFiles` and for `file.copy`/`file.move {\"destination\": …}`: a real child directory row is the destination; no row, or an ordinary file row, means the pane folder; the synthetic parent row refuses; and a changed tab, folder, listing or row refuses with `ContextScopeStale` (or `CursorGenerationMismatch`) instead of falling back to the pane folder. Both fields are optional, so a clipboard paste keeps sending three.",
@@ -8065,6 +8414,17 @@ expression: rendered
               "enum": [
                 "favorite"
               ]
+            },
+            "side": {
+              "description": "Required for a pair, refused for a single-folder favorite.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/PairSide"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -8663,6 +9023,18 @@ expression: rendered
             "null"
           ]
         },
+        "side": {
+          "description": "Required with a pair `favorite_id`; refused otherwise. The answer is that side's typed target without its view preset.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PairSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "source": {
           "default": "all",
           "allOf": [
@@ -9002,6 +9374,80 @@ expression: rendered
         "failed"
       ]
     },
+    "GroupEntryOutcome": {
+      "type": "object",
+      "required": [
+        "id",
+        "outcome"
+      ],
+      "properties": {
+        "id": {
+          "description": "Favorite record ID.",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/definitions/PlaceOpenOutcome"
+        }
+      }
+    },
+    "GroupOpenResult": {
+      "description": "`hotlist.open_group` answer. Bounded: at most sixteen entries; the rest are counts.",
+      "type": "object",
+      "required": [
+        "eligible",
+        "entries",
+        "group_id",
+        "not_attempted",
+        "pane",
+        "skipped_pair_ids",
+        "skipped_pairs",
+        "undo_available"
+      ],
+      "properties": {
+        "eligible": {
+          "description": "Single-folder favorites in the group, in saved order.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GroupEntryOutcome"
+          },
+          "maxItems": 16
+        },
+        "group_id": {
+          "type": "string"
+        },
+        "not_attempted": {
+          "description": "Eligible entries beyond the limit, opened only by a later activation.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "skipped_pair_ids": {
+          "description": "Record IDs of the group's first pairs in saved order, at most [`PLACE_GROUP_TAB_LIMIT`]. Pairs target both panes and never open as tabs.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16
+        },
+        "skipped_pairs": {
+          "description": "Every pair in the group, including those beyond `skipped_pair_ids`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "undo_available": {
+          "type": "boolean"
+        }
+      }
+    },
     "HotlistAddArgs": {
       "description": "Null retains the existing no-argument Add command; objects capture a pane or supply an explicit typed record from the manager.",
       "anyOf": [
@@ -9016,6 +9462,18 @@ expression: rendered
     "HotlistAddFields": {
       "type": "object",
       "properties": {
+        "both_panes": {
+          "description": "Add both panes as a pair: `source` and `other` are the two panes' captured active tabs; the Left capture becomes `left`.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderOpenContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "dropped_folder": {
           "description": "Classified dropped-folder offer. Save uses its core-owned target and revision.",
           "default": null,
@@ -9176,6 +9634,35 @@ expression: rendered
             "string",
             "null"
           ]
+        },
+        "pair_mode": {
+          "description": "Pair only; absent means [`PairOpenMode::NewTabs`]. A typed argument error for a single-folder favorite.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PairOpenMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "description": "Pick-only: with `side`, `hotlist.go` opens nothing. It answers `QueryResult::FolderDestination(ResolvedFolderDestination)`, that side of a pair's durable typed destination without its view preset, and changes no pane, tab, cursor, selection, history, recent folder or connection. A single-folder favorite refuses `side` (`FavoriteValidation { field: \"side\" }`); `pair_mode`, `swap` or a non-default `mode` together with `side` is a typed argument error.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PairSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "swap": {
+          "description": "Pair only: exchange the sides for this one activation.",
+          "default": false,
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -9190,6 +9677,35 @@ expression: rendered
           "type": "null"
         }
       ]
+    },
+    "HotlistOpenGroupArgs": {
+      "description": "`hotlist.open_group`: open a group's folder favorites as tabs in the captured invoking pane (`context.source`).",
+      "type": "object",
+      "required": [
+        "group_id"
+      ],
+      "properties": {
+        "accept_truncation": {
+          "description": "Required to open the first [`PLACE_GROUP_TAB_LIMIT`] of a larger group.",
+          "default": false,
+          "type": "boolean"
+        },
+        "context": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderOpenContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "group_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "HotlistWindow": {
       "type": "object",
@@ -10340,6 +10856,102 @@ expression: rendered
         }
       }
     },
+    "PairOpenMode": {
+      "description": "How a pair activation reaches its two panes.",
+      "oneOf": [
+        {
+          "description": "Reuse a tab already at the side's target in that pane, else append one.",
+          "type": "string",
+          "enum": [
+            "new_tabs"
+          ]
+        },
+        {
+          "description": "Navigate both panes' captured active tabs, with history entries.",
+          "type": "string",
+          "enum": [
+            "current_tabs"
+          ]
+        }
+      ]
+    },
+    "PairOpenResult": {
+      "description": "`hotlist.go` answer for a pair record.",
+      "type": "object",
+      "required": [
+        "id",
+        "left",
+        "mode",
+        "right",
+        "swapped",
+        "undo_available"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "left": {
+          "$ref": "#/definitions/PairSideOutcome"
+        },
+        "mode": {
+          "$ref": "#/definitions/PairOpenMode"
+        },
+        "right": {
+          "$ref": "#/definitions/PairSideOutcome"
+        },
+        "swapped": {
+          "type": "boolean"
+        },
+        "undo_available": {
+          "description": "An Undo-open receipt now exists for this activation.",
+          "type": "boolean"
+        }
+      }
+    },
+    "PairSide": {
+      "description": "A pair's fixed side; also names one side for pick-only resolution.",
+      "type": "string",
+      "enum": [
+        "left",
+        "right"
+      ]
+    },
+    "PairSideDisplays": {
+      "description": "Display forms of both sides of a pair, for [`ApiErrorKind::PairSideRequired`].",
+      "type": "object",
+      "required": [
+        "left",
+        "right"
+      ],
+      "properties": {
+        "left": {
+          "type": "string"
+        },
+        "right": {
+          "type": "string"
+        }
+      }
+    },
+    "PairSideOutcome": {
+      "type": "object",
+      "required": [
+        "outcome",
+        "pane"
+      ],
+      "properties": {
+        "outcome": {
+          "$ref": "#/definitions/PlaceOpenOutcome"
+        },
+        "pane": {
+          "description": "The pane this side went to; differs from the side when swapped.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            }
+          ]
+        }
+      }
+    },
     "PaneCapacity": {
       "description": "Complete raw capacity for the mounted location serving a pane path.",
       "type": "object",
@@ -10697,6 +11309,180 @@ expression: rendered
         "Transferring",
         "Finalizing",
         "Settled"
+      ]
+    },
+    "PlaceOpenOutcome": {
+      "description": "Outcome of one pair side or one group entry. Acceptance into the shared connection path is `PendingConnection`, never `Opened`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "tab"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "opened"
+              ]
+            },
+            "tab": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "tab"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "reused"
+              ]
+            },
+            "tab": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "intent",
+            "kind"
+          ],
+          "properties": {
+            "connection_attempt": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "intent": {
+              "description": "Folder intent to poll or cancel through the shared folder path.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "pending_connection"
+              ]
+            },
+            "tab": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "kind"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            },
+            "tab": {
+              "description": "The tab that remains, e.g. a remote side that failed after acceptance keeps its recovery tab; absent when the failure came before any tab was created.",
+              "default": null,
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "description": "The captured tab or generation changed; `tab` names a surviving tab the activation had already touched, absent when none survives.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "stale"
+              ]
+            },
+            "tab": {
+              "default": null,
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "skipped"
+              ]
+            },
+            "reason": {
+              "$ref": "#/definitions/PlaceSkipReason"
+            }
+          }
+        }
+      ]
+    },
+    "PlaceSkipReason": {
+      "description": "Why an attempted group entry was not opened, without a listing failure.",
+      "oneOf": [
+        {
+          "description": "Unresolved legacy target, forgotten connection, or a target this OS cannot represent; the reason names the repair.",
+          "type": "object",
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "needs_repair"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        }
       ]
     },
     "PresentedHostKey": {
@@ -12516,6 +13302,45 @@ expression: rendered
           "properties": {
             "FolderOpen": {
               "$ref": "#/definitions/FolderOpenResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "`hotlist.go` for a pair record.",
+          "type": "object",
+          "required": [
+            "PairOpen"
+          ],
+          "properties": {
+            "PairOpen": {
+              "$ref": "#/definitions/PairOpenResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "`hotlist.open_group`.",
+          "type": "object",
+          "required": [
+            "GroupOpen"
+          ],
+          "properties": {
+            "GroupOpen": {
+              "$ref": "#/definitions/GroupOpenResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "`hotlist.undo_open`.",
+          "type": "object",
+          "required": [
+            "UndoOpen"
+          ],
+          "properties": {
+            "UndoOpen": {
+              "$ref": "#/definitions/UndoOpenResult"
             }
           },
           "additionalProperties": false
@@ -15421,6 +16246,97 @@ expression: rendered
           "$ref": "#/definitions/UndoState"
         }
       }
+    },
+    "UndoOpenResult": {
+      "description": "`hotlist.undo_open` answer: every effect of the receipt, at most 18 tabs.",
+      "type": "object",
+      "required": [
+        "focus",
+        "reactivated",
+        "tabs"
+      ],
+      "properties": {
+        "focus": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "reactivated": {
+          "description": "Previously active tabs made active again, at most one per pane.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "maxItems": 2
+        },
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UndoOpenTab"
+          },
+          "maxItems": 18
+        }
+      }
+    },
+    "UndoOpenTab": {
+      "type": "object",
+      "required": [
+        "outcome",
+        "pane",
+        "tab"
+      ],
+      "properties": {
+        "outcome": {
+          "$ref": "#/definitions/UndoOpenTabOutcome"
+        },
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "UndoOpenTabOutcome": {
+      "oneOf": [
+        {
+          "description": "A tab the activation created, unchanged since, was closed.",
+          "type": "string",
+          "enum": [
+            "closed"
+          ]
+        },
+        {
+          "description": "A tab navigated in place, unchanged since, went back through history.",
+          "type": "string",
+          "enum": [
+            "returned"
+          ]
+        },
+        {
+          "description": "The user changed the tab after the activation; it was left as is.",
+          "type": "string",
+          "enum": [
+            "changed"
+          ]
+        },
+        {
+          "description": "The tab no longer exists.",
+          "type": "string",
+          "enum": [
+            "gone"
+          ]
+        },
+        {
+          "description": "Unchanged, but closing it would empty its pane.",
+          "type": "string",
+          "enum": [
+            "kept_last_tab"
+          ]
+        }
+      ]
     },
     "UndoState": {
       "description": "Whether the workspace-global, single-step undo action can run.",

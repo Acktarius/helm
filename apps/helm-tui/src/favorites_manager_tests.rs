@@ -69,14 +69,7 @@ fn add_local(app: &mut App, name: &str, folder: &Path) {
 
 fn add_record(app: &mut App, name: &str, target: FavoriteTarget) {
     let args = helm_api::HotlistAddArgs::Fields(Box::new(helm_api::HotlistAddFields {
-        record: Some(helm_api::FavoriteRecord {
-            id: String::new(),
-            name: name.to_string(),
-            target,
-            group_id: None,
-            alias: None,
-            quick_key: None,
-        }),
+        record: Some(helm_api::FavoriteRecord::folder("", name, target)),
         ..Default::default()
     }));
     app.execute_command("hotlist.add", serde_json::to_value(args).expect("args"))

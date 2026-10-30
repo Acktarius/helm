@@ -2,7 +2,9 @@
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
-use helm_api::{FavoriteGroup, FavoritePathSegment, FavoriteRecord, FavoriteTarget};
+use helm_api::{
+    FavoriteGroup, FavoritePathSegment, FavoritePlace, FavoriteRecord, FavoriteTarget, PairSide,
+};
 use helm_vfs::{VPath, VfsName};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -94,7 +96,20 @@ impl FavoriteSnapshot {
         for record in &self.favorite {
             record.id.hash(&mut hash);
             record.name.hash(&mut hash);
-            record.target.hash(&mut hash);
+            // A folder without a preset hashes exactly as before pairs existed.
+            match &record.place {
+                FavoritePlace::Folder(folder) => {
+                    folder.target.hash(&mut hash);
+                    if let Some(view) = &folder.view {
+                        view.hash(&mut hash);
+                    }
+                }
+                FavoritePlace::Pair { left, right } => {
+                    "pair".hash(&mut hash);
+                    left.hash(&mut hash);
+                    right.hash(&mut hash);
+                }
+            }
             record.group_id.hash(&mut hash);
             record.alias.hash(&mut hash);
             record.quick_key.hash(&mut hash);
@@ -148,7 +163,7 @@ impl FavoriteSnapshot {
         for record in &self.favorite {
             validate_id(&record.id)?;
             validate_name("name", &record.name, MAX_FAVORITE_NAME_BYTES)?;
-            validate_target(&record.target)?;
+            validate_v2_place(&record.place)?;
             if !ids.insert(record.id.as_str()) {
                 return Err(invalid("id", "Duplicate favorite ID"));
             }
@@ -175,6 +190,34 @@ impl FavoriteSnapshot {
             }
         }
         Ok(())
+    }
+}
+
+/// Schema v2 holds only single-folder records without presets. Pairs and
+/// presets are representable in the model so their wire contract is frozen,
+/// but this build refuses them until the v3 store (favorite-places 2.1/2.2).
+pub(crate) fn validate_v2_place(place: &FavoritePlace) -> Result<(), FavoriteError> {
+    match place {
+        FavoritePlace::Folder(folder) if folder.view.is_none() => validate_target(&folder.target),
+        FavoritePlace::Folder(_) => Err(invalid(
+            "view",
+            "View presets need favorites store version 3, which this build cannot write yet",
+        )),
+        FavoritePlace::Pair { .. } => Err(invalid(
+            "kind",
+            "Pair favorites need favorites store version 3, which this build cannot write yet",
+        )),
+    }
+}
+
+impl FavoriteSnapshot {
+    /// True when any record is a pair or any target carries a view preset:
+    /// content schema v2 cannot represent.
+    pub(crate) fn has_places(&self) -> bool {
+        self.favorite.iter().any(|record| {
+            matches!(record.place, FavoritePlace::Pair { .. })
+                || record.place.targets().any(|target| target.view.is_some())
+        })
     }
 }
 
@@ -296,6 +339,28 @@ pub(crate) fn validate_target(target: &FavoriteTarget) -> Result<(), FavoriteErr
     Ok(())
 }
 
+/// Pick-only target of a record: a folder's target, or the named side of a
+/// pair without its view preset. `side` on a folder, or a pair without one,
+/// is a typed refusal.
+pub(crate) fn pick_only_target(
+    record: &FavoriteRecord,
+    side: Option<PairSide>,
+) -> Result<FavoriteTarget, crate::CoreError> {
+    match (&record.place, side) {
+        (FavoritePlace::Folder(folder), None) => Ok(folder.target.clone()),
+        (FavoritePlace::Folder(_), Some(_)) => {
+            Err(invalid("side", "Only a pair favorite has a left and right side").into())
+        }
+        (FavoritePlace::Pair { left, .. }, Some(PairSide::Left)) => Ok(left.target.clone()),
+        (FavoritePlace::Pair { right, .. }, Some(PairSide::Right)) => Ok(right.target.clone()),
+        (FavoritePlace::Pair { left, right }, None) => Err(crate::CoreError::PairSideRequired {
+            id: record.id.clone(),
+            left: favorite_target_display(&left.target),
+            right: favorite_target_display(&right.target),
+        }),
+    }
+}
+
 pub fn favorite_target_display(target: &FavoriteTarget) -> String {
     match target {
         FavoriteTarget::Local { .. } => favorite_local_path(target).map_or_else(
@@ -307,5 +372,163 @@ pub fn favorite_target_display(target: &FavoriteTarget) -> String {
             relative_path,
         } => format!("connection:{connection_id}/{relative_path}"),
         FavoriteTarget::UnresolvedLegacy { path, .. } => path.clone(),
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    fn local(name: &str) -> FavoriteTarget {
+        favorite_local_target(&VPath::parse(&format!("/{name}")).expect("path"))
+    }
+
+    fn pair() -> FavoriteRecord {
+        FavoriteRecord {
+            place: FavoritePlace::Pair {
+                left: helm_api::FavoritePlaceTarget {
+                    target: local("left"),
+                    view: Some(helm_api::FavoriteViewPreset {
+                        filter: Some("x".into()),
+                        ..Default::default()
+                    }),
+                },
+                right: local("right").into(),
+            },
+            ..FavoriteRecord::folder("pair", "Pair", local("unused"))
+        }
+    }
+
+    #[test]
+    fn pick_only_names_one_side_of_a_pair_and_refuses_sides_elsewhere() {
+        let folder = FavoriteRecord::folder("folder", "Folder", local("folder"));
+        assert_eq!(
+            pick_only_target(&folder, None).expect("folder"),
+            local("folder")
+        );
+        assert!(matches!(
+            pick_only_target(&folder, Some(PairSide::Left)),
+            Err(crate::CoreError::Favorite(FavoriteError::Validation { ref field, .. })) if field == "side"
+        ));
+
+        let pair = pair();
+        // The side's target without its preset.
+        assert_eq!(
+            pick_only_target(&pair, Some(PairSide::Left)).expect("left"),
+            local("left")
+        );
+        assert_eq!(
+            pick_only_target(&pair, Some(PairSide::Right)).expect("right"),
+            local("right")
+        );
+        match pick_only_target(&pair, None) {
+            Err(crate::CoreError::PairSideRequired { id, left, right }) => {
+                assert_eq!(id, "pair");
+                assert_eq!(left, favorite_target_display(&local("left")));
+                assert_eq!(right, favorite_target_display(&local("right")));
+            }
+            other => panic!("expected PairSideRequired, got {other:?}"),
+        }
+    }
+
+    /// The published v2 file is byte-identical to the layout written before
+    /// records could hold a pair: same keys, order and tables.
+    #[test]
+    fn version_two_toml_bytes_are_unchanged_for_folder_records() {
+        #[derive(Serialize)]
+        struct PrePairRecord<'a> {
+            id: &'a str,
+            name: &'a str,
+            target: &'a FavoriteTarget,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            group_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            alias: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            quick_key: Option<u8>,
+        }
+        #[derive(Serialize)]
+        struct PrePairDocument<'a> {
+            version: u32,
+            revision: u64,
+            group: &'a [FavoriteGroup],
+            favorite: Vec<PrePairRecord<'a>>,
+        }
+        let mut snapshot = FavoriteSnapshot::new();
+        snapshot.revision = 7;
+        snapshot.group.push(FavoriteGroup {
+            id: "group-work".into(),
+            name: "Work".into(),
+        });
+        snapshot.favorite.push(FavoriteRecord {
+            group_id: Some("group-work".into()),
+            alias: Some("proj".into()),
+            quick_key: Some(1),
+            ..FavoriteRecord::folder("favorite-projects", "Projects", local("projects"))
+        });
+        snapshot.favorite.push(FavoriteRecord::folder(
+            "favorite-reports",
+            "Reports",
+            FavoriteTarget::SavedConnection {
+                connection_id: "conn-b".into(),
+                relative_path: "reports".into(),
+            },
+        ));
+        let old = PrePairDocument {
+            version: snapshot.version,
+            revision: snapshot.revision,
+            group: &snapshot.group,
+            favorite: snapshot
+                .favorite
+                .iter()
+                .map(|record| PrePairRecord {
+                    id: &record.id,
+                    name: &record.name,
+                    target: record.folder_target().expect("folder"),
+                    group_id: record.group_id.as_deref(),
+                    alias: record.alias.as_deref(),
+                    quick_key: record.quick_key,
+                })
+                .collect(),
+        };
+        let written = toml::to_string_pretty(&snapshot).expect("new");
+        assert_eq!(written, toml::to_string_pretty(&old).expect("old"));
+        assert_eq!(
+            toml::from_str::<FavoriteSnapshot>(&written).expect("read"),
+            snapshot
+        );
+    }
+
+    #[test]
+    fn version_two_refuses_pairs_and_presets_and_the_revision_covers_them() {
+        let mut snapshot = FavoriteSnapshot::new();
+        snapshot
+            .favorite
+            .push(FavoriteRecord::folder("a", "A", local("a")));
+        snapshot.validate().expect("a plain folder is v2 content");
+        assert!(!snapshot.has_places());
+        let plain = snapshot.revision();
+
+        let mut preset = snapshot.clone();
+        if let FavoritePlace::Folder(folder) = &mut preset.favorite[0].place {
+            folder.view = Some(helm_api::FavoriteViewPreset {
+                landing: Some(helm_api::FavoriteLanding::NewestFile),
+                ..Default::default()
+            });
+        }
+        assert!(preset.has_places());
+        assert_ne!(preset.revision(), plain, "a preset edit changes the token");
+        assert!(matches!(
+            preset.validate(),
+            Err(FavoriteError::Validation { ref field, .. }) if field == "view"
+        ));
+
+        let mut paired = snapshot.clone();
+        paired.favorite.push(pair());
+        assert!(paired.has_places());
+        assert!(matches!(
+            paired.validate(),
+            Err(FavoriteError::Validation { ref field, .. }) if field == "kind"
+        ));
     }
 }

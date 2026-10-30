@@ -220,8 +220,12 @@ fn favorites_add_captures_inactive_pane_without_switching_focus() {
         1
     );
     assert_eq!(
-        helm_core::favorite_local_path(&workspace.hotlist().entries()[0].target)
-            .expect("exact target"),
+        helm_core::favorite_local_path(
+            workspace.hotlist().entries()[0]
+                .folder_target()
+                .expect("folder")
+        )
+        .expect("exact target"),
         path("/client-b/src")
     );
 }

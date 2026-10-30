@@ -18,7 +18,9 @@ fn favorites_quick_access_rebind_persists_hotlist_go_id_after_fresh_load() {
     let target = FavoriteRecord {
         id: "favorite-archive".into(),
         name: "Archive".into(),
-        target: favorite_local_target(&VPath::parse("/archive").expect("path")),
+        place: helm_api::FavoritePlace::Folder(
+            favorite_local_target(&VPath::parse("/archive").expect("path")).into(),
+        ),
         group_id: None,
         alias: None,
         quick_key: None,

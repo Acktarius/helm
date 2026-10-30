@@ -68,7 +68,7 @@ impl Workspace {
                     .hotlist
                     .entries()
                     .iter()
-                    .find(|entry| entry.target == target)
+                    .find(|entry| entry.folder_target() == Some(&target))
                     .map(|entry| entry.id.clone()),
                 target: Some(target),
                 connection: None,

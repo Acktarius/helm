@@ -12,7 +12,9 @@ fn record(n: usize, path: &str) -> FavoriteRecord {
     FavoriteRecord {
         id: format!("f{n}"),
         name: "Destination".into(),
-        target: favorite_local_target(&VPath::parse(path).expect("path")),
+        place: helm_api::FavoritePlace::Folder(
+            favorite_local_target(&VPath::parse(path).expect("path")).into(),
+        ),
         group_id: None,
         alias: None,
         quick_key: None,
@@ -126,7 +128,7 @@ fn search_args(mode: &str) -> Value {
 #[test]
 fn resolution_dispatch_returns_exact_lossless_text_and_does_no_work() {
     let favorite = record(0, "/100% literal/\u{10c}aj Archive");
-    let target = favorite.target.clone();
+    let target = favorite.folder_target().expect("folder").clone();
     let (_dir, mut ws, vfs, store) = fixture(vec![favorite]);
     let before = ws.session_snapshot();
     let queue = ws.engine().map(|engine| engine.jobs().len());
@@ -189,7 +191,7 @@ fn search_result_resolves_current_complete_candidates_including_zero_length_page
         assert_eq!(result["favorite_id"], wanted.id);
         assert_eq!(
             result["destination"]["target"],
-            serde_json::to_value(&wanted.target).expect("target")
+            serde_json::to_value(wanted.folder_target().expect("folder")).expect("target")
         );
     }
     assert!(vfs

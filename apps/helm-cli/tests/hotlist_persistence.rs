@@ -200,7 +200,10 @@ fn hotlist_persists_in_order_and_navigates_across_cli_processes() {
         .load()
         .expect("durable records");
     assert_eq!(page.entries[0].id, saved.entries()[0].id);
-    assert_eq!(page.entries[1].target, saved.entries()[1].target);
+    assert_eq!(
+        page.entries[1].target,
+        *saved.entries()[1].folder_target().expect("folder")
+    );
     assert_eq!(
         stdout.lines().last(),
         Some(format!("path: {first_path}").as_str())
@@ -522,6 +525,7 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
             path: Some("../destination".into()),
             source: FolderSearchSource::All,
             context: Some(context.clone()),
+            side: None,
         };
         let picked: helm_api::ResolvedFolderDestination = serde_json::from_value(cli.request(
             &format!(
@@ -547,6 +551,7 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
                 path: None,
                 context: None,
                 source: Default::default(),
+                side: None,
             },
             context: context.clone(),
             mode: FolderOpenMode::Current,
@@ -651,6 +656,7 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
                 path: None,
                 source: FolderSearchSource::OpenTabs,
                 context: None,
+                side: None,
             },
             context: serde_json::from_value(cli.request("query folder-context", "folder-context"))
                 .expect("current capture"),
@@ -769,8 +775,11 @@ fn favorites_management_cli_uses_ids_revisions_paging_and_metadata_only_undo() {
     let record = helm_api::FavoriteRecord {
         id: String::new(),
         name: "src".into(),
-        target: helm_core::favorite_local_target(
-            &helm_vfs::VPath::parse(&canonical(&b)).expect("path"),
+        place: helm_api::FavoritePlace::Folder(
+            helm_core::favorite_local_target(
+                &helm_vfs::VPath::parse(&canonical(&b)).expect("path"),
+            )
+            .into(),
         ),
         group_id: None,
         alias: None,

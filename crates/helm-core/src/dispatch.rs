@@ -342,6 +342,13 @@ fn handle_command_core(
                     .folder_quick_menu(context, keymap)
                     .map(|menu| Some(QueryResult::FolderQuickMenu(menu)));
             }
+            // Explicit place-command arms, so they can never fall through to
+            // the stored favorite-mutation answer below. Owners: 3.2 answers
+            // QueryResult::GroupOpen, 3.5 QueryResult::UndoOpen.
+            if matches!(id.as_str(), "hotlist.open_group" | "hotlist.undo_open") {
+                registry.validate_args(&id, &args)?;
+                return Err(CoreError::CommandNotWired(id));
+            }
             if id == "hotlist.go" {
                 registry.validate_args(&id, &args)?;
                 let args: helm_api::HotlistGoCommandArgs =
@@ -349,8 +356,15 @@ fn handle_command_core(
                         id,
                         message: error.to_string(),
                     })?;
+                let args = args.into_fields();
+                if args.side.is_some() {
+                    // Pick-only (favorite-places Decision 9): a destination, no open.
+                    return workspace
+                        .resolve_favorite_side(args)
+                        .map(|result| Some(QueryResult::FolderDestination(result)));
+                }
                 return workspace
-                    .begin_favorite_open(args.into_fields())
+                    .begin_favorite_open(args)
                     .map(|result| Some(QueryResult::FolderOpen(result)));
             }
             if matches!(

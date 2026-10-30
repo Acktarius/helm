@@ -307,6 +307,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.group_remove"), "Remove Favorite Group", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.group_reorder"), "Move Favorite Group", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.undo"), "Undo Favorite Change", Category::Hotlist, None),
+        // favorite-places (frozen in task 1.3; behavior in 3.2 and 3.5). No
+        // default chord: Ctrl+Z stays file Undo and Ctrl+D the picker.
+        CommandMeta::new::<helm_api::HotlistOpenGroupArgs>(CommandId::new("hotlist.open_group"), "Open Favorite Group as Tabs", Category::Hotlist, None)
+            .with_description("Open every folder in a favorites group (bookmarks, hotlist) as tabs in this pane, at most 16."),
+        CommandMeta::new::<NoArgs>(CommandId::new("hotlist.undo_open"), "Undo Open", Category::Hotlist, None)
+            .with_description("Close the tabs the last favorite pair or group opened in both panes and return to the previous tabs."),
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.refresh"), "Refresh Favorites", Category::Hotlist, None),
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.manage_open"), "Manage Favorites", Category::Hotlist, None),
         CommandMeta::new::<NoArgs>(CommandId::new("folders.recent_clear"), "Clear Recent Folders", Category::Hotlist, None),

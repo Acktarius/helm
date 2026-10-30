@@ -227,16 +227,15 @@ mod saved_folder_tests {
         }
         let directory = tempfile::tempdir().expect("tempdir");
         let store = crate::FavoriteStore::at(directory.path().join("favorites.toml"));
-        let make = |id: &str, connection: &str, relative: &str| FavoriteRecord {
-            id: id.into(),
-            name: id.into(),
-            target: FavoriteTarget::SavedConnection {
-                connection_id: connection.into(),
-                relative_path: relative.into(),
-            },
-            group_id: None,
-            alias: None,
-            quick_key: None,
+        let make = |id: &str, connection: &str, relative: &str| {
+            FavoriteRecord::folder(
+                id,
+                id,
+                FavoriteTarget::SavedConnection {
+                    connection_id: connection.into(),
+                    relative_path: relative.into(),
+                },
+            )
         };
         #[derive(serde::Serialize)]
         struct Document {

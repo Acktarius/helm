@@ -19,7 +19,9 @@ fn hotlist_page_carries_only_current_page_destinations_without_io_or_mutation() 
         .map(|n| FavoriteRecord {
             id: format!("f{n}"),
             name: format!("Folder {n}"),
-            target: favorite_local_target(&VPath::parse(&format!("/folder-{n}")).expect("path")),
+            place: helm_api::FavoritePlace::Folder(
+                favorite_local_target(&VPath::parse(&format!("/folder-{n}")).expect("path")).into(),
+            ),
             group_id: Some("work".into()),
             alias: None,
             quick_key: None,
@@ -84,7 +86,7 @@ fn hotlist_page_carries_only_current_page_destinations_without_io_or_mutation() 
         assert_eq!(row["id"], record.id);
         assert_eq!(
             row["destination"]["target"],
-            serde_json::to_value(&record.target).expect("target")
+            serde_json::to_value(record.folder_target().expect("folder")).expect("target")
         );
         assert_eq!(row["destination"]["availability"]["kind"], "available");
         assert_eq!(

@@ -19,7 +19,7 @@ fn entry_pairs(store: &HotlistStore) -> Vec<(String, String)> {
         .map(|entry| {
             (
                 entry.name.clone(),
-                helm_core::favorite_target_display(&entry.target),
+                helm_core::favorite_target_display(entry.folder_target().expect("folder")),
             )
         })
         .collect()
@@ -96,7 +96,7 @@ fn add_reloads_latest_file_preserves_same_name_targets_and_ignores_stale_temp() 
             .iter()
             .map(|entry| (
                 entry.name.as_str(),
-                helm_core::favorite_target_display(&entry.target)
+                helm_core::favorite_target_display(entry.folder_target().expect("folder"))
             ))
             .collect::<Vec<_>>(),
         vec![

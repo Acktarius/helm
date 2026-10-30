@@ -73,6 +73,7 @@ fn remote_args(ws: &Workspace, id: &str, mode: FolderOpenMode) -> FolderOpenArgs
             path: None,
             context: None,
             source: Default::default(),
+            side: None,
         },
         context: ws.capture_folder_context(Some(PaneSide::Left)),
         mode,
@@ -98,7 +99,7 @@ fn assert_remote_copy_path_roundtrip(connection: SavedConnection, relative_path:
             record: Some(helm_api::FavoriteRecord {
                 id: String::new(),
                 name: "Copied remote folder".into(),
-                target: target.clone(),
+                place: helm_api::FavoritePlace::Folder(target.clone().into()),
                 group_id: None,
                 alias: None,
                 quick_key: None,
@@ -130,6 +131,7 @@ fn assert_remote_copy_path_roundtrip(connection: SavedConnection, relative_path:
         favorite_id: None,
         context: None,
         source: Default::default(),
+        side: None,
     };
     let picked = ws
         .resolve_folder_destination(args(Some(target.clone()), None))
@@ -210,10 +212,13 @@ fn remote_pick_search_and_rename_use_cached_ids_without_provider_or_connection_w
             record: Some(helm_api::FavoriteRecord {
                 id: String::new(),
                 name: "Deep".into(),
-                target: remote_args(&ws, &saved_id, FolderOpenMode::Other)
-                    .destination
-                    .target
-                    .expect("target"),
+                place: helm_api::FavoritePlace::Folder(
+                    remote_args(&ws, &saved_id, FolderOpenMode::Other)
+                        .destination
+                        .target
+                        .expect("target")
+                        .into(),
+                ),
                 group_id: None,
                 alias: None,
                 quick_key: None,
@@ -263,6 +268,7 @@ fn remote_pick_search_and_rename_use_cached_ids_without_provider_or_connection_w
             path: Some(address),
             context: None,
             source: Default::default(),
+            side: None,
         })
         .expect("URL");
     assert_eq!(parsed.target, picked.target);
@@ -425,10 +431,13 @@ fn shared_save_connection_then_failed_favorite_retains_the_draft_and_retry_uses_
     let record = helm_api::FavoriteRecord {
         id: String::new(),
         name: draft.name.clone(),
-        target: FavoriteTarget::SavedConnection {
-            connection_id: id.clone(),
-            relative_path: remote.relative_path.clone(),
-        },
+        place: helm_api::FavoritePlace::Folder(
+            FavoriteTarget::SavedConnection {
+                connection_id: id.clone(),
+                relative_path: remote.relative_path.clone(),
+            }
+            .into(),
+        ),
         group_id: None,
         alias: None,
         quick_key: None,
@@ -453,7 +462,7 @@ fn shared_save_connection_then_failed_favorite_retains_the_draft_and_retry_uses_
         ws.folder_favorite_draft(draft.source.clone())
             .expect("cache refreshed by shared Save")
             .target,
-        Some(record.target.clone())
+        Some(record.folder_target().expect("folder").clone())
     );
     std::fs::remove_file(&blocked).expect("repair parent");
     std::fs::create_dir(&blocked).expect("directory");
@@ -462,7 +471,10 @@ fn shared_save_connection_then_failed_favorite_retains_the_draft_and_retry_uses_
         .expect("retry only favorite save");
     assert_eq!(connections.list().expect("one connection").len(), 1);
     assert_eq!(ws.hotlist().entries().len(), 1);
-    assert_eq!(ws.hotlist().entries()[0].target, record.target);
+    assert_eq!(
+        *ws.hotlist().entries()[0].folder_target().expect("folder"),
+        *record.folder_target().expect("folder")
+    );
     assert_eq!(
         ws.connection_attempts().retained_count(),
         1,

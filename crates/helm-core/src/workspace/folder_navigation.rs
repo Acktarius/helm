@@ -166,13 +166,17 @@ impl Workspace {
             self.captured_folder_context_index(context)?;
         }
         let (target, favorite_id, result_id) = match args.input {
-            FolderDestinationInput::Favorite { id } => {
+            FolderDestinationInput::Favorite { id, side } => {
                 self.check_favorite_cache()?;
                 let record = self
                     .hotlist
                     .get_id(&id)
                     .ok_or_else(|| crate::FavoriteError::NotFound { id: id.clone() })?;
-                (record.target.clone(), Some(id), None)
+                (
+                    crate::favorites::pick_only_target(record, side)?,
+                    Some(id),
+                    None,
+                )
             }
             FolderDestinationInput::SearchResult {
                 id,
@@ -237,13 +241,16 @@ impl Workspace {
             )
             .into());
         }
+        if args.side.is_some() && args.favorite_id.is_none() {
+            return Err(invalid("side", "A side applies only to a pair favorite").into());
+        }
         let target = if let Some(id) = args.favorite_id {
             self.check_favorite_cache()?;
-            self.hotlist
+            let record = self
+                .hotlist
                 .get_id(&id)
-                .ok_or(crate::FavoriteError::NotFound { id })?
-                .target
-                .clone()
+                .ok_or(crate::FavoriteError::NotFound { id: id.clone() })?;
+            crate::favorites::pick_only_target(record, args.side)?
         } else if let Some(target) = args.target {
             target
         } else {

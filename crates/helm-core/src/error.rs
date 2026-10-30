@@ -161,6 +161,30 @@ pub enum CoreError {
     Favorite(crate::FavoriteError),
     #[error("The captured folder tab closed, moved, or navigated. Open Favorites again.")]
     FolderTargetStale,
+    /// Pair activation refused before any pane changed (favorite-places).
+    #[error("Pair `{id}` cannot open: {reason}")]
+    PairSideInvalid {
+        id: String,
+        sides: Vec<helm_api::PairSide>,
+        reason: String,
+    },
+    /// Pick-only resolution of a pair needs `side`.
+    #[error("Choose a side of pair `{id}`: left {left}, right {right}")]
+    PairSideRequired {
+        id: String,
+        left: String,
+        right: String,
+    },
+    #[error("Group `{group_id}` has {eligible} folders to open; at most {limit} open at once")]
+    GroupExceedsTabLimit {
+        group_id: String,
+        eligible: u64,
+        limit: u64,
+    },
+    #[error("Group `{group_id}` has no folder favorites to open as tabs")]
+    GroupEmpty { group_id: String },
+    #[error("Nothing to undo: no pair or group opening is recorded")]
+    NothingToUndoOpen,
     /// A saved-search operation was refused or failed — see
     /// [`crate::SavedSearchError`] for each case. Nothing was written.
     #[error(transparent)]
@@ -1314,6 +1338,39 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("open Favorites again for the current tab"),
         ),
+        CoreError::PairSideInvalid { id, sides, .. } => (
+            Kind::PairSideInvalid {
+                sides: sides.clone(),
+            },
+            Some(id.clone()),
+            Some("repair the named side of the pair, then open it again"),
+        ),
+        CoreError::PairSideRequired { id, left, right } => (
+            Kind::PairSideRequired(Box::new(helm_api::PairSideDisplays {
+                left: left.clone(),
+                right: right.clone(),
+            })),
+            Some(id.clone()),
+            Some("choose the left or right side"),
+        ),
+        CoreError::GroupExceedsTabLimit {
+            group_id,
+            eligible,
+            limit,
+        } => (
+            Kind::GroupExceedsTabLimit {
+                eligible: *eligible,
+                limit: *limit,
+            },
+            Some(group_id.clone()),
+            Some("confirm opening the first entries only"),
+        ),
+        CoreError::GroupEmpty { group_id } => (
+            Kind::GroupEmpty,
+            Some(group_id.clone()),
+            Some("add folder favorites to this group first"),
+        ),
+        CoreError::NothingToUndoOpen => (Kind::NothingToUndoOpen, None, None),
         CoreError::Favorite(inner) => match inner {
             crate::FavoriteError::Busy => (Kind::FavoriteBusy, None, Some("retry in a moment")),
             crate::FavoriteError::Conflict => (
@@ -2136,6 +2193,26 @@ mod tests {
             CoreError::ConnectionAttemptWorkerSpawn {
                 reason: "resource temporarily unavailable".into(),
             },
+            CoreError::FolderTargetStale,
+            CoreError::PairSideInvalid {
+                id: "pair".into(),
+                sides: vec![helm_api::PairSide::Left],
+                reason: "missing".into(),
+            },
+            CoreError::PairSideRequired {
+                id: "pair".into(),
+                left: "/a".into(),
+                right: "/b".into(),
+            },
+            CoreError::GroupExceedsTabLimit {
+                group_id: "g".into(),
+                eligible: 20,
+                limit: 16,
+            },
+            CoreError::GroupEmpty {
+                group_id: "g".into(),
+            },
+            CoreError::NothingToUndoOpen,
         ];
 
         let kinds: Vec<helm_api::ApiErrorKind> = samples

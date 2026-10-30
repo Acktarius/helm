@@ -11,7 +11,9 @@ fn record(name: &str, path: &str) -> FavoriteRecord {
     FavoriteRecord {
         id: String::new(),
         name: name.into(),
-        target: favorite_local_target(&VPath::parse(path).expect("path")),
+        place: helm_api::FavoritePlace::Folder(
+            favorite_local_target(&VPath::parse(path).expect("path")).into(),
+        ),
         group_id: None,
         alias: None,
         quick_key: None,
@@ -181,10 +183,13 @@ fn versionless_and_v1_migrate_once_preserving_aliases_order_and_exact_backup() {
                 .collect::<Vec<_>>(),
             ["first", "alias", "remote"]
         );
-        assert_eq!(snapshot.entries()[0].target, snapshot.entries()[1].target);
+        assert_eq!(
+            *snapshot.entries()[0].folder_target().expect("folder"),
+            *snapshot.entries()[1].folder_target().expect("folder")
+        );
         assert_ne!(snapshot.entries()[0].id, snapshot.entries()[1].id);
         assert!(matches!(
-            snapshot.entries()[2].target,
+            *snapshot.entries()[2].folder_target().expect("folder"),
             FavoriteTarget::UnresolvedLegacy { .. }
         ));
         assert_eq!(
@@ -211,7 +216,7 @@ fn ambiguous_legacy_archive_routes_remain_repairable_but_cannot_be_added() {
     fs::write(store.path(), legacy).expect("legacy");
     let snapshot = store.load().expect("retain ambiguity");
     assert!(
-        matches!(&snapshot.entries()[0].target, FavoriteTarget::UnresolvedLegacy {path, reason} if path == "/files/example.zip/deep" && reason.contains("archive"))
+        matches!(snapshot.entries()[0].folder_target().expect("folder"), FavoriteTarget::UnresolvedLegacy {path, reason} if path == "/files/example.zip/deep" && reason.contains("archive"))
     );
     let mut record = snapshot.entries()[0].clone();
     record.id.clear();
@@ -282,7 +287,7 @@ fn edits_group_removal_reorder_and_undo_require_the_observed_revision() {
         .expect("edit");
     assert_eq!(changed.entries()[0].id, first.entries()[0].id);
     assert_eq!(
-        favorite_local_path(&changed.entries()[0].target)
+        favorite_local_path(changed.entries()[0].folder_target().expect("folder"))
             .expect("path")
             .display(),
         "/a"
@@ -355,10 +360,13 @@ fn alias_slot_field_and_target_errors_never_publish_partial_state() {
     absent_group.group_id = Some("gone".into());
     cases.push(absent_group);
     let mut traversal = record("b", "/b");
-    traversal.target = FavoriteTarget::SavedConnection {
-        connection_id: "saved".into(),
-        relative_path: "../secret".into(),
-    };
+    traversal.place = helm_api::FavoritePlace::Folder(
+        FavoriteTarget::SavedConnection {
+            connection_id: "saved".into(),
+            relative_path: "../secret".into(),
+        }
+        .into(),
+    );
     cases.push(traversal);
     for record in cases {
         assert!(store
@@ -494,17 +502,22 @@ fn native_identity_survives_serialization_without_lossy_display_reparsing() {
         ("unix-bytes", "61ff")
     };
     let mut draft = record("native name", "/a");
-    draft.target = FavoriteTarget::Local {
-        segments: vec![helm_api::FavoritePathSegment::Native {
-            encoding: encoding.into(),
-            hex: hex.into(),
-        }],
-    };
-    let original = favorite_local_path(&draft.target).expect("exact native path");
+    draft.place = helm_api::FavoritePlace::Folder(
+        FavoriteTarget::Local {
+            segments: vec![helm_api::FavoritePathSegment::Native {
+                encoding: encoding.into(),
+                hex: hex.into(),
+            }],
+        }
+        .into(),
+    );
+    let original =
+        favorite_local_path(draft.folder_target().expect("folder")).expect("exact native path");
     assert!(original.segments()[0].as_os_str().to_str().is_none());
     let snapshot = add(&store, draft);
     let reloaded = FavoriteStore::at(store.path()).load().expect("reopen");
-    let exact = favorite_local_path(&reloaded.entries()[0].target).expect("decoded target");
+    let exact = favorite_local_path(reloaded.entries()[0].folder_target().expect("folder"))
+        .expect("decoded target");
     assert_eq!(exact, original);
     assert_ne!(
         VPath::parse(&exact.display()).expect("display is a different path"),
@@ -518,10 +531,13 @@ fn count_target_and_file_bounds_refuse_without_truncating_input() {
     let dir = tempfile::tempdir().expect("directory");
     let store = FavoriteStore::at(dir.path().join("hotlist.toml"));
     let mut draft = record("huge", "/a");
-    draft.target = FavoriteTarget::SavedConnection {
-        connection_id: "saved".into(),
-        relative_path: "x".repeat(64 * 1024),
-    };
+    draft.place = helm_api::FavoritePlace::Folder(
+        FavoriteTarget::SavedConnection {
+            connection_id: "saved".into(),
+            relative_path: "x".repeat(64 * 1024),
+        }
+        .into(),
+    );
     assert!(matches!(
         store.mutate(None, FavoriteMutation::Add { record: draft }),
         Err(FavoriteError::Limit { .. })

@@ -38,7 +38,11 @@ impl FavoriteState {
             .collect();
         self.saved_folders.clear();
         for record in snapshot.entries() {
-            match self.saved_folders.entry(record.target.clone()) {
+            // A pair side never marks the pane's saved-folder star.
+            let Some(target) = record.folder_target() else {
+                continue;
+            };
+            match self.saved_folders.entry(target.clone()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(helm_api::SavedFolderState::Saved {
                         id: record.id.clone(),
@@ -85,7 +89,8 @@ pub struct FavoriteWrite {
 enum FavoriteWriteAction {
     Mutate {
         expected: Option<String>,
-        mutation: FavoriteMutation,
+        /// Boxed: a pair record with two preset-bearing sides is large.
+        mutation: Box<FavoriteMutation>,
     },
     Undo {
         expected: String,
@@ -117,7 +122,7 @@ impl FavoriteWrite {
             FavoriteWriteAction::Mutate { expected, mutation } => {
                 let (snapshot, previous, result) = self
                     .store
-                    .transaction(expected.as_deref(), mutation)
+                    .transaction(expected.as_deref(), *mutation)
                     .map_err(|failure| FavoriteWriteFailure {
                         error: failure.error,
                         store_invalid: failure.store_invalid,
@@ -358,6 +363,14 @@ impl Workspace {
             )
             .into());
         }
+        if fields.both_panes.is_some() {
+            // Frozen argument; capture lands with favorite-places 2.1/4.2.
+            return Err(invalid(
+                "both_panes",
+                "Adding both panes as a pair needs favorites store version 3, which this build cannot write yet",
+            )
+            .into());
+        }
         if fields.saved_connection_id.is_some() && fields.dropped_folder.is_none() {
             return Err(invalid(
                 "saved_connection_id",
@@ -402,36 +415,31 @@ impl Workspace {
                         "Save or choose the remote connection before adding this folder",
                     )
                 })?;
-                FavoriteRecord {
-                    id: String::new(),
-                    name: default_label(path),
-                    target,
-                    group_id: None,
-                    alias: None,
-                    quick_key: None,
-                }
+                FavoriteRecord::folder(String::new(), default_label(path), target)
             }
         };
-        if let helm_api::FavoriteTarget::SavedConnection { connection_id, .. } = &record.target {
-            self.cached_saved_folder_connection(connection_id)?;
-        }
-        if matches!(&record.target, helm_api::FavoriteTarget::Local { .. }) {
-            let path = favorite_local_path(&record.target)?;
-            if self.mounts.resolve(&path).is_ok_and(|(provider, _)| {
-                !matches!(provider.kind(), helm_vfs::ProviderKind::Local)
-            }) {
-                return Err(invalid(
-                    "target",
-                    "This runtime route has no durable local-folder identity",
-                )
-                .into());
+        for place in record.place.targets() {
+            if let helm_api::FavoriteTarget::SavedConnection { connection_id, .. } = &place.target {
+                self.cached_saved_folder_connection(connection_id)?;
+            }
+            if matches!(&place.target, helm_api::FavoriteTarget::Local { .. }) {
+                let path = favorite_local_path(&place.target)?;
+                if self.mounts.resolve(&path).is_ok_and(|(provider, _)| {
+                    !matches!(provider.kind(), helm_vfs::ProviderKind::Local)
+                }) {
+                    return Err(invalid(
+                        "target",
+                        "This runtime route has no durable local-folder identity",
+                    )
+                    .into());
+                }
             }
         }
         Ok(FavoriteWrite {
             store: self.favorite_store_for_write()?,
             action: FavoriteWriteAction::Mutate {
                 expected: fields.expected_revision,
-                mutation: FavoriteMutation::Add { record },
+                mutation: Box::new(FavoriteMutation::Add { record }),
             },
         })
     }
@@ -452,7 +460,7 @@ impl Workspace {
             }
             mutation => FavoriteWriteAction::Mutate {
                 expected: Some(args.expected_revision),
-                mutation,
+                mutation: Box::new(mutation),
             },
         };
         Ok(FavoriteWrite {
@@ -672,7 +680,11 @@ impl Workspace {
         let mut entries = Vec::with_capacity(len as usize);
         let mut total = 0;
         for record in self.hotlist.entries() {
-            let display = (!words.is_empty()).then(|| self.folder_target_display(&record.target));
+            // Pair observations are favorite-places task 4.1.
+            let Some(target) = record.folder_target() else {
+                continue;
+            };
+            let display = (!words.is_empty()).then(|| self.folder_target_display(target));
             if !words.is_empty() {
                 let fields = [
                     record.name.to_lowercase(),
@@ -698,9 +710,9 @@ impl Workspace {
             if !within_page {
                 continue;
             }
-            let mut entry = self.cached_favorite_row(record, display);
+            let mut entry = self.cached_favorite_row(record, target, display);
             // F1 computes destination metadata only for this emitted page.
-            entry.destination = Some(self.cached_transfer_destination(&record.target));
+            entry.destination = Some(self.cached_transfer_destination(target));
             entries.push(entry);
         }
         Ok(HotlistWindow {
@@ -724,15 +736,16 @@ impl Workspace {
     pub(super) fn cached_favorite_row(
         &self,
         record: &FavoriteRecord,
+        target: &helm_api::FavoriteTarget,
         display: Option<String>,
     ) -> helm_api::HotlistEntry {
         helm_api::HotlistEntry {
             id: record.id.clone(),
             name: record.name.clone(),
             path: display
-                .unwrap_or_else(|| self.folder_target_display(&record.target))
+                .unwrap_or_else(|| self.folder_target_display(target))
                 .into(),
-            target: record.target.clone(),
+            target: target.clone(),
             group_id: record.group_id.clone(),
             alias: record.alias.clone(),
             quick_key: record.quick_key,
@@ -751,17 +764,52 @@ impl Workspace {
     pub fn hotlist_go_args(&mut self, args: HotlistGoArgs) -> Result<()> {
         // Compatibility method for synchronous headless embedders. The wire
         // gateway calls begin_favorite_open and returns its pending receipt.
+        if args.side.is_some() {
+            return self.resolve_favorite_side(args).map(|_| ());
+        }
         let result = self.begin_favorite_open(args)?;
         self.wait_folder_open(&result.intent, std::time::Duration::from_secs(30))
             .map(|_| ())
     }
 
-    pub fn begin_favorite_open(
-        &mut self,
+    /// `hotlist.go { id, side }`: pick-only resolution of one side of a pair
+    /// (design Decision 9). Answers that side's durable typed destination
+    /// without its preset, through the same path as `folders.resolve`, and
+    /// changes no pane, tab, cursor, selection, history, recent folder or
+    /// connection. A folder favorite refuses `side`; activation arguments
+    /// (`pair_mode`, `swap`, a non-default `mode`) are refused with it.
+    pub fn resolve_favorite_side(
+        &self,
         args: HotlistGoArgs,
-    ) -> Result<helm_api::FolderOpenResult> {
+    ) -> Result<helm_api::ResolvedFolderDestination> {
+        for (field, conflict) in [
+            ("pair_mode", args.pair_mode.is_some()),
+            ("swap", args.swap),
+            ("mode", args.mode != helm_api::FolderOpenMode::Current),
+        ] {
+            if conflict {
+                return Err(invalid(
+                    field,
+                    "A side picks a destination; it cannot be combined with opening arguments",
+                )
+                .into());
+            }
+        }
+        let id = self.favorite_for_go(&args)?.id.clone();
+        self.resolve_folder_destination(helm_api::FolderResolveArgs {
+            favorite_id: Some(id),
+            target: None,
+            path: None,
+            source: helm_api::FolderSearchSource::Favorites,
+            context: args.context,
+            side: args.side,
+        })
+    }
+
+    /// The record `hotlist.go` names by stable ID or unambiguous name.
+    fn favorite_for_go(&self, args: &HotlistGoArgs) -> Result<&FavoriteRecord> {
         self.check_favorite_cache()?;
-        let record = match (&args.id, &args.name) {
+        Ok(match (&args.id, &args.name) {
             (Some(id), name) => {
                 let record = self
                     .hotlist
@@ -781,7 +829,32 @@ impl Workspace {
             (None, None) => {
                 return Err(invalid("id", "Choose a favorite ID or an unambiguous name").into())
             }
-        };
+        })
+    }
+
+    pub fn begin_favorite_open(
+        &mut self,
+        args: HotlistGoArgs,
+    ) -> Result<helm_api::FolderOpenResult> {
+        let record = self.favorite_for_go(&args)?;
+        if args.side.is_some() {
+            // Pick-only requests answer a destination, not an open receipt.
+            return Err(invalid(
+                "side",
+                "A side picks a destination; use resolve_favorite_side (hotlist.go answers it)",
+            )
+            .into());
+        }
+        if record.kind() == helm_api::FavoriteRecordKind::Pair {
+            // Pair activation is favorite-places task 3.1; the v2 store
+            // cannot hold a pair yet, so this is unreachable until then.
+            return Err(CoreError::CommandNotWired("hotlist.go".into()));
+        }
+        for (field, present) in [("pair_mode", args.pair_mode.is_some()), ("swap", args.swap)] {
+            if present {
+                return Err(invalid(field, "Only a pair favorite accepts this argument").into());
+            }
+        }
         let id = record.id.clone();
         let context = args
             .context
@@ -793,6 +866,7 @@ impl Workspace {
                 path: None,
                 source: helm_api::FolderSearchSource::Favorites,
                 context: None,
+                side: None,
             },
             context,
             mode: args.mode,

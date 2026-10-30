@@ -11,12 +11,9 @@ fn target(path: &str) -> FavoriteTarget {
 
 fn record(id: &str, path: &str, group: Option<&str>, slot: Option<u8>) -> FavoriteRecord {
     FavoriteRecord {
-        id: id.into(),
-        name: format!("Name {id}"),
-        target: target(path),
         group_id: group.map(str::to_owned),
-        alias: None,
         quick_key: slot,
+        ..FavoriteRecord::folder(id, format!("Name {id}"), target(path))
     }
 }
 
@@ -384,7 +381,10 @@ fn quick_menu_slots_keep_hidden_and_noncanonical_ids_across_reorder_and_browse_f
     for (_, id) in &assigned {
         let result = workspace
             .resolve_transfer_destination(helm_api::FolderDestinationArgs {
-                input: helm_api::FolderDestinationInput::Favorite { id: id.clone() },
+                input: helm_api::FolderDestinationInput::Favorite {
+                    id: id.clone(),
+                    side: None,
+                },
                 context: Some(context.clone()),
                 generation: 1,
             })
@@ -392,7 +392,12 @@ fn quick_menu_slots_keep_hidden_and_noncanonical_ids_across_reorder_and_browse_f
         assert_eq!(result.favorite_id.as_deref(), Some(id.as_str()));
         assert_eq!(
             result.destination.target,
-            workspace.hotlist.get_id(id).expect("record").target
+            *workspace
+                .hotlist
+                .get_id(id)
+                .expect("record")
+                .folder_target()
+                .expect("folder")
         );
     }
     // Store edits do not change the original captured tab or route generation.
@@ -402,7 +407,7 @@ fn quick_menu_slots_keep_hidden_and_noncanonical_ids_across_reorder_and_browse_f
         .iter_mut()
         .find(|row| row.id == "ungrouped")
         .expect("record")
-        .target = target("/");
+        .place = helm_api::FavoritePlace::Folder(target("/").into());
     workspace.hotlist.revision += 1;
     let resolved = workspace
         .resolve_folder_destination(helm_api::FolderResolveArgs {
@@ -411,6 +416,7 @@ fn quick_menu_slots_keep_hidden_and_noncanonical_ids_across_reorder_and_browse_f
             path: None,
             context: Some(context.clone()),
             source: FolderSearchSource::Favorites,
+            side: None,
         })
         .expect("current ID after edit");
     assert_eq!(resolved.target, target("/"));
@@ -425,6 +431,7 @@ fn quick_menu_slots_keep_hidden_and_noncanonical_ids_across_reorder_and_browse_f
             path: None,
             context: Some(context.clone()),
             source: FolderSearchSource::Favorites,
+            side: None,
         })
         .expect_err("removed ID")
         .into();
@@ -502,10 +509,13 @@ fn quick_menu_thousand_cached_favorites_and_picks_do_no_io_or_lifecycle_work() {
                 (n < 9).then_some((n + 1) as u8),
             );
             if n % 2 == 0 {
-                row.target = FavoriteTarget::SavedConnection {
-                    connection_id: saved.id.clone(),
-                    relative_path: format!("remote{n}"),
-                };
+                row.place = helm_api::FavoritePlace::Folder(
+                    FavoriteTarget::SavedConnection {
+                        connection_id: saved.id.clone(),
+                        relative_path: format!("remote{n}"),
+                    }
+                    .into(),
+                );
             }
             row
         })
@@ -540,7 +550,7 @@ fn quick_menu_thousand_cached_favorites_and_picks_do_no_io_or_lifecycle_work() {
     let view = menu(&mut workspace, &context, &crate::Keymap::default());
     let unique = records
         .iter()
-        .map(|row| &row.target)
+        .map(|row| row.folder_target().expect("folder"))
         .collect::<std::collections::HashSet<_>>()
         .len();
     assert_eq!(view["favorites_total"], unique);
@@ -570,17 +580,22 @@ fn quick_menu_thousand_cached_favorites_and_picks_do_no_io_or_lifecycle_work() {
                 path: None,
                 context: Some(context.clone()),
                 source: FolderSearchSource::Favorites,
+                side: None,
             })
             .expect("cached navigation pick");
-        assert_eq!(navigation.target, row.target);
+        let row_target = row.folder_target().expect("folder");
+        assert_eq!(&navigation.target, row_target);
         let transfer = workspace
             .resolve_transfer_destination(helm_api::FolderDestinationArgs {
-                input: helm_api::FolderDestinationInput::Favorite { id: row.id.clone() },
+                input: helm_api::FolderDestinationInput::Favorite {
+                    id: row.id.clone(),
+                    side: None,
+                },
                 context: Some(context.clone()),
                 generation: 1,
             })
             .expect("cached transfer pick");
-        assert_eq!(transfer.destination.target, row.target);
+        assert_eq!(&transfer.destination.target, row_target);
     }
     workspace.folder_state.visits().recent.clear();
     let recent = resolve_navigation(&mut workspace, &context, false)
@@ -729,7 +744,7 @@ fn quick_menu_group_order_counts_recents_and_live_bindings_are_cached() {
         .hotlist
         .entries()
         .iter()
-        .map(|row| &row.target)
+        .map(|row| row.folder_target().expect("folder"))
         .collect();
     let total = unique.len();
     let recent = [
@@ -932,4 +947,113 @@ fn quick_menu_observation_does_not_record_completed_pending_visits() {
         "only the lifecycle recorder drains pending visits"
     );
     assert_eq!(visits.revision, before.2);
+}
+
+/// Everything a pick-only request must leave alone: session snapshot, each
+/// tab's ID, route generation and history, recent folders, attempt generation.
+type PickOnlyState = (
+    crate::session_store::Session,
+    Vec<(TabId, u64, crate::workspace::history::History)>,
+    Vec<FavoriteTarget>,
+    u64,
+);
+
+fn pick_only_state(workspace: &mut Workspace) -> PickOnlyState {
+    let tabs = [PaneSide::Left, PaneSide::Right]
+        .into_iter()
+        .flat_map(|side| {
+            workspace
+                .column(side)
+                .tabs()
+                .iter()
+                .map(|tab| (tab.id(), tab.route_generation(), tab.history().clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let recent = workspace
+        .folder_state
+        .visits()
+        .recent
+        .iter()
+        .cloned()
+        .collect();
+    let attempts = workspace.connection_attempts().generation();
+    (workspace.session_snapshot(), tabs, recent, attempts)
+}
+
+type GoResult = std::result::Result<Option<helm_api::QueryResult>, helm_api::ApiError>;
+
+fn go(workspace: &mut Workspace, args: Value) -> GoResult {
+    let command: helm_api::Command =
+        serde_json::from_value(json!({"Execute": {"id": "hotlist.go", "args": args}}))
+            .expect("wire");
+    crate::handle_command(
+        workspace,
+        &crate::build_registry().expect("registry"),
+        command,
+    )
+}
+
+/// favorite-places Decision 9: `hotlist.go { id, side }` is a pick-only request.
+/// It answers that side's durable destination without its preset, and changes
+/// no pane, tab, history, recent folder or connection. Pairs cannot be stored
+/// before task 2.x, so the pair lives only in the in-memory cache here.
+#[test]
+fn hotlist_go_side_resolves_one_side_of_a_pair_without_changing_anything() {
+    let (mut workspace, _vfs) = fixture();
+    workspace.hotlist.favorite.push(FavoriteRecord {
+        place: helm_api::FavoritePlace::Pair {
+            left: helm_api::FavoritePlaceTarget {
+                target: target("/active"),
+                view: Some(helm_api::FavoriteViewPreset {
+                    filter: Some("log".into()),
+                    ..Default::default()
+                }),
+            },
+            right: target("/").into(),
+        },
+        ..FavoriteRecord::folder("pair", "Pair", target("/unused"))
+    });
+    workspace.hotlist.favorite.push(FavoriteRecord::folder(
+        "folder",
+        "Folder",
+        target("/active"),
+    ));
+    let before = pick_only_state(&mut workspace);
+
+    for (side, expected) in [("left", target("/active")), ("right", target("/"))] {
+        let result = go(&mut workspace, json!({"id": "pair", "side": side})).expect("pick");
+        let Some(helm_api::QueryResult::FolderDestination(destination)) = result else {
+            panic!("expected a pick-only destination, got {result:?}");
+        };
+        assert_eq!(
+            destination.target, expected,
+            "{side}: the side's target, no preset"
+        );
+        assert_eq!(destination.source, FolderSearchSource::Favorites);
+    }
+
+    let field = |result: GoResult| match result {
+        Err(helm_api::ApiError {
+            kind: helm_api::ApiErrorKind::FavoriteValidation { field },
+            ..
+        }) => field,
+        other => panic!("expected a typed field error, got {other:?}"),
+    };
+    assert_eq!(
+        field(go(&mut workspace, json!({"id": "folder", "side": "left"}))),
+        "side"
+    );
+    for (name, extra) in [
+        ("pair_mode", json!({"pair_mode": "new_tabs"})),
+        ("swap", json!({"swap": true})),
+        ("mode", json!({"mode": "new_tab"})),
+    ] {
+        let mut args = json!({"id": "pair", "side": "left"});
+        args.as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        assert_eq!(field(go(&mut workspace, args)), name);
+    }
+    assert_eq!(pick_only_state(&mut workspace), before, "nothing changed");
 }

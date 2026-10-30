@@ -1,0 +1,42 @@
+{
+  "change": "favorite-places",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Pair and preset records with on-demand v3 store",
+      "library": "crates/helm-core hotlist store codec and favorite records",
+      "runtimeOwner": "Shared favorite add/edit transactions under the store lock (hotlist.add / edit commands)",
+      "writes": "hotlist.toml at v2 or v3, exclusive hotlist.toml.v2-backup",
+      "reads": "hotlist.toml v1/v2/v3",
+      "uiConsumer": "Desktop Favorites manager, TUI manager, helm-cli query hotlist / exec",
+      "evidence": "Tasks 2.1-2.3, 4.4 fresh-process version headers"
+    },
+    {
+      "capability": "Pair activation and open group as tabs with captured intent",
+      "library": "crates/helm-core workspace favorite activation and folder navigation",
+      "runtimeOwner": "hotlist.go (pair_mode/swap) and hotlist.open_group command dispatch",
+      "writes": "Created or reused tabs, navigated tabs, per-side/per-entry outcomes, Undo-open receipt",
+      "reads": "Favorite records, captured pane/tab generations, connection coordinator",
+      "uiConsumer": "Desktop picker and outcome feedback, TUI picker, helm-cli exec",
+      "evidence": "Tasks 3.1/3.2/4.4/4.5/5.4/6.2"
+    },
+    {
+      "capability": "Arrival view presets and newest-file landing",
+      "library": "crates/helm-core listing session setters and PendingCursor::NewestFile",
+      "runtimeOwner": "Shared favorite open path applying the preset to the arrival session",
+      "writes": "Session sort/filter/hidden state and landing cursor",
+      "reads": "Settled listing view (no provider calls)",
+      "uiConsumer": "Desktop and TUI pane chrome and cursor, helm-cli query window/cursor",
+      "evidence": "Tasks 3.3/3.4/4.4/8.2"
+    },
+    {
+      "capability": "Undo open",
+      "library": "crates/helm-core workspace place-activation receipt",
+      "runtimeOwner": "hotlist.undo_open command dispatch",
+      "writes": "Closed created tabs, history-back of navigated tabs, reactivated previous tabs",
+      "reads": "Session-only receipt with per-tab generations",
+      "uiConsumer": "Desktop outcome feedback and palette, TUI feedback, helm-cli exec",
+      "evidence": "Tasks 3.5/4.4/5.3/6.2"
+    }
+  ]
+}

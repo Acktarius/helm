@@ -250,7 +250,8 @@ fn origin_never_reresolves_a_changed_mapping_or_captures_the_pane_early() {
         .record_id
         .expect("store-assigned favorite ID");
     current.name = "Renamed".into();
-    current.target = helm_core::favorite_local_target(&path("/other"));
+    current.place =
+        helm_api::FavoritePlace::Folder(helm_core::favorite_local_target(&path("/other")).into());
     mutate(&mut ws, FavoriteMutation::Edit { record: current });
     handle_command(&mut ws, &build_registry().expect("registry"), serde_json::from_value(json!({"RebindKey":{"chord":"Alt+Shift+J","command":"hotlist.go","args":{"id":other_id}}})).expect("rebind wire")).expect("new mapping");
     let current_map = map(&store);
@@ -306,10 +307,13 @@ fn shortcut_uses_the_same_repair_refusal_as_ordinary_activation() {
     let keymap = map(&store);
     let binding = resolved(&mut ws, &keymap, "Alt+Shift+J");
     let mut record = ws.hotlist().entries()[0].clone();
-    record.target = helm_api::FavoriteTarget::UnresolvedLegacy {
-        path: "sftp://old-host/deep".into(),
-        reason: "Choose a saved connection".into(),
-    };
+    record.place = helm_api::FavoritePlace::Folder(
+        helm_api::FavoriteTarget::UnresolvedLegacy {
+            path: "sftp://old-host/deep".into(),
+            reason: "Choose a saved connection".into(),
+        }
+        .into(),
+    );
     mutate(&mut ws, FavoriteMutation::Edit { record });
     assert!(matches!(
         ws.folder_search(Default::default())

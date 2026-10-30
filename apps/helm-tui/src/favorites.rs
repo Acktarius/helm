@@ -322,6 +322,7 @@ impl FavoritesPicker {
             path: None,
             source: activation.source,
             context: None,
+            side: None,
         }
     }
 
@@ -467,13 +468,17 @@ impl FavoritesManager {
 
     pub(crate) fn selected_record(&self) -> Option<FavoriteRecord> {
         let entry = self.selected_entry()?;
+        // Observations list single-folder records only until favorite-places
+        // 4.1/6.1 add pair rows and preset fields to the manager.
         Some(FavoriteRecord {
-            id: entry.id.clone(),
-            name: self.draft_name.clone(),
-            target: entry.target.clone(),
             group_id: entry.group_id.clone(),
             alias: entry.alias.clone(),
             quick_key: entry.quick_key,
+            ..FavoriteRecord::folder(
+                entry.id.clone(),
+                self.draft_name.clone(),
+                entry.target.clone(),
+            )
         })
     }
 

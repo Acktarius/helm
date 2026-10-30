@@ -13,7 +13,7 @@ fn seed_favorites(favorites: &FavoriteStore) {
     let record = FavoriteRecord {
         id: "saved-here".into(),
         name: "Here".into(),
-        target: favorite_local_target(&VPath::root()),
+        place: helm_api::FavoritePlace::Folder(favorite_local_target(&VPath::root()).into()),
         group_id: None,
         alias: None,
         quick_key: None,

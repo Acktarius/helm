@@ -12,7 +12,9 @@ fn record(n: usize, name: &str, path: &str) -> FavoriteRecord {
     FavoriteRecord {
         id: format!("f{n}"),
         name: name.into(),
-        target: favorite_local_target(&VPath::parse(path).expect("path")),
+        place: helm_api::FavoritePlace::Folder(
+            favorite_local_target(&VPath::parse(path).expect("path")).into(),
+        ),
         group_id: None,
         alias: None,
         quick_key: None,
@@ -246,15 +248,21 @@ fn destination_limits_paging_conflicts_and_workspace_errors_are_typed() {
 #[test]
 fn destination_rows_preserve_repair_and_lossless_text_unavailability() {
     let mut legacy = record(0, "repair", "/unused");
-    legacy.target = helm_api::FavoriteTarget::UnresolvedLegacy {
-        path: "old".into(),
-        reason: "Choose a folder".into(),
-    };
+    legacy.place = helm_api::FavoritePlace::Folder(
+        helm_api::FavoriteTarget::UnresolvedLegacy {
+            path: "old".into(),
+            reason: "Choose a folder".into(),
+        }
+        .into(),
+    );
     let mut forgotten = record(1, "repair", "/unused");
-    forgotten.target = helm_api::FavoriteTarget::SavedConnection {
-        connection_id: "forgotten".into(),
-        relative_path: "deep".into(),
-    };
+    forgotten.place = helm_api::FavoritePlace::Folder(
+        helm_api::FavoriteTarget::SavedConnection {
+            connection_id: "forgotten".into(),
+            relative_path: "deep".into(),
+        }
+        .into(),
+    );
     let controls = record(2, "repair", "/bad\nname");
     let (_dir, mut ws, _, _) = fixture(vec![legacy, forgotten, controls], vec![]);
     let page = search(&mut ws, args("repair", 1)).expect("availability");
@@ -388,7 +396,8 @@ fn drop_menu_hotlist_pages_and_visible_destinations_are_cached_observations() {
             assert_eq!(resolved["destination"]["target"], row["target"]);
             assert_eq!(
                 resolved["destination"]["target"],
-                serde_json::to_value(&favorite.target).expect("saved target")
+                serde_json::to_value(favorite.folder_target().expect("folder"))
+                    .expect("saved target")
             );
             assert_eq!(resolved["destination"]["availability"]["kind"], "available");
             assert_eq!(

@@ -153,12 +153,8 @@ fn add_favorite(app: &mut App, name: &str, folder: &Path, quick_key: Option<u8>)
     let path = VPath::from_os_path(&canonical).expect("favorite vpath");
     let args = helm_api::HotlistAddArgs::Fields(Box::new(helm_api::HotlistAddFields {
         record: Some(helm_api::FavoriteRecord {
-            id: String::new(),
-            name: name.to_string(),
-            target: helm_core::favorite_local_target(&path),
-            group_id: None,
-            alias: None,
             quick_key,
+            ..helm_api::FavoriteRecord::folder("", name, helm_core::favorite_local_target(&path))
         }),
         ..Default::default()
     }));
@@ -275,12 +271,10 @@ fn mutate_current_favorite(
 
 fn record_from_entry(entry: helm_api::HotlistEntry) -> helm_api::FavoriteRecord {
     helm_api::FavoriteRecord {
-        id: entry.id,
-        name: entry.name,
-        target: entry.target,
         group_id: entry.group_id,
         alias: entry.alias,
         quick_key: entry.quick_key,
+        ..helm_api::FavoriteRecord::folder(entry.id, entry.name, entry.target)
     }
 }
 
@@ -320,7 +314,7 @@ fn quick_access_6_1_noncanonical_ungrouped_row_opens_current_id_without_browse_t
         },
     );
     let mut duplicate = record_from_entry(window.entries[1].clone());
-    duplicate.target = canonical.target.clone();
+    duplicate.place = canonical.place.clone();
     mutate_current_favorite(
         &app,
         "hotlist.edit",
@@ -350,8 +344,11 @@ fn quick_access_6_1_noncanonical_ungrouped_row_opens_current_id_without_browse_t
         .quick_keys
         .iter()
         .any(|key| key.id == canonical.id && key.slot == 1));
-    duplicate.target = helm_core::favorite_local_target(
-        &VPath::from_os_path(&std::fs::canonicalize(&folders[2]).unwrap()).unwrap(),
+    duplicate.place = helm_api::FavoritePlace::Folder(
+        helm_core::favorite_local_target(
+            &VPath::from_os_path(&std::fs::canonicalize(&folders[2]).unwrap()).unwrap(),
+        )
+        .into(),
     );
     mutate_current_favorite(
         &app,
@@ -381,10 +378,13 @@ fn quick_access_6_2_shortcut_and_picker_preserve_same_typed_repair_action() {
             args: Some(serde_json::json!({"id":id})),
         })
         .unwrap();
-    record.target = helm_api::FavoriteTarget::UnresolvedLegacy {
-        path: "sftp://old-host/deep".into(),
-        reason: "Choose a saved connection".into(),
-    };
+    record.place = helm_api::FavoritePlace::Folder(
+        helm_api::FavoriteTarget::UnresolvedLegacy {
+            path: "sftp://old-host/deep".into(),
+            reason: "Choose a saved connection".into(),
+        }
+        .into(),
+    );
     mutate_current_favorite(
         &app,
         "hotlist.edit",
@@ -444,12 +444,14 @@ fn quick_access_6_1_activation_uses_current_id_then_refuses_closed_capture() {
         "hotlist.edit",
         helm_api::FavoriteMutation::Edit {
             record: helm_api::FavoriteRecord {
-                id: entry.id,
-                name: "After edit".into(),
-                target: helm_core::favorite_local_target(&VPath::from_os_path(&canonical).unwrap()),
                 group_id: entry.group_id,
                 alias: entry.alias,
                 quick_key: entry.quick_key,
+                ..helm_api::FavoriteRecord::folder(
+                    entry.id,
+                    "After edit",
+                    helm_core::favorite_local_target(&VPath::from_os_path(&canonical).unwrap()),
+                )
             },
         },
     );

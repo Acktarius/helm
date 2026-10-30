@@ -80,14 +80,7 @@ impl FavoriteStore {
         self.mutate(
             None,
             FavoriteMutation::Add {
-                record: FavoriteRecord {
-                    id: String::new(),
-                    name: name.into(),
-                    target: favorite_local_target(&path),
-                    group_id: None,
-                    alias: None,
-                    quick_key: None,
-                },
+                record: FavoriteRecord::folder(String::new(), name, favorite_local_target(&path)),
             },
         )
         .map(|(snapshot, _)| snapshot)
@@ -202,14 +195,23 @@ impl FavoriteStore {
     ) -> Result<Option<String>, FavoriteError> {
         match mutation {
             FavoriteMutation::Add { mut record } => {
-                if matches!(record.target, FavoriteTarget::UnresolvedLegacy { .. }) {
+                if record
+                    .place
+                    .targets()
+                    .any(|place| matches!(place.target, FavoriteTarget::UnresolvedLegacy { .. }))
+                {
                     return Err(invalid("target", "Choose a durable local folder or saved connection; unresolved targets are retained only by migration"));
                 }
-                if let Some(existing) = snapshot
-                    .favorite
-                    .iter()
-                    .find(|saved| saved.target == record.target)
-                {
+                // Refuse unsupported place content before the duplicate reveal,
+                // so a preset on an already saved target is never "unchanged".
+                crate::favorites::validate_v2_place(&record.place)?;
+                // Folder identity only; a pair's own identity rule is task 2.1.
+                if let Some(existing) = record.folder_target().and_then(|target| {
+                    snapshot
+                        .favorite
+                        .iter()
+                        .find(|saved| saved.folder_target() == Some(target))
+                }) {
                     return Ok(Some(existing.id.clone()));
                 }
                 if record.id.is_empty() {
@@ -358,6 +360,11 @@ impl FavoriteStore {
     fn parse_v2(&self, body: &str) -> Result<FavoriteSnapshot, FavoriteError> {
         let snapshot: FavoriteSnapshot =
             toml::from_str(body).map_err(|error| self.syntax(error.to_string()))?;
+        if snapshot.has_places() {
+            // Same typed rejection as before the model could hold places.
+            return Err(self
+                .syntax("a version 2 document cannot hold pair favorites or view presets".into()));
+        }
         snapshot.validate()?;
         Ok(snapshot)
     }
@@ -396,14 +403,9 @@ impl FavoriteStore {
             };
             let id = crate::connections::generate_record_id(&ids);
             ids.insert(id.clone());
-            snapshot.favorite.push(FavoriteRecord {
-                id,
-                name: entry.name,
-                target,
-                group_id: None,
-                alias: None,
-                quick_key: None,
-            });
+            snapshot
+                .favorite
+                .push(FavoriteRecord::folder(id, entry.name, target));
         }
         snapshot.validate()?;
         let backup = self.backup_path();

@@ -11,7 +11,9 @@ fn record(n: usize, name: &str, path: &str) -> FavoriteRecord {
     FavoriteRecord {
         id: format!("f{n}"),
         name: name.into(),
-        target: favorite_local_target(&VPath::parse(path).expect("path")),
+        place: helm_api::FavoritePlace::Folder(
+            favorite_local_target(&VPath::parse(path).expect("path")).into(),
+        ),
         group_id: None,
         alias: None,
         quick_key: None,
@@ -321,6 +323,7 @@ fn remote_copy_path_roundtrip_open_tabs_retains_the_usable_saved_address() {
         favorite_id: None,
         context: None,
         source: FolderSearchSource::OpenTabs,
+        side: None,
     };
     let target = FavoriteTarget::SavedConnection {
         connection_id: connection.id,

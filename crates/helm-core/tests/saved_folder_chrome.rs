@@ -13,7 +13,7 @@ fn record(id: &str, name: &str, value: &str) -> FavoriteRecord {
     FavoriteRecord {
         id: id.into(),
         name: name.into(),
-        target: favorite_local_target(&path(value)),
+        place: helm_api::FavoritePlace::Folder(favorite_local_target(&path(value)).into()),
         group_id: Some("team".into()),
         alias: None,
         quick_key: None,

@@ -394,6 +394,13 @@ pub use favorites::{
     HotlistAddFields, HotlistGoArgs, HotlistGoCommandArgs, HotlistWindow,
     ResolvedFolderDestination,
 };
+pub use favorites::{
+    FavoriteHiddenEntries, FavoriteLanding, FavoritePairKind, FavoritePlace, FavoritePlaceTarget,
+    FavoriteRecordKind, FavoriteSortDirection, FavoriteSortKey, FavoriteViewPreset,
+    FavoriteViewSort, GroupEntryOutcome, GroupOpenResult, HotlistOpenGroupArgs, PairOpenMode,
+    PairOpenResult, PairSide, PairSideOutcome, PlaceOpenOutcome, PlaceSkipReason, UndoOpenResult,
+    UndoOpenTab, UndoOpenTabOutcome, PLACE_GROUP_TAB_LIMIT,
+};
 pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity, UnavailableCause};
 
 use schemars::JsonSchema;
@@ -1942,6 +1949,12 @@ pub enum QueryResult {
     FolderDestination(ResolvedFolderDestination),
     TransferDestination(FolderDestinationResolution),
     FolderOpen(FolderOpenResult),
+    /// `hotlist.go` for a pair record.
+    PairOpen(PairOpenResult),
+    /// `hotlist.open_group`.
+    GroupOpen(GroupOpenResult),
+    /// `hotlist.undo_open`.
+    UndoOpen(UndoOpenResult),
     FolderCompletion(FolderCompletionWindow),
     FolderSearch(FolderSearchWindow),
     FolderQuickMenu(FolderQuickMenu),
@@ -6011,6 +6024,26 @@ pub enum ApiErrorKind {
     FavoriteNotFound,
     FavoriteAmbiguous,
     FolderTargetStale,
+    /// Pair activation refused before any pane changed: each listed side
+    /// failed its synchronous checks. `reason` carries each side's cause.
+    PairSideInvalid {
+        sides: Vec<PairSide>,
+    },
+    /// Pick-only resolution of a pair without `side`; both display forms
+    /// let the caller ask which one. Boxed like the host-key kinds so
+    /// `ApiError` stays small; the wire shape is still
+    /// `{"PairSideRequired":{"left":…,"right":…}}`.
+    PairSideRequired(Box<PairSideDisplays>),
+    /// Open group as tabs without `accept_truncation` for a group with more
+    /// eligible entries than `limit`. Nothing was opened.
+    GroupExceedsTabLimit {
+        eligible: u64,
+        limit: u64,
+    },
+    /// The group has no single-folder favorite to open as tabs.
+    GroupEmpty,
+    /// Undo open without a receipt, or after it was used or replaced.
+    NothingToUndoOpen,
     /// `locations.open` named an id not in the current locations registry.
     UnknownLocation,
     /// An open by host/share resolved to more than one mount instance, so the
@@ -6324,6 +6357,13 @@ pub enum ApiErrorKind {
     ConnectionAttemptWorkerSpawn,
 }
 
+/// Display forms of both sides of a pair, for [`ApiErrorKind::PairSideRequired`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct PairSideDisplays {
+    pub left: String,
+    pub right: String,
+}
+
 /// A serde- and schema-derived error every core failure converts into
 /// before crossing the frontend boundary (`docs/ARCHITECTURE.md` §8.5): what
 /// failed (`kind`), on which target (`target`), why (`reason`), and what the
@@ -6369,6 +6409,9 @@ pub struct PublicApiSurface {
     pub query_result_folder_context: QueryResult,
     pub query_result_folder_destination: QueryResult,
     pub query_result_folder_open: QueryResult,
+    pub query_result_pair_open: QueryResult,
+    pub query_result_group_open: QueryResult,
+    pub query_result_undo_open: QueryResult,
     pub query_result_folder_completion: QueryResult,
     pub query_result_folder_favorite_draft: QueryResult,
     pub command: Command,
@@ -7339,6 +7382,7 @@ mod tests {
             path: None,
             source: FolderSearchSource::Favorites,
             context: Some(context.clone()),
+            side: Some(PairSide::Right),
         };
         let surface = PublicApiSurface {
             favorite_binding_args: FavoriteBindingArgs {
@@ -7413,6 +7457,7 @@ mod tests {
                     folder_context: None,
                     source: Some(context.source.clone()),
                     record: None,
+                    both_panes: Some(context.clone()),
                     expected_revision: Some("1:content".into()),
                 })),
                 go: HotlistGoCommandArgs::Fields(HotlistGoArgs {
@@ -7420,14 +7465,41 @@ mod tests {
                     name: None,
                     context: Some(context.clone()),
                     mode: FolderOpenMode::Other,
+                    pair_mode: Some(PairOpenMode::CurrentTabs),
+                    swap: true,
+                    side: None,
                 }),
+                open_group: HotlistOpenGroupArgs {
+                    group_id: "group-work".into(),
+                    context: Some(context.clone()),
+                    accept_truncation: true,
+                },
                 mutate: FavoriteMutationArgs {
                     expected_revision: "1:content".into(),
                     mutation: FavoriteMutation::Edit {
                         record: FavoriteRecord {
                             id: "favorite-projects".into(),
                             name: "Projects".into(),
-                            target: favorite_entry("projects", "/home/me/projects").target,
+                            place: FavoritePlace::Pair {
+                                left: FavoritePlaceTarget {
+                                    target: favorite_entry("projects", "/home/me/projects")
+                                        .target,
+                                    view: Some(FavoriteViewPreset {
+                                        sort: Some(FavoriteViewSort {
+                                            key: FavoriteSortKey::Mtime,
+                                            direction: FavoriteSortDirection::Desc,
+                                        }),
+                                        filter: Some(".log".into()),
+                                        hidden: Some(FavoriteHiddenEntries::Show),
+                                        landing: Some(FavoriteLanding::NewestFile),
+                                    }),
+                                },
+                                right: FavoriteTarget::SavedConnection {
+                                    connection_id: "conn-b".into(),
+                                    relative_path: "reports".into(),
+                                }
+                                .into(),
+                            },
                             group_id: None,
                             alias: Some("proj".into()),
                             quick_key: Some(1),
@@ -7489,6 +7561,96 @@ mod tests {
                 tab: None,
                 error: None,
                 connection_attempt: None,
+            }),
+            query_result_pair_open: QueryResult::PairOpen(PairOpenResult {
+                id: "favorite-projects".into(),
+                mode: PairOpenMode::NewTabs,
+                swapped: false,
+                left: PairSideOutcome {
+                    pane: PaneSide::Left,
+                    outcome: PlaceOpenOutcome::Reused { tab: TabId::new(3) },
+                },
+                right: PairSideOutcome {
+                    pane: PaneSide::Right,
+                    outcome: PlaceOpenOutcome::PendingConnection {
+                        intent: "pair-right-1".into(),
+                        tab: Some(TabId::new(4)),
+                        connection_attempt: Some(9),
+                    },
+                },
+                undo_available: true,
+            }),
+            query_result_group_open: QueryResult::GroupOpen(GroupOpenResult {
+                group_id: "group-work".into(),
+                pane: PaneSide::Left,
+                eligible: 20,
+                entries: vec![
+                    GroupEntryOutcome {
+                        id: "favorite-projects".into(),
+                        outcome: PlaceOpenOutcome::Opened { tab: TabId::new(5) },
+                    },
+                    GroupEntryOutcome {
+                        id: "favorite-legacy".into(),
+                        outcome: PlaceOpenOutcome::Skipped {
+                            reason: PlaceSkipReason::NeedsRepair {
+                                reason: "Choose its connection".into(),
+                            },
+                        },
+                    },
+                    GroupEntryOutcome {
+                        id: "favorite-gone".into(),
+                        outcome: PlaceOpenOutcome::Failed {
+                            error: ApiError {
+                                kind: ApiErrorKind::Vfs,
+                                target: Some("/gone".into()),
+                                reason: "not found".into(),
+                                action: None,
+                            },
+                            tab: None,
+                        },
+                    },
+                    GroupEntryOutcome {
+                        id: "favorite-stale".into(),
+                        outcome: PlaceOpenOutcome::Stale { tab: None },
+                    },
+                    GroupEntryOutcome {
+                        id: "favorite-remote".into(),
+                        outcome: PlaceOpenOutcome::Failed {
+                            error: ApiError {
+                                kind: ApiErrorKind::Vfs,
+                                target: Some("connection:conn-b/deep".into()),
+                                reason: "connection lost after acceptance".into(),
+                                action: None,
+                            },
+                            tab: Some(TabId::new(6)),
+                        },
+                    },
+                ],
+                not_attempted: 4,
+                skipped_pair_ids: vec!["pair-import".into()],
+                skipped_pairs: 1,
+                undo_available: true,
+            }),
+            query_result_undo_open: QueryResult::UndoOpen(UndoOpenResult {
+                tabs: vec![
+                    UndoOpenTab {
+                        pane: PaneSide::Left,
+                        tab: TabId::new(5),
+                        outcome: UndoOpenTabOutcome::Closed,
+                    },
+                    UndoOpenTab {
+                        pane: PaneSide::Right,
+                        tab: TabId::new(2),
+                        outcome: UndoOpenTabOutcome::Returned,
+                    },
+                    UndoOpenTab {
+                        pane: PaneSide::Right,
+                        tab: TabId::new(4),
+                        outcome: UndoOpenTabOutcome::Changed,
+                    },
+                ],
+                reactivated: vec![TabId::new(1)],
+                focus: PaneSide::Left,
             }),
             query_result_folder_completion: QueryResult::FolderCompletion(FolderCompletionWindow {
                 intent: "complete-projects".into(),

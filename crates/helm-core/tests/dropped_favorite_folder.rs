@@ -515,7 +515,9 @@ fn unsaved_remote_drop_uses_shared_save_connection_and_checks_endpoint_identity(
     )
     .expect("ordinary Add after separate save");
     assert_eq!(
-        store.load().expect("durable remote").entries()[0].target,
+        *store.load().expect("durable remote").entries()[0]
+            .folder_target()
+            .expect("folder"),
         helm_api::FavoriteTarget::SavedConnection {
             connection_id: id,
             relative_path: "deep".into()

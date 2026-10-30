@@ -66,12 +66,15 @@ pub fn binding_target<C>(
     let Some(record) = snapshot.get_id(&id) else {
         return Some(FavoriteBindingTarget::Missing { id });
     };
-    Some(match &record.target {
-        FavoriteTarget::UnresolvedLegacy { reason, .. } => FavoriteBindingTarget::NeedsRepair {
-            id,
-            name: record.name.clone(),
-            reason: reason.clone(),
-        },
+    // A pair never holds an unresolved side, so it is an ordinary target here.
+    Some(match record.folder_target() {
+        Some(FavoriteTarget::UnresolvedLegacy { reason, .. }) => {
+            FavoriteBindingTarget::NeedsRepair {
+                id,
+                name: record.name.clone(),
+                reason: reason.clone(),
+            }
+        }
         _ => FavoriteBindingTarget::Favorite {
             id,
             name: record.name.clone(),

@@ -1,0 +1,40 @@
+<!-- forge-brief-specs-hash:177ae924f1439c0a -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Favorite places</title>
+<style>body{font:16px/1.55 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem;color:#20242b;background:#fafafa}h1,h2{line-height:1.2}li{margin:.4rem 0}code{background:#eee;padding:.1rem .25rem}</style>
+<h1>Favorite places</h1>
+<h2>TL;DR</h2>
+<p>A favorite can become a whole working setup instead of one folder: a saved left/right pane pair, a group opened as tabs, or a folder that opens with its own sort, filter, hidden-file setting or cursor on the newest file. One more action undoes the last such opening. Favorites still only navigate.</p>
+<h2>What you'll get</h2>
+<ul>
+<li><b>Pairs</b>: one favorite with a fixed left and right folder. Opening it adds a tab in each pane (reusing a tab already at that folder), so your existing tabs, cursors and marks stay. You can also open it in the current tabs, or with the sides swapped.</li>
+<li><b>Open group as tabs</b>: every folder of a group opens as tabs in the active pane, in saved order, at most 16 at once. Bigger groups ask first; failing entries are skipped and reported.</li>
+<li><b>View presets</b> per folder: sort and direction, a name filter, show or hide hidden files, and "land on the newest file". They apply once on arrival and never follow you into the next folder.</li>
+<li><b>Undo open</b>: closes the tabs the last pair or group opening created and puts the previous tabs back. It never touches files and is separate from Ctrl+Z.</li>
+<li>The same behavior from <code>helm-cli</code>, the desktop picker and manager, and the terminal UI.</li>
+</ul>
+<h2>How it works</h2>
+<p>A pair checks both sides before changing either pane, so a missing local folder changes nothing. Remote sides go through the existing connection and recovery flow and report their own outcome. Group entries open one by one, with at most one connection attempt per saved connection. The preset rides along with that one opening and is applied before the first rows show. Core keeps a small in-memory receipt of what the opening did, which Undo open replays in reverse, skipping anything you changed since.</p>
+<pre>pick pair ─▶ check left + right ─▶ (all ok) ─▶ add/reuse tabs ─▶ apply preset ─▶ receipt
+                                 └▶ (local side fails) ─▶ nothing changes, side named
+open group ─▶ ≤16 entries in order ─▶ per-entry ok / skipped / pending ─▶ receipt
+Undo open ─▶ close created tabs, return navigated tabs, reactivate previous tabs</pre>
+<h2>What changes for you</h2>
+<p>The Favorites picker gains pair rows (Left · Right), Open / Open in current tabs / Open swapped, "Open group as tabs", and "Add both panes as pair". The manager gains a Folder/Pair choice, Swap sides and a View preset section. Undo open appears in outcome feedback and the command palette; no new default shortcut. <code>hotlist.toml</code> moves to version 3 only once it holds a pair or preset, keeping a one-time v2 backup; removing them all writes v2 again.</p>
+<h2>Risks and open questions</h2>
+<p>A v3 file cannot be read by older builds; the backup and the automatic return to v2 cover rollback. Opening a group starts several listings and connections, hence the 16-tab cap. A preset filter can hide files, but it shows in the pane and ends when you leave. Tab reuse may surprise someone expecting a fresh tab; outcomes name reused tabs. The design was written before 8b and the TUI shipped, so the first task reconciles names and layout against the shipped code before building. Command names and the v3 layout are frozen in that first group.</p>
+<h2>Out of scope</h2>
+<p>Per-folder "always use this view", column widths or layout in presets, pairs of more than two folders, groups across both panes, nested groups, commands or scripts in entries, pairs as copy/move destinations, <code>@alias</code> paths, dynamic targets and imports.</p>
+<h2>Work overview</h2>
+<ol>
+<li>Reconcile with shipped favorites, pin current view behavior, freeze names and schemas (3 tasks).</li>
+<li>Store: pairs, presets, v3 only when needed, backup and downgrade (3).</li>
+<li>Core: pair and group activation, presets, newest-file landing, Undo open, search (6).</li>
+<li>API types, commands, CLI grammar and CLI/SFTP product loops (5).</li>
+<li>Desktop picker, manager, feedback and native acceptance (4).</li>
+<li>Terminal picker/manager and PTY loop (2).</li>
+<li>Documentation (1).</li>
+<li>Full verification, benchmark, evidence, review and archive (4).</li>
+</ol>
+</html>
