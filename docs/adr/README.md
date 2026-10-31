@@ -129,3 +129,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0123 | Core owns confirmed transfer intents | Accepted; amended by ADR-0124 | 2026-10-16 |
 | 0124 | Favorite destinations confirm recorded sources | Accepted | 2026-10-28 |
 | 0125 | Key bindings carry validated favorite arguments | Accepted | 2026-10-30 |
+| 0126 | The favorites store writes the lowest schema version its contents need | Accepted | 2026-11-01 |
+| 0127 | Place activations are captured, two-phase and undoable | Accepted | 2026-11-01 |

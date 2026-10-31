@@ -45,3 +45,7 @@ None. Every concern extends a capability that exists today or that 8b introduces
 - Commands, scripts or macros in entries.
 - Changing how ordinary navigation keeps or resets sort, filter or hidden visibility.
 - Using pairs as copy/move destinations (F1), `@alias` paths (F4), dynamic targets (F6) and imports (F9).
+
+## Decision record
+
+This change is recorded as [ADR-0126](../../../../docs/adr/0126-favorites-store-writes-the-lowest-schema-version-its-contents-need.md) (on-demand store versioning) and [ADR-0127](../../../../docs/adr/0127-place-activations-are-captured-two-phase-and-undoable.md) (place activation semantics), extending ADR-0119 and ADR-0120.
