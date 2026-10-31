@@ -133,6 +133,7 @@ These open a directory, do one thing, print, and exit.
 | `helm-cli keymap preset <helm-default\|vanilla-tc> [--settings-store PATH]` | Select a keymap preset — a thin alias for `settings set keymap.preset <PRESET>` |
 | `helm-cli commands list [--query <q>] [--terminal] [--settings-store PATH] [--keymap-store PATH] [--hotlist-store PATH]` | Same live listing and optional source paths as `keymap list`; omitted paths retain platform defaults |
 | `helm-cli bench [--check]` | Run the performance budget suite |
+| `helm-cli bench --newest-file [--entries N] [--iterations N]` | Measure the favorite-places `newest-file` landing pass (min / median / p95) against its 30 ms target; a measurement, not a gate, and not part of `--check` |
 
 Windowing options on `ls`/`sort`/`filter`: `--offset` (default `0`) and `--len` (default `50`).
 **Nothing ever returns a whole directory** — that is an architectural rule (ADR-0002), not a

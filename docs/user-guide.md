@@ -242,7 +242,7 @@ stays the Favorites picker. Their buttons and menus show the live bindings if yo
 **Pairs.** A pair saves a **Left** folder and a **Right** folder. Left always
 opens in the left pane and Right in the right pane, whichever pane you were in
 when you opened it. The picker row shows both paths before anything runs.
-**Add both panes as pair** (in the picker, in Commands, or F7 in the terminal
+**Add both panes as pair** (in the Favorites picker, or F7 in the terminal
 picker) saves the two panes' folders as a pair. A pane showing a catalogue, or a
 remote folder with no saved connection, has no folder to save, so the button is
 disabled with the reason and nothing is saved.

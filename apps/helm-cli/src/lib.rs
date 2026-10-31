@@ -1192,6 +1192,16 @@ pub enum Commands {
         /// budget gate; CI always runs the default.
         #[arg(long, default_value_t = 100_000)]
         entries: usize,
+        /// Measure the favorite-places `newest-file` landing instead of the
+        /// three P1 budgets: one pass over a settled `--entries`-row listing
+        /// with distinct mtimes, folders and mtime-less rows, timed
+        /// `--iterations` times. A measurement against a 30 ms target, not a
+        /// gate: it never fails the process on a slow number.
+        #[arg(long, conflicts_with = "check")]
+        newest_file: bool,
+        /// Timed passes for `--newest-file`.
+        #[arg(long, default_value_t = 20, requires = "newest_file")]
+        iterations: usize,
     },
     /// Release-gate soak scenarios (`copy-tree`/`watch-storm`/`nav-leak`/
     /// `remote-transfer`/`all`) — `bench`'s long-running sibling. See the
@@ -2036,7 +2046,13 @@ fn run_main_inner() -> Result<(), CliError> {
             case,
         ),
         Commands::Watch { path, take } => run_watch_local(&path, take),
-        Commands::Bench { check, entries } => run_bench(check, entries),
+        Commands::Bench {
+            newest_file: true,
+            entries,
+            iterations,
+            ..
+        } => run_bench_newest_file(entries, iterations),
+        Commands::Bench { check, entries, .. } => run_bench(check, entries),
         #[cfg(feature = "dev-fixtures")]
         Commands::Soak { action } => run_soak(action),
         Commands::Workspace {
@@ -8426,6 +8442,123 @@ fn run_bench_inner(check: bool, entries: usize, multiplier: f64) -> Result<(), C
     Ok(())
 }
 
+/// Target for the favorite-places `newest-file` landing's one pass over a
+/// 100 000-entry listing. A measurement target only: `bench --newest-file`
+/// reports against it but never fails on it and is not a P1 gate.
+const BENCH_TARGET_NEWEST_FILE: Duration = Duration::from_millis(30);
+
+/// Rows for the `newest-file` scenario: `entries` rows with distinct mtimes
+/// in a scrambled order, every 10th row a folder carrying a NEWER mtime than
+/// any file, and every 17th file with no mtime. The decoys mean a pass that
+/// admitted folders or mtime-less rows would choose a different row than the
+/// one returned alongside (the newest eligible file's name).
+fn newest_file_bench_rows(entries: usize) -> (Vec<helm_api::Row>, Option<String>) {
+    // Row `i` takes rank `i / 2` when even and `entries - 1 - i / 2` when
+    // odd: a bijection onto `0..entries`, so file mtimes are distinct but
+    // not in name order (the even half climbs, so the running best is
+    // replaced often, the conservative case for the pass).
+    let mut newest: Option<(i64, String)> = None;
+    let rows = (0..entries)
+        .map(|i| {
+            let is_dir = i % 10 == 0;
+            let scrambled = if i % 2 == 0 {
+                i / 2
+            } else {
+                entries - 1 - i / 2
+            } as i64;
+            let (name, mtime) = if is_dir {
+                (
+                    format!("dir_{i:06}"),
+                    Some(1_700_000_000 + entries as i64 + scrambled),
+                )
+            } else if i % 17 == 0 {
+                (format!("item_{i:06}.dat"), None)
+            } else {
+                (format!("item_{i:06}.dat"), Some(1_700_000_000 + scrambled))
+            };
+            if !is_dir {
+                if let Some(mtime) = mtime {
+                    if newest.as_ref().is_none_or(|(best, _)| mtime > *best) {
+                        newest = Some((mtime, name.clone()));
+                    }
+                }
+            }
+            helm_api::Row {
+                name,
+                size: 0,
+                is_dir,
+                is_symlink: false,
+                is_hidden: false,
+                mtime,
+                selected: false,
+                pending_cut: false,
+                entry_token: None,
+            }
+        })
+        .collect();
+    (rows, newest.map(|(_, name)| name))
+}
+
+/// `helm-cli bench --newest-file`: time the `newest-file` landing's one pass
+/// ([`helm_core::ListingTable::newest_file_in_view`]) over a settled
+/// `entries`-row listing, `iterations` times after one untimed warm-up, and
+/// print one `newest-file:` line with min / median / p95. The listing build
+/// is outside the timed window. Always exits 0 on a slow number — a target,
+/// not a gate — but errors if the pass picked the wrong file or compared a
+/// number of rows other than the view length, so the number is never for a
+/// no-op.
+fn run_bench_newest_file(entries: usize, iterations: usize) -> Result<(), CliError> {
+    if iterations == 0 {
+        return Err(CliError::Msg("--iterations must be at least 1".into()));
+    }
+    if cfg!(debug_assertions) {
+        eprintln!("note: this is a debug build; the numbers below are not budget-meaningful");
+    }
+    let (rows, expected) = newest_file_bench_rows(entries);
+    let table = helm_core::ListingTable::from_rows(rows);
+
+    let check = |table: &helm_core::ListingTable| -> Result<u64, CliError> {
+        let (id, visited) = table.newest_file_in_view();
+        let chosen = id
+            .and_then(|id| table.get(id))
+            .map(|row| row.name().to_owned());
+        if chosen != expected || visited != entries as u64 {
+            return Err(CliError::Msg(format!(
+                "newest-file pass chose {chosen:?} after {visited} rows; expected {expected:?} after {entries}"
+            )));
+        }
+        Ok(visited)
+    };
+    let visited = check(&table)?;
+
+    let mut samples: Vec<Duration> = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        let start = Instant::now();
+        std::hint::black_box(table.newest_file_in_view());
+        samples.push(start.elapsed());
+    }
+    check(&table)?;
+    samples.sort();
+
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let min = samples[0];
+    let median = samples[(samples.len() - 1) / 2];
+    let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
+    let verdict = if p95 > BENCH_TARGET_NEWEST_FILE {
+        "OVER TARGET"
+    } else {
+        "WITHIN TARGET"
+    };
+    println!(
+        "newest-file: min={:.3} ms median={:.3} ms p95={:.3} ms iterations={iterations} entries={entries} visited={visited} chosen=ok target={:.3} ms (measurement, not a gate) {verdict}",
+        ms(min),
+        ms(median),
+        ms(p95),
+        ms(BENCH_TARGET_NEWEST_FILE),
+    );
+    Ok(())
+}
+
 #[cfg(not(feature = "dev-fixtures"))]
 pub fn run_bench(_check: bool, _entries: usize) -> Result<(), CliError> {
     Err(CliError::Msg(
@@ -10401,7 +10534,9 @@ mod tests {
                 parse_directive(&line).expect("typed command"),
                 Directive::Command { command, settle }
             );
-            assert!(parse_directive(&format!("{keyword} {{broken")).is_err());
+            // `\u{7b}` is `{`: keeps braces balanced for tests/layering.rs's
+            // line-based scanner, which counts `{{` as two opens.
+            assert!(parse_directive(&format!("{keyword} {}", "\u{7b}broken")).is_err());
         }
         assert_eq!(
             parse_directive("command {\"ResolveConflict\":{\"job\":7,\"decision\":\"Skip\"}}")

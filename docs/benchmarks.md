@@ -92,6 +92,15 @@ is what actually pins that.
   deterministic counter test in `helm-core` (`filtered_enumeration_scaling`),
   not a timing threshold.
 
+### Measurement only: the `newest-file` landing
+
+`helm-cli bench --newest-file` times the one pass the favorite-places `newest-file` landing makes over a settled
+listing (`ListingTable::newest_file_in_view`, not the listing build) against a 30 ms target at 100 000 entries. It is
+**not** one of the three budgeted metrics above: `bench --check` does not run it and it cannot fail the process on a
+slow number. It does fail if the pass picks the wrong file or compares a different number of rows than the view holds.
+Numbers and hardware are recorded in
+`design/workspace-refresh/evidence/favorite-places/README.md` (about 0.5 ms median on a Xeon E5-2680 v4 VMware guest).
+
 ## Methodology
 
 Read this before adding a number to the table above.

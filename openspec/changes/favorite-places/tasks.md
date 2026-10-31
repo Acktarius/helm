@@ -45,7 +45,7 @@
 
 ## 8. Verify and finish
 
-- [ ] 8.1 Run `cargo test -p helm-core -p helm-api -p helm-tui`, `cargo test -p helm-cli --lib` plus the affected non-soak CLI targets, `cargo clippy` with `-D warnings` for touched crates, `cargo fmt --check`, and the desktop frontend type check, lint and tests. Account for pre-existing failures separately.
-- [ ] 8.2 Measure the newest-file landing walltime at 100,000 entries with `helm-cli bench` against the 30 ms target, and record the hardware. Confirm zero provider calls for warm search with pairs present. Leave existing P1 gates unchanged.
-- [ ] 8.3 Record the CLI, native desktop and PTY evidence and platform limits under `design/workspace-refresh/evidence/favorite-places/`. Verify that each spec scenario is mapped to a test or evidence item.
-- [ ] 8.4 Review the change, fix findings, commit, then archive with `openspec archive favorite-places --yes` after every task passes. Run the archive-to-adr judgment: an ADR or amendment is likely for on-demand store versioning and place-activation semantics. Commit the archive.
+- [x] 8.1 Run `cargo test -p helm-core -p helm-api -p helm-tui`, `cargo test -p helm-cli --lib` plus the affected non-soak CLI targets, `cargo clippy` with `-D warnings` for touched crates, `cargo fmt --check`, and the desktop frontend type check, lint and tests. Account for pre-existing failures separately.
+- [x] 8.2 Measure the newest-file landing walltime at 100,000 entries with `helm-cli bench` against the 30 ms target, and record the hardware. Confirm zero provider calls for warm search with pairs present. Leave existing P1 gates unchanged.
+- [x] 8.3 Record the CLI, native desktop and PTY evidence and platform limits under `design/workspace-refresh/evidence/favorite-places/`. Verify that each spec scenario is mapped to a test or evidence item.
+- [x] 8.4 Review the change, fix findings, commit, then archive with `openspec archive favorite-places --yes` after every task passes. Run the archive-to-adr judgment: an ADR or amendment is likely for on-demand store versioning and place-activation semantics. Commit the archive.
