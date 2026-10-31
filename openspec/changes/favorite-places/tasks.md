@@ -41,7 +41,7 @@
 
 ## 7. Documentation and examples
 
-- [ ] 7.1 Update `docs/user-guide.md`, `docs/running-helm.md` (CLI grammar, `query hotlist` records, v3 and downgrade), `docs/tc-migration.md` (TC second-pane target to pair and Open swapped), the Keyboard Help and command catalog text, and the FAVORITES.md roadmap status. Verify that the documented CLI examples match the 4.4 loop transcript.
+- [x] 7.1 Update `docs/user-guide.md`, `docs/running-helm.md` (CLI grammar, `query hotlist` records, v3 and downgrade), `docs/tc-migration.md` (TC second-pane target to pair and Open swapped), the Keyboard Help and command catalog text, and the FAVORITES.md roadmap status. Verify that the documented CLI examples match the 4.4 loop transcript.
 
 ## 8. Verify and finish
 

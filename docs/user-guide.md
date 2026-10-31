@@ -232,6 +232,77 @@ in that record; macOS remains unverified.
 The window's own titlebar, minimise, maximise and close remain the ones your
 operating system draws. Helm does not paint its own.
 
+### Favorite places: pairs, group tabs and view presets
+
+A favorite can be more than one folder. Search for *pair*, *both panes*, *tabs*,
+*favorites*, *bookmarks* or *hotlist* in the command palette or Keyboard Help to
+find these actions. None has a default key: Ctrl+Z stays file Undo and Ctrl+D
+stays the Favorites picker. Their buttons and menus show the live bindings if you add your own.
+
+**Pairs.** A pair saves a **Left** folder and a **Right** folder. Left always
+opens in the left pane and Right in the right pane, whichever pane you were in
+when you opened it. The picker row shows both paths before anything runs.
+**Add both panes as pair** (in the picker, in Commands, or F7 in the terminal
+picker) saves the two panes' folders as a pair. A pane showing a catalogue, or a
+remote folder with no saved connection, has no folder to save, so the button is
+disabled with the reason and nothing is saved.
+
+- **Open** adds a new tab in each pane at that side's folder. Your existing tabs,
+  cursors and marks are untouched. If a pane already has a tab at that folder,
+  Helm switches to it instead of adding another, so opening the same pair twice
+  does not pile up tabs.
+- **Open in current tabs** navigates both panes' active tabs instead, with Back
+  history, and creates no tab.
+- **Open swapped** sends the Left folder to the right pane and the Right folder
+  to the left pane for this one activation. The stored pair is unchanged; use
+  **Swap sides** in Manage favorites to change the stored order.
+- If either local folder is missing, or the pane you started from has changed
+  since you opened the picker, nothing changes in either pane and the picker stays
+  open naming the failing side.
+- A remote side is accepted into the normal connection flow: its tab opens at
+  the saved folder and shows loading, sign-in or a host-key prompt, and the
+  result reads *waiting for the connection*, not *opened*. If it fails, the tab
+  stays at that folder in recovery; sign in again from the pane and the same tab
+  reopens the folder. A pair or group opens one connection attempt per saved
+  server, however many of its folders live there.
+
+**Open group as tabs.** A group row has an **Open group as tabs** button that
+names how many folders it will open and in which pane. The group's folders open
+as tabs in the pane that opened the picker, in saved order, and the first one
+becomes active. A folder already open in that pane is reused. A group opens at
+most 16 tabs: with more, Helm asks first and, on confirmation, opens the first
+16 and reports how many were not opened. A missing or unreachable folder is
+skipped and named, never left as an empty tab, and the rest still open. Pairs
+inside a group are skipped and counted, because a pair needs both panes.
+
+**View presets.** Each folder, and each side of a pair, can carry an arrival view
+in Manage favorites: **Sort** and direction, **Filter text**, **Hidden files**
+(show or hide) and **Cursor: Newest file** (the newest file by modified time;
+folders do not count, and an empty folder keeps the first row). Every field
+defaults to **Keep**, which leaves the setting alone. A preset applies once, when
+you arrive through the favorite. It is not sticky: the next folder you open uses
+its normal view, Back, Forward and typed paths never apply a preset, and a
+restored session keeps only the sort and hidden-files choices it always saved. If
+you click a favorite for the folder you are already in, its preset is applied
+in place without a new history entry; a preset-less favorite does nothing.
+
+**Undo open.** After a pair or group opens, the result message and the Commands
+list offer **Undo open** (the terminal picker uses F8). It closes the tabs the
+activation created, returns tabs it navigated through their own history, and
+reactivates each pane's previous tab. It leaves alone, and says so, any tab you
+have since navigated, and it keeps a pane's last tab. It does not touch your
+favorites, files or marks in other tabs, and it is separate from **Ctrl+Z**. It
+remembers only the most recent activation, and only until Helm closes.
+
+The desktop picker and **Manage favorites** show pairs, groups and presets.
+In the terminal, the same actions use plain keys inside the picker and manager;
+see the [key table](running-helm.md#favorite-places-pairs-presets-group-tabs-and-undo-open).
+Helm stores a favorites file as version 2 unless it holds a pair or a preset;
+only then does it write version 3, and it keeps a one-time copy of the earlier
+file as `hotlist.toml.v2.bak`. An older Helm cannot read version 3. To go back,
+remove every pair and preset first, or restore that backup and lose later
+edits; see [Favorites storage](favorites-store.md#pairs-and-view-presets-version-3).
+
 ### Shortcut bar (desktop)
 
 Along the bottom, eight actions with their live key caps: View, Edit, Copy,

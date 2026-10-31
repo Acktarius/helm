@@ -2,16 +2,13 @@
 
 See proposal.md for why this change exists. Three layers matter.
 
-**Shipped today** (at commit `de2d9eac`):
-- The hotlist is v1: name/path entries keyed by name (`workspace/hotlist.rs`) and a TOML store with `SCHEMA_VERSION = 1` (`hotlist_store.rs`).
-- Sort, name filter and hidden visibility belong to a tab's `ListingSession` (`session.rs` `set_sort`/`set_filter`/`set_show_hidden`), not to the `Tab`.
-- Every navigation goes through `navigate_file_tab` (`workspace/navigation.rs`). It opens a fresh session with `open_session`, and `FileTab::apply_navigation` swaps that session in. So each navigation starts at the listing engine's defaults: Name ascending, hidden entries off, no filter.
-- Configured `[panel]` defaults are applied only when a tab is created (`apply_configured_panel_defaults`, from workspace construction and `new_tab`).
-- Session restore reapplies the saved sort and hidden visibility, but not the filter (`session_persist.rs` `capture_tab`/restored-tab path).
-- `TabSnapshot` and pane chrome report sort and filter. Hidden visibility is not on the wire; its effect shows in window rows.
-- Cursor landings are `PendingCursor::{Name, FirstRow}`, resolved by `try_rebind_pending` once `session.is_complete()`. A landing is skipped if the user has already placed the cursor, and `apply_navigation` clears it.
-- `PaneColumn::push_tab` appends a tab and activates it. There is no cap on tab count, and `tab.close` refuses to close a column's last tab. `route_generation` increases on every navigation.
-- Ctrl+Z is global file-operation Undo (the command-registry requirement "Global file undo is registered").
+**Shipped today** (8b, order 9, F1 and F2 are archived; this section was reconciled at task 1.1 and 7.1):
+- The favorites model is ID-keyed, with typed targets, one-level groups, aliases and quick-key slots. The transactional store is `favorite_store.rs` (writing v2 at the time of the reconciliation, with a v1 backup); `hotlist_store.rs` and `workspace/hotlist.rs` are thin re-exports. It is not the v1 name/path store this section once described.
+- Sort, name filter and hidden visibility belong to a tab's `ListingSession` (`set_sort`/`set_filter`/`set_show_hidden`), not to the `Tab`. Ordinary navigation opens a fresh session at engine defaults; configured `[panel]` defaults apply only when a tab is created; session restore reapplies sort and hidden visibility but not the filter. Characterization tests pin all three.
+- Favorite and folder activation run through the shared asynchronous `begin_folder_open` path, not `navigate_file_tab`. `PaneColumn::push_tab` appends and activates, there is no tab cap, and `route_generation` increases on every navigation.
+- Ctrl+Z is global file-operation Undo; Ctrl+D is the favorites picker.
+
+The names, line references and corrections as built are in `design/workspace-refresh/evidence/favorite-places/reconciliation.md`, and the frozen wire contract is in `design/workspace-refresh/evidence/favorite-places/contract-freeze.md`. Where this document's wording differs (for example the `.v2.bak` backup name and its keep-and-proceed rule), those two files are authoritative.
 
 **Added by 8b** (planned, not in main specs): stable IDs, one-level groups, aliases, quick-key slots, and a transactional v2 store with revisions, a v1 backup and bounds. 8b also adds typed targets (local route, or saved connection plus relative path), captured pane/tab activation modes, a same-folder no-op, pick-only resolution (8b task 5.6), shared connection and recovery reuse, and store-mutation Undo. 8b's v2 rejects unknown fields.
 

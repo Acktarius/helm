@@ -82,6 +82,18 @@ digits 1–9 work inside the quick menu, and Alt+1…9 in the desktop picker
 (Ctrl+1…9 in the terminal picker), regardless of filtering or visible position.
 Letters in the quick menu move focus and never open a folder.
 
+TC hotlist entries that carry a **target** (second-pane) path map to a Helm
+**pair**: the source path becomes **Left** and the target path becomes **Right**.
+TC opens the source in the active panel and the target in the other one; Helm
+pairs are fixed, so Left always opens in the left pane. If you used a TC entry
+from the right panel, use **Open swapped** (or **Open in current tabs** to
+navigate the existing tabs instead of adding new ones) for the mirrored layout.
+A TC entry with no target is an ordinary favorite. Importing a TC hotlist is a
+separate F9 import feature, not part of pairs; today create a pair with **Add
+both panes as pair**. A pair also carries optional per-side view presets (sort,
+filter, hidden files, newest-file cursor), which TC's hotlist has no equivalent
+for. See [Favorite places](user-guide.md#favorite-places-pairs-group-tabs-and-view-presets).
+
 Favorite shortcuts persist in `keymap.toml`, separately from favorite edits.
 Removing the favorite leaves its chord bound with a missing-target failure;
 Undo reconnects the same ID. **Remove shortcut** resets that chord, restoring

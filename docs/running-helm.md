@@ -992,6 +992,12 @@ favorite-mutation: {"revision":"3:4961bf9ac9b487b9","record_id":"ca6f4e373e1dff3
 query hotlist {"len":1}
 hotlist: {"revision":"3:4961bf9ac9b487b9","offset":0,"total":2,"entries":[{"id":"ca6f4e373e1dff319","name":"app + archive","path":"/S/demo/projects/app","target":{"kind":"local","segments":[…]},"group_id":null,"alias":null,"quick_key":null,"bindings":[],"destination":null,"kind":"pair","pair":{"left":{"side":"left","path":"/S/demo/projects/app","target":{…},"view":{"sort":{"key":"mtime","direction":"desc"},"landing":"newest-file"},"availability":{"kind":"ready"}},"right":{"side":"right","path":"/S/demo/archive","target":{…},"view":null,"availability":{"kind":"ready"}}}}],"groups":[],"diagnostic":null,"mutations_available":true}
 
+# Move both panes off the pair's folders first (a pane already showing a side's
+# folder reuses that tab and reports `reused`), leaving the left pane active
+navigate "/S/demo/inbox"
+exec panel.switch
+navigate "/S/demo/inbox"
+
 # Open the pair in new tabs (each pane gains a tab at its side's folder)
 exec hotlist.go {"id":"ca6f4e373e1dff319"}
 pair-open: {"id":"ca6f4e373e1dff319","mode":"new_tabs","swapped":false,"left":{"pane":"left","outcome":{"kind":"opened","tab":2}},"right":{"pane":"right","outcome":{"kind":"opened","tab":3}},"undo_available":true}
@@ -1042,6 +1048,16 @@ refused: {"error":"FavoriteValidation { field: \"right\" } `right`: right: This 
 query place-availability nope
 place-availability: {"add_both_panes":{"state":"unavailable","reasons":[{"kind":"pane_not_durable","pane":"right"}]},"open_group":{"state":"unavailable","reasons":[{"kind":"unknown_group","group_id":"nope"}]},"undo_open":{"state":"unavailable","reasons":[{"kind":"no_receipt"}]}}
 ```
+
+**Store version.** `--hotlist-store` stays a version 2 file until a pair or a
+view preset is saved; that write makes it version 3 and, over an existing version
+2 file, first copies its bytes to `hotlist.toml.v2.bak` (an existing backup is kept and the write goes
+ahead; a failed backup writes nothing). Removing the last pair and the last
+preset makes the next write version 2 again. An older Helm refuses version 3:
+remove every pair and preset first, or restore the backup and lose later edits.
+Preset bounds (filter 1-256 bytes, `landing` exactly `newest-file`), the pair
+shape and both downgrade paths are in
+[Favorites storage](favorites-store.md#pairs-and-view-presets-version-3).
 
 [`favorite_places_cli.rs`](../apps/helm-cli/tests/favorite_places_cli.rs) asserts
 the store file, the tab strips and the parsed records for every action above.
