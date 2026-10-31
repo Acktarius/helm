@@ -108,6 +108,13 @@ pub enum FavoriteRecordKind {
     Pair,
 }
 
+impl FavoriteRecordKind {
+    /// Whether this is the default single-folder kind.
+    pub fn is_folder(&self) -> bool {
+        *self == Self::Folder
+    }
+}
+
 /// The only `kind` value a stored record may carry; absence means folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -578,6 +585,54 @@ pub struct FolderSearchRow {
     pub switch_tab: Option<FolderExistingTab>,
 }
 
+/// One side of a stored pair as observed: which side it is, its display path,
+/// its typed target, its arrival preset and its cache-only availability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FavoritePairSideRow {
+    pub side: PairSide,
+    /// Display only; activation uses the record ID.
+    pub path: VPathRepr,
+    pub target: FavoriteTarget,
+    #[serde(default)]
+    pub view: Option<FavoriteViewPreset>,
+    pub availability: FolderAvailability,
+}
+
+/// Both sides of a pair, always together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FavoritePairSides {
+    pub left: FavoritePairSideRow,
+    pub right: FavoritePairSideRow,
+}
+
+/// A pair matched by folder search, identified by its record ID. Never merged
+/// with the folder or recent row of either side.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderSearchPairRow {
+    pub id: String,
+    pub name: String,
+    pub alias: Option<String>,
+    pub group: Option<String>,
+    #[schemars(range(min = 1, max = 9))]
+    pub quick_key: Option<u8>,
+    /// Live shortcuts for this record ID, if any.
+    #[serde(default)]
+    pub bindings: Vec<String>,
+    pub left: FavoritePairSideRow,
+    pub right: FavoritePairSideRow,
+}
+
+/// A saved group and what Open group as tabs would consider in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FavoriteGroupSummary {
+    pub id: String,
+    pub name: String,
+    /// Single-folder favorites eligible to open as tabs.
+    pub eligible: u64,
+    /// Pairs in the group; they never open as tabs.
+    pub pairs: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FolderAvailability {
@@ -743,6 +798,18 @@ pub struct FolderSearchWindow {
     pub source: FolderSearchSource,
     /// Fixed ID assignments, at most nine, independent of the current page.
     pub quick_keys: Vec<FavoriteQuickKey>,
+    /// Matching pair records in rank order, paged by the same `offset` and
+    /// `len` as `rows` but never merged into them.
+    #[serde(default)]
+    #[schemars(length(max = 200))]
+    pub pairs: Vec<FolderSearchPairRow>,
+    /// Every matching pair, before paging.
+    #[serde(default)]
+    pub pairs_total: u64,
+    /// Every saved group in order, with its Open group as tabs eligibility.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
+    pub groups: Vec<FavoriteGroupSummary>,
 }
 
 /// Every explicit mutation carries the revision the editor actually read.
@@ -871,7 +938,7 @@ pub struct HotlistOpenGroupArgs {
 pub const PLACE_GROUP_TAB_LIMIT: u64 = 16;
 
 /// Why an attempted group entry was not opened, without a listing failure.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlaceSkipReason {
     /// Unresolved legacy target, forgotten connection, or a target this OS
@@ -881,7 +948,7 @@ pub enum PlaceSkipReason {
 
 /// Outcome of one pair side or one group entry. Acceptance into the shared
 /// connection path is `PendingConnection`, never `Opened`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlaceOpenOutcome {
     Opened {
@@ -934,7 +1001,7 @@ pub struct PairOpenResult {
     pub undo_available: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct GroupEntryOutcome {
     /// Favorite record ID.
     pub id: String,
@@ -961,6 +1028,22 @@ pub struct GroupOpenResult {
     /// Every pair in the group, including those beyond `skipped_pair_ids`.
     pub skipped_pairs: u64,
     pub undo_available: bool,
+}
+
+/// Open group as tabs where no attempted entry opened, was reused or was
+/// accepted: every attempted entry's typed cause, and nothing changed. The
+/// detail of [`crate::ApiErrorKind::GroupNothingOpened`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct GroupNothingOpened {
+    /// Single-folder favorites in the group, in saved order.
+    pub eligible: u64,
+    /// Each attempted entry with its failure or skip cause, in saved order.
+    #[schemars(length(max = 16))]
+    pub entries: Vec<GroupEntryOutcome>,
+    /// Eligible entries beyond the limit that were not attempted.
+    pub not_attempted: u64,
+    /// Every pair in the group (pairs never open as tabs).
+    pub skipped_pairs: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

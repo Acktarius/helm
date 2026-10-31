@@ -183,6 +183,13 @@ pub enum CoreError {
     },
     #[error("Group `{group_id}` has no folder favorites to open as tabs")]
     GroupEmpty { group_id: String },
+    /// Open group as tabs where no entry opened, was reused or was accepted;
+    /// nothing changed (favorite-places).
+    #[error("No folder of group `{group_id}` could be opened")]
+    GroupNothingOpened {
+        group_id: String,
+        detail: Box<helm_api::GroupNothingOpened>,
+    },
     #[error("Nothing to undo: no pair or group opening is recorded")]
     NothingToUndoOpen,
     /// A saved-search operation was refused or failed — see
@@ -1370,6 +1377,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(group_id.clone()),
             Some("add folder favorites to this group first"),
         ),
+        CoreError::GroupNothingOpened { group_id, detail } => (
+            Kind::GroupNothingOpened(detail.clone()),
+            Some(group_id.clone()),
+            Some("repair or remove the listed entries, then open the group again"),
+        ),
         CoreError::NothingToUndoOpen => (Kind::NothingToUndoOpen, None, None),
         CoreError::Favorite(inner) => match inner {
             crate::FavoriteError::Busy => (Kind::FavoriteBusy, None, Some("retry in a moment")),
@@ -2211,6 +2223,15 @@ mod tests {
             },
             CoreError::GroupEmpty {
                 group_id: "g".into(),
+            },
+            CoreError::GroupNothingOpened {
+                group_id: "g".into(),
+                detail: Box::new(helm_api::GroupNothingOpened {
+                    eligible: 1,
+                    entries: Vec::new(),
+                    not_attempted: 0,
+                    skipped_pairs: 0,
+                }),
             },
             CoreError::NothingToUndoOpen,
         ];

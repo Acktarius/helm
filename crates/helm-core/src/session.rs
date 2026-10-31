@@ -1728,6 +1728,17 @@ impl ListingSession {
         (id, epoch)
     }
 
+    /// The `newest-file` landing's entry ([`ListingTable::newest_file_in_view`])
+    /// with the enumeration epoch it belongs to and the view rows compared,
+    /// from one table-lock hold. Reads the listing in memory only.
+    pub(crate) fn resolve_newest_file(&self) -> (Option<EntryId>, u64, u64) {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        let (id, visited) = table.newest_file_in_view();
+        (id, epoch, visited)
+    }
+
     /// Resolve everything `select.range_to` needs from one active-view
     /// observation: visible ids, target, cursor anchor, bound, and epoch.
     /// The cached cursor is eligible only when it belongs to this exact
@@ -2434,6 +2445,12 @@ fn accept(
     buffer: &mut Vec<DirEntry>,
     batch_opened: &mut Option<Instant>,
 ) -> bool {
+    // A cancelled listing publishes no later rows: an entry the provider
+    // yields after cancellation is dropped (rows accepted before it still
+    // land when the loop exits).
+    if shared.cancel.load(Ordering::SeqCst) {
+        return false;
+    }
     match item {
         Ok(entry) => {
             if buffer.is_empty() {
@@ -2856,6 +2873,42 @@ mod tests {
                 mtime: None,
             },
         }
+    }
+
+    /// favorite-places review: a cancelled listing publishes no later rows.
+    /// An entry accepted before cancellation still lands; one received
+    /// after it is dropped, and nothing is recorded for it.
+    #[test]
+    fn accept_drops_an_entry_received_after_cancellation() {
+        let shared = new_shared();
+        let mut buffer = Vec::new();
+        let mut batch_opened = None;
+        accept(
+            &shared,
+            Ok(file_entry("before")),
+            &mut buffer,
+            &mut batch_opened,
+        );
+        shared.cancel.store(true, Ordering::SeqCst);
+        accept(
+            &shared,
+            Ok(file_entry("after")),
+            &mut buffer,
+            &mut batch_opened,
+        );
+        accept(
+            &shared,
+            Err(helm_vfs::VfsError::Io {
+                message: "late".into(),
+            }),
+            &mut buffer,
+            &mut batch_opened,
+        );
+        let names: Vec<String> = buffer.iter().map(|entry| entry.name.display()).collect();
+        assert_eq!(names, ["before"]);
+        assert_eq!(lock_or_recover(&shared.errors).count, 0);
+        land_batch(&shared, &mut buffer);
+        assert_eq!(lock_or_recover(&shared.table).len(), 1);
     }
 
     /// One item fed through a [`GatedProvider`]'s channel: either a

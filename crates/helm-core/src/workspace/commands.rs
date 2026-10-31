@@ -505,14 +505,12 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             move |ws, args| ws.hotlist_mutate_command(id, args),
         )?;
     }
-    // Argument schemas are checked; execution fails closed until
-    // favorite-places 3.2 (open group) and 3.5 (Undo open) wire them.
     registry.attach_handler::<helm_api::HotlistOpenGroupArgs, _>(
         CommandId::new("hotlist.open_group"),
-        |_ws, _args| Err(CoreError::CommandNotWired("hotlist.open_group".into())),
+        |ws, args| ws.open_group_tabs(args).map(|_| ()),
     )?;
-    registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.undo_open"), |_ws, NoArgs| {
-        Err(CoreError::CommandNotWired("hotlist.undo_open".into()))
+    registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.undo_open"), |ws, NoArgs| {
+        ws.undo_place_open().map(|_| ())
     })?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.refresh"), |ws, NoArgs| {
         ws.hotlist_refresh()

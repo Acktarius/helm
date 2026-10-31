@@ -701,6 +701,19 @@ expression: rendered
           ]
         },
         {
+          "description": "Open group as tabs where no entry opened, was reused or was accepted; carries each attempted entry's cause (at most 16) and the counts. Nothing changed. Boxed so `ApiError` stays small; the wire shape is `{\"GroupNothingOpened\":{\"eligible\":…,\"entries\":[…],…}}`.",
+          "type": "object",
+          "required": [
+            "GroupNothingOpened"
+          ],
+          "properties": {
+            "GroupNothingOpened": {
+              "$ref": "#/definitions/GroupNothingOpened"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Undo open without a receipt, or after it was used or replaced.",
           "type": "string",
           "enum": [
@@ -4997,6 +5010,36 @@ expression: rendered
       },
       "additionalProperties": false
     },
+    "FavoriteGroupSummary": {
+      "description": "A saved group and what Open group as tabs would consider in it.",
+      "type": "object",
+      "required": [
+        "eligible",
+        "id",
+        "name",
+        "pairs"
+      ],
+      "properties": {
+        "eligible": {
+          "description": "Single-folder favorites eligible to open as tabs.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pairs": {
+          "description": "Pairs in the group; they never open as tabs.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "FavoriteHiddenEntries": {
       "type": "string",
       "enum": [
@@ -5229,6 +5272,58 @@ expression: rendered
       "enum": [
         "pair"
       ]
+    },
+    "FavoritePairSideRow": {
+      "description": "One side of a stored pair as observed: which side it is, its display path, its typed target, its arrival preset and its cache-only availability.",
+      "type": "object",
+      "required": [
+        "availability",
+        "path",
+        "side",
+        "target"
+      ],
+      "properties": {
+        "availability": {
+          "$ref": "#/definitions/FolderAvailability"
+        },
+        "path": {
+          "description": "Display only; activation uses the record ID.",
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/definitions/PairSide"
+        },
+        "target": {
+          "$ref": "#/definitions/FavoriteTarget"
+        },
+        "view": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteViewPreset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FavoritePairSides": {
+      "description": "Both sides of a pair, always together.",
+      "type": "object",
+      "required": [
+        "left",
+        "right"
+      ],
+      "properties": {
+        "left": {
+          "$ref": "#/definitions/FavoritePairSideRow"
+        },
+        "right": {
+          "$ref": "#/definitions/FavoritePairSideRow"
+        }
+      }
     },
     "FavoritePathSegment": {
       "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
@@ -5493,6 +5588,14 @@ expression: rendered
           },
           "additionalProperties": false
         }
+      ]
+    },
+    "FavoriteRecordKind": {
+      "description": "Record kind as observed on the wire. Stored folder records omit `kind`.",
+      "type": "string",
+      "enum": [
+        "folder",
+        "pair"
       ]
     },
     "FavoriteSortDirection": {
@@ -9116,6 +9219,59 @@ expression: rendered
         "destination"
       ]
     },
+    "FolderSearchPairRow": {
+      "description": "A pair matched by folder search, identified by its record ID. Never merged with the folder or recent row of either side.",
+      "type": "object",
+      "required": [
+        "id",
+        "left",
+        "name",
+        "right"
+      ],
+      "properties": {
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bindings": {
+          "description": "Live shortcuts for this record ID, if any.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "left": {
+          "$ref": "#/definitions/FavoritePairSideRow"
+        },
+        "name": {
+          "type": "string"
+        },
+        "quick_key": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 9.0,
+          "minimum": 1.0
+        },
+        "right": {
+          "$ref": "#/definitions/FavoritePairSideRow"
+        }
+      }
+    },
     "FolderSearchRow": {
       "type": "object",
       "required": [
@@ -9254,6 +9410,15 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "groups": {
+          "description": "Every saved group in order, with its Open group as tabs eligibility.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FavoriteGroupSummary"
+          },
+          "maxItems": 256
+        },
         "mode": {
           "default": "browse",
           "allOf": [
@@ -9266,6 +9431,22 @@ expression: rendered
           "type": "boolean"
         },
         "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pairs": {
+          "description": "Matching pair records in rank order, paged by the same `offset` and `len` as `rows` but never merged into them.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FolderSearchPairRow"
+          },
+          "maxItems": 200
+        },
+        "pairs_total": {
+          "description": "Every matching pair, before paging.",
+          "default": 0,
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -9387,6 +9568,44 @@ expression: rendered
         },
         "outcome": {
           "$ref": "#/definitions/PlaceOpenOutcome"
+        }
+      }
+    },
+    "GroupNothingOpened": {
+      "description": "Open group as tabs where no attempted entry opened, was reused or was accepted: every attempted entry's typed cause, and nothing changed. The detail of [`crate::ApiErrorKind::GroupNothingOpened`].",
+      "type": "object",
+      "required": [
+        "eligible",
+        "entries",
+        "not_attempted",
+        "skipped_pairs"
+      ],
+      "properties": {
+        "eligible": {
+          "description": "Single-folder favorites in the group, in saved order.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "entries": {
+          "description": "Each attempted entry with its failure or skip cause, in saved order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GroupEntryOutcome"
+          },
+          "maxItems": 16
+        },
+        "not_attempted": {
+          "description": "Eligible entries beyond the limit that were not attempted.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "skipped_pairs": {
+          "description": "Every pair in the group (pairs never open as tabs).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },
@@ -9559,7 +9778,7 @@ expression: rendered
           }
         },
         "destination": {
-          "description": "Current cache-only observation for this emitted page row. A legacy core may omit it; callers must refuse destination actions until paired.",
+          "description": "Current cache-only observation for this emitted page row. A legacy core may omit it; callers must refuse destination actions until paired. Always absent for a pair, which has no single destination.",
           "default": null,
           "anyOf": [
             {
@@ -9579,8 +9798,27 @@ expression: rendered
         "id": {
           "type": "string"
         },
+        "kind": {
+          "description": "Record kind. For a pair, `target` and `path` repeat the left side only so decoders that predate pairs still decode; read `pair` instead, and activate or edit a pair by its ID and full place, never as a folder. Omitted for a folder, so folder rows keep their earlier bytes.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FavoriteRecordKind"
+            }
+          ]
+        },
         "name": {
           "type": "string"
+        },
+        "pair": {
+          "description": "A pair's two sides with their presets; present exactly when `kind` is `pair`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoritePairSides"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "path": {
           "description": "Display only. Activation uses the stable ID or exact typed target.",
@@ -9596,6 +9834,17 @@ expression: rendered
         },
         "target": {
           "$ref": "#/definitions/FavoriteTarget"
+        },
+        "view": {
+          "description": "A single-folder record's arrival preset.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteViewPreset"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

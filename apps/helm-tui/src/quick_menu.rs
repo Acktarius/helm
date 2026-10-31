@@ -262,6 +262,19 @@ impl App {
                     },
                 )
             })?;
+        // A pair opens both sides in one shared command; its per-side
+        // presentation is favorite-places task 6.1. Until then success closes
+        // the menu like any finished favorite open.
+        if let Some(QueryResult::PairOpen(_)) = answer {
+            self.close_quick_menu_after_open(
+                self.quick_menu
+                    .as_ref()
+                    .filter(|_| matches!(self.mode, UiMode::FolderQuickMenu))
+                    .map(|menu| menu.generation),
+            );
+            self.last_error = None;
+            return Ok(FeedOutcome::Executed { id: id.into() });
+        }
         let Some(QueryResult::FolderOpen(result)) = answer else {
             return Err(api_internal(format!("expected FolderOpen, got {answer:?}")));
         };
@@ -293,14 +306,7 @@ impl App {
             helm_api::FolderWorkStatus::Opened
             | helm_api::FolderWorkStatus::Unchanged
             | helm_api::FolderWorkStatus::Switched => {
-                if owner.menu_generation.is_some()
-                    && self.quick_menu.as_ref().map(|menu| menu.generation) == owner.menu_generation
-                {
-                    self.quick_menu = None;
-                    if matches!(self.mode, UiMode::FolderQuickMenu) {
-                        self.mode = UiMode::Normal;
-                    }
-                }
+                self.close_quick_menu_after_open(owner.menu_generation);
                 Ok(FeedOutcome::Executed { id: owner.command })
             }
             helm_api::FolderWorkStatus::Cancelled => Ok(FeedOutcome::Ignored),
@@ -312,6 +318,19 @@ impl App {
                     error.reason = format!("Shortcut `{chord}`: {}", error.reason);
                 }
                 Err(error)
+            }
+        }
+    }
+
+    /// Close the quick menu an open was started from, if it is still the same
+    /// menu generation.
+    fn close_quick_menu_after_open(&mut self, menu_generation: Option<u64>) {
+        if menu_generation.is_some()
+            && self.quick_menu.as_ref().map(|menu| menu.generation) == menu_generation
+        {
+            self.quick_menu = None;
+            if matches!(self.mode, UiMode::FolderQuickMenu) {
+                self.mode = UiMode::Normal;
             }
         }
     }

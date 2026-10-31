@@ -1,10 +1,10 @@
 //! favorite-places task 1.3: the frozen command contract for place actions.
 //!
 //! `hotlist.open_group` and `hotlist.undo_open` are registered with typed
-//! argument schemas and no default chord in either shipped composition. Until
-//! tasks 3.2 and 3.5 wire them, executing either fails closed with the typed
-//! not-wired error and changes nothing; it never answers a stale favorite
-//! mutation result.
+//! argument schemas and no default chord in either shipped composition. Neither
+//! answers a stale favorite mutation result: an unknown group is a typed
+//! not-found error (task 3.2), and Undo open without a receipt is the typed
+//! nothing-to-undo error (task 3.5); both change nothing.
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
@@ -66,7 +66,7 @@ fn place_commands_are_registered_with_typed_schemas_and_no_default_chord() {
 }
 
 #[test]
-fn unwired_place_commands_fail_closed_and_change_nothing() {
+fn place_commands_refuse_with_typed_errors_and_change_nothing() {
     let vfs = Arc::new(
         FakeVfs::builder()
             .dir("/left")
@@ -88,19 +88,26 @@ fn unwired_place_commands_fail_closed_and_change_nothing() {
         |ws: &Workspace| [PaneSide::Left, PaneSide::Right].map(|side| ws.column(side).tabs().len());
     let before = tabs(&ws);
 
-    for (id, args) in [
+    for (id, args, kind, target) in [
         (
             "hotlist.open_group",
             json!({"group_id": "group-work", "accept_truncation": true}),
+            ApiErrorKind::FavoriteNotFound,
+            Some("group-work"),
         ),
-        ("hotlist.undo_open", Value::Null),
+        (
+            "hotlist.undo_open",
+            Value::Null,
+            ApiErrorKind::NothingToUndoOpen,
+            None,
+        ),
     ] {
         let command: Command =
             serde_json::from_value(json!({"Execute": {"id": id, "args": args}})).expect("wire");
         let error = handle_command(&mut ws, &registry, command)
-            .expect_err("an unwired place command must not report success");
-        assert_eq!(error.kind, ApiErrorKind::CommandNotWired, "{id}: {error:?}");
-        assert_eq!(error.target.as_deref(), Some(id));
+            .expect_err("a refused place command must not report success");
+        assert_eq!(error.kind, kind, "{id}: {error:?}");
+        assert_eq!(error.target.as_deref(), target);
     }
     assert_eq!(tabs(&ws), before, "no tab was created or closed");
 }

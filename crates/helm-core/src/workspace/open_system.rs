@@ -75,8 +75,27 @@ fn unavailable_matches_connected(
     }
 }
 
+/// The retained folder resolved against the connected mount: `location`'s
+/// root plus the identity's relative path. The recorded route path is never
+/// reopened as such: an SMB share's mount path is known only once it is
+/// mounted, so a tab accepted while its share was unmounted records a
+/// stand-in (favorite-places), and a remount may land elsewhere.
+fn connected_folder(
+    location: &crate::Location,
+    remote: &helm_api::RemoteRouteIdentity,
+) -> Option<VPath> {
+    let (helm_api::RemoteRouteIdentity::Smb { relative_path, .. }
+    | helm_api::RemoteRouteIdentity::Sftp { relative_path, .. }) = remote;
+    let mut folder = VPath::from_os_path(&location.root).ok()?;
+    for part in relative_path.split('/').filter(|part| !part.is_empty()) {
+        folder.push(helm_vfs::VfsName::from(part));
+    }
+    Some(folder)
+}
+
 /// Reopen the Unavailable tab at `(side, index)` through its retained
-/// folder, if it is currently Unavailable AND its retained identity is
+/// folder under the connected mount ([`connected_folder`]), if it is
+/// currently Unavailable AND its retained identity is
 /// EXACTLY `location` ([`unavailable_matches_connected`]) — otherwise a
 /// no-op returning `false`.
 ///
@@ -100,14 +119,15 @@ fn reopen_matching_unavailable_tab(
         .tab(index)
         .and_then(super::tab::Tab::unavailable_state)
         .filter(|state| unavailable_matches_connected(state.remote(), location))
-        .map(|state| {
-            (
-                state.path().clone(),
+        .and_then(|state| {
+            Some((
+                connected_folder(location, state.remote()?)?,
                 state.cursor_name().map(str::to_owned),
                 state.selected_names().to_vec(),
-            )
+                state.arrival_preset().cloned(),
+            ))
         });
-    let Some((path, cursor_name, selected_names)) = retained else {
+    let Some((path, cursor_name, selected_names, preset)) = retained else {
         return false;
     };
     match ws.navigate_tab(side, index, path, super::history::HistoryMode::Push) {
@@ -117,7 +137,18 @@ fn reopen_matching_unavailable_tab(
                 .tab_mut(index)
                 .and_then(|tab| tab.file_mut().ok())
             {
+                // favorite-places: the first session installed in a failed
+                // remote place's unchanged tab takes its arrival preset.
+                if let Some(preset) = &preset {
+                    super::arrival::apply_arrival_view(file.session(), preset);
+                }
+                // Kept until this arrival succeeds, so a retry that fails
+                // again returns to recovery with the preset.
+                file.begin_recovery_arrival(preset.clone());
                 file.set_pending_rebind(cursor_name, selected_names);
+                if preset.as_ref().and_then(|preset| preset.landing).is_some() {
+                    file.set_pending_cursor(super::tab::PendingCursor::NewestFile);
+                }
             }
             // Task 4.1: this tab just left the Unavailable set
             // `Query::RecoverySnapshot` pages over.
@@ -179,6 +210,16 @@ pub(super) fn reconnect_unavailable_tabs_for(ws: &mut Workspace, location_id: &s
     for side in [PaneSide::Left, PaneSide::Right] {
         let count = ws.column(side).tabs().len();
         for index in 0..count {
+            // A tab a pending place intent owns (favorite-places) installs
+            // that intent's session itself, in place and without a history
+            // entry; the sweep takes over once the intent has settled.
+            if ws
+                .column(side)
+                .tab(index)
+                .is_some_and(|tab| ws.owns_place_placeholder(tab.id()))
+            {
+                continue;
+            }
             reopen_matching_unavailable_tab(ws, side, index, &location);
         }
     }

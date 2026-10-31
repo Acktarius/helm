@@ -761,6 +761,29 @@ impl ListingTable {
         filter_ids(&self.columns, self.active_view(), &casefolded, is_glob)
     }
 
+    /// The `newest-file` landing's choice (favorite-places Decision 6): the
+    /// non-folder entry in the active view (post sort, filter and hidden
+    /// rules) with the greatest mtime, the earlier view row winning ties, and
+    /// entries without an mtime never eligible. One pass; also answers how
+    /// many view rows it compared, which is the view length.
+    pub fn newest_file_in_view(&self) -> (Option<EntryId>, u64) {
+        let mut newest: Option<(EntryId, i64)> = None;
+        let mut visited = 0u64;
+        for &id in self.active_view() {
+            visited += 1;
+            let Some(row) = self.get(id) else {
+                continue;
+            };
+            let Some(mtime) = row.mtime() else {
+                continue;
+            };
+            if !row.is_dir() && newest.is_none_or(|(_, best)| mtime > best) {
+                newest = Some((id, mtime));
+            }
+        }
+        (newest.map(|(id, _)| id), visited)
+    }
+
     /// Position of `id` within the active view (sorted, and filtered when a
     /// filter is active) — `None` when `id` no longer names a live entry in
     /// that view, whether because the entry was removed or because it fails

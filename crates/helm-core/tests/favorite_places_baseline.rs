@@ -6,12 +6,11 @@
 //! apply only to tabs being created, and restore reapplies the saved sort and
 //! hidden visibility but never the filter.
 //!
-//! The red tests are `#[ignore]`d so the default suite stays green. Each names the
-//! task that turns it green. They use only today's Rust API: store files, JSON
-//! commands and public `Workspace` methods. Command ids, argument names and the
-//! TOML layout they send are the names task 1.3 froze
+//! The contract tests started red (`#[ignore]`d) and each names the task that
+//! turned it green; all now run in the default suite. They use only the public
+//! Rust API: store files, JSON commands and `Workspace` methods. Command ids,
+//! argument names and the TOML layout they send are the names task 1.3 froze
 //! (`design/workspace-refresh/evidence/favorite-places/contract-freeze.md`).
-//! Run them with `cargo test -p helm-core --test favorite_places_baseline -- --ignored`.
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
@@ -375,8 +374,7 @@ fn restore_reapplies_saved_sort_and_hidden_but_not_the_filter() {
 }
 
 // ---------------------------------------------------------------------------
-// Red: contracts that do not exist yet. Each fails today for the reason in its
-// ignore message and names the task that turns it green.
+// Contracts that started red; each names the task that turned it green.
 // ---------------------------------------------------------------------------
 
 /// A workspace over the fixture below with an empty favorites store attached.
@@ -420,7 +418,6 @@ fn record_id(result: Option<QueryResult>) -> String {
 /// default new-tabs mode adds one tab to each pane and leaves both panes' prior
 /// tabs and marks untouched.
 #[test]
-#[ignore = "red until task 3.1: hotlist.add refuses the pair record (FavoriteValidation `kind`: the v2 store cannot hold pairs until 2.1/2.2); hotlist.go then fails closed for pairs"]
 fn pair_activation_opens_a_tab_in_each_pane_and_keeps_prior_tabs_and_marks() {
     let marked: &[Spec] = &[("keep-1.txt", 1, false), ("keep-2.txt", 2, false)];
     let target_files: &[Spec] = &[("here.txt", 3, false)];
@@ -483,7 +480,6 @@ fn pair_activation_opens_a_tab_in_each_pane_and_keeps_prior_tabs_and_marks() {
 /// Task 3.2. Open group as tabs: one new tab per member in saved order, the first
 /// member's tab active. The saved order is deliberately not alphabetical.
 #[test]
-#[ignore = "red until task 3.2: hotlist.open_group is registered (frozen in 1.3) but fails closed with CommandNotWired"]
 fn group_tabs_open_every_member_in_saved_order_with_the_first_active() {
     let files: &[Spec] = &[("f.txt", 1, false)];
     let members = ["/zeta", "/alpha", "/mid"];
@@ -557,7 +553,6 @@ fn group_tabs_open_every_member_in_saved_order_with_the_first_active() {
 /// the listing the user first sees already reflects them. The three candidate
 /// orders (engine default, configured default, preset) differ in this fixture.
 #[test]
-#[ignore = "red until task 3.3: hotlist.edit refuses the `view` preset (FavoriteValidation `view`: the v2 store cannot hold presets until 2.1/2.2), and arrival presets are not applied"]
 fn preset_arrival_overrides_configured_defaults_in_the_first_window() {
     let logs: &[Spec] = &[
         ("a.log", 10, false),
@@ -654,7 +649,6 @@ fn preset_arrival_overrides_configured_defaults_in_the_first_window() {
 /// last row. `FakeVfs` reports no mtime at all, so this uses a real directory with
 /// explicit modification times.
 #[test]
-#[ignore = "red until task 3.4: hotlist.edit refuses the newest-file `view` preset (FavoriteValidation `view` until 2.1/2.2), and PendingCursor::NewestFile does not exist"]
 fn newest_file_landing_puts_the_cursor_on_the_latest_file_not_a_newer_folder() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

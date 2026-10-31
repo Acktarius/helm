@@ -43,6 +43,9 @@ mod scoped_binding_tests {
             text: String::new(),
             source: FolderSearchSource::All,
             quick_keys: vec![],
+            pairs: vec![],
+            pairs_total: 0,
+            groups: vec![],
         });
         let hint = picker.lines(10).pop().expect("hints");
         assert!(hint.contains("Ctrl+K, Ctrl+C Copy here"), "{hint}");
@@ -468,17 +471,36 @@ impl FavoritesManager {
 
     pub(crate) fn selected_record(&self) -> Option<FavoriteRecord> {
         let entry = self.selected_entry()?;
-        // Observations list single-folder records only until favorite-places
-        // 4.1/6.1 add pair rows and preset fields to the manager.
+        // The manager edits labels and groups only (pair and preset fields are
+        // favorite-places 6.1), so the observed place is saved back unchanged:
+        // a pair keeps both sides and every target keeps its preset.
+        let place = match (&entry.kind, &entry.pair) {
+            (helm_api::FavoriteRecordKind::Pair, Some(sides)) => helm_api::FavoritePlace::Pair {
+                left: helm_api::FavoritePlaceTarget {
+                    target: sides.left.target.clone(),
+                    view: sides.left.view.clone(),
+                },
+                right: helm_api::FavoritePlaceTarget {
+                    target: sides.right.target.clone(),
+                    view: sides.right.view.clone(),
+                },
+            },
+            // A pair observed without its sides cannot be saved faithfully.
+            (helm_api::FavoriteRecordKind::Pair, None) => return None,
+            (helm_api::FavoriteRecordKind::Folder, _) => {
+                helm_api::FavoritePlace::Folder(helm_api::FavoritePlaceTarget {
+                    target: entry.target.clone(),
+                    view: entry.view.clone(),
+                })
+            }
+        };
         Some(FavoriteRecord {
+            id: entry.id.clone(),
+            name: self.draft_name.clone(),
+            place,
             group_id: entry.group_id.clone(),
             alias: entry.alias.clone(),
             quick_key: entry.quick_key,
-            ..FavoriteRecord::folder(
-                entry.id.clone(),
-                self.draft_name.clone(),
-                entry.target.clone(),
-            )
         })
     }
 

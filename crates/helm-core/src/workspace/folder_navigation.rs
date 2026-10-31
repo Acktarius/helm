@@ -60,9 +60,50 @@ pub(super) struct FolderWork {
     pending: Vec<Pending>,
     opens: VecDeque<(FolderOpenArgs, FolderOpenResult, Option<CoreError>)>,
     completions: VecDeque<FolderCompletionWindow>,
+    /// Arrival view presets of pending favorite intents, applied to the
+    /// session before it installs and dropped once the intent's result is
+    /// retained; a remote place tab whose attempt failed keeps it (see
+    /// [`Workspace::settle_place_placeholder`]).
+    presets: std::collections::HashMap<String, helm_api::FavoriteViewPreset>,
+    /// Place starts waiting for a permit, or for an earlier entry on the same
+    /// saved connection (favorite-places Decision 4), in saved order.
+    queued: VecDeque<Queued>,
+    /// The tab each pending place intent owns from acceptance, in the shared
+    /// recovery route at its deep folder; the session installs in place.
+    placeholders: std::collections::HashMap<String, Placeholder>,
+    /// Place intents whose session has installed in their tab but whose
+    /// initial listing has not settled yet (args, connection attempt): they
+    /// stay pending, with their placeholder (at the install generation) and
+    /// preset, until it completes (Opened) or fails (Failed with the tab).
+    settling: std::collections::HashMap<String, (FolderOpenArgs, Option<u64>)>,
+    /// How each remote intent's connection attempt ended (newest first,
+    /// bounded): connected, or the attempt and its failure. Place starts
+    /// queued behind an intent of the same saved connection wait for this
+    /// alone, never for that intent's own folder listing.
+    connected: VecDeque<(String, ConnectionOutcome)>,
     tx: SyncSender<Finished>,
     rx: Receiver<Finished>,
 }
+/// How a remote intent's connection attempt ended: connected, or the attempt
+/// and its failure.
+type ConnectionOutcome = std::result::Result<(), (u64, CoreError)>;
+
+/// A place start the feeder submits when it may (see [`PlaceStart`]).
+struct Queued {
+    args: FolderOpenArgs,
+    after: Option<String>,
+}
+
+/// The tab a remote place side or group entry gets when it is accepted: an
+/// Unavailable route at the saved deep folder, created (or navigated) by the
+/// activation itself, at `generation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Placeholder {
+    pub(super) pane: helm_api::PaneSide,
+    pub(super) tab: helm_api::TabId,
+    pub(super) generation: u64,
+}
+
 struct Pending {
     intent: String,
     generation: u64,
@@ -100,6 +141,11 @@ impl Default for FolderWork {
             pending: Vec::new(),
             opens: VecDeque::new(),
             completions: VecDeque::new(),
+            presets: std::collections::HashMap::new(),
+            queued: VecDeque::new(),
+            placeholders: std::collections::HashMap::new(),
+            settling: std::collections::HashMap::new(),
+            connected: VecDeque::new(),
             tx,
             rx,
         }
@@ -416,6 +462,8 @@ impl Workspace {
         let mut destination_args = args.destination.clone();
         destination_args.context = Some(args.context.clone());
         let destination = self.resolve_folder_destination(destination_args)?;
+        // A folder favorite's activation carries its arrival preset.
+        let preset = self.folder_favorite_preset(args.destination.favorite_id.as_deref());
         if args.mode == FolderOpenMode::SwitchTab {
             let existing = args
                 .existing_tab
@@ -434,6 +482,7 @@ impl Workspace {
                 return Err(CoreError::FolderTargetStale);
             }
             self.activate_tab_by_id(existing.tab)?;
+            self.reapply_arrival_preset(existing.tab, preset.as_ref());
             let result = opened(&args, FolderWorkStatus::Switched, Some(existing.tab), None);
             self.retain_folder_open(args, result.clone(), None);
             return Ok(result);
@@ -453,19 +502,246 @@ impl Workspace {
             .is_some_and(|tab| self.cached_folder_target(tab).as_ref() == Some(&destination.target))
         {
             self.focus_folder_target(&args, capture.tab)?;
+            self.reapply_arrival_preset(capture.tab, preset.as_ref());
             let result = opened(&args, FolderWorkStatus::Unchanged, Some(capture.tab), None);
             self.retain_folder_open(args, result.clone(), None);
             return Ok(result);
         }
-        if let FavoriteTarget::SavedConnection {
+        let intent = args.intent.clone();
+        let started = if let FavoriteTarget::SavedConnection {
             connection_id,
             relative_path,
         } = destination.target
         {
-            return self.begin_saved_folder_open(args, &connection_id, relative_path);
+            self.begin_saved_folder_open(args, &connection_id, relative_path)
+        } else {
+            let target = favorite_local_path(&destination.target)?;
+            self.start_folder_listing(args, target, None, None)
+        };
+        // The preset rides on the pending intent until its session installs.
+        if let (Ok(_), Some(preset)) = (&started, preset) {
+            self.folder_work.presets.insert(intent, preset);
         }
-        let target = favorite_local_path(&destination.target)?;
-        self.start_folder_listing(args, target, None, None)
+        started
+    }
+
+    /// Admit a remote place side or group entry whose tab (`placeholder`)
+    /// already exists in the shared recovery route at its deep folder. The
+    /// intent carries the arrival preset (applied before install) and owns the
+    /// tab until its result is retained: on success the session installs in
+    /// that tab, on failure the tab stays with the classified cause. A start
+    /// that has no folder-work permit yet, or that waits for `after`, is
+    /// queued and submitted by [`Self::poll_folder_work`] (never refused as
+    /// `Busy`). Start-up failures are retained like any other outcome, so the
+    /// answer is always this intent's receipt.
+    pub(super) fn begin_place_folder_open(
+        &mut self,
+        args: FolderOpenArgs,
+        preset: Option<helm_api::FavoriteViewPreset>,
+        after: Option<String>,
+        placeholder: Placeholder,
+    ) -> Result<FolderOpenResult> {
+        let intent = args.intent.clone();
+        check_intent(&intent)?;
+        if let Some(preset) = preset {
+            self.folder_work.presets.insert(intent.clone(), preset);
+        }
+        self.folder_work
+            .placeholders
+            .insert(intent.clone(), placeholder);
+        // No poll here: unrelated finished work must not move the tabs the
+        // activation has just captured.
+        let started = if after.is_none()
+            && self.folder_work.queued.is_empty()
+            && self.folder_work.pending.len() < MAX_PENDING
+        {
+            self.start_place_folder_open(args.clone())
+        } else if self.folder_work.queued.len() >= MAX_RETAINED {
+            Err(crate::FavoriteError::Busy.into())
+        } else {
+            self.folder_work.queued.push_back(Queued {
+                args: args.clone(),
+                after,
+            });
+            Ok(opened(&args, FolderWorkStatus::Pending, None, None))
+        };
+        match started {
+            Ok(mut result) => {
+                result.tab = Some(placeholder.tab);
+                Ok(result)
+            }
+            Err(error) => {
+                let result = opened(&args, FolderWorkStatus::Failed, None, Some(error.clone()));
+                self.retain_folder_open(args, result, Some(error));
+                self.folder_work
+                    .opens
+                    .front()
+                    .map(|(_, result, _)| result.clone())
+                    .ok_or_else(|| {
+                        invalid("intent", "The refused place start was not retained").into()
+                    })
+            }
+        }
+    }
+
+    /// Start a place intent whose target is a saved connection.
+    fn start_place_folder_open(&mut self, args: FolderOpenArgs) -> Result<FolderOpenResult> {
+        let Some(FavoriteTarget::SavedConnection {
+            connection_id,
+            relative_path,
+        }) = args.destination.target.clone()
+        else {
+            return Err(invalid("target", "A place placeholder needs a saved connection").into());
+        };
+        self.begin_saved_folder_open(args, &connection_id, relative_path)
+    }
+
+    /// Whether `tab` is owned by a pending place intent; the reconnect sweep
+    /// leaves it to that intent, which installs its session in place.
+    pub(super) fn owns_place_placeholder(&self, tab: helm_api::TabId) -> bool {
+        self.folder_work
+            .placeholders
+            .values()
+            .any(|placeholder| placeholder.tab == tab)
+    }
+
+    /// The tab a still-unsettled place intent owns, if any.
+    pub(super) fn place_intent_tab(&self, intent: &str) -> Option<helm_api::TabId> {
+        self.folder_work
+            .placeholders
+            .get(intent)
+            .map(|placeholder| placeholder.tab)
+    }
+
+    /// The unsettled place intent that owns `tab`, with its connection
+    /// attempt, if any: a repeated activation reaching that tab answers it.
+    pub(super) fn pending_place_intent(
+        &self,
+        tab: helm_api::TabId,
+    ) -> Option<(String, Option<u64>)> {
+        let (intent, _) = self
+            .folder_work
+            .placeholders
+            .iter()
+            .find(|(_, placeholder)| placeholder.tab == tab)?;
+        let attempt = self
+            .folder_work
+            .pending
+            .iter()
+            .filter(|pending| &pending.intent == intent)
+            .find_map(pending_open)
+            .and_then(|result| result.connection_attempt)
+            .or_else(|| {
+                self.folder_work
+                    .settling
+                    .get(intent)
+                    .and_then(|(_, attempt)| *attempt)
+            });
+        Some((intent.clone(), attempt))
+    }
+
+    /// A repeated activation reaching `tab`, owned by the unsettled place
+    /// intent `intent`, carries `view`: the intent arrives with it (its
+    /// session has not installed yet), or the installed session still
+    /// settling has it reapplied in place, selection kept. Either way a later
+    /// failure keeps this preset on the recovery tab.
+    pub(super) fn replace_place_preset(
+        &mut self,
+        intent: &str,
+        tab: helm_api::TabId,
+        view: Option<&helm_api::FavoriteViewPreset>,
+    ) {
+        match view {
+            Some(view) => {
+                self.folder_work
+                    .presets
+                    .insert(intent.to_owned(), view.clone());
+            }
+            None => {
+                self.folder_work.presets.remove(intent);
+            }
+        }
+        if self.folder_work.settling.contains_key(intent) {
+            self.reapply_arrival_preset(tab, view);
+        }
+    }
+
+    /// The column index of a placeholder that is still exactly as the
+    /// activation left it; anything else is stale.
+    fn placeholder_index(&self, placeholder: &Placeholder) -> Result<usize> {
+        self.column(placeholder.pane)
+            .tabs()
+            .iter()
+            .position(|tab| {
+                tab.id() == placeholder.tab && tab.route_generation() == placeholder.generation
+            })
+            .ok_or(CoreError::FolderTargetStale)
+    }
+
+    /// Submit queued place starts in saved order while permits allow. A start
+    /// queued behind an earlier intent of its saved connection waits for that
+    /// intent's connection only: once connected it lists its own folder (the
+    /// earlier folder's listing outcome is not its own), and when that
+    /// connection attempt failed it settles with that failure instead of
+    /// starting a second attempt. An earlier intent that ended without a
+    /// connection outcome (cancelled, its tab closed, already mounted) no
+    /// longer holds it back.
+    fn feed_queued_folder_opens(&mut self) {
+        let mut index = 0;
+        while let Some(queued) = self.folder_work.queued.get(index) {
+            let mut leader_outcome = None;
+            if let Some(after) = &queued.after {
+                let connection = self
+                    .folder_work
+                    .connected
+                    .iter()
+                    .find(|(intent, _)| intent == after)
+                    .map(|(_, outcome)| outcome.clone());
+                match connection {
+                    Some(Ok(())) => {}
+                    Some(Err((attempt, error))) => {
+                        leader_outcome =
+                            Some((FolderWorkStatus::Failed, Some(attempt), Some(error)));
+                    }
+                    None if self
+                        .folder_work
+                        .pending
+                        .iter()
+                        .any(|pending| &pending.intent == after)
+                        || self
+                            .folder_work
+                            .queued
+                            .iter()
+                            .any(|queued| &queued.args.intent == after) =>
+                    {
+                        index += 1;
+                        continue;
+                    }
+                    None => {}
+                }
+            }
+            if leader_outcome.is_none() && self.folder_work.pending.len() >= MAX_PENDING {
+                break;
+            }
+            let Some(queued) = self.folder_work.queued.remove(index) else {
+                break;
+            };
+            if let Some((status, attempt, error)) = leader_outcome {
+                let mut result = opened(&queued.args, status, None, error.clone());
+                result.connection_attempt = attempt;
+                self.retain_folder_open(queued.args, result, error);
+                continue;
+            }
+            if let Err(error) = self.start_place_folder_open(queued.args.clone()) {
+                let status = if error == CoreError::FolderTargetStale {
+                    FolderWorkStatus::Stale
+                } else {
+                    FolderWorkStatus::Failed
+                };
+                let result = opened(&queued.args, status, None, Some(error.clone()));
+                self.retain_folder_open(queued.args, result, Some(error));
+            }
+        }
     }
 
     fn start_folder_listing(
@@ -630,15 +906,61 @@ impl Workspace {
     fn retain_folder_open(
         &mut self,
         args: FolderOpenArgs,
-        result: FolderOpenResult,
+        mut result: FolderOpenResult,
         error: Option<CoreError>,
     ) {
+        let preset = self.folder_work.presets.remove(&args.intent);
+        if let Some(placeholder) = self.folder_work.placeholders.remove(&args.intent) {
+            self.settle_place_placeholder(&placeholder, &mut result, error.as_ref(), preset);
+        }
         self.folder_work.opens.push_front((args, result, error));
         self.folder_work.opens.truncate(MAX_RETAINED);
     }
 
+    /// A place intent's result names the tab it owns; a failure leaves that
+    /// tab in the shared recovery route with the classified cause and the
+    /// intent's arrival preset, which the shared retry applies when it first
+    /// installs a session there. A tab the user has since moved is left
+    /// exactly as it is, and a cancelled or stale intent's preset is dropped.
+    fn settle_place_placeholder(
+        &mut self,
+        placeholder: &Placeholder,
+        result: &mut FolderOpenResult,
+        error: Option<&CoreError>,
+        preset: Option<helm_api::FavoriteViewPreset>,
+    ) {
+        let exists = self
+            .column(placeholder.pane)
+            .tabs()
+            .iter()
+            .any(|tab| tab.id() == placeholder.tab);
+        if !exists {
+            return;
+        }
+        result.tab = result.tab.or(Some(placeholder.tab));
+        let (FolderWorkStatus::Failed, Some(error)) = (result.status, error) else {
+            return;
+        };
+        let Ok(index) = self.placeholder_index(placeholder) else {
+            return;
+        };
+        let cause = super::session_persist::classify_unavailable_cause(error);
+        if let Some(tab) = self.column_mut(placeholder.pane).tab_mut(index) {
+            tab.reclassify_unavailable(cause);
+            tab.keep_arrival_preset(preset);
+        }
+        self.mark_session_dirty();
+        self.bump_recovery_generation();
+        self.publish_recovery_changed();
+    }
+
     pub fn folder_open_result(&mut self, intent: &str) -> Result<FolderOpenResult> {
         self.poll_folder_work();
+        let placeholder = self
+            .folder_work
+            .placeholders
+            .get(intent)
+            .map(|placeholder| placeholder.tab);
         if let Some((_, result, _)) = self
             .folder_work
             .opens
@@ -647,11 +969,30 @@ impl Workspace {
         {
             return Ok(result.clone());
         }
-        if let Some(result) = self.folder_work.pending.iter().find_map(|pending| {
+        if let Some(mut result) = self.folder_work.pending.iter().find_map(|pending| {
             (pending.intent == intent)
                 .then(|| pending_open(pending))
                 .flatten()
         }) {
+            result.tab = result.tab.or(placeholder);
+            return Ok(result);
+        }
+        if let Some(queued) = self
+            .folder_work
+            .queued
+            .iter()
+            .find(|queued| queued.args.intent == intent)
+        {
+            return Ok(opened(
+                &queued.args,
+                FolderWorkStatus::Pending,
+                placeholder,
+                None,
+            ));
+        }
+        if let Some((args, attempt)) = self.folder_work.settling.get(intent) {
+            let mut result = opened(args, FolderWorkStatus::Pending, placeholder, None);
+            result.connection_attempt = *attempt;
             return Ok(result);
         }
         Err(invalid(
@@ -888,6 +1229,36 @@ impl Workspace {
         let mut opens = Vec::new();
         let mut completions = Vec::new();
         let mut attempts = Vec::new();
+        if let Some(index) = self
+            .folder_work
+            .queued
+            .iter()
+            .position(|queued| queued.args.intent == intent)
+        {
+            if let Some(queued) = self.folder_work.queued.remove(index) {
+                found = true;
+                let result = opened(&queued.args, FolderWorkStatus::Cancelled, None, None);
+                opens.push((queued.args, result));
+            }
+        }
+        if let Some((args, attempt)) = self.folder_work.settling.remove(intent) {
+            found = true;
+            // The arrival's own session, while the intent still owns its
+            // tab; a session the user has since navigated to is theirs.
+            if let Some(placeholder) = self.folder_work.placeholders.get(intent).copied() {
+                if let Some(file) = self
+                    .placeholder_index(&placeholder)
+                    .ok()
+                    .and_then(|index| self.column_mut(placeholder.pane).tab_mut(index))
+                    .and_then(|tab| tab.file_mut().ok())
+                {
+                    file.cancel_arrival();
+                }
+            }
+            let mut result = opened(&args, FolderWorkStatus::Cancelled, None, None);
+            result.connection_attempt = attempt;
+            opens.push((args, result));
+        }
         for pending in &self.folder_work.pending {
             if pending.intent == intent {
                 found = true;
@@ -976,7 +1347,24 @@ impl Workspace {
                     Finished::Open { result, .. },
                 ) => {
                     let capture = target_capture(&args).clone();
+                    let placeholder = self.folder_work.placeholders.get(&args.intent).copied();
+                    let preset = self.folder_work.presets.get(&args.intent).cloned();
+                    // After the worker's configured defaults, before install.
+                    let result = result.inspect(|session| {
+                        if let Some(preset) = &preset {
+                            super::arrival::apply_arrival_view(session, preset);
+                        }
+                    });
                     let applied = (|| -> Result<helm_api::TabId> {
+                        if let Some(placeholder) = placeholder {
+                            return self.install_place_arrival(
+                                &args.intent,
+                                &placeholder,
+                                target,
+                                result?,
+                                remote,
+                            );
+                        }
                         self.captured_folder_index(&args.context.source)?;
                         let index = self.captured_folder_index(&capture)?;
                         let session = result?;
@@ -1008,6 +1396,17 @@ impl Workspace {
                         self.focus_folder_target(&args, tab_id)?;
                         Ok(tab_id)
                     })();
+                    if let Ok(tab) = &applied {
+                        self.queue_arrival_landing(*tab, preset.as_ref());
+                        // A place arrival stays pending, owning its tab and
+                        // preset, until its initial listing settles.
+                        if placeholder.is_some() {
+                            self.folder_work
+                                .settling
+                                .insert(args.intent.clone(), (args, attempt));
+                            continue;
+                        }
+                    }
                     let error = applied.as_ref().err().cloned();
                     let mut response = match applied {
                         Ok(tab) => opened(&args, FolderWorkStatus::Opened, Some(tab), None),
@@ -1025,6 +1424,152 @@ impl Workspace {
                 _ => {}
             }
         }
+        self.settle_place_listings();
+        self.feed_queued_folder_opens();
+    }
+
+    /// Settle each installed place arrival whose initial listing has an
+    /// outcome: only a completed listing is Opened, a cancelled one is
+    /// Cancelled; a failed one turns the tab into the shared recovery state
+    /// through the same hook a pane's window poll uses, which reports it
+    /// ([`Self::place_listing_failed`]). A tab the user has since closed,
+    /// navigated or otherwise replaced is theirs: Stale, naming the tab while
+    /// it still exists.
+    fn settle_place_listings(&mut self) {
+        let intents: Vec<String> = self.folder_work.settling.keys().cloned().collect();
+        for intent in intents {
+            let Some(placeholder) = self.folder_work.placeholders.get(&intent).copied() else {
+                continue;
+            };
+            let owned = |ws: &Self| {
+                ws.column(placeholder.pane)
+                    .tabs()
+                    .iter()
+                    .find(|tab| {
+                        tab.id() == placeholder.tab
+                            && tab.route_generation() == placeholder.generation
+                    })
+                    .and_then(|tab| tab.file().ok())
+                    .map(|file| file.session().enumeration_phase())
+            };
+            // A provider that already reported its connection lost fails the
+            // arrival, whatever the listing's phase (a stream that loses its
+            // provider after landing rows can still run out as Complete);
+            // the shared conversion reports it (`place_listing_failed`).
+            if owned(self).is_some() {
+                self.settle_lost_provider_tab(placeholder.tab);
+                if !self.folder_work.settling.contains_key(&intent) {
+                    continue;
+                }
+            }
+            let phase = owned(self);
+            let status = match phase {
+                Some(
+                    crate::EnumerationPhase::Streaming
+                    | crate::EnumerationPhase::Slow
+                    | crate::EnumerationPhase::Stalled,
+                ) => continue,
+                Some(crate::EnumerationPhase::Complete) => FolderWorkStatus::Opened,
+                Some(crate::EnumerationPhase::Cancelled) => FolderWorkStatus::Cancelled,
+                Some(crate::EnumerationPhase::Failed) => {
+                    self.settle_failed_remote_listing(placeholder.tab);
+                    FolderWorkStatus::Stale
+                }
+                // Closed, navigated or otherwise replaced by the user.
+                None => FolderWorkStatus::Stale,
+            };
+            if let Some((args, attempt)) = self.folder_work.settling.remove(&intent) {
+                let mut result = opened(&args, status, None, None);
+                result.connection_attempt = attempt;
+                self.retain_folder_open(args, result, None);
+            }
+        }
+    }
+
+    /// A window-poll hook turned `tab`, at route generation `before`, into
+    /// the shared recovery state because its listing failed, or its
+    /// connection was lost, with `error`. If that was a place arrival still
+    /// settling, the activation reports the failure with the tab, the tab
+    /// keeps the preset for the shared retry, and the Undo-open receipt
+    /// follows this automatic effect's generation. `error` is `None` when the
+    /// user had already cancelled that listing: the arrival stays Cancelled
+    /// and its preset is dropped, though the tab is in recovery for the lost
+    /// endpoint.
+    pub(super) fn place_listing_failed(
+        &mut self,
+        tab: helm_api::TabId,
+        before: u64,
+        error: Option<CoreError>,
+    ) {
+        let Some(intent) = self
+            .folder_work
+            .settling
+            .keys()
+            .find(|intent| {
+                self.folder_work
+                    .placeholders
+                    .get(*intent)
+                    .is_some_and(|placeholder| {
+                        placeholder.tab == tab && placeholder.generation == before
+                    })
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let Some((args, attempt)) = self.folder_work.settling.remove(&intent) else {
+            return;
+        };
+        self.folder_work.placeholders.remove(&intent);
+        let preset = self.folder_work.presets.remove(&intent);
+        if let Some(found) = self.find_tab_mut(tab) {
+            found.keep_arrival_preset(preset.filter(|_| error.is_some()));
+            let after = found.route_generation();
+            self.advance_place_receipt(tab, before, after);
+        }
+        let status = match error {
+            Some(_) => FolderWorkStatus::Failed,
+            None => FolderWorkStatus::Cancelled,
+        };
+        let mut result = opened(&args, status, Some(tab), error.clone());
+        result.connection_attempt = attempt;
+        self.retain_folder_open(args, result, error);
+    }
+
+    /// A place intent's session installs in the tab it owns, which stays where
+    /// the activation put it: no new tab, no reorder, no history entry, and no
+    /// focus or active-tab change. The receipt's generation for that tab moves
+    /// with it, because the arrival is the activation's own effect.
+    fn install_place_arrival(
+        &mut self,
+        intent: &str,
+        placeholder: &Placeholder,
+        target: VPath,
+        session: ListingSession,
+        remote: Option<helm_api::RemoteRouteIdentity>,
+    ) -> Result<helm_api::TabId> {
+        let index = self.placeholder_index(placeholder)?;
+        self.install_folder_session(
+            placeholder.pane,
+            index,
+            target,
+            session,
+            HistoryMode::Refresh,
+            remote,
+        )?;
+        self.note_folder_navigation(placeholder.pane, index);
+        self.bump_recovery_generation();
+        self.publish_recovery_changed();
+        let generation = self
+            .column(placeholder.pane)
+            .tab(index)
+            .map_or(placeholder.generation, Tab::route_generation);
+        self.advance_place_receipt(placeholder.tab, placeholder.generation, generation);
+        // The intent owns the tab at its install generation from now on.
+        if let Some(owned) = self.folder_work.placeholders.get_mut(intent) {
+            owned.generation = generation;
+        }
+        Ok(placeholder.tab)
     }
 
     fn poll_remote_folder_work(&mut self) {
@@ -1066,12 +1611,26 @@ impl Workspace {
             else {
                 continue;
             };
+            let connection =
+                terminal.connection.as_ref().map(|_| ()).map_err(|failure| {
+                    super::connection_attempts::attempt_failure_core_error(failure)
+                });
+            self.folder_work.connected.push_front((
+                args.intent.clone(),
+                connection.clone().map_err(|error| (attempt, error)),
+            ));
+            self.folder_work.connected.truncate(MAX_RETAINED);
+            let placeholder = self.folder_work.placeholders.get(&args.intent).copied();
             let planned = (|| -> Result<VPath> {
-                self.captured_folder_index(&args.context.source)?;
-                self.captured_folder_index(target_capture(&args))?;
-                terminal.connection.map_err(|failure| {
-                    super::connection_attempts::attempt_failure_core_error(&failure)
-                })?;
+                if let Some(placeholder) = &placeholder {
+                    // A place intent answers to the tab it owns, not to the
+                    // tabs captured when it was accepted.
+                    self.placeholder_index(placeholder)?;
+                } else {
+                    self.captured_folder_index(&args.context.source)?;
+                    self.captured_folder_index(target_capture(&args))?;
+                }
+                connection?;
                 // A connection edited/forgotten during authentication is stale,
                 // even if its old transport successfully completed.
                 if super::folder_remotes::saved_identity(

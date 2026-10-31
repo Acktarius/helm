@@ -652,12 +652,17 @@ fn quick_access_6_1_core_rows_hidden_slot_and_frozen_observation() {
 #[test]
 fn quick_access_6_1_resize_preserves_duplicate_label_identity_and_printables_only_focus() {
     let root = tempfile::tempdir().expect("root");
-    let mut app = open_at(root.path());
+    // Create the fixture before the app opens: a folder created afterwards is
+    // picked up by the directory watcher at an arbitrary later moment, which
+    // would change the pane totals between `before` and the later comparison.
     for name in ["first", "second"] {
         let folder = root.path().join(name);
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join(format!("{name}-only.txt")), b"fixture").unwrap();
-        add_favorite(&mut app, "Duplicate", &folder, None);
+    }
+    let mut app = open_at(root.path());
+    for name in ["first", "second"] {
+        add_favorite(&mut app, "Duplicate", &root.path().join(name), None);
     }
     let before = app.workspace_snapshot().expect("before");
     open_quick_menu(&mut app);
@@ -1733,4 +1738,69 @@ fn favorites_6_6_new_tab_and_existing_tab_use_captured_identity() {
         right_or_left_has(&app, PaneSide::Left, "open-tab-file.txt"),
         "existing-tab action must switch to the captured tab"
     );
+}
+
+/// favorite-places 3.1: a shortcut bound to a pair opens both sides through
+/// the shared dispatch and reports success, never an internal error (full
+/// pair presentation is task 6.1).
+#[test]
+fn bound_pair_shortcut_opens_both_panes_and_reports_success() {
+    let root = tempfile::tempdir().expect("root");
+    let left = root.path().join("pair-left");
+    let right = root.path().join("pair-right");
+    for folder in [&left, &right] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(left.join("left-only.txt"), b"l").unwrap();
+    std::fs::write(right.join("right-only.txt"), b"r").unwrap();
+    let mut app = open_at(root.path());
+    let side = |folder: &Path| {
+        helm_api::FavoritePlaceTarget::from(helm_core::favorite_local_target(
+            &VPath::from_os_path(&std::fs::canonicalize(folder).unwrap()).unwrap(),
+        ))
+    };
+    let args = helm_api::HotlistAddArgs::Fields(Box::new(helm_api::HotlistAddFields {
+        record: Some(helm_api::FavoriteRecord {
+            id: String::new(),
+            name: "Both".into(),
+            place: helm_api::FavoritePlace::Pair {
+                left: side(&left),
+                right: side(&right),
+            },
+            group_id: None,
+            alias: None,
+            quick_key: None,
+        }),
+        ..Default::default()
+    }));
+    app.execute_command("hotlist.add", serde_json::to_value(args).unwrap())
+        .expect("pair added");
+    let id = app
+        .shell
+        .with_workspace(|ws, _, _| ws.hotlist().entries()[0].id.clone());
+    app.shell
+        .dispatch_command(helm_api::Command::RebindKey {
+            chord: "Alt+Shift+P".into(),
+            command: "hotlist.go".into(),
+            args: Some(serde_json::json!({"id":id})),
+        })
+        .unwrap();
+    let before = app.workspace_snapshot().unwrap();
+
+    let outcome = app.handle_key(press(
+        KeyCode::Char('P'),
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+    ));
+    assert!(
+        matches!(&outcome, FeedOutcome::Executed { id } if id == "hotlist.go"),
+        "{outcome:?}"
+    );
+    // Both sides open through asynchronous listing work; wait for it to settle
+    // before reading the new tabs' rows.
+    settle_open(&mut app);
+    let after = app.workspace_snapshot().unwrap();
+    assert_eq!(after.left.tabs.len(), before.left.tabs.len() + 1);
+    assert_eq!(after.right.tabs.len(), before.right.tabs.len() + 1);
+    assert!(right_or_left_has(&app, PaneSide::Left, "left-only.txt"));
+    assert!(right_or_left_has(&app, PaneSide::Right, "right-only.txt"));
 }

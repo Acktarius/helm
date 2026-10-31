@@ -702,13 +702,16 @@ impl Workspace {
         let mut entries = Vec::with_capacity(len as usize);
         let mut total = 0;
         for record in self.hotlist.entries() {
-            // Pair observations are favorite-places task 4.1.
-            let Some(target) = record.folder_target() else {
+            // A pair's `target` field repeats its left side (see
+            // `helm_api::HotlistEntry::kind`); both sides are matched.
+            let mut places = record.place.targets();
+            let Some(first) = places.next() else {
                 continue;
             };
+            let target = &first.target;
             let display = (!words.is_empty()).then(|| self.folder_target_display(target));
             if !words.is_empty() {
-                let fields = [
+                let mut fields = vec![
                     record.name.to_lowercase(),
                     record.alias.as_deref().unwrap_or("").to_lowercase(),
                     record
@@ -720,6 +723,9 @@ impl Workspace {
                         .to_lowercase(),
                     display.as_deref().unwrap_or("").to_lowercase(),
                 ];
+                fields.extend(
+                    places.map(|place| self.folder_target_display(&place.target).to_lowercase()),
+                );
                 if !words
                     .iter()
                     .all(|word| fields.iter().any(|field| field.contains(word)))
@@ -733,8 +739,11 @@ impl Workspace {
                 continue;
             }
             let mut entry = self.cached_favorite_row(record, target, display);
-            // F1 computes destination metadata only for this emitted page.
-            entry.destination = Some(self.cached_transfer_destination(target));
+            // F1 computes destination metadata only for this emitted page; a
+            // pair has no single destination.
+            if record.folder_target().is_some() {
+                entry.destination = Some(self.cached_transfer_destination(target));
+            }
             entries.push(entry);
         }
         Ok(HotlistWindow {
@@ -761,6 +770,16 @@ impl Workspace {
         target: &helm_api::FavoriteTarget,
         display: Option<String>,
     ) -> helm_api::HotlistEntry {
+        let (view, pair) = match &record.place {
+            helm_api::FavoritePlace::Folder(folder) => (folder.view.clone(), None),
+            helm_api::FavoritePlace::Pair { left, right } => (
+                None,
+                Some(helm_api::FavoritePairSides {
+                    left: self.cached_pair_side_row(helm_api::PairSide::Left, left),
+                    right: self.cached_pair_side_row(helm_api::PairSide::Right, right),
+                }),
+            ),
+        };
         helm_api::HotlistEntry {
             id: record.id.clone(),
             name: record.name.clone(),
@@ -773,6 +792,24 @@ impl Workspace {
             quick_key: record.quick_key,
             bindings: Vec::new(),
             destination: None,
+            kind: record.kind(),
+            view,
+            pair,
+        }
+    }
+
+    /// One side of a pair as observed, from the workspace cache only.
+    pub(super) fn cached_pair_side_row(
+        &self,
+        side: helm_api::PairSide,
+        place: &helm_api::FavoritePlaceTarget,
+    ) -> helm_api::FavoritePairSideRow {
+        helm_api::FavoritePairSideRow {
+            side,
+            path: self.folder_target_display(&place.target).into(),
+            target: place.target.clone(),
+            view: place.view.clone(),
+            availability: self.cached_folder_availability(&place.target),
         }
     }
 
@@ -788,6 +825,9 @@ impl Workspace {
         // gateway calls begin_favorite_open and returns its pending receipt.
         if args.side.is_some() {
             return self.resolve_favorite_side(args).map(|_| ());
+        }
+        if self.favorite_go_is_pair(&args)? {
+            return self.open_pair_favorite(args).map(|_| ());
         }
         let result = self.begin_favorite_open(args)?;
         self.wait_folder_open(&result.intent, std::time::Duration::from_secs(30))
@@ -829,7 +869,7 @@ impl Workspace {
     }
 
     /// The record `hotlist.go` names by stable ID or unambiguous name.
-    fn favorite_for_go(&self, args: &HotlistGoArgs) -> Result<&FavoriteRecord> {
+    pub(super) fn favorite_for_go(&self, args: &HotlistGoArgs) -> Result<&FavoriteRecord> {
         self.check_favorite_cache()?;
         Ok(match (&args.id, &args.name) {
             (Some(id), name) => {
@@ -868,9 +908,13 @@ impl Workspace {
             .into());
         }
         if record.kind() == helm_api::FavoriteRecordKind::Pair {
-            // Pair activation is favorite-places task 3.1; the v2 store
-            // cannot hold a pair yet, so this is unreachable until then.
-            return Err(CoreError::CommandNotWired("hotlist.go".into()));
+            // A pair answers both sides (`open_pair_favorite`), never one
+            // folder receipt.
+            return Err(invalid(
+                "id",
+                "A pair opens both panes; use open_pair_favorite (hotlist.go answers it)",
+            )
+            .into());
         }
         for (field, present) in [("pair_mode", args.pair_mode.is_some()), ("swap", args.swap)] {
             if present {

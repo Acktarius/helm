@@ -395,11 +395,13 @@ pub use favorites::{
     ResolvedFolderDestination,
 };
 pub use favorites::{
-    FavoriteHiddenEntries, FavoriteLanding, FavoritePairKind, FavoritePlace, FavoritePlaceTarget,
-    FavoriteRecordKind, FavoriteSortDirection, FavoriteSortKey, FavoriteViewPreset,
-    FavoriteViewSort, GroupEntryOutcome, GroupOpenResult, HotlistOpenGroupArgs, PairOpenMode,
-    PairOpenResult, PairSide, PairSideOutcome, PlaceOpenOutcome, PlaceSkipReason, UndoOpenResult,
-    UndoOpenTab, UndoOpenTabOutcome, PLACE_GROUP_TAB_LIMIT,
+    FavoriteGroupSummary, FavoriteHiddenEntries, FavoriteLanding, FavoritePairKind,
+    FavoritePairSideRow, FavoritePairSides, FavoritePlace, FavoritePlaceTarget, FavoriteRecordKind,
+    FavoriteSortDirection, FavoriteSortKey, FavoriteViewPreset, FavoriteViewSort,
+    FolderSearchPairRow, GroupEntryOutcome, GroupNothingOpened, GroupOpenResult,
+    HotlistOpenGroupArgs, PairOpenMode, PairOpenResult, PairSide, PairSideOutcome,
+    PlaceOpenOutcome, PlaceSkipReason, UndoOpenResult, UndoOpenTab, UndoOpenTabOutcome,
+    PLACE_GROUP_TAB_LIMIT,
 };
 pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity, UnavailableCause};
 
@@ -4609,8 +4611,22 @@ pub struct HotlistEntry {
     pub bindings: Vec<String>,
     /// Current cache-only observation for this emitted page row. A legacy core
     /// may omit it; callers must refuse destination actions until paired.
+    /// Always absent for a pair, which has no single destination.
     #[serde(default)]
     pub destination: Option<FolderTransferDestination>,
+    /// Record kind. For a pair, `target` and `path` repeat the left side only
+    /// so decoders that predate pairs still decode; read `pair` instead, and
+    /// activate or edit a pair by its ID and full place, never as a folder.
+    /// Omitted for a folder, so folder rows keep their earlier bytes.
+    #[serde(default, skip_serializing_if = "FavoriteRecordKind::is_folder")]
+    pub kind: FavoriteRecordKind,
+    /// A single-folder record's arrival preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<FavoriteViewPreset>,
+    /// A pair's two sides with their presets; present exactly when `kind` is
+    /// `pair`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<FavoritePairSides>,
 }
 
 /// Versioned provider identity exposed across the frontend API boundary.
@@ -6042,6 +6058,11 @@ pub enum ApiErrorKind {
     },
     /// The group has no single-folder favorite to open as tabs.
     GroupEmpty,
+    /// Open group as tabs where no entry opened, was reused or was accepted;
+    /// carries each attempted entry's cause (at most 16) and the counts.
+    /// Nothing changed. Boxed so `ApiError` stays small; the wire shape is
+    /// `{"GroupNothingOpened":{"eligible":…,"entries":[…],…}}`.
+    GroupNothingOpened(Box<GroupNothingOpened>),
     /// Undo open without a receipt, or after it was used or replaced.
     NothingToUndoOpen,
     /// `locations.open` named an id not in the current locations registry.
@@ -6369,7 +6390,7 @@ pub struct PairSideDisplays {
 /// failed (`kind`), on which target (`target`), why (`reason`), and what the
 /// caller can do next (`action`). No failure reaches a frontend as an opaque
 /// string.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct ApiError {
     pub kind: ApiErrorKind,
     /// What the error concerned — a path, tab id, command id, chord, … —
@@ -6566,6 +6587,9 @@ mod tests {
             quick_key: None,
             bindings: Vec::new(),
             destination: None,
+            kind: super::FavoriteRecordKind::Folder,
+            view: None,
+            pair: None,
         }
     }
 
@@ -7706,6 +7730,38 @@ mod tests {
                     slot: 1,
                     id: "favorite-projects".into(),
                     name: "Projects".into(),
+                }],
+                pairs: vec![FolderSearchPairRow {
+                    id: "pair-projects".into(),
+                    name: "Projects and builds".into(),
+                    alias: None,
+                    group: Some("Work".into()),
+                    quick_key: None,
+                    bindings: Vec::new(),
+                    left: FavoritePairSideRow {
+                        side: PairSide::Left,
+                        path: "/home/me/projects".into(),
+                        target: favorite_entry("projects", "/home/me/projects").target,
+                        view: None,
+                        availability: FolderAvailability::Ready,
+                    },
+                    right: FavoritePairSideRow {
+                        side: PairSide::Right,
+                        path: "/home/me/builds".into(),
+                        target: favorite_entry("builds", "/home/me/builds").target,
+                        view: Some(FavoriteViewPreset {
+                            landing: Some(FavoriteLanding::NewestFile),
+                            ..FavoriteViewPreset::default()
+                        }),
+                        availability: FolderAvailability::Ready,
+                    },
+                }],
+                pairs_total: 1,
+                groups: vec![FavoriteGroupSummary {
+                    id: "group-work".into(),
+                    name: "Work".into(),
+                    eligible: 1,
+                    pairs: 1,
                 }],
             }),
             command: Command::Execute {

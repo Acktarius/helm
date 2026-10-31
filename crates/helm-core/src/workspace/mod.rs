@@ -59,6 +59,7 @@
 //! `Query::Locations`).
 
 mod activate;
+mod arrival;
 mod catalogue;
 mod chrome;
 mod connection_attempts;
@@ -83,6 +84,7 @@ mod navigation;
 mod network_shares;
 mod open_system;
 mod pane;
+mod places;
 mod quick_view;
 mod reconcile;
 mod saved_searches;
@@ -122,6 +124,7 @@ pub use locations::{
 pub use network_shares::MAX_SHARE_BROWSE_SETTLE;
 pub use open_system::{OpenIntent, OpenOutcome, MAX_OPEN_SETTLE, MAX_REPORTED_OPENS};
 pub use pane::PaneColumn;
+pub use places::PlaceOpenReceipt;
 pub use reconcile::{
     CursorReconciliation, OperationReconciliation, ReconciliationOutcome, MAX_CAPTURED_OPERATIONS,
     MAX_CAPTURED_SOURCES,
@@ -305,6 +308,9 @@ pub struct Workspace {
     favorite_state: hotlist::FavoriteState,
     folder_state: folders::FolderState,
     folder_work: folder_navigation::FolderWork,
+    /// The latest pair or group activation, for Undo open (favorite-places).
+    /// Session memory only; never persisted.
+    place_receipt: Option<places::PlaceOpenReceipt>,
     /// Durable hotlist store. `None` keeps read/query/go available for
     /// focused workspaces, but `hotlist.add` refuses rather than claiming an
     /// in-memory-only favorite was saved.
@@ -770,6 +776,7 @@ impl Workspace {
             hotlist: Hotlist::new(),
             favorite_state: hotlist::FavoriteState::default(),
             folder_work: folder_navigation::FolderWork::default(),
+            place_receipt: None,
             folder_state: folders::FolderState::new(
                 configured_settings
                     .as_ref()

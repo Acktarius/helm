@@ -403,3 +403,73 @@ fn favorites_6_7_remote_repair_is_not_a_missing_folder() {
         "neither state is a missing folder: {screen}"
     );
 }
+
+/// favorite-places 3.6 data-loss guard: saving an edited label through the
+/// manager keeps a pair's kind, both sides and their presets, and a folder's
+/// preset, exactly as stored.
+#[test]
+fn favorites_places_manager_label_edit_keeps_pair_sides_and_presets() {
+    let root = tempfile::tempdir().expect("root");
+    let mut targets = Vec::new();
+    for name in ["camera", "library"] {
+        let folder = root.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let path = VPath::from_os_path(&std::fs::canonicalize(&folder).unwrap()).unwrap();
+        targets.push(helm_core::favorite_local_target(&path));
+    }
+    let preset = |filter: &str| helm_api::FavoriteViewPreset {
+        sort: Some(helm_api::FavoriteViewSort {
+            key: helm_api::FavoriteSortKey::Mtime,
+            direction: helm_api::FavoriteSortDirection::Desc,
+        }),
+        filter: Some(filter.into()),
+        hidden: Some(helm_api::FavoriteHiddenEntries::Show),
+        landing: Some(helm_api::FavoriteLanding::NewestFile),
+    };
+    let side = |target: &FavoriteTarget, filter: &str| helm_api::FavoritePlaceTarget {
+        target: target.clone(),
+        view: Some(preset(filter)),
+    };
+    let pair = helm_api::FavoritePlace::Pair {
+        left: side(&targets[0], ".raw"),
+        right: side(&targets[1], ".jpg"),
+    };
+    let folder = helm_api::FavoritePlace::Folder(side(&targets[1], ".png"));
+    let mut app = open_at(root.path());
+    for (name, place) in [("Import", pair.clone()), ("Library", folder.clone())] {
+        let args = helm_api::HotlistAddArgs::Fields(Box::new(helm_api::HotlistAddFields {
+            record: Some(helm_api::FavoriteRecord {
+                place,
+                ..helm_api::FavoriteRecord::folder("", name, targets[0].clone())
+            }),
+            ..Default::default()
+        }));
+        app.execute_command("hotlist.add", serde_json::to_value(args).expect("args"))
+            .expect("hotlist.add");
+    }
+    open_manager(&mut app);
+    type_text(&mut app, "X");
+    app.handle_key(press(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    app.handle_key(press(KeyCode::Down, KeyModifiers::NONE));
+    type_text(&mut app, "Y");
+    app.handle_key(press(KeyCode::Char('s'), KeyModifiers::CONTROL));
+
+    let path = app
+        .shell
+        .with_workspace(|ws, _, _| ws.hotlist_store().expect("store").path().to_path_buf());
+    let stored: Vec<(String, helm_api::FavoritePlace)> = helm_core::FavoriteStore::at(&path)
+        .load()
+        .expect("store")
+        .entries()
+        .iter()
+        .map(|record| (record.name.clone(), record.place.clone()))
+        .collect();
+    assert_eq!(
+        stored,
+        vec![
+            ("ImportX".to_string(), pair),
+            ("LibraryY".to_string(), folder)
+        ],
+        "only the labels changed"
+    );
+}

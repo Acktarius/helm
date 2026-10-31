@@ -92,7 +92,26 @@ impl Candidate {
     }
 }
 
+/// A pair record's search words: label, alias, group and both sides' paths.
+struct PairCandidate {
+    order: usize,
+    fields: Vec<String>,
+    exact: Vec<String>,
+}
+
 impl Workspace {
+    /// Lowercase search words of one target from the cache: its display path
+    /// and, for a saved connection, its nickname.
+    fn cached_target_search_fields(&self, target: &FavoriteTarget) -> Vec<String> {
+        let mut fields = vec![self.folder_target_display(target).to_lowercase()];
+        if let FavoriteTarget::SavedConnection { connection_id, .. } = target {
+            if let Ok(saved) = self.cached_saved_folder_connection(connection_id) {
+                fields.push(saved.nickname.to_lowercase());
+            }
+        }
+        fields
+    }
+
     /// Observe saved favorites and completed visits from the workspace cache.
     /// Grouping belongs to this view; Browse retains its global-first winner.
     pub fn folder_quick_menu(
@@ -151,7 +170,8 @@ impl Workspace {
             for (group, records) in groups {
                 let mut rows = Vec::new();
                 for record in records {
-                    // Pairs join the quick menu with favorite-places task 3.6.
+                    // Quick-menu rows are folders; pair rows there are the
+                    // picker tasks (favorite-places 5.1, 6.1).
                     let Some(target) = record.folder_target() else {
                         continue;
                     };
@@ -351,16 +371,44 @@ impl Workspace {
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut identities = HashMap::new();
         let mut quick_keys = Vec::new();
+        // Pairs rank on their own and never join a folder candidate.
+        let mut pairs: Vec<PairCandidate> = Vec::new();
+        let mut group_counts: HashMap<&str, (u64, u64)> = HashMap::new();
         for (order, record) in self.hotlist.entries().iter().enumerate() {
-            // Pair search results are favorite-places task 3.6.
-            let Some(target) = record.folder_target() else {
-                continue;
-            };
             let group = record
                 .group_id
                 .as_deref()
                 .and_then(|id| groups.get(id))
                 .copied();
+            if let Some(id) = record.group_id.as_deref() {
+                let counts = group_counts.entry(id).or_default();
+                match record.folder_target() {
+                    Some(_) => counts.0 += 1,
+                    None => counts.1 += 1,
+                }
+            }
+            // A pair's quick key stays out of `quick_keys`: those slots open a
+            // folder through the picker's folder path.
+            let Some(target) = record.folder_target() else {
+                let mut fields = vec![record.name.to_lowercase()];
+                let mut exact = vec![record.name.to_lowercase()];
+                if let Some(alias) = &record.alias {
+                    fields.push(alias.to_lowercase());
+                    exact.push(alias.to_lowercase());
+                }
+                if let Some(group) = group {
+                    fields.push(group.to_lowercase());
+                }
+                for place in record.place.targets() {
+                    fields.extend(self.cached_target_search_fields(&place.target));
+                }
+                pairs.push(PairCandidate {
+                    order,
+                    fields,
+                    exact,
+                });
+                continue;
+            };
             let index = *identities.entry(target.clone()).or_insert_with(|| {
                 let index = candidates.len();
                 let mut candidate = Candidate::new(
@@ -440,13 +488,10 @@ impl Workspace {
         let store_revision = self.hotlist.revision();
         for candidate in &mut candidates {
             let display = self.folder_target_display(&candidate.row.target);
-            candidate.fields.push(display.to_lowercase());
             candidate.row.path = display.into();
-            if let FavoriteTarget::SavedConnection { connection_id, .. } = &candidate.row.target {
-                if let Ok(saved) = self.cached_saved_folder_connection(connection_id) {
-                    candidate.fields.push(saved.nickname.to_lowercase());
-                }
-            }
+            candidate
+                .fields
+                .extend(self.cached_target_search_fields(&candidate.row.target));
         }
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         store_revision.hash(&mut hash);
@@ -546,34 +591,45 @@ impl Workspace {
                 _ => true,
             });
         }
+        if !matches!(
+            query.source,
+            FolderSearchSource::All | FolderSearchSource::Favorites
+        ) {
+            pairs.clear();
+        }
         let text = query.text.trim().to_lowercase();
         let words: Vec<_> = text.split_whitespace().collect();
         let direct_exists = destination
             || words.is_empty()
-            || candidates
+            || candidates.iter().any(|candidate| {
+                direct_rank(&candidate.fields, &candidate.exact, &text, &words).is_some()
+            })
+            || pairs
                 .iter()
-                .any(|candidate| direct_rank(candidate, &text, &words).is_some());
+                .any(|pair| direct_rank(&pair.fields, &pair.exact, &text, &words).is_some());
+        let rank = |fields: &[String], exact: &[String]| {
+            if destination && (words.is_empty() || path_input) {
+                None
+            } else if words.is_empty() {
+                Some(0)
+            } else if direct_exists {
+                direct_rank(fields, exact, &text, &words)
+            } else {
+                words
+                    .iter()
+                    .all(|word| fields.iter().any(|field| subsequence(word, field)))
+                    .then_some(3)
+            }
+        };
+        let mut ranked_pairs: Vec<_> = pairs
+            .iter()
+            .filter_map(|pair| Some((rank(&pair.fields, &pair.exact)?, pair.order)))
+            .collect();
+        ranked_pairs.sort_unstable();
         let mut ranked: Vec<_> = candidates
             .into_iter()
             .filter_map(|candidate| {
-                if destination && (words.is_empty() || path_input) {
-                    return None;
-                }
-                let rank = if words.is_empty() {
-                    Some(0)
-                } else if direct_exists {
-                    direct_rank(&candidate, &text, &words)
-                } else {
-                    words
-                        .iter()
-                        .all(|word| {
-                            candidate
-                                .fields
-                                .iter()
-                                .any(|field| subsequence(word, field))
-                        })
-                        .then_some(3)
-                }?;
+                let rank = rank(&candidate.fields, &candidate.exact)?;
                 let favorite = candidate.row.favorite_id.is_some()
                     && !(words.is_empty() && query.source == FolderSearchSource::Recent);
                 let order = if query.source == FolderSearchSource::Recent {
@@ -634,8 +690,54 @@ impl Workspace {
                 row
             })
             .collect();
+        let pairs_total = ranked_pairs.len() as u64;
+        let pairs: Vec<_> = ranked_pairs
+            .into_iter()
+            .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
+            .take(query.len as usize)
+            .filter_map(|(_, order)| {
+                let record = self.hotlist.entries().get(order)?;
+                let helm_api::FavoritePlace::Pair { left, right } = &record.place else {
+                    return None;
+                };
+                Some(helm_api::FolderSearchPairRow {
+                    id: record.id.clone(),
+                    name: record.name.clone(),
+                    alias: record.alias.clone(),
+                    group: record
+                        .group_id
+                        .as_deref()
+                        .and_then(|id| groups.get(id))
+                        .map(|name| (*name).to_owned()),
+                    quick_key: record.quick_key,
+                    bindings: Vec::new(),
+                    left: self.cached_pair_side_row(helm_api::PairSide::Left, left),
+                    right: self.cached_pair_side_row(helm_api::PairSide::Right, right),
+                })
+            })
+            .collect();
+        let group_summaries = self
+            .hotlist
+            .groups()
+            .iter()
+            .map(|group| {
+                let (eligible, pairs) = group_counts
+                    .get(group.id.as_str())
+                    .copied()
+                    .unwrap_or_default();
+                helm_api::FavoriteGroupSummary {
+                    id: group.id.clone(),
+                    name: group.name.clone(),
+                    eligible,
+                    pairs,
+                }
+            })
+            .collect();
         Ok((
             FolderSearchWindow {
+                pairs,
+                pairs_total,
+                groups: group_summaries,
                 mode: query.mode,
                 generation: query.generation,
                 path_input,
@@ -691,18 +793,18 @@ fn folder_label(target: &FavoriteTarget) -> String {
         .to_owned()
 }
 
-fn direct_rank(candidate: &Candidate, text: &str, words: &[&str]) -> Option<u8> {
+fn direct_rank(fields: &[String], exact: &[String], text: &str, words: &[&str]) -> Option<u8> {
     if !words
         .iter()
-        .all(|word| candidate.fields.iter().any(|field| field.contains(word)))
+        .all(|word| fields.iter().any(|field| field.contains(word)))
     {
         return None;
     }
-    if candidate.exact.iter().any(|field| field == text) {
+    if exact.iter().any(|field| field == text) {
         return Some(0);
     }
     if words.iter().all(|word| {
-        candidate.fields.iter().any(|field| {
+        fields.iter().any(|field| {
             field.starts_with(word)
                 || field
                     .split(['/', '\\', ' ', '-', '_'])

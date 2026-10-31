@@ -343,11 +343,23 @@ fn handle_command_core(
                     .map(|menu| Some(QueryResult::FolderQuickMenu(menu)));
             }
             // Explicit place-command arms, so they can never fall through to
-            // the stored favorite-mutation answer below. Owners: 3.2 answers
-            // QueryResult::GroupOpen, 3.5 QueryResult::UndoOpen.
-            if matches!(id.as_str(), "hotlist.open_group" | "hotlist.undo_open") {
+            // the stored favorite-mutation answer below.
+            if id == "hotlist.open_group" {
                 registry.validate_args(&id, &args)?;
-                return Err(CoreError::CommandNotWired(id));
+                let args: helm_api::HotlistOpenGroupArgs =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id,
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .open_group_tabs(args)
+                    .map(|result| Some(QueryResult::GroupOpen(result)));
+            }
+            if id == "hotlist.undo_open" {
+                registry.validate_args(&id, &args)?;
+                return workspace
+                    .undo_place_open()
+                    .map(|result| Some(QueryResult::UndoOpen(result)));
             }
             if id == "hotlist.go" {
                 registry.validate_args(&id, &args)?;
@@ -362,6 +374,11 @@ fn handle_command_core(
                     return workspace
                         .resolve_favorite_side(args)
                         .map(|result| Some(QueryResult::FolderDestination(result)));
+                }
+                if workspace.favorite_go_is_pair(&args)? {
+                    return workspace
+                        .open_pair_favorite(args)
+                        .map(|result| Some(QueryResult::PairOpen(result)));
                 }
                 return workspace
                     .begin_favorite_open(args)
@@ -992,6 +1009,9 @@ fn handle_query_core(
                     .and_then(|id| bindings.get(id))
                     .cloned()
                     .unwrap_or_default();
+            }
+            for pair in &mut window.pairs {
+                pair.bindings = bindings.get(&pair.id).cloned().unwrap_or_default();
             }
             Ok(QueryResult::FolderSearch(window))
         }

@@ -280,6 +280,7 @@ impl Workspace {
             favorite_state: super::hotlist::FavoriteState::default(),
             folder_state: super::folders::FolderState::default(),
             folder_work: super::folder_navigation::FolderWork::default(),
+            place_receipt: None,
             hotlist_store: None,
             saved_search_store: None,
             recent_record_error: None,
@@ -571,6 +572,7 @@ impl Workspace {
             .query_window(0, helm_api::MAX_ROW_WINDOW_LEN)
             .rows;
         let total = cached.len() as u64;
+        let before = found.route_generation();
         if found.fail_live_remote_to_unavailable(cause, cached) {
             let generation = found.route_generation();
             self.size_jobs.remove(&tab);
@@ -586,6 +588,9 @@ impl Workspace {
             // pages over just changed.
             self.bump_recovery_generation();
             self.publish_recovery_changed();
+            // favorite-places: a remote place arrival still settling reports
+            // this failure and keeps its preset here.
+            self.place_listing_failed(tab, before, Some(err));
         }
     }
 
@@ -617,6 +622,13 @@ impl Workspace {
             return;
         };
         if !self.vfs_provider().lost_provider_signal(&path) {
+            // favorite-places: a recovery retry whose listing completed with
+            // no provider loss reported has arrived; its preset is done.
+            if let Some(file) = self.find_tab_mut(tab).and_then(|tab| tab.file_mut().ok()) {
+                if file.session().enumeration_phase() == crate::EnumerationPhase::Complete {
+                    file.end_recovery_arrival();
+                }
+            }
             return;
         }
         let Some(found) = self.find_tab_mut(tab) else {
@@ -630,6 +642,10 @@ impl Workspace {
             .query_window(0, helm_api::MAX_ROW_WINDOW_LEN)
             .rows;
         let total = cached.len() as u64;
+        let before = found.route_generation();
+        // A listing the user cancelled stays cancelled, whatever the endpoint
+        // does afterwards.
+        let cancelled = file.session().enumeration_phase() == crate::EnumerationPhase::Cancelled;
         if found
             .fail_live_remote_to_unavailable(helm_api::UnavailableCause::UnreachableHost, cached)
         {
@@ -649,6 +665,17 @@ impl Workspace {
             // pages over just changed.
             self.bump_recovery_generation();
             self.publish_recovery_changed();
+            // favorite-places: a remote place arrival still settling reports
+            // the lost connection and keeps its preset here.
+            self.place_listing_failed(
+                tab,
+                before,
+                (!cancelled).then(|| {
+                    CoreError::Vfs(helm_vfs::VfsError::Io {
+                        message: "the remote connection was lost (disconnected)".into(),
+                    })
+                }),
+            );
         }
     }
 

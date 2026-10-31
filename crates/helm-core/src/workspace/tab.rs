@@ -77,6 +77,27 @@ pub struct FileTab {
     summary_cache: Option<CachedSelectionSummary>,
     /// How many times this tab walked selected entries to build a summary.
     summary_scan_count: u64,
+    /// View rows the `newest-file` landing compared (one pass per landing).
+    newest_file_visits: u64,
+    /// favorite-places: a shared recovery retry still arriving in this
+    /// session, with the arrival preset it carries. `Some` from the retry
+    /// until the arrival succeeds or is abandoned:
+    ///
+    /// | transition | rule |
+    /// | --- | --- |
+    /// | shared retry installs this session | `Some(recovery tab's preset)` |
+    /// | activation with preset B reaches the tab | B reapplied, arrival keeps B |
+    /// | activation without a preset reaches it | view and arrival unchanged |
+    /// | listing Failed (window-poll conversion) | recovery tab keeps the preset |
+    /// | provider lost, phase not Complete | recovery tab keeps the preset |
+    /// | provider lost after Complete, before a window poll saw success | recovery tab keeps the preset |
+    /// | window poll sees Complete, no provider loss | arrival succeeded: `None` |
+    /// | listing Cancelled | abandoned: a later recovery has no preset |
+    /// | navigation (incl. Back, a place activation navigating it) | replaced: `None` |
+    /// | tab closed | dropped with the tab |
+    ///
+    /// Never persisted.
+    recovery_arrival: Option<RecoveryArrival>,
     /// Cached [`ListingSession::enumeration_epoch`] as of the last time this
     /// tab reconciled against it — see [`Self::sync_enumeration_epoch`].
     enumeration_epoch: u64,
@@ -152,6 +173,11 @@ pub(super) struct UnavailableTab {
     /// persisted (session schema carries destination/basename intent
     /// only).
     cached: Option<Vec<Row>>,
+    /// favorite-places: the arrival preset of a remote place whose first
+    /// attempt failed in this tab, applied by the shared retry that first
+    /// installs a session here. Any navigation replaces this state and drops
+    /// it; never persisted, so restore never reapplies it.
+    arrival_preset: Option<helm_api::FavoriteViewPreset>,
 }
 
 impl UnavailableTab {
@@ -169,16 +195,15 @@ impl UnavailableTab {
     pub(super) fn selected_names(&self) -> &[String] {
         &self.selected_names
     }
-    /// The retained destination VPath (task 2.4: what a matching-endpoint
-    /// reconnect must reopen — never a recomputed or near-match path).
-    pub(super) fn path(&self) -> &VPath {
-        &self.path
-    }
     /// The retained endpoint identity, when known (task 2.4: what a
     /// reconnect's freshly connected identity is compared against before any
     /// rebind — never a near-match endpoint).
     pub(super) fn remote(&self) -> Option<&helm_api::RemoteRouteIdentity> {
         self.remote.as_ref()
+    }
+    /// The arrival preset a failed remote place left here, if any.
+    pub(super) fn arrival_preset(&self) -> Option<&helm_api::FavoriteViewPreset> {
+        self.arrival_preset.as_ref()
     }
 }
 
@@ -244,6 +269,7 @@ impl Tab {
                 cursor_name,
                 selected_names,
                 cached: None,
+                arrival_preset: None,
             })),
             network_origin: false,
             route_generation: 0,
@@ -391,6 +417,7 @@ impl Tab {
             cursor_name,
             selected_names,
             cached: None,
+            arrival_preset: None,
         }));
         self.route_generation = self.route_generation.wrapping_add(1);
     }
@@ -413,6 +440,13 @@ impl Tab {
     pub(super) fn reclassify_unavailable(&mut self, cause: helm_api::UnavailableCause) {
         if let TabState::Unavailable(u) = &mut self.state {
             u.cause = cause;
+        }
+    }
+    /// Keep a failed remote place's arrival preset on this Unavailable tab
+    /// (see [`UnavailableTab::arrival_preset`]). A no-op on any other route.
+    pub(super) fn keep_arrival_preset(&mut self, preset: Option<helm_api::FavoriteViewPreset>) {
+        if let TabState::Unavailable(u) = &mut self.state {
+            u.arrival_preset = preset;
         }
     }
     /// A LIVE remote tab's listing settled [`crate::EnumerationPhase::Failed`]
@@ -470,6 +504,14 @@ impl Tab {
             // exactly this case; see `UnavailableTab::cached`'s doc
             // comment).
             cached: (!cached.is_empty()).then_some(cached),
+            // A retry still arriving keeps its preset, unless cancelled.
+            arrival_preset: file
+                .recovery_arrival
+                .as_ref()
+                .filter(|_| {
+                    file.session().enumeration_phase() != crate::EnumerationPhase::Cancelled
+                })
+                .and_then(|arrival| arrival.preset.clone()),
         }));
         self.route_generation = self.route_generation.wrapping_add(1);
         true
@@ -569,6 +611,12 @@ pub(super) struct CapturedContextScope {
     pub(super) folder: Option<VPath>,
 }
 
+/// A shared recovery retry still arriving (see `FileTab::recovery_arrival`).
+#[derive(Debug, Clone)]
+pub(super) struct RecoveryArrival {
+    preset: Option<helm_api::FavoriteViewPreset>,
+}
+
 /// A cursor landing a tab owes itself once its listing settles.
 ///
 /// `Name` is the session-restore / `nav.parent` form: rebind to the entry
@@ -576,9 +624,13 @@ pub(super) struct CapturedContextScope {
 /// Commander's "returning to the parent highlights the child you came from").
 /// `FirstRow` is `nav.enter`'s: a position, not a name, so it resolves
 /// against view row 0 — entering a directory always starts at the top.
+/// `NewestFile` is a favorite preset's arrival landing (favorite-places
+/// Decision 6): the newest visible file once the listing has completed, else
+/// `FirstRow`; a failed or cancelled listing drops it.
 pub(super) enum PendingCursor {
     Name(String),
     FirstRow,
+    NewestFile,
 }
 
 impl FileTab {
@@ -597,6 +649,8 @@ impl FileTab {
             context_revision: 0,
             summary_cache: None,
             summary_scan_count: 0,
+            newest_file_visits: 0,
+            recovery_arrival: None,
             enumeration_epoch,
             pending_cursor: None,
             pending_selected_names: None,
@@ -634,6 +688,60 @@ impl FileTab {
         self.pending_cursor = Some(pending);
     }
 
+    /// A shared recovery retry installed this session carrying `preset`
+    /// (see the `recovery_arrival` field's table).
+    pub(super) fn begin_recovery_arrival(&mut self, preset: Option<helm_api::FavoriteViewPreset>) {
+        self.recovery_arrival = Some(RecoveryArrival { preset });
+    }
+
+    /// An activation reapplied `preset` to this session: a retry still
+    /// arriving carries it from now on.
+    pub(super) fn retarget_recovery_arrival(&mut self, preset: &helm_api::FavoriteViewPreset) {
+        if let Some(arrival) = &mut self.recovery_arrival {
+            arrival.preset = Some(preset.clone());
+        }
+    }
+
+    /// The retry's listing completed with no provider loss: it arrived.
+    pub(super) fn end_recovery_arrival(&mut self) {
+        self.recovery_arrival = None;
+    }
+
+    /// A cancelled favorite arrival (favorite-places): end this listing's
+    /// enumeration (no later rows land) and drop its queued landing.
+    pub(super) fn cancel_arrival(&mut self) {
+        self.session.cancel_enumeration();
+        self.pending_cursor = None;
+    }
+
+    /// One counted pass over the view for the newest file, with the epoch its
+    /// id belongs to; `None` when no entry is eligible.
+    fn newest_file(&mut self) -> Option<(Option<EntryId>, u64)> {
+        let (id, epoch, visited) = self.session.resolve_newest_file();
+        self.newest_file_visits = self.newest_file_visits.saturating_add(visited);
+        id.map(|id| (Some(id), epoch))
+    }
+
+    /// A favorite activation that reached this tab already at its target
+    /// runs its `newest-file` landing on the current listing: at once when the
+    /// listing has completed (no eligible file leaves the cursor where it is),
+    /// otherwise as a pending landing. Never touches the selection.
+    pub(super) fn land_newest_file(&mut self) {
+        if self.session.enumeration_phase() != crate::EnumerationPhase::Complete {
+            self.pending_cursor = Some(PendingCursor::NewestFile);
+            return;
+        }
+        if let Some((id, epoch)) = self.newest_file() {
+            self.adopt_epoch_of(epoch);
+            self.record_cursor(id);
+        }
+    }
+
+    /// View rows this tab's `newest-file` landings compared, in total.
+    pub fn newest_file_landing_visits(&self) -> u64 {
+        self.newest_file_visits
+    }
+
     /// If the listing is complete and a cursor/selection landing is pending,
     /// resolve it against the settled view. Missing cursor names yield an
     /// absent cursor / dropped selection entries. First matching name wins
@@ -662,9 +770,18 @@ impl FileTab {
         // the user has already placed the cursor themselves while the listing
         // streamed — a queued landing must never yank a live cursor back to
         // the top.
-        if let Some(PendingCursor::FirstRow) = cursor {
-            if self.cursor.is_none() {
-                let (id, epoch) = self.session.resolve_id_at(0);
+        if let Some(position @ (PendingCursor::FirstRow | PendingCursor::NewestFile)) = &cursor {
+            // `is_complete` also holds for a failed or cancelled listing,
+            // which drops a newest-file landing instead of resolving it.
+            let newest = matches!(position, PendingCursor::NewestFile);
+            let settled =
+                !newest || self.session.enumeration_phase() == crate::EnumerationPhase::Complete;
+            if settled && self.cursor.is_none() {
+                let landing = if newest { self.newest_file() } else { None };
+                let (id, epoch) = match landing {
+                    Some(landing) => landing,
+                    None => self.session.resolve_id_at(0),
+                };
                 self.adopt_epoch_of(epoch);
                 self.record_cursor(id);
             }
@@ -680,7 +797,8 @@ impl FileTab {
         let cursor_name = match cursor {
             Some(PendingCursor::Name(name)) => Some(name),
             None => None,
-            Some(PendingCursor::FirstRow) => None, // handled above
+            // handled above
+            Some(PendingCursor::FirstRow | PendingCursor::NewestFile) => None,
         };
         // One resolution for both, so cursor and selection cannot be filed
         // under different enumerations, and so the epoch recorded is the one
@@ -1164,6 +1282,7 @@ impl FileTab {
         self.pending_cursor = None;
         self.pending_selected_names = None;
         self.keyboard_range = None;
+        self.recovery_arrival = None;
         // Every navigation (enter/parent/root/refresh/swap/history/
         // breadcrumb) funnels through here, so this is the single place that
         // exits a find-results overlay: the pane goes back to showing a real
