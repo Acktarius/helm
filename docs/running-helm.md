@@ -580,8 +580,8 @@ A successful set retains its `bound:` line and additionally emits
 `displaced-bindings: <json>` whenever complete displaced details are nonempty,
 including replacement of favorite A by B on the same command.
 
-The folder picker's `folders.copy_here` and `folders.move_here` actions use the
-same override file, with F5/F6 defaults confined to the picker. Rebind them with
+The folder picker's `folders.copy_here` and `folders.move_here` actions, and the favorite-places `folders.pair_current_tabs`, `folders.pair_swapped`, `folders.add_both_panes` and `folders.undo_open`, use the
+same override file, with F5/F6 (F3/F4/F7/F8 for the place actions) defaults confined to the picker. Rebind them with
 `keymap set <chord> folders.copy_here` (or `folders.move_here`); global commands
 can keep the same chord. These actions appear in the picker's menu and Keyboard
 Help, rather than the global command palette. `Query::FolderPickerBindings`
@@ -921,7 +921,7 @@ ellipsis marks shortened output):
 
 ```text
 query folders {"source":"favorites"}
-folders: {"mode":"browse","generation":0,"path_input":false,"bindings":{"open":"Enter","new_tab":"Ctrl+Enter","other":"Alt+Enter","quick_key_modifier":"Alt","copy_here":"F5","move_here":"F6"},"revision":"folders:42a72acd472ceef5","store_revision":"1:82fd5e14cbc688ef","offset":0,"total":0,"rows":[],"diagnostic":null,"more":false,"text":"","source":"favorites","quick_keys":[],"pairs":[{"id":"c20101b7495bb09f6","name":"app + archive","alias":null,"group":null,"quick_key":null,"bindings":[],"left":{"side":"left","path":"/S/demo/projects/app","target":{"kind":"local","segments":[…]},"view":null,"availability":{"kind":"ready"}},"right":{"side":"right","path":"/S/demo/archive","target":{"kind":"local","segments":[…]},"view":null,"availability":{"kind":"ready"}}}],"pairs_total":1,"groups":[]}
+folders: {"mode":"browse","generation":0,"path_input":false,"bindings":{"open":"Enter","new_tab":"Ctrl+Enter","other":"Alt+Enter","quick_key_modifier":"Alt","copy_here":"F5","move_here":"F6","pair_current_tabs":"F3","pair_swapped":"F4","add_both_panes":"F7","undo_open":"F8"},"revision":"folders:42a72acd472ceef5","store_revision":"1:82fd5e14cbc688ef","offset":0,"total":0,"rows":[],"diagnostic":null,"more":false,"text":"","source":"favorites","quick_keys":[],"pairs":[{"id":"c20101b7495bb09f6","name":"app + archive","alias":null,"group":null,"quick_key":null,"bindings":[],"left":{"side":"left","path":"/S/demo/projects/app","target":{"kind":"local","segments":[…]},"view":null,"availability":{"kind":"ready"}},"right":{"side":"right","path":"/S/demo/archive","target":{"kind":"local","segments":[…]},"view":null,"availability":{"kind":"ready"}}}],"pairs_total":1,"groups":[]}
 ```
 
 The same pair under `query hotlist` is the `kind`/`pair` entry shown in the
@@ -943,6 +943,25 @@ saved connection per activation). A failed side keeps its tab in recovery at the
 saved folder (`query-api {"RecoverySnapshot":{"window":{}}}`); signing in again
 with `exec connections.attempt.begin {…,"pane":"right"}` reopens that folder in
 the same tab.
+
+In the terminal (`helm-tui`) the same commands sit behind the Favorites picker
+(Ctrl+D) and manager (command search: *Manage Favorites*). The picker keys below are the defaults of its
+shared scoped bindings (rebind them like Copy here; the footer hint and the key
+follow the effective binding), and each is a plain key, so none depends on a
+modifier combination a terminal may not send:
+
+| Where | Key | Action |
+| ----- | --- | ------ |
+| Picker, pair row | Enter / F3 / F4 (PgUp/PgDn page a detail taller than the screen) | Open in new tabs / in the current tabs / swapped (each side's target in full, wrapped, with its preset) |
+| Picker, group row | Enter, then y or n | Open group as tabs; a group over 16 folders asks first and `y` opens the first 16 |
+| Picker | F7 / F8 | Add both panes as a pair / Undo open |
+| Manager | F2 F3 F4 F5 F6 F7 (PgUp/PgDn page a long detail) | Side of a pair / Sort / Hidden files / Newest file / View filter (type, Enter keeps) / Swap sides; Ctrl+S saves the draft, F8 adds both panes |
+
+A pair, group or Undo open result is named side by side (which pane, opened,
+reused, waiting for the connection, failed or skipped). A clean result closes
+the picker and leaves a status line with where Undo open lives (Ctrl+D, F8,
+or *Undo Open* in command search); anything else keeps the picker, its query
+and its selection open with one line per side or entry.
 
 The transcript below is a real run of `helm-cli workspace --root DIR
 --hotlist-store FILE` on Windows (`/S/demo/...` is `S:\demo\...`; on Unix the

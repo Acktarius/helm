@@ -1,4 +1,6 @@
-//! The two transfer actions belong to the folder picker, never the registry.
+//! The picker-scoped actions (the two transfer actions and the favorite-places
+//! pair, Add both panes and Undo open keys) belong to the folder picker, never
+//! the registry.
 use std::collections::{HashMap, HashSet};
 
 use super::{display_sequence, parse_chord_sequence, Binding, Chord, Key, Keymap, KeymapVariant};
@@ -6,9 +8,16 @@ use crate::error::{CoreError, Result};
 
 pub(crate) const COPY_HERE: &str = "folders.copy_here";
 pub(crate) const MOVE_HERE: &str = "folders.move_here";
+pub(crate) const PAIR_CURRENT_TABS: &str = "folders.pair_current_tabs";
+pub(crate) const PAIR_SWAPPED: &str = "folders.pair_swapped";
+pub(crate) const ADD_BOTH_PANES: &str = "folders.add_both_panes";
+pub(crate) const UNDO_OPEN: &str = "folders.undo_open";
 
 pub(crate) fn is_picker_action(id: &str) -> bool {
-    matches!(id, COPY_HERE | MOVE_HERE)
+    matches!(
+        id,
+        COPY_HERE | MOVE_HERE | PAIR_CURRENT_TABS | PAIR_SWAPPED | ADD_BOTH_PANES | UNDO_OPEN
+    )
 }
 
 /// The shared audit protects keys the picker already owns for editing,
@@ -66,6 +75,10 @@ pub(crate) fn compose_picker(user: &Keymap, _variant: KeymapVariant) -> Result<K
     for (chord, command) in [
         (defaults.copy_here, COPY_HERE),
         (defaults.move_here, MOVE_HERE),
+        (defaults.pair_current_tabs, PAIR_CURRENT_TABS),
+        (defaults.pair_swapped, PAIR_SWAPPED),
+        (defaults.add_both_panes, ADD_BOTH_PANES),
+        (defaults.undo_open, UNDO_OPEN),
     ] {
         let Some(chord) = chord else { continue };
         let sequence = parse_chord_sequence(&chord)?;
@@ -110,6 +123,10 @@ pub(crate) fn metadata(keymap: &Keymap) -> helm_api::FolderPickerBindings {
     helm_api::FolderPickerBindings {
         copy_here: binding(COPY_HERE),
         move_here: binding(MOVE_HERE),
+        pair_current_tabs: binding(PAIR_CURRENT_TABS),
+        pair_swapped: binding(PAIR_SWAPPED),
+        add_both_panes: binding(ADD_BOTH_PANES),
+        undo_open: binding(UNDO_OPEN),
         ..Default::default()
     }
 }

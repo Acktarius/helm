@@ -262,10 +262,13 @@ impl App {
                     },
                 )
             })?;
-        // A pair opens both sides in one shared command; its per-side
-        // presentation is favorite-places task 6.1. Until then success closes
-        // the menu like any finished favorite open.
-        if let Some(QueryResult::PairOpen(_)) = answer {
+        // A pair, group or Undo open finishes in one shared command: its
+        // per-side outcome goes to the status line, and success closes the menu
+        // like any finished favorite open.
+        if answer
+            .as_ref()
+            .is_some_and(|answer| self.note_place_answer(answer))
+        {
             self.close_quick_menu_after_open(
                 self.quick_menu
                     .as_ref()

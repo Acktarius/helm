@@ -55,6 +55,56 @@ pub(crate) enum HelpAction {
     OpenKeymap,
 }
 
+/// Keyboard Help rows for the picker-scoped actions. They are not registry
+/// commands, so they come from the effective scoped metadata: a rebound action
+/// shows its new key, an unbound one shows no shortcut.
+pub(crate) fn picker_scoped_rows(bindings: &helm_api::FolderPickerBindings) -> Vec<CommandInfo> {
+    [
+        (
+            "folders.copy_here",
+            "Copy selection here (picker)",
+            &bindings.copy_here,
+        ),
+        (
+            "folders.move_here",
+            "Move selection here (picker)",
+            &bindings.move_here,
+        ),
+        (
+            "folders.pair_current_tabs",
+            "Open pair in current tabs (picker)",
+            &bindings.pair_current_tabs,
+        ),
+        (
+            "folders.pair_swapped",
+            "Open pair swapped (picker)",
+            &bindings.pair_swapped,
+        ),
+        (
+            "folders.add_both_panes",
+            "Add both panes as pair (picker)",
+            &bindings.add_both_panes,
+        ),
+        (
+            "folders.undo_open",
+            "Undo open (picker)",
+            &bindings.undo_open,
+        ),
+    ]
+    .into_iter()
+    .map(|(id, title, binding)| CommandInfo {
+        id: id.to_string(),
+        title: title.to_string(),
+        description: None,
+        category: Category::Hotlist,
+        bindings: binding.iter().cloned().collect(),
+        binding_details: Vec::new(),
+        args_schema: serde_json::Value::Null,
+        binding_args_schema: None,
+    })
+    .collect()
+}
+
 /// This terminal has no clipboard writer. The command stays in the catalog.
 pub(crate) fn terminal_unsupported(id: &str) -> Option<&'static str> {
     match id {

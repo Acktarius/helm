@@ -8820,6 +8820,14 @@ expression: rendered
         "quick_key_modifier"
       ],
       "properties": {
+        "add_both_panes": {
+          "description": "Favorite places: add both panes as one pair.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "copy_here": {
           "default": null,
           "type": [
@@ -8843,8 +8851,32 @@ expression: rendered
         "other": {
           "type": "string"
         },
+        "pair_current_tabs": {
+          "description": "Favorite places: open the selected pair in both panes' current tabs. Picker-scoped, plain-key default; `None` when the user unbound it.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pair_swapped": {
+          "description": "Favorite places: open the selected pair with its sides swapped.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "quick_key_modifier": {
           "type": "string"
+        },
+        "undo_open": {
+          "description": "Favorite places: Undo open (the last pair or group activation).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -9400,12 +9432,16 @@ expression: rendered
         "bindings": {
           "description": "Scoped dialog actions; these reserve no workspace chords.",
           "default": {
+            "add_both_panes": "F7",
             "copy_here": "F5",
             "move_here": "F6",
             "new_tab": "Ctrl+Enter",
             "open": "Enter",
             "other": "Alt+Enter",
-            "quick_key_modifier": "Alt"
+            "pair_current_tabs": "F3",
+            "pair_swapped": "F4",
+            "quick_key_modifier": "Alt",
+            "undo_open": "F8"
           },
           "allOf": [
             {

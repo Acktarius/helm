@@ -766,6 +766,19 @@ pub struct FolderPickerBindings {
     pub copy_here: Option<String>,
     #[serde(default)]
     pub move_here: Option<String>,
+    /// Favorite places: open the selected pair in both panes' current tabs.
+    /// Picker-scoped, plain-key default; `None` when the user unbound it.
+    #[serde(default)]
+    pub pair_current_tabs: Option<String>,
+    /// Favorite places: open the selected pair with its sides swapped.
+    #[serde(default)]
+    pub pair_swapped: Option<String>,
+    /// Favorite places: add both panes as one pair.
+    #[serde(default)]
+    pub add_both_panes: Option<String>,
+    /// Favorite places: Undo open (the last pair or group activation).
+    #[serde(default)]
+    pub undo_open: Option<String>,
 }
 
 impl Default for FolderPickerBindings {
@@ -777,6 +790,10 @@ impl Default for FolderPickerBindings {
             quick_key_modifier: "Alt".into(),
             copy_here: Some("F5".into()),
             move_here: Some("F6".into()),
+            pair_current_tabs: Some("F3".into()),
+            pair_swapped: Some("F4".into()),
+            add_both_panes: Some("F7".into()),
+            undo_open: Some("F8".into()),
         }
     }
 }

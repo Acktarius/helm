@@ -3,12 +3,149 @@
 use std::collections::HashMap;
 
 use helm_api::{
-    FavoriteGroup, FavoriteRecord, FavoriteTarget, FolderAvailability, FolderCompletionWindow,
-    FolderExistingTab, FolderOpenContext, FolderOpenMode, FolderResolveArgs, FolderSearchArgs,
-    FolderSearchRow, FolderSearchSource, FolderSearchWindow, HotlistEntry, HotlistWindow,
+    FavoriteGroup, FavoriteGroupSummary, FavoriteHiddenEntries, FavoriteLanding, FavoriteRecord,
+    FavoriteSortDirection, FavoriteSortKey, FavoriteTarget, FavoriteViewPreset, FavoriteViewSort,
+    FolderAvailability, FolderCompletionWindow, FolderExistingTab, FolderOpenContext,
+    FolderOpenMode, FolderResolveArgs, FolderSearchArgs, FolderSearchPairRow, FolderSearchRow,
+    FolderSearchSource, FolderSearchWindow, HotlistEntry, HotlistWindow,
 };
 
+use crate::places::{self, PlaceFeedback, Tone};
+use crate::presentation;
+
 pub(crate) const FAVORITES_CHROME_ROWS: u16 = 4;
+
+/// How one rendered line is styled; the app maps it onto the theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineKind {
+    Plain,
+    Selected,
+    Muted,
+    Warning,
+    Failure,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StyledLine {
+    pub(crate) text: String,
+    pub(crate) kind: LineKind,
+}
+
+fn styled(text: impl Into<String>, kind: LineKind) -> StyledLine {
+    StyledLine {
+        text: text.into(),
+        kind,
+    }
+}
+
+fn tone_kind(tone: Tone) -> LineKind {
+    match tone {
+        Tone::Ok | Tone::Reused => LineKind::Plain,
+        Tone::Pending | Tone::Skipped => LineKind::Warning,
+        Tone::Failed => LineKind::Failure,
+    }
+}
+
+/// Wrapped, indented detail text: two cells in, continuation rows four.
+fn detail_lines(text: &str, cells: usize, kind: LineKind) -> Vec<StyledLine> {
+    presentation::wrap(text, cells.saturating_sub(4).max(1))
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| {
+            styled(
+                format!("{}{part}", if index == 0 { "  " } else { "    " }),
+                kind,
+            )
+        })
+        .collect()
+}
+
+fn feedback_lines(feedback: &PlaceFeedback, cells: usize) -> Vec<StyledLine> {
+    let title_kind = if feedback.clean() {
+        LineKind::Plain
+    } else {
+        LineKind::Warning
+    };
+    let mut out: Vec<StyledLine> = presentation::wrap(&feedback.title, cells)
+        .into_iter()
+        .map(|part| styled(part, title_kind))
+        .collect();
+    for line in &feedback.lines {
+        out.extend(detail_lines(&line.text, cells, tone_kind(line.tone)));
+    }
+    out
+}
+
+/// One picker entry: its header row and, for the selected pair, its details.
+struct Block {
+    selected: bool,
+    header: Vec<StyledLine>,
+    detail: Vec<StyledLine>,
+}
+
+impl Block {
+    fn single(selected: bool, line: StyledLine) -> Self {
+        Self {
+            selected,
+            header: vec![line],
+            detail: Vec::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.header.len() + self.detail.len()
+    }
+}
+
+/// `rows` detail rows starting at `scroll` (clamped), with the indicator row
+/// that numbers them. Records the (visible, total) bound the paging keys use.
+fn detail_window(
+    detail: &[StyledLine],
+    rows: usize,
+    scroll: usize,
+    view: &std::cell::Cell<(usize, usize)>,
+) -> (StyledLine, Vec<StyledLine>) {
+    let total = detail.len();
+    let visible = rows.min(total);
+    let start = scroll.min(total - visible);
+    view.set((visible, total));
+    (
+        styled(
+            format!(
+                "  Details {}-{} of {total}  (PgUp/PgDn)",
+                start + 1,
+                start + visible
+            ),
+            LineKind::Muted,
+        ),
+        detail[start..start + visible].to_vec(),
+    )
+}
+
+/// A group over the tab limit waiting for the user's yes or no.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GroupAsk {
+    pub(crate) group_id: String,
+    pub(crate) name: String,
+    pub(crate) eligible: u64,
+    pub(crate) limit: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Selected {
+    Row(String),
+    Pair(String),
+    Group(String),
+}
+
+#[cfg(test)]
+impl Selected {
+    fn id(&self) -> &str {
+        match self {
+            Self::Row(id) | Self::Pair(id) | Self::Group(id) => id,
+        }
+    }
+}
 
 #[cfg(test)]
 mod scoped_binding_tests {
@@ -85,14 +222,23 @@ pub(crate) struct FavoritesPicker {
     pub(crate) pending_chords: Vec<String>,
     query: String,
     source: FolderSearchSource,
-    selected_id: Option<String>,
+    selected: Option<Selected>,
     context: FolderOpenContext,
     window: Option<FolderSearchWindow>,
     completion: Option<FolderCompletionWindow>,
     requested_len: u32,
+    /// Rows asked of core: the most the viewport has ever shown, so shrinking
+    /// the terminal keeps the selected entry in the fetched page.
+    fetch_len: u32,
     completion_text: Option<String>,
     completion_generation: u64,
     want_completion: bool,
+    truncation: Option<GroupAsk>,
+    feedback: Option<PlaceFeedback>,
+    /// First visible row of an overflowing pair detail, and the last drawn
+    /// (visible, total) detail rows that bound it.
+    detail_scroll: usize,
+    detail_view: std::cell::Cell<(usize, usize)>,
 }
 
 impl FavoritesPicker {
@@ -102,22 +248,43 @@ impl FavoritesPicker {
             pending_chords: Vec::new(),
             query: String::new(),
             source: FolderSearchSource::All,
-            selected_id: None,
+            selected: None,
             context,
             window: None,
             completion: None,
             requested_len,
+            fetch_len: requested_len,
             completion_text: None,
             completion_generation: 0,
             want_completion: false,
+            truncation: None,
+            feedback: None,
+            detail_scroll: 0,
+            detail_view: std::cell::Cell::new((0, 0)),
         }
+    }
+
+    /// PageUp/PageDown: page an overflowing pair detail. No effect when the
+    /// whole detail is visible.
+    pub(crate) fn scroll_details(&mut self, down: bool) {
+        let (visible, total) = self.detail_view.get();
+        if total <= visible {
+            return;
+        }
+        let step = visible.max(1);
+        let last = total - visible;
+        self.detail_scroll = if down {
+            (self.detail_scroll + step).min(last)
+        } else {
+            self.detail_scroll.saturating_sub(step)
+        };
     }
 
     pub(crate) fn destination_args(&self) -> Option<helm_api::FolderDestinationArgs> {
         let window = self.window.as_ref()?;
         Some(helm_api::FolderDestinationArgs {
             input: helm_api::FolderDestinationInput::SearchResult {
-                id: self.selected_id.clone()?,
+                id: self.selected_id()?.to_string(),
                 query: self.search_args(),
                 revision: window.revision.clone(),
             },
@@ -126,8 +293,106 @@ impl FavoritesPicker {
         })
     }
 
+    /// The selected folder row's search ID; `None` while a pair or group is selected.
     pub(crate) fn selected_id(&self) -> Option<&str> {
-        self.selected_id.as_deref()
+        match &self.selected {
+            Some(Selected::Row(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The selected entry's ID whatever its kind (folder row, pair or group).
+    #[cfg(test)]
+    pub(crate) fn selected_entry_id(&self) -> Option<&str> {
+        self.selected.as_ref().map(Selected::id)
+    }
+
+    pub(crate) fn selected_pair(&self) -> Option<&FolderSearchPairRow> {
+        let Some(Selected::Pair(id)) = &self.selected else {
+            return None;
+        };
+        self.window
+            .as_ref()?
+            .pairs
+            .iter()
+            .find(|pair| &pair.id == id)
+    }
+
+    pub(crate) fn selected_group(&self) -> Option<&FavoriteGroupSummary> {
+        let Some(Selected::Group(id)) = &self.selected else {
+            return None;
+        };
+        self.visible_groups()
+            .into_iter()
+            .find(|group| &group.id == id)
+    }
+
+    /// Groups whose name matches the query; core lists every group, and groups
+    /// belong to the favorites sources only.
+    fn visible_groups(&self) -> Vec<&FavoriteGroupSummary> {
+        Self::groups_for(self.window.as_ref(), &self.query, self.source)
+    }
+
+    fn groups_for<'a>(
+        window: Option<&'a FolderSearchWindow>,
+        query: &str,
+        source: FolderSearchSource,
+    ) -> Vec<&'a FavoriteGroupSummary> {
+        if !matches!(
+            source,
+            FolderSearchSource::All | FolderSearchSource::Favorites
+        ) {
+            return Vec::new();
+        }
+        let needle = query.trim().to_lowercase();
+        window
+            .into_iter()
+            .flat_map(|window| window.groups.iter())
+            .filter(|group| needle.is_empty() || group.name.to_lowercase().contains(&needle))
+            .collect()
+    }
+
+    fn entries_for(
+        window: &FolderSearchWindow,
+        query: &str,
+        source: FolderSearchSource,
+    ) -> Vec<Selected> {
+        window
+            .rows
+            .iter()
+            .map(|row| Selected::Row(row.id.clone()))
+            .chain(
+                window
+                    .pairs
+                    .iter()
+                    .map(|pair| Selected::Pair(pair.id.clone())),
+            )
+            .chain(
+                Self::groups_for(Some(window), query, source)
+                    .into_iter()
+                    .map(|group| Selected::Group(group.id.clone())),
+            )
+            .collect()
+    }
+
+    fn entries(&self) -> Vec<Selected> {
+        self.window
+            .as_ref()
+            .map(|window| Self::entries_for(window, &self.query, self.source))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_feedback(&mut self, feedback: Option<PlaceFeedback>) {
+        self.feedback = feedback;
+        self.detail_scroll = 0;
+    }
+
+    pub(crate) fn truncation(&self) -> Option<&GroupAsk> {
+        self.truncation.as_ref()
+    }
+
+    pub(crate) fn ask_truncation(&mut self, ask: Option<GroupAsk>) {
+        self.truncation = ask;
     }
 
     pub(crate) fn context(&self) -> &FolderOpenContext {
@@ -147,7 +412,7 @@ impl FavoritesPicker {
             text: self.query.clone(),
             source: self.source,
             offset: 0,
-            len: self.requested_len.max(1),
+            len: self.fetch_len.max(1),
             expected_revision: None,
             mode: helm_api::FolderSearchMode::Browse,
             generation: 0,
@@ -159,16 +424,19 @@ impl FavoritesPicker {
             return false;
         }
         self.requested_len = len;
+        self.fetch_len = self.fetch_len.max(len);
         true
     }
 
     pub(crate) fn apply_search(&mut self, window: FolderSearchWindow) {
+        let entries = Self::entries_for(&window, &self.query, self.source);
         let kept = self
-            .selected_id
+            .selected
             .as_ref()
-            .is_some_and(|id| window.rows.iter().any(|row| &row.id == id));
+            .is_some_and(|selected| entries.contains(selected));
         if !kept {
-            self.selected_id = window.rows.first().map(|row| row.id.clone());
+            self.selected = entries.into_iter().next();
+            self.detail_scroll = 0;
         }
         self.window = Some(window);
     }
@@ -221,32 +489,35 @@ impl FavoritesPicker {
             return;
         }
         self.query.push(ch);
+        self.feedback = None;
     }
 
     pub(crate) fn pop_char(&mut self) {
         self.query.pop();
+        self.feedback = None;
     }
 
     pub(crate) fn move_selection(&mut self, delta: isize) {
-        let Some(window) = &self.window else {
-            return;
-        };
-        if window.rows.is_empty() {
+        let entries = self.entries();
+        if entries.is_empty() {
             return;
         }
         let current = self
-            .selected_id
+            .selected
             .as_ref()
-            .and_then(|id| window.rows.iter().position(|row| &row.id == id))
+            .and_then(|selected| entries.iter().position(|entry| entry == selected))
             .unwrap_or(0);
         let next = if delta < 0 {
             current.saturating_sub(delta.unsigned_abs())
         } else {
             current
                 .saturating_add(delta as usize)
-                .min(window.rows.len() - 1)
+                .min(entries.len() - 1)
         };
-        self.selected_id = Some(window.rows[next].id.clone());
+        if self.selected.as_ref() != Some(&entries[next]) {
+            self.detail_scroll = 0;
+        }
+        self.selected = Some(entries[next].clone());
     }
 
     pub(crate) fn cycle_source(&mut self) {
@@ -312,10 +583,15 @@ impl FavoritesPicker {
 
     fn selected_row(&self) -> Option<&FolderSearchRow> {
         let window = self.window.as_ref()?;
-        self.selected_id
-            .as_ref()
-            .and_then(|id| window.rows.iter().find(|row| &row.id == id))
-            .or_else(|| window.rows.first())
+        match &self.selected {
+            Some(Selected::Pair(_) | Selected::Group(_)) => None,
+            Some(Selected::Row(id)) => window
+                .rows
+                .iter()
+                .find(|row| &row.id == id)
+                .or_else(|| window.rows.first()),
+            None => window.rows.first(),
+        }
     }
 
     pub(crate) fn to_resolve(&self, activation: &FolderActivation) -> FolderResolveArgs {
@@ -329,62 +605,308 @@ impl FavoritesPicker {
         }
     }
 
+    /// Plain text of the picker for a terminal of unbounded width.
+    #[cfg(test)]
     pub(crate) fn lines(&self, height: u16) -> Vec<String> {
-        let body = usize::from(height.saturating_sub(FAVORITES_CHROME_ROWS));
-        let mut lines = vec![
-            format!("Favorites  Source: {}", source_label(self.source)),
-            format!("Search: {}_", self.query),
-            format!("Rows:{}", self.requested_len),
-        ];
-        let mut body_lines = Vec::new();
-        if let Some(window) = &self.window {
-            for row in window.rows.iter().take(body) {
-                let selected = self.selected_id.as_deref() == Some(row.id.as_str());
-                let path = if selected {
-                    format!(" {}", row.path.as_str())
-                } else {
-                    String::new()
-                };
-                body_lines.push(format!("Id:{} {}{path}", row.id, row.name));
+        self.styled_lines(u16::MAX, height)
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
+    }
+
+    /// Action hints for the place entries. Plain function keys and letters: no
+    /// action depends on a modifier combination a terminal cannot distinguish.
+    /// Every key comes from the shared scoped binding metadata the window
+    /// carries, so a rebound or unbound action changes its hint with it.
+    fn place_hints(&self, paging: bool) -> Vec<String> {
+        if let Some(ask) = &self.truncation {
+            return vec![format!("y Open first {}", ask.limit), "n Cancel".into()];
+        }
+        let Some(keys) = self.bindings() else {
+            return Vec::new();
+        };
+        let mut hints = Vec::new();
+        if self.selected_pair().is_some() {
+            hints.push(format!("{} Open (new tabs)", keys.open));
+            if let Some(key) = &keys.pair_current_tabs {
+                hints.push(format!("{key} Current tabs"));
+            }
+            if let Some(key) = &keys.pair_swapped {
+                hints.push(format!("{key} Swapped"));
+            }
+        } else if let Some(group) = self.selected_group() {
+            hints.push(format!(
+                "{} Open group as tabs ({})",
+                keys.open, group.eligible
+            ));
+        }
+        if paging {
+            hints.push("PgUp/PgDn Details".into());
+        }
+        if let Some(key) = &keys.add_both_panes {
+            hints.push(format!("{key} Add both panes"));
+        }
+        if let Some(key) = &keys.undo_open {
+            hints.push(format!("{key} Undo open"));
+        }
+        hints
+    }
+
+    fn row_hints(&self) -> Vec<String> {
+        let Some(keys) = self.bindings() else {
+            return vec!["Esc".into()];
+        };
+        let mut hints = Vec::new();
+        if let Some(key) = &keys.copy_here {
+            hints.push(format!("{key} Copy here"));
+        }
+        if let Some(key) = &keys.move_here {
+            hints.push(format!("{key} Move here"));
+        }
+        hints.extend([
+            format!("{} New", keys.new_tab),
+            format!("{} Other", keys.other),
+            format!("{}+1 Quick", keys.quick_key_modifier),
+            format!("{} Open", keys.open),
+            "Ctrl+E Tab".into(),
+            "Ctrl+I Complete".into(),
+            "F2 Source".into(),
+            "Esc".into(),
+        ]);
+        hints
+    }
+
+    fn truncation_prompt(ask: &GroupAsk) -> String {
+        format!(
+            "Open group {}? It has {} folders; only the first {} open as tabs.",
+            ask.name, ask.eligible, ask.limit
+        )
+    }
+
+    /// Every entry as lines: folder rows, then pairs, then groups. The
+    /// selected pair also shows each target in full with its preset summary.
+    fn entry_blocks(&self, cells: usize) -> Vec<Block> {
+        let Some(window) = &self.window else {
+            return Vec::new();
+        };
+        let mut blocks = Vec::new();
+        for row in &window.rows {
+            let selected = self.selected == Some(Selected::Row(row.id.clone()));
+            let path = if selected {
+                format!(" {}", row.path.as_str())
+            } else {
+                String::new()
+            };
+            blocks.push(Block::single(
+                selected,
+                styled(
+                    format!("Id:{} {}{path}", row.id, row.name),
+                    if selected {
+                        LineKind::Selected
+                    } else {
+                        LineKind::Plain
+                    },
+                ),
+            ));
+        }
+        for pair in &window.pairs {
+            let selected = self.selected == Some(Selected::Pair(pair.id.clone()));
+            let group = pair
+                .group
+                .as_ref()
+                .map(|group| format!(" · {group}"))
+                .unwrap_or_default();
+            let mut block = Block::single(
+                selected,
+                styled(
+                    format!("Pair:{} {}  Pair{group}", pair.id, pair.name),
+                    if selected {
+                        LineKind::Selected
+                    } else {
+                        LineKind::Plain
+                    },
+                ),
+            );
+            if selected {
+                block.detail.extend(detail_lines(
+                    &places::side_line("Left", &pair.left),
+                    cells,
+                    LineKind::Plain,
+                ));
+                block.detail.extend(detail_lines(
+                    &places::side_line("Right", &pair.right),
+                    cells,
+                    LineKind::Plain,
+                ));
+            }
+            blocks.push(block);
+        }
+        for group in self.visible_groups() {
+            let selected = self.selected == Some(Selected::Group(group.id.clone()));
+            let folders = if group.eligible == 1 {
+                "folder"
+            } else {
+                "folders"
+            };
+            let pairs = match group.pairs {
+                0 => String::new(),
+                1 => " · 1 pair (opens from its own row)".to_string(),
+                count => format!(" · {count} pairs (open from their own rows)"),
+            };
+            blocks.push(Block::single(
+                selected,
+                styled(
+                    format!(
+                        "Group:{} {}  {} {folders}{pairs}",
+                        group.id, group.name, group.eligible
+                    ),
+                    if selected {
+                        LineKind::Selected
+                    } else {
+                        LineKind::Plain
+                    },
+                ),
+            ));
+        }
+        blocks
+    }
+
+    /// Whether the outcome feedback and the selected entry's block cannot both
+    /// fit `budget` rows, so they are paged together instead.
+    fn paged(&self, cells: usize, feedback: &[StyledLine], budget: usize) -> bool {
+        let blocks = self.entry_blocks(cells);
+        let selected = blocks.iter().find(|block| block.selected);
+        let detail = selected.map_or(0, |block| block.detail.len());
+        let block = selected.map_or(0, Block::len);
+        feedback.len() + detail > 0 && feedback.len() + block > budget
+    }
+
+    /// When the feedback and the selected block outgrow the body, the selected
+    /// entry's header stays and a numbered window pages through the feedback
+    /// rows followed by the entry's detail, so every row stays reachable and the
+    /// footer keeps its place.
+    fn paged_body(&self, cells: usize, feedback: &[StyledLine], budget: usize) -> Vec<StyledLine> {
+        let selected = self
+            .entry_blocks(cells)
+            .into_iter()
+            .find(|block| block.selected);
+        let (header, detail) =
+            selected.map_or_else(Default::default, |block| (block.header, block.detail));
+        let content: Vec<StyledLine> = feedback.iter().cloned().chain(detail).collect();
+        let rows = budget.saturating_sub(header.len() + 1).max(1);
+        let (indicator, window) =
+            detail_window(&content, rows, self.detail_scroll, &self.detail_view);
+        let mut body = header;
+        body.push(indicator);
+        body.extend(window);
+        body.truncate(budget);
+        body
+    }
+
+    /// The lines that fit `budget`, scrolled so the selected entry is whole.
+    fn body_lines(&self, cells: usize, budget: usize) -> Vec<StyledLine> {
+        let blocks = self.entry_blocks(cells);
+        let selected = blocks.iter().position(|block| block.selected);
+        self.detail_view.set((0, 0));
+        let mut start = 0;
+        if let Some(selected) = selected {
+            while start < selected
+                && blocks[start..=selected]
+                    .iter()
+                    .map(Block::len)
+                    .sum::<usize>()
+                    > budget
+            {
+                start += 1;
             }
         }
+        let mut body: Vec<StyledLine> = blocks
+            .into_iter()
+            .skip(start)
+            .flat_map(|block| block.header.into_iter().chain(block.detail))
+            .collect();
+        body.truncate(budget);
         if let Some(completion) = &self.completion {
             for row in &completion.rows {
-                if body_lines.len() >= body {
+                if body.len() >= budget {
                     break;
                 }
-                body_lines.push(format!("Complete:{}", row.name));
+                body.push(styled(format!("Complete:{}", row.name), LineKind::Plain));
             }
         }
-        lines.extend(body_lines);
-        while lines.len() + 1 < usize::from(height) {
-            lines.push(String::new());
+        body
+    }
+
+    /// The picker for a terminal `width` cells wide: hints and details wrap
+    /// rather than clip, so every target and every action stays readable.
+    pub(crate) fn styled_lines(&self, width: u16, height: u16) -> Vec<StyledLine> {
+        let cells = usize::from(width).max(8);
+        let height = usize::from(height);
+        let mut lines = vec![
+            styled(
+                format!("Favorites  Source: {}", source_label(self.source)),
+                LineKind::Plain,
+            ),
+            styled(format!("Search: {}_", self.query), LineKind::Plain),
+            styled(format!("Rows:{}", self.requested_len), LineKind::Muted),
+        ];
+        if let Some(ask) = &self.truncation {
+            lines.extend(
+                presentation::wrap(&Self::truncation_prompt(ask), cells)
+                    .into_iter()
+                    .map(|part| styled(part, LineKind::Warning)),
+            );
         }
-        let hint = self
-            .bindings()
-            .map(|keys| {
-                let mut hints = Vec::new();
-                if let Some(key) = &keys.copy_here {
-                    hints.push(format!("{key} Copy here"));
-                }
-                if let Some(key) = &keys.move_here {
-                    hints.push(format!("{key} Move here"));
-                }
-                hints.push(format!(
-                    "{} New  {} Other  {}+1 Quick  {} Open",
-                    keys.new_tab, keys.other, keys.quick_key_modifier, keys.open
-                ));
-                hints.push("Ctrl+E Tab  Ctrl+I Complete  F2 Source  Esc".into());
-                hints.join("  ")
-            })
-            .unwrap_or_else(|| "Esc".into());
-        lines.push(hint);
-        lines.truncate(usize::from(height));
+        let feedback = self
+            .feedback
+            .as_ref()
+            .map(|feedback| feedback_lines(feedback, cells))
+            .unwrap_or_default();
+        let footer_for = |paging: bool| -> Vec<StyledLine> {
+            places::wrap_items(&self.place_hints(paging), cells)
+                .into_iter()
+                .chain(places::wrap_items(&self.row_hints(), cells))
+                .map(|row| styled(row, LineKind::Muted))
+                .collect()
+        };
+        // The paging hint takes footer rows, so decide on it with those rows counted.
+        let mut footer = footer_for(false);
+        if self.paged(
+            cells,
+            &feedback,
+            height.saturating_sub(lines.len() + footer.len()),
+        ) {
+            footer = footer_for(true);
+        }
+        let budget = height.saturating_sub(lines.len() + footer.len());
+        if self.paged(cells, &feedback, budget) {
+            lines.extend(self.paged_body(cells, &feedback, budget));
+        } else {
+            self.detail_view.set((0, 0));
+            let budget = budget.saturating_sub(feedback.len());
+            lines.extend(feedback);
+            lines.extend(self.body_lines(cells, budget));
+        }
+        while lines.len() + footer.len() < height {
+            lines.push(styled("", LineKind::Plain));
+        }
+        lines.extend(footer);
+        lines.truncate(height);
         lines
     }
 }
 
-const MANAGER_HINT: &str = "Ctrl+A Add  Ctrl+S Save  Esc Cancel  Del Remove  Ctrl+Z Undo  Ctrl+Down Reorder  Ctrl+G Group  Ctrl+F Filter  Ctrl+R Refresh";
+const MANAGER_HINTS: [&str; 9] = [
+    "Ctrl+A Add",
+    "Ctrl+S Save",
+    "Esc Cancel",
+    "Del Remove",
+    "Ctrl+Z Undo",
+    "Ctrl+Down Reorder",
+    "Ctrl+G Group",
+    "Ctrl+F Filter",
+    "Ctrl+R Refresh",
+];
 
 pub(crate) fn availability_label(availability: &FolderAvailability) -> String {
     match availability {
@@ -411,7 +933,45 @@ pub(crate) struct FavoritesManager {
     diagnostic: Option<String>,
     error: Option<String>,
     undo_token: Option<String>,
+    draft_sides: Vec<DraftSide>,
+    focus: usize,
+    view_filter_input: Option<String>,
+    detail_scroll: usize,
+    detail_view: std::cell::Cell<(usize, usize)>,
 }
+
+/// One target of the selected record as the editor holds it: displayed order,
+/// so a swap exchanges target and preset together.
+#[derive(Debug, Clone)]
+struct DraftSide {
+    path: String,
+    target: FavoriteTarget,
+    view: Option<FavoriteViewPreset>,
+    availability: FolderAvailability,
+}
+
+/// Sort presets in cycling order; `None` keeps the current sort.
+const SORT_CYCLE: [Option<FavoriteViewSort>; 9] = {
+    const fn sort(
+        key: FavoriteSortKey,
+        direction: FavoriteSortDirection,
+    ) -> Option<FavoriteViewSort> {
+        Some(FavoriteViewSort { key, direction })
+    }
+    use FavoriteSortDirection::{Asc, Desc};
+    use FavoriteSortKey::{Ext, Mtime, Name, Size};
+    [
+        None,
+        sort(Name, Asc),
+        sort(Name, Desc),
+        sort(Ext, Asc),
+        sort(Ext, Desc),
+        sort(Size, Asc),
+        sort(Size, Desc),
+        sort(Mtime, Asc),
+        sort(Mtime, Desc),
+    ]
+};
 
 impl FavoritesManager {
     pub(crate) fn new() -> Self {
@@ -431,7 +991,26 @@ impl FavoritesManager {
             diagnostic: None,
             error: None,
             undo_token: None,
+            draft_sides: Vec::new(),
+            focus: 0,
+            view_filter_input: None,
+            detail_scroll: 0,
+            detail_view: std::cell::Cell::new((0, 0)),
         }
+    }
+
+    /// PageUp/PageDown: page an overflowing place detail. The draft is untouched.
+    pub(crate) fn scroll_details(&mut self, down: bool) {
+        let (visible, total) = self.detail_view.get();
+        if total <= visible {
+            return;
+        }
+        let step = visible.max(1);
+        self.detail_scroll = if down {
+            (self.detail_scroll + step).min(total - visible)
+        } else {
+            self.detail_scroll.saturating_sub(step)
+        };
     }
 
     pub(crate) fn revision(&self) -> &str {
@@ -471,28 +1050,27 @@ impl FavoritesManager {
 
     pub(crate) fn selected_record(&self) -> Option<FavoriteRecord> {
         let entry = self.selected_entry()?;
-        // The manager edits labels and groups only (pair and preset fields are
-        // favorite-places 6.1), so the observed place is saved back unchanged:
-        // a pair keeps both sides and every target keeps its preset.
-        let place = match (&entry.kind, &entry.pair) {
-            (helm_api::FavoriteRecordKind::Pair, Some(sides)) => helm_api::FavoritePlace::Pair {
-                left: helm_api::FavoritePlaceTarget {
-                    target: sides.left.target.clone(),
-                    view: sides.left.view.clone(),
-                },
-                right: helm_api::FavoritePlaceTarget {
-                    target: sides.right.target.clone(),
-                    view: sides.right.view.clone(),
-                },
+        // The draft holds the observed place with the edits made to it: a pair
+        // keeps both sides, every target keeps its preset unless it was edited.
+        let place_target = |side: &DraftSide| helm_api::FavoritePlaceTarget {
+            target: side.target.clone(),
+            // An emptied preset is no preset.
+            view: side
+                .view
+                .clone()
+                .filter(|view| *view != FavoriteViewPreset::default()),
+        };
+        let place = match (&entry.kind, self.draft_sides.as_slice()) {
+            (helm_api::FavoriteRecordKind::Pair, [left, right]) => helm_api::FavoritePlace::Pair {
+                left: place_target(left),
+                right: place_target(right),
             },
             // A pair observed without its sides cannot be saved faithfully.
-            (helm_api::FavoriteRecordKind::Pair, None) => return None,
-            (helm_api::FavoriteRecordKind::Folder, _) => {
-                helm_api::FavoritePlace::Folder(helm_api::FavoritePlaceTarget {
-                    target: entry.target.clone(),
-                    view: entry.view.clone(),
-                })
+            (helm_api::FavoriteRecordKind::Pair, _) => return None,
+            (helm_api::FavoriteRecordKind::Folder, [only]) => {
+                helm_api::FavoritePlace::Folder(place_target(only))
             }
+            (helm_api::FavoriteRecordKind::Folder, _) => return None,
         };
         Some(FavoriteRecord {
             id: entry.id.clone(),
@@ -557,6 +1135,12 @@ impl FavoritesManager {
         if self.confirm_discard {
             return;
         }
+        if let Some(input) = self.view_filter_input.as_mut() {
+            if input.len() + ch.len_utf8() <= 1024 {
+                input.push(ch);
+            }
+            return;
+        }
         if self.filtering {
             self.filter.push(ch);
             return;
@@ -571,6 +1155,10 @@ impl FavoritesManager {
     }
 
     pub(crate) fn pop_char(&mut self) {
+        if let Some(input) = self.view_filter_input.as_mut() {
+            input.pop();
+            return;
+        }
         if self.filtering {
             self.filter.pop();
             return;
@@ -634,9 +1222,138 @@ impl FavoritesManager {
             .selected_entry()
             .map(|entry| entry.name.clone())
             .unwrap_or_default();
+        self.draft_sides = self
+            .selected_entry()
+            .map(|entry| match (&entry.kind, &entry.pair) {
+                (helm_api::FavoriteRecordKind::Pair, Some(pair)) => [&pair.left, &pair.right]
+                    .into_iter()
+                    .map(|row| DraftSide {
+                        path: row.path.as_str().to_string(),
+                        target: row.target.clone(),
+                        view: row.view.clone(),
+                        availability: row.availability.clone(),
+                    })
+                    .collect(),
+                (helm_api::FavoriteRecordKind::Pair, None) => Vec::new(),
+                (helm_api::FavoriteRecordKind::Folder, _) => vec![DraftSide {
+                    path: entry.path.as_str().to_string(),
+                    target: entry.target.clone(),
+                    view: entry.view.clone(),
+                    availability: FolderAvailability::Ready,
+                }],
+            })
+            .unwrap_or_default();
+        self.focus = 0;
+        self.detail_scroll = 0;
+        self.view_filter_input = None;
         self.dirty = false;
         self.confirm_discard = false;
         self.naming_group = false;
+    }
+
+    fn is_pair(&self) -> bool {
+        self.draft_sides.len() == 2
+    }
+
+    /// Preset edits apply to the focused target and need a plain editor state.
+    fn edit_view(&mut self, edit: impl FnOnce(&mut FavoriteViewPreset)) {
+        if self.confirm_discard
+            || self.filtering
+            || self.naming_group
+            || self.view_filter_input.is_some()
+        {
+            return;
+        }
+        let Some(side) = self.draft_sides.get_mut(self.focus) else {
+            return;
+        };
+        edit(side.view.get_or_insert_with(FavoriteViewPreset::default));
+        self.dirty = true;
+    }
+
+    /// F2: which side of a pair the preset keys edit.
+    pub(crate) fn cycle_focus(&mut self) {
+        if self.is_pair() && !self.confirm_discard && self.view_filter_input.is_none() {
+            self.focus = 1 - self.focus;
+        }
+    }
+
+    /// F3: step the focused target's sort through name, extension, size and
+    /// modified, ascending then descending, then back to the current sort.
+    pub(crate) fn cycle_sort(&mut self) {
+        self.edit_view(|view| {
+            let at = SORT_CYCLE
+                .iter()
+                .position(|state| *state == view.sort)
+                .unwrap_or(0);
+            view.sort = SORT_CYCLE[(at + 1) % SORT_CYCLE.len()];
+        });
+    }
+
+    /// F4: leave hidden files as they are, show them, or hide them.
+    pub(crate) fn cycle_hidden(&mut self) {
+        self.edit_view(|view| {
+            view.hidden = match view.hidden {
+                None => Some(FavoriteHiddenEntries::Show),
+                Some(FavoriteHiddenEntries::Show) => Some(FavoriteHiddenEntries::Hide),
+                Some(FavoriteHiddenEntries::Hide) => None,
+            };
+        });
+    }
+
+    /// F5: land the cursor on the newest file when the target opens.
+    pub(crate) fn toggle_newest_file(&mut self) {
+        self.edit_view(|view| {
+            view.landing = match view.landing {
+                None => Some(FavoriteLanding::NewestFile),
+                Some(FavoriteLanding::NewestFile) => None,
+            };
+        });
+    }
+
+    /// F6: type the focused target's arrival filter.
+    pub(crate) fn begin_view_filter(&mut self) {
+        if self.confirm_discard || self.filtering || self.naming_group {
+            return;
+        }
+        let current = self
+            .draft_sides
+            .get(self.focus)
+            .and_then(|side| side.view.as_ref())
+            .and_then(|view| view.filter.clone())
+            .unwrap_or_default();
+        if !self.draft_sides.is_empty() {
+            self.view_filter_input = Some(current);
+        }
+    }
+
+    pub(crate) fn editing_view_filter(&self) -> bool {
+        self.view_filter_input.is_some()
+    }
+
+    /// Enter keeps the typed filter in the draft; an empty one clears it.
+    pub(crate) fn commit_view_filter(&mut self) {
+        let Some(text) = self.view_filter_input.take() else {
+            return;
+        };
+        self.edit_view(|view| view.filter = (!text.is_empty()).then_some(text));
+    }
+
+    pub(crate) fn cancel_view_filter(&mut self) {
+        self.view_filter_input = None;
+    }
+
+    /// F7: exchange the two targets of a pair, each keeping its own preset.
+    pub(crate) fn swap_sides(&mut self) {
+        if self.is_pair()
+            && !self.confirm_discard
+            && !self.filtering
+            && !self.naming_group
+            && self.view_filter_input.is_none()
+        {
+            self.draft_sides.swap(0, 1);
+            self.dirty = true;
+        }
     }
 
     fn selected_entry(&self) -> Option<&HotlistEntry> {
@@ -645,28 +1362,124 @@ impl FavoritesManager {
             .and_then(|id| self.entries.iter().find(|entry| &entry.id == id))
     }
 
-    pub(crate) fn lines(&self, height: u16) -> Vec<String> {
+    fn hints(&self, paging: bool) -> Vec<String> {
+        if self.view_filter_input.is_some() {
+            return vec!["Enter Keep filter".into(), "Esc Cancel filter".into()];
+        }
+        let mut hints: Vec<String> = MANAGER_HINTS
+            .iter()
+            .map(|hint| (*hint).to_string())
+            .collect();
+        if self.draft_sides.is_empty() {
+            return hints;
+        }
+        if self.is_pair() {
+            hints.push("F2 Side".into());
+        }
+        hints.extend([
+            "F3 Sort".to_string(),
+            "F4 Hidden".into(),
+            "F5 Newest file".into(),
+            "F6 View filter".into(),
+        ]);
+        if self.is_pair() {
+            hints.push("F7 Swap sides".into());
+        }
+        hints.push("F8 Add both panes".into());
+        if paging {
+            hints.push("PgUp/PgDn Details".into());
+        }
+        hints
+    }
+
+    /// The selected record's place: the kind row, each target in full with its
+    /// preset, and the row of the view filter being typed.
+    fn place_lines(&self, cells: usize) -> Option<PlaceLines> {
+        let entry = self.selected_entry()?;
+        let pair = self.is_pair();
+        let kind = match entry.kind {
+            helm_api::FavoriteRecordKind::Pair => "Pair",
+            helm_api::FavoriteRecordKind::Folder => "Folder",
+        };
+        let mut detail = Vec::new();
+        for (index, side) in self.draft_sides.iter().enumerate() {
+            let label = match (pair, index) {
+                (false, _) => "Folder",
+                (true, 0) => "Left",
+                (true, _) => "Right",
+            };
+            let marker = if pair && index == self.focus {
+                "> "
+            } else {
+                "  "
+            };
+            let target = places::side_text(label, &side.path, None, &side.availability);
+            detail.extend(wrap_marked(marker, &target, cells));
+            let summary = places::preset_summary(side.view.as_ref());
+            let view = if summary.is_empty() {
+                "View: unchanged".to_string()
+            } else {
+                format!("View: {summary}")
+            };
+            detail.extend(wrap_marked("    ", &view, cells));
+        }
+        Some(PlaceLines {
+            kind: styled(format!("Kind: {kind}"), LineKind::Plain),
+            detail,
+            editing: self
+                .view_filter_input
+                .as_ref()
+                .map(|input| styled(format!("View filter: {input}_"), LineKind::Warning)),
+        })
+    }
+
+    /// The manager for a terminal `width` cells wide: details and hints wrap
+    /// rather than clip, the hints always keep their rows, and a place detail
+    /// taller than the viewport is paged.
+    pub(crate) fn styled_lines(&self, width: u16, height: u16) -> Vec<StyledLine> {
+        let cells = usize::from(width).max(8);
+        let height = usize::from(height);
         let mut lines = vec![
-            "Favorites manager".to_string(),
-            format!("Filter: {}", self.filter),
-            format!("Draft:{}", self.draft_name),
-            format!("Group:{}", self.group_name),
+            styled("Favorites manager", LineKind::Plain),
+            styled(format!("Filter: {}", self.filter), LineKind::Plain),
+            styled(format!("Draft:{}", self.draft_name), LineKind::Plain),
+            styled(format!("Group:{}", self.group_name), LineKind::Plain),
         ];
         if self.confirm_discard {
-            lines.push("Discard draft? y discards, n keeps editing".to_string());
+            lines.push(styled(
+                "Discard draft? y discards, n keeps editing",
+                LineKind::Plain,
+            ));
         }
-        if let Some(error) = &self.error {
-            lines.push(format!("Error: {error}"));
+        for text in self
+            .error
+            .iter()
+            .map(|error| format!("Error: {error}"))
+            .chain(
+                self.diagnostic
+                    .iter()
+                    .map(|diagnostic| format!("Store: {diagnostic}")),
+            )
+        {
+            lines.extend(
+                presentation::wrap(&text, cells)
+                    .into_iter()
+                    .map(|part| styled(part, LineKind::Warning)),
+            );
         }
-        if let Some(diagnostic) = &self.diagnostic {
-            lines.push(format!("Store: {diagnostic}"));
-        }
+        let mut entry_lines: Vec<(bool, StyledLine)> = Vec::new();
         if self.entries.is_empty() {
-            lines.push(if self.filter.trim().is_empty() {
-                "No favorites".to_string()
-            } else {
-                "No match".to_string()
-            });
+            entry_lines.push((
+                false,
+                styled(
+                    if self.filter.trim().is_empty() {
+                        "No favorites"
+                    } else {
+                        "No match"
+                    },
+                    LineKind::Plain,
+                ),
+            ));
         }
         for entry in &self.entries {
             let availability = self
@@ -680,16 +1493,93 @@ impl FavoritesManager {
                 .and_then(|id| self.groups.iter().find(|group| &group.id == id))
                 .map(|group| group.name.as_str())
                 .unwrap_or("");
-            lines.push(format!(
-                "Id:{} {} {} {}",
-                entry.id, entry.name, availability, group
+            let kind = if entry.kind == helm_api::FavoriteRecordKind::Pair {
+                " (pair)"
+            } else {
+                ""
+            };
+            let selected = self.selected.as_deref() == Some(entry.id.as_str());
+            entry_lines.push((
+                selected,
+                styled(
+                    format!(
+                        "Id:{} {}{kind} {} {}",
+                        entry.id, entry.name, availability, group
+                    ),
+                    if selected {
+                        LineKind::Selected
+                    } else {
+                        LineKind::Plain
+                    },
+                ),
             ));
         }
-        while lines.len() + 1 < usize::from(height) {
-            lines.push(String::new());
+        let place = self.place_lines(cells);
+        let fixed = place
+            .as_ref()
+            .map_or(0, |place| 1 + usize::from(place.editing.is_some()));
+        let detail_len = place.as_ref().map_or(0, |place| place.detail.len());
+        let left = |footer: usize| height.saturating_sub(footer + lines.len());
+        // The paging hint takes footer rows, so decide on it with those rows counted.
+        // One row is kept for the selected record whatever the detail needs.
+        let overflows = |footer: usize| detail_len > 0 && fixed + detail_len + 1 > left(footer);
+        let mut footer = places::wrap_items(&self.hints(false), cells);
+        if overflows(footer.len()) {
+            footer = places::wrap_items(&self.hints(true), cells);
         }
-        lines.push(MANAGER_HINT.to_string());
-        lines.truncate(usize::from(height));
+        self.detail_view.set((0, 0));
+        match place {
+            Some(place) if overflows(footer.len()) => {
+                let rows = left(footer.len()).saturating_sub(fixed + 2).max(1);
+                let (indicator, window) =
+                    detail_window(&place.detail, rows, self.detail_scroll, &self.detail_view);
+                lines.push(place.kind);
+                lines.push(indicator);
+                lines.extend(window);
+                lines.extend(place.editing);
+                lines.extend(
+                    entry_lines
+                        .into_iter()
+                        .filter(|(selected, _)| *selected)
+                        .map(|(_, line)| line),
+                );
+            }
+            place => {
+                if let Some(place) = place {
+                    lines.push(place.kind);
+                    lines.extend(place.detail);
+                    lines.extend(place.editing);
+                }
+                lines.extend(entry_lines.into_iter().map(|(_, line)| line));
+            }
+        }
+        lines.truncate(height.saturating_sub(footer.len()));
+        while lines.len() + footer.len() < height {
+            lines.push(styled("", LineKind::Plain));
+        }
+        lines.extend(footer.into_iter().map(|row| styled(row, LineKind::Muted)));
+        lines.truncate(height);
         lines
     }
+}
+
+/// The selected record's rows in the manager.
+struct PlaceLines {
+    kind: StyledLine,
+    detail: Vec<StyledLine>,
+    editing: Option<StyledLine>,
+}
+
+/// Wrapped text whose first row starts with `marker` and later rows are
+/// indented to match.
+fn wrap_marked(marker: &str, text: &str, cells: usize) -> Vec<StyledLine> {
+    let indent = " ".repeat(marker.len().max(4));
+    presentation::wrap(text, cells.saturating_sub(indent.len()).max(1))
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let prefix = if index == 0 { marker } else { indent.as_str() };
+            styled(format!("{prefix}{part}"), LineKind::Plain)
+        })
+        .collect()
 }

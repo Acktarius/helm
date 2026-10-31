@@ -36,8 +36,8 @@
 
 ## 6. TUI
 
-- [ ] 6.1 Extend the order-9 terminal picker and manager with pair rows, their three actions, group tabs with confirmation, Add both panes, preset fields and Undo open feedback, all through shared commands with visible hints that work in every terminal. Verify with cell or style snapshots, including a narrow resize that keeps the selected pair and its detail view.
-- [ ] 6.2 Extend the real-binary PTY loop: add a pair from both panes, set a newest-file preset, restart, open the pair, open a group, and run Undo open. Assert the target listings, tab strips, cursor and persisted records.
+- [x] 6.1 Extend the order-9 terminal picker and manager with pair rows, their three actions, group tabs with confirmation, Add both panes, preset fields and Undo open feedback, all through shared commands with visible hints that work in every terminal. Verify with cell or style snapshots, including a narrow resize that keeps the selected pair and its detail view.
+- [x] 6.2 Extend the real-binary PTY loop: add a pair from both panes, set a newest-file preset, restart, open the pair, open a group, and run Undo open. Assert the target listings, tab strips, cursor and persisted records.
 
 ## 7. Documentation and examples
 

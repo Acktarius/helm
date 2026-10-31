@@ -19,7 +19,8 @@ use crate::connections::{
     project_connections, ConnectionField, ConnectionLayout, ConnectionManagerState, NestedPrompt,
 };
 use crate::favorites::{
-    availability_label, favorites_query_len, FavoritesManager, FavoritesPicker,
+    availability_label, favorites_query_len, FavoritesManager, FavoritesPicker, GroupAsk, LineKind,
+    StyledLine,
 };
 use crate::find_controls::{CriteriaField, FindControls, FindPage, PreviewRequest};
 use crate::layout::{
@@ -28,6 +29,7 @@ use crate::layout::{
     ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
 };
 use crate::locations::LocationPickerState;
+use crate::places;
 
 #[cfg(test)]
 #[path = "parked_work_tests.rs"]
@@ -51,11 +53,16 @@ mod commands_screen_tests;
 #[path = "connection_dialogs.rs"]
 mod connection_dialogs;
 #[cfg(test)]
+#[path = "favorite_places_tui_tests.rs"]
+mod favorite_places_tui_tests;
+#[cfg(test)]
 #[path = "favorites_manager_tests.rs"]
 mod favorites_manager_tests;
 #[cfg(test)]
 #[path = "favorites_picker_tests.rs"]
 mod favorites_picker_tests;
+#[path = "place_actions.rs"]
+mod place_actions;
 #[cfg(test)]
 #[path = "quick_access_cells_tests.rs"]
 mod quick_access_cells_tests;
@@ -79,7 +86,7 @@ mod settings_screen_tests;
 #[cfg(test)]
 #[path = "visual_8_4.rs"]
 mod visual_8_4;
-use crate::help::{draw_help, HelpAction, HelpScreen};
+use crate::help::{draw_help, picker_scoped_rows, HelpAction, HelpScreen};
 use crate::mode::{
     confirm_delete_prompt, confirm_trash_prompt, confirmed_name_args, name_prompt_label,
     requires_name_prompt, JobPanelView, UiMode,
@@ -520,6 +527,9 @@ pub struct App {
     quick_menu: Option<QuickMenu>,
     folder_open: Option<quick_menu::PendingFolderOpen>,
     manager: Option<FavoritesManager>,
+    /// The latest pair, group or Undo open result, shown in the status line
+    /// until the next key (favorite-places 6.1).
+    place_notice: Option<String>,
     favorites_height: std::cell::Cell<u16>,
     folder_intent: u64,
     network_panes: std::cell::RefCell<[Option<network_routes::NetworkPane>; 2]>,
@@ -665,6 +675,7 @@ impl App {
             quick_menu: None,
             folder_open: None,
             manager: None,
+            place_notice: None,
             favorites_height: std::cell::Cell::new(24),
             folder_intent: 0,
             network_panes: std::cell::RefCell::new([None, None]),
@@ -1166,6 +1177,27 @@ impl App {
             return match result {
                 Ok(outcome) => self.record_outcome(outcome),
                 Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: places::place_error_text(&err)
+                        .unwrap_or_else(|| format_folder_error(&err)),
+                }),
+            };
+        }
+        if id == "hotlist.undo_open"
+            || (id == "hotlist.open_group" && args.get("group_id").is_some())
+        {
+            return match self.run_folder_command(&id, args, binding_chord) {
+                Ok(outcome) => self.record_outcome(outcome),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
+                    message: places::place_error_text(&err)
+                        .unwrap_or_else(|| format_folder_error(&err)),
+                }),
+            };
+        }
+        if id == "hotlist.open_group" {
+            // No group named (the palette): choose one in the picker.
+            return match self.open_favorites_picker() {
+                Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
+                Err(err) => self.record_outcome(FeedOutcome::Failed {
                     message: format_folder_error(&err),
                 }),
             };
@@ -1441,6 +1473,10 @@ impl App {
         if event.kind != crossterm::event::KeyEventKind::Press {
             return FeedOutcome::Ignored;
         }
+        // A group over the tab limit waits for y or n before anything else.
+        if let Some(outcome) = self.handle_truncation_key(event) {
+            return outcome;
+        }
         if event.code == KeyCode::Esc {
             self.pending_chords.clear();
             self.favorites = None;
@@ -1457,6 +1493,10 @@ impl App {
                 for (binding, action) in [
                     (keys.copy_here.as_deref(), "copy"),
                     (keys.move_here.as_deref(), "move"),
+                    (keys.pair_current_tabs.as_deref(), "pair_current"),
+                    (keys.pair_swapped.as_deref(), "pair_swapped"),
+                    (keys.add_both_panes.as_deref(), "add_both"),
+                    (keys.undo_open.as_deref(), "undo_open"),
                     (Some(keys.new_tab.as_str()), "new"),
                     (Some(keys.other.as_str()), "other"),
                     (Some(keys.open.as_str()), "open"),
@@ -1478,12 +1518,23 @@ impl App {
                 had_prefix.then_some("consumed")
             });
             match action {
+                Some("copy" | "move") if self.refuse_place_transfer() => {
+                    return FeedOutcome::Ignored
+                }
                 Some("copy") => {
                     return self.open_favorite_transfer(helm_api::TransferOperation::Copy)
                 }
                 Some("move") => {
                     return self.open_favorite_transfer(helm_api::TransferOperation::Move)
                 }
+                Some("pair_current") => {
+                    return self.open_selected_pair(helm_api::PairOpenMode::CurrentTabs, false)
+                }
+                Some("pair_swapped") => {
+                    return self.open_selected_pair(helm_api::PairOpenMode::NewTabs, true)
+                }
+                Some("add_both") => return self.add_both_panes_from_picker(),
+                Some("undo_open") => return self.undo_open_from_picker(),
                 Some("new") => return self.activate_favorite_selection(FolderOpenMode::NewTab),
                 Some("other") => return self.activate_favorite_selection(FolderOpenMode::Other),
                 Some("open") => return self.activate_favorite_selection(FolderOpenMode::Current),
@@ -1533,6 +1584,13 @@ impl App {
                 FeedOutcome::Ignored
             }
             KeyCode::F(2) => self.retarget_favorites(|picker| picker.cycle_source()),
+            // Page the detail of a pair too long for the viewport.
+            KeyCode::PageUp | KeyCode::PageDown => {
+                if let Some(picker) = self.favorites.as_mut() {
+                    picker.scroll_details(event.code == KeyCode::PageDown);
+                }
+                FeedOutcome::Ignored
+            }
             KeyCode::Backspace => self.retarget_favorites(|picker| picker.pop_char()),
             KeyCode::Enter => self.activate_favorite_selection(FolderOpenMode::Current),
             KeyCode::Char(ch)
@@ -1557,6 +1615,9 @@ impl App {
     }
 
     fn activate_favorite_selection(&mut self, mode: helm_api::FolderOpenMode) -> FeedOutcome {
+        if let Some(outcome) = self.activate_place_selection(mode) {
+            return outcome;
+        }
         let Some(activation) = self
             .favorites
             .as_ref()
@@ -1676,42 +1737,18 @@ impl App {
             }
         }
         self.poll_favorites_completion();
-        let (selected, mut lines) = {
+        let mut lines = {
             let Some(picker) = &self.favorites else {
                 return;
             };
-            (
-                picker.selected_id().map(str::to_string),
-                picker.lines(area.height),
-            )
+            picker.styled_lines(area.width, area.height)
         };
         if let Some(error) = &self.last_error {
-            if let Some(slot) = lines.iter_mut().find(|line| line.is_empty()) {
-                *slot = format!("Error: {error}");
+            if let Some(slot) = lines.iter_mut().find(|line| line.text.is_empty()) {
+                slot.text = format!("Error: {error}");
             }
         }
-        for (index, line) in lines.into_iter().enumerate() {
-            let y = area
-                .y
-                .saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
-            if y >= area.bottom() {
-                break;
-            }
-            let style = if selected
-                .as_ref()
-                .is_some_and(|id| line.starts_with(&format!("Id:{id} ")))
-            {
-                theme.cursor
-            } else if line.starts_with("Ctrl+") || line.starts_with("Rows:") {
-                theme.muted
-            } else {
-                theme.primary
-            };
-            frame.render_widget(
-                Paragraph::new(line).style(style),
-                Rect::new(area.x, y, area.width, 1),
-            );
-        }
+        draw_styled_lines(frame, area, lines, theme);
     }
 
     fn open_favorites_manager(&mut self) -> Result<(), ApiError> {
@@ -1998,6 +2035,26 @@ impl App {
                 _ => FeedOutcome::Ignored,
             };
         }
+        if self
+            .manager
+            .as_ref()
+            .is_some_and(FavoritesManager::editing_view_filter)
+        {
+            if let Some(manager) = self.manager.as_mut() {
+                match event.code {
+                    KeyCode::Enter => manager.commit_view_filter(),
+                    KeyCode::Esc => manager.cancel_view_filter(),
+                    KeyCode::Backspace => manager.pop_char(),
+                    KeyCode::Char(ch)
+                        if matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                    {
+                        manager.push_char(ch)
+                    }
+                    _ => {}
+                }
+            }
+            return FeedOutcome::Ignored;
+        }
         if event.modifiers.contains(KeyModifiers::CONTROL) {
             return match event.code {
                 KeyCode::Char('s' | 'S') => {
@@ -2067,6 +2124,50 @@ impl App {
                 FeedOutcome::Ignored
             }
             KeyCode::Delete => self.remove_selected_favorite(),
+            // Preset keys act on the focused target of the selected record.
+            KeyCode::F(2) => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.cycle_focus();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::F(3) => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.cycle_sort();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::F(4) => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.cycle_hidden();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::F(5) => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.toggle_newest_file();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::F(6) => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.begin_view_filter();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::F(7) => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.swap_sides();
+                }
+                FeedOutcome::Ignored
+            }
+            KeyCode::F(8) => self.add_both_panes_from_manager(),
+            KeyCode::PageUp | KeyCode::PageDown => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.scroll_details(event.code == KeyCode::PageDown);
+                }
+                FeedOutcome::Ignored
+            }
             KeyCode::Backspace => {
                 let filtering = self
                     .manager
@@ -2105,31 +2206,12 @@ impl App {
         let Some(manager) = &self.manager else {
             return;
         };
-        let selected = manager.selected_id().map(str::to_string);
-        for (index, line) in manager.lines(area.height).into_iter().enumerate() {
-            let y = area
-                .y
-                .saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
-            if y >= area.bottom() {
-                break;
-            }
-            let style = if selected
-                .as_ref()
-                .is_some_and(|id| line.starts_with(&format!("Id:{id} ")))
-            {
-                theme.cursor
-            } else if line.starts_with("Error:") || line.starts_with("Store:") {
-                theme.warning
-            } else if line.starts_with("Ctrl+") {
-                theme.muted
-            } else {
-                theme.primary
-            };
-            frame.render_widget(
-                Paragraph::new(line).style(style),
-                Rect::new(area.x, y, area.width, 1),
-            );
-        }
+        draw_styled_lines(
+            frame,
+            area,
+            manager.styled_lines(area.width, area.height),
+            theme,
+        );
     }
 
     fn open_palette(&mut self) -> Result<(), ApiError> {
@@ -2170,7 +2252,7 @@ impl App {
 
     fn open_help(&mut self) -> Result<(), ApiError> {
         self.dispatch_execute("ui.help_open", serde_json::Value::Null)?;
-        let commands = self.query_commands(&Query::Commands { query: None })?;
+        let commands = self.help_commands()?;
         let mut screen = HelpScreen::from_commands(commands);
         self.shell
             .with_workspace(|_, _, keymap| screen.update_delivery(keymap));
@@ -2179,6 +2261,26 @@ impl App {
         self.help_return = false;
         self.mode = UiMode::Help;
         Ok(())
+    }
+
+    /// The command catalog plus the picker-scoped actions, which are not
+    /// registry commands and so come from the effective scoped metadata.
+    fn help_commands(&self) -> Result<Vec<helm_api::CommandInfo>, ApiError> {
+        let mut commands = self.query_commands(&Query::Commands { query: None })?;
+        if let Some(bindings) = self.picker_bindings() {
+            commands.extend(picker_scoped_rows(&bindings));
+        }
+        Ok(commands)
+    }
+
+    /// The live picker-scoped binding metadata; cache-only.
+    fn picker_bindings(&self) -> Option<helm_api::FolderPickerBindings> {
+        self.shell.with_workspace(|ws, registry, keymap| {
+            match handle_query(Some(ws), registry, keymap, Query::FolderPickerBindings) {
+                Ok(QueryResult::FolderPickerBindings(bindings)) => Some(bindings),
+                _ => None,
+            }
+        })
     }
 
     fn help_body_rows(&self) -> usize {
@@ -2223,7 +2325,7 @@ impl App {
 
     fn refresh_help_catalog(&mut self) {
         let rows = self.help_body_rows();
-        match self.query_commands(&Query::Commands { query: None }) {
+        match self.help_commands() {
             Ok(commands) => {
                 if let Some(screen) = self.help.as_mut() {
                     screen.replace_commands(commands, rows);
@@ -2761,6 +2863,8 @@ impl App {
             UiMode::Normal => {}
         }
 
+        // A place result stays in the status line until the next key.
+        self.place_notice = None;
         if self.quick_view.is_some() && event.modifiers.is_empty() {
             if let Some(outcome) = self.handle_quick_view_key(event.code) {
                 return outcome;
@@ -11092,6 +11196,9 @@ impl App {
         if self.folder_open.is_some() {
             return Some(("Opening folder…".into(), theme.muted));
         }
+        if let Some(notice) = &self.place_notice {
+            return Some((notice.clone(), theme.muted));
+        }
         if !self.shell.writes_available() {
             let message = self
                 .shell
@@ -11188,6 +11295,29 @@ fn query_list_window(
 
 fn format_api_error(err: &ApiError) -> String {
     err.reason.clone()
+}
+
+/// One row per line, styled by kind; the picker and manager share it.
+fn draw_styled_lines(frame: &mut Frame, area: Rect, lines: Vec<StyledLine>, theme: &TuiTheme) {
+    for (index, line) in lines.into_iter().enumerate() {
+        let y = area
+            .y
+            .saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
+        if y >= area.bottom() {
+            break;
+        }
+        let style = match line.kind {
+            LineKind::Plain => theme.primary,
+            LineKind::Selected => theme.cursor,
+            LineKind::Muted => theme.muted,
+            LineKind::Warning => theme.warning,
+            LineKind::Failure => theme.failure,
+        };
+        frame.render_widget(
+            Paragraph::new(line.text).style(style),
+            Rect::new(area.x, y, area.width, 1),
+        );
+    }
 }
 
 fn format_typed_api_error(err: &ApiError) -> String {

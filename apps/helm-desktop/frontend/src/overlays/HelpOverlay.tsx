@@ -133,9 +133,17 @@ export function HelpOverlay(props: HelpOverlayProps) {
   const pickerRows = () => {
     const bindings = pickerBindings();
     if (!bindings) return [];
+    // Picker-scoped actions are not registry commands: each row is the effective
+    // scoped metadata, so a rebound action shows its key and an unbound one "No shortcut".
+    const scoped = (id: string, title: string, binding: string | null | undefined): CommandInfo =>
+      ({ id, title, bindings: binding ? [binding] : [], category: "Hotlist", description: null, args_schema: {} });
     const rows: CommandInfo[] = [
-      { id: "folders.copy_here", title: "Copy selection here", bindings: bindings.copy_here ? [bindings.copy_here] : [], category: "Hotlist", description: null, args_schema: {} },
-      { id: "folders.move_here", title: "Move selection here", bindings: bindings.move_here ? [bindings.move_here] : [], category: "Hotlist", description: null, args_schema: {} },
+      scoped("folders.copy_here", "Copy selection here", bindings.copy_here),
+      scoped("folders.move_here", "Move selection here", bindings.move_here),
+      scoped("folders.pair_current_tabs", "Open pair in current tabs", bindings.pair_current_tabs),
+      scoped("folders.pair_swapped", "Open pair swapped", bindings.pair_swapped),
+      scoped("folders.add_both_panes", "Add both panes as pair", bindings.add_both_panes),
+      scoped("folders.undo_open", "Undo open", bindings.undo_open),
     ];
     return projectHelp(rows, filters()).groups.flatMap(group => group.rows);
   };

@@ -21,6 +21,7 @@ mod locations;
 mod mode;
 #[allow(dead_code)]
 mod palette;
+mod places;
 mod presentation;
 mod queue;
 pub mod queue_dir;
