@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { CoreCommandGateway, type AddressedRefresh, type TransferIntent } from "./coreCommandGateway";
-import type { Command, PaneSide, WorkspaceSnapshot } from "./generated/api";
+import type { Command, PaneSide, QueryResult, WorkspaceSnapshot } from "./generated/api";
 
 it("preserves the supplied binding origin through the serialized gateway", async () => {
   const sent: Command[] = [];
@@ -13,6 +13,33 @@ it("preserves the supplied binding origin through the serialized gateway", async
     { Execute: { id: "hotlist.go", args: { id: "saved" } } },
   ]);
 });
+
+it("serializes Undo open behind the pair activation that created its receipt", async () => {
+  const sent: Command[] = [];
+  const opening = deferredReply();
+  const gateway = new CoreCommandGateway(async command => {
+    sent.push(command);
+    if (typeof command !== "string" && "Execute" in command && command.Execute.id === "hotlist.go") return opening.promise;
+    return { UndoOpen: { focus: "left", reactivated: [], tabs: [{ pane: "left", tab: 9, outcome: "closed" }] } };
+  });
+  const context = { source: { pane: "right" as const, tab: 17, route_generation: 3 }, other: { pane: "left" as const, tab: 2, route_generation: 8 } };
+  const go = gateway.execute("hotlist.go", { id: "pair-a", context, pair_mode: "current_tabs", swap: true });
+  const undo = gateway.execute("hotlist.undo_open");
+  await Promise.resolve(); await Promise.resolve();
+  expect(sent).toEqual([{ Execute: { id: "hotlist.go", args: { id: "pair-a", context, pair_mode: "current_tabs", swap: true } } }]);
+  opening.resolve({ PairOpen: { id: "pair-a", mode: "current_tabs", swapped: true, undo_available: true,
+    left: { pane: "right", outcome: { kind: "opened", tab: 9 } }, right: { pane: "left", outcome: { kind: "opened", tab: 10 } } } });
+  await go;
+  const undone = await undo;
+  expect(sent.at(-1)).toEqual({ Execute: { id: "hotlist.undo_open" } });
+  expect(sent).toHaveLength(2);
+  expect(undone).toEqual({ UndoOpen: { focus: "left", reactivated: [], tabs: [{ pane: "left", tab: 9, outcome: "closed" }] } });
+});
+function deferredReply() {
+  let resolve!: (value: QueryResult) => void;
+  const promise = new Promise<QueryResult>(yes => { resolve = yes; });
+  return { promise, resolve };
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

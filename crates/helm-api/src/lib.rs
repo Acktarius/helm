@@ -7803,6 +7803,7 @@ mod tests {
                         route_generation: 2,
                     }],
                     switch_tab: None,
+                    view: None,
                 }],
                 diagnostic: None,
                 more: false,

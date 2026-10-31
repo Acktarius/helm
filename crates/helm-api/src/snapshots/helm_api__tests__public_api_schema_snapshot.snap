@@ -9360,6 +9360,17 @@ expression: rendered
         },
         "target": {
           "$ref": "#/definitions/FavoriteTarget"
+        },
+        "view": {
+          "description": "The folder favorite's arrival preset, read from the favorites cache. Present only for a favorite row whose record has one; recent and open-tab rows that are not favorites never carry it.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteViewPreset"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

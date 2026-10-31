@@ -583,6 +583,11 @@ pub struct FolderSearchRow {
     pub recent: bool,
     pub existing_tabs: Vec<FolderExistingTab>,
     pub switch_tab: Option<FolderExistingTab>,
+    /// The folder favorite's arrival preset, read from the favorites cache.
+    /// Present only for a favorite row whose record has one; recent and
+    /// open-tab rows that are not favorites never carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<FavoriteViewPreset>,
 }
 
 /// One side of a stored pair as observed: which side it is, its display path,

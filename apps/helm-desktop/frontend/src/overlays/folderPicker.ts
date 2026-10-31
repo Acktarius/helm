@@ -3,9 +3,10 @@ import { execute } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
 import type {
   ApiError, FolderExistingTab, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderResolveArgs,
-  FolderSearchRow, FolderSearchSource, FolderSearchWindow, PaneSide,
+  FolderSearchPairRow, FolderSearchRow, FolderSearchSource, FolderSearchWindow, GroupNothingOpened, GroupOpenResult, PairOpenResult, PaneSide,
 } from "../generated/api";
 import { openFolder } from "./hotlist";
+import { errorKind, GROUP_TAB_LIMIT, groupExceedsLimit, openGroup, openPair, pairFailureText, type PairOptions } from "./places";
 
 export const FOLDER_SOURCES: readonly { id: FolderSearchSource; label: string }[] = [
   { id: "all", label: "All" }, { id: "favorites", label: "Favorites" },
@@ -46,6 +47,14 @@ export interface FolderPickerState {
   error: string | null;
   refusal: ApiError | null;
   progress: FolderOpenResult | null;
+  /** A pair or group activation is awaiting core; it has no abortable folder intent. */
+  openingPlace?: boolean;
+  /** The pair activation that core refused synchronously, kept for repair and retry. */
+  failedPair?: string | null;
+  /** Why a group opened nothing: each attempted entry's typed cause. */
+  groupFailure?: GroupNothingOpened | null;
+  /** A group larger than one activation opens, awaiting the user's confirmation. */
+  truncation?: { groupId: string; name: string; eligible: number; limit: number } | null;
 }
 
 /** Holds one bounded result window; query revisions and ranking belong to core. */
@@ -65,6 +74,13 @@ export class FolderPickerController {
   selected(): FolderSearchRow | null {
     return this.#state.page?.rows.find(row => row.id === this.#state.selectedId) ?? null;
   }
+  /** Pairs are a separate list; a pair is never read as a folder row. */
+  selectedPair(): FolderSearchPairRow | null {
+    return this.#state.page?.pairs?.find(pair => pair.id === this.#state.selectedId) ?? null;
+  }
+  #ids(page: FolderSearchWindow | null = this.#state.page): string[] {
+    return [...(page?.rows.map(row => row.id) ?? []), ...(page?.pairs?.map(pair => pair.id) ?? [])];
+  }
   #change(patch: Partial<FolderPickerState>): void {
     if (!this.#alive) return;
     this.#state = { ...this.#state, ...patch };
@@ -78,7 +94,7 @@ export class FolderPickerController {
     if (changed) this.#retry = null;
     const revision = offset > 0 && previous.text === text && previous.source === source
       ? previous.page?.revision : undefined;
-    this.#change({ text, source, loading: true, error: null, refusal: null, ...(changed ? { progress: null } : {}) });
+    this.#change({ text, source, loading: true, error: null, refusal: null, groupFailure: null, ...(changed ? { progress: null } : {}) });
     try {
       const result = await query({ FolderSearch: { query: { text, source, offset, len: 50, expected_revision: revision } } });
       if (!this.#alive || read !== this.#read) return;
@@ -86,9 +102,10 @@ export class FolderPickerController {
       const page = result.FolderSearch;
       const oldId = this.#state.selectedId;
       const retain = preserveSelection && oldId !== null;
+      const ids = this.#ids(page);
       const selectedId = retain
-        ? (page.rows.some(row => row.id === oldId) ? oldId : null)
-        : page.rows[0]?.id ?? null;
+        ? (ids.includes(oldId) ? oldId : null)
+        : ids[0] ?? null;
       this.#change({ page, selectedId, selectionMissing: retain && selectedId === null, loading: false });
     } catch (error) {
       if (read === this.#read) this.#change({ loading: false, error: error instanceof Error ? error.message : String(error) });
@@ -97,15 +114,15 @@ export class FolderPickerController {
 
   async refresh(): Promise<void> { await this.search(this.#state.text, this.#state.source, 0, true); }
   select(id: string): void {
-    if (this.#state.loading || this.#state.opening || !this.#state.page?.rows.some(row => row.id === id)) return;
+    if (this.#state.loading || this.#state.opening || !this.#ids().includes(id)) return;
     this.#retry = null;
-    this.#change({ selectedId: id, selectionMissing: false, error: null, refusal: null, progress: null });
+    this.#change({ selectedId: id, selectionMissing: false, error: null, refusal: null, progress: null, failedPair: null, groupFailure: null });
   }
   move(delta: number): void {
-    const rows = this.#state.page?.rows ?? [];
-    const index = rows.findIndex(row => row.id === this.#state.selectedId);
-    const row = rows[Math.max(0, Math.min(rows.length - 1, index + delta))];
-    if (row) this.select(row.id);
+    const ids = this.#ids();
+    const index = ids.indexOf(this.#state.selectedId ?? "");
+    const id = ids[Math.max(0, Math.min(ids.length - 1, index + delta))];
+    if (id) this.select(id);
   }
   cancelOpening(): void { this.#opening?.abort(); }
   dispose(): void {
@@ -138,6 +155,40 @@ export class FolderPickerController {
     } finally {
       this.#opening = null;
       this.#change({ opening: false });
+    }
+  }
+
+  /** Open the selected pair. A synchronous refusal keeps the picker, query and selection. */
+  async activatePair(options?: PairOptions): Promise<PairOpenResult | null> {
+    const pair = this.selectedPair();
+    if (!pair || this.#state.opening || this.#state.loading) return null;
+    return this.#place(() => openPair(pair.id, this.context, options), { pairId: pair.id, describe: error => pairFailureText(error, pair) });
+  }
+  /** Ask first when more entries are eligible than one activation opens. */
+  askGroupTruncation(group: { id: string; name: string; eligible: number }): void {
+    this.#change({ truncation: { groupId: group.id, name: group.name, eligible: group.eligible, limit: GROUP_TAB_LIMIT }, error: null, refusal: null });
+  }
+  cancelGroupTruncation(): void { this.#change({ truncation: null }); }
+  async activateGroup(groupId: string, acceptTruncation: boolean): Promise<GroupOpenResult | null> {
+    if (this.#state.opening || this.#state.loading) return null;
+    return this.#place(() => openGroup(groupId, this.context, acceptTruncation), { groupId });
+  }
+  async #place<T>(run: () => Promise<T>, own: { pairId?: string; groupId?: string; describe?: (error: unknown) => string }): Promise<T | null> {
+    this.#change({ opening: true, openingPlace: true, truncation: null, error: null, refusal: null, progress: null, failedPair: null, groupFailure: null });
+    try {
+      const receipt = await run();
+      return this.#alive ? receipt : null;
+    } catch (error) {
+      const limit = groupExceedsLimit(error);
+      if (limit && own.groupId) {
+        const group = this.#state.page?.groups?.find(group => group.id === own.groupId);
+        this.#change({ truncation: { groupId: own.groupId, name: group?.name ?? own.groupId, ...limit } });
+      } else this.#change({ error: own.describe?.(error) ?? (error instanceof Error ? error.message : String(error)),
+        refusal: error instanceof CoreError ? error.api : null, failedPair: own.pairId ?? null,
+        groupFailure: own.groupId ? errorKind(error, "GroupNothingOpened") as GroupNothingOpened | null : null });
+      return null;
+    } finally {
+      this.#change({ opening: false, openingPlace: false });
     }
   }
 

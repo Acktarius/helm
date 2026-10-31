@@ -87,6 +87,7 @@ impl Candidate {
                 recent: false,
                 existing_tabs: Vec::new(),
                 switch_tab: None,
+                view: None,
             },
         }
     }
@@ -665,6 +666,7 @@ impl Workspace {
                 row.path = entry.path;
                 row.target = entry.target;
                 row.favorite_id = Some(entry.id);
+                row.view = entry.view;
                 if row.switch_tab.is_none() {
                     row.quick_key = entry.quick_key;
                 }

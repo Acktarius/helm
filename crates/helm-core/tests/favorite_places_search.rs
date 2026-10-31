@@ -642,3 +642,70 @@ fn a_pair_without_a_side_and_a_group_never_resolve_to_a_destination() {
     assert_eq!(workspace_state(&fx.ws), before);
     assert_eq!(provider_calls(&fx), 0);
 }
+
+fn search_source(fx: &mut Fixture, source: FolderSearchSource) -> FolderSearchWindow {
+    fx.ws
+        .folder_search(FolderSearchArgs {
+            source,
+            ..Default::default()
+        })
+        .expect("search")
+}
+
+/// A folder favorite's row carries its arrival preset from the favorites
+/// cache; recent and open-tab rows carry none; no provider is touched.
+#[test]
+fn a_favorite_row_carries_its_preset_and_other_rows_do_not_with_no_provider_call() {
+    let mut fx = fixture();
+    let preset = newest_first();
+    let preset_id = mutate(
+        &fx,
+        FavoriteMutation::Add {
+            record: FavoriteRecord {
+                place: FavoritePlace::Folder(FavoritePlaceTarget {
+                    target: local(CAMERA),
+                    view: Some(preset.clone()),
+                }),
+                ..FavoriteRecord::folder("", "With preset", local(CAMERA))
+            },
+        },
+    );
+    let plain_id = add_folder(&fx, "Plain", local(PHOTOS), None);
+    // A visited folder that is not a favorite is a recent row.
+    fx.ws
+        .navigate(PaneSide::Left, path("/right"))
+        .expect("navigate");
+    let session = fx
+        .ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !session.is_complete() && Instant::now() < until {
+        std::thread::yield_now();
+    }
+    refresh(&mut fx);
+    count_provider_calls(&fx);
+
+    let favorites = search_source(&mut fx, FolderSearchSource::Favorites);
+    let by_id = |id: &str| {
+        favorites
+            .rows
+            .iter()
+            .find(|row| row.favorite_id.as_deref() == Some(id))
+            .expect("favorite row")
+    };
+    assert_eq!(by_id(&preset_id).view, Some(preset));
+    assert_eq!(by_id(&plain_id).view, None, "no preset means no view");
+
+    let recent = search_source(&mut fx, FolderSearchSource::Recent);
+    assert!(recent.total >= 1);
+    assert!(recent.rows.iter().all(|row| row.favorite_id.is_none()));
+    assert!(recent.rows.iter().all(|row| row.view.is_none()));
+    let tabs = search_source(&mut fx, FolderSearchSource::OpenTabs);
+    assert!(tabs.total >= 1);
+    assert!(tabs.rows.iter().all(|row| row.view.is_none()));
+    assert_eq!(provider_calls(&fx), 0, "search touches no provider");
+}

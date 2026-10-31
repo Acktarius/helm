@@ -29,10 +29,10 @@
 
 ## 5. Desktop
 
-- [ ] 5.1 Extend the Favorites picker: pair rows with Left and Right targets and preset summaries; Open, Open in current tabs and Open swapped; group Open-as-tabs with the eligible count and a truncation confirmation above 16; Add both panes as pair; accessible names for kind, sides and presets. Verify with component tests and the gateway argument tests.
-- [ ] 5.2 Extend the manager: Folder or Pair kind, left and right targets with Swap sides, a per-target View preset section, 8b's Save/Cancel, draft protection, revision conflicts and field-local errors. Verify that component tests keep a draft after an invalid filter or a failed save.
-- [ ] 5.3 Add outcome feedback for failed, skipped, pending and reused results, and Undo open. On a synchronous pair failure, keep the picker and query and name the side. Verify with component tests and a gateway test that runs Undo open.
-- [ ] 5.4 Add native acceptance through the existing desktop harness (Playwright on Linux, the CDP route on Windows where recorded). Cover pair activation from the toolbar and the keyboard, group tabs, a newest-file preset after restart, and Undo open. Assert active tab paths, listings, the prior tabs and marks, sort and filter chrome, and the cursor. Record platform coverage honestly.
+- [x] 5.1 Extend the Favorites picker: pair rows with Left and Right targets and preset summaries; Open, Open in current tabs and Open swapped; group Open-as-tabs with the eligible count and a truncation confirmation above 16; Add both panes as pair; accessible names for kind, sides and presets. Verify with component tests and the gateway argument tests.
+- [x] 5.2 Extend the manager: Folder or Pair kind, left and right targets with Swap sides, a per-target View preset section, 8b's Save/Cancel, draft protection, revision conflicts and field-local errors. Verify that component tests keep a draft after an invalid filter or a failed save.
+- [x] 5.3 Add outcome feedback for failed, skipped, pending and reused results, and Undo open. On a synchronous pair failure, keep the picker and query and name the side. Verify with component tests and a gateway test that runs Undo open.
+- [x] 5.4 Add native acceptance through the existing desktop harness (Playwright on Linux, the CDP route on Windows where recorded). Cover pair activation from the toolbar and the keyboard, group tabs, a newest-file preset after restart, and Undo open. Assert active tab paths, listings, the prior tabs and marks, sort and filter chrome, and the cursor. Record platform coverage honestly.
 
 ## 6. TUI
 

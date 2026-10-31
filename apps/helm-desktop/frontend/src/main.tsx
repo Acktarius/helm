@@ -93,6 +93,8 @@ import { HotlistOverlay } from "./overlays/HotlistOverlay";
 import { FavoritesQuickMenu } from "./overlays/FavoritesQuickMenu";
 import { FavoriteChordFeedback, type FavoriteChordFailure, type FavoriteChordProgress } from "./overlays/FavoriteChordFeedback";
 import { finishFavoriteChordOpen } from "./overlays/favoriteChordCompletion";
+import { placeFeedback } from "./overlays/placeFeedback";
+import { PlaceFeedback } from "./overlays/PlaceFeedbackView";
 import { shouldSuppressChords } from "./overlays/suppress";
 import { LocationsOverlay } from "./overlays/LocationsOverlay";
 import { AddNetworkLocationOverlay } from "./overlays/AddNetworkLocationOverlay";
@@ -1396,6 +1398,7 @@ function App(props: AppProps) {
     onFolderOpenProgress: (result, args) => {
       setFavoriteChordProgress(result ? { result, args } : undefined);
     },
+    onPlaceResult: result => { void placeFeedback.fromResult(result); },
     // The active pane's visible row count is the page PgUp/PgDn move by;
     // the panel owning that pane measures it (`panel/viewports.ts`).
     pageRows: (pane) => pageRows(pane ?? resolveActiveSide()),
@@ -4417,7 +4420,8 @@ function App(props: AppProps) {
    * `ui.settings_open`) behave identically to invoking them from the palette.
    */
   const routeShellActivation = createShellCommandActivator({
-    execute,
+    // A palette or chrome pick of a place command shows its outcome like the picker does.
+    execute: async id => { const result = await execute(id); void placeFeedback.fromResult(result); return result; },
     activeTab: activeTabId,
     confirmDelete: confirmDeleteGate,
     onExecuted: handleExecutedCommand,
@@ -6016,6 +6020,7 @@ function App(props: AppProps) {
           <span class="statusbar__pending">{pending().join(", ")}, …</span>
         </Show>
         <Show when={message()}>{(text) => <span class="statusbar__error">{text()}</span>}</Show>
+        <PlaceFeedback onUndone={() => void Promise.resolve(refetch()).then(() => focusPaneRows(resolveActiveSide()))} />
         <FavoriteChordFeedback failure={favoriteChordFailure()} progress={favoriteChordProgress()}
           onRegistryChange={() => void refetchCommands()} onRepaired={id => {
             if (favoriteChordFailure()?.args.id === id) { setFavoriteChordFailure(undefined); setMessage(null); }

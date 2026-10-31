@@ -2,7 +2,7 @@ import { createEffect, createResource, createSignal, For, onCleanup, onMount, Sh
 import { query } from "../api";
 import { coreCommands, execute } from "../coreCommandGateway";
 import { onFavoritesInvalidated } from "../events";
-import type { FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderDestinationInput, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, HotlistWindow, PaneSide, ResolvedFolderDestination, TransferOperation } from "../generated/api";
+import type { FavoriteGroupSummary, FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderDestinationInput, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, HotlistWindow, PaneSide, PlaceAvailability, ResolvedFolderDestination, TransferOperation } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { AddNetworkLocationOverlay } from "./AddNetworkLocationOverlay";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
@@ -17,6 +17,9 @@ import { loadFolderConnectionOptions } from "./folderConnectionOptions";
 import { loadPaletteCommands } from "./palette";
 import { pickerDestination, pickerFileSource } from "./pickerTransfer";
 import { loadPickerBindings, PickerTransferKeys } from "./pickerBindings";
+import { placeFeedback, type PlaceFeedbackModel } from "./placeFeedback";
+import { PlaceOutcome } from "./PlaceFeedbackView";
+import { bothPanesFailure, GROUP_TAB_LIMIT, groupOpenLabel, hasMorePages, loadPlaceAvailability, needsPager, pagerSummary, PAIR_MENU_ACTIONS, pairDestinations, pairRowLabel, paneName, presetSummary, unavailableReason, availabilityNote, type PairOptions } from "./places";
 import { chordFromEvent } from "../keys/chord";
 import "../styles/favorites.css";
 
@@ -67,6 +70,8 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   const [transferReason, setTransferReason] = createSignal<string | null>("Checking selection and destination…");
   let transferRead = 0;
   const [binding, setBinding] = createSignal("");
+  const [failure, setFailure] = createSignal<PlaceFeedbackModel | null>(null);
+  const [availability, setAvailability] = createSignal<PlaceAvailability | null>(null);
   const completionIntent = "favorite-complete-" + crypto.randomUUID();
   let completionIssued = false, pathRead = 0, confirmed = false, alive = true, composing = false;
   let controller: FolderPickerController | undefined;
@@ -82,7 +87,14 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     : (state().selectedId ? optionId(state().selectedId!) : undefined);
   const busy = () => state().opening || saving() || transferPending() || transferOpen();
   const bindings = () => liveBindings() ?? state().page?.bindings;
-  const canOpen = () => !busy() && !state().loading && !!context() && (explicit() ? !!selectedDestination() : !!controller?.selected());
+  const selectedPair = () => { state(); return explicit() ? null : controller?.selectedPair() ?? null; };
+  const canOpen = () => !busy() && !state().loading && !!context() && (explicit() ? !!selectedDestination() : !!controller?.selected() || !!selectedPair());
+  const addReason = () => unavailableReason(availability()?.add_both_panes);
+  const visibleGroups = () => {
+    const page = state().page, needle = text().trim().toLowerCase();
+    if (explicit() || !page || (page.source !== "all" && page.source !== "favorites")) return [];
+    return (page.groups ?? []).filter(group => !needle || group.name.toLowerCase().includes(needle));
+  };
 
   function transferTarget(): FolderDestinationInput | null {
     const page = state().page, row = selectedRow();
@@ -97,6 +109,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     const captured = context(), target = transferTarget(), loading = state().loading;
     const read = ++transferRead;
     setTransferReason("Checking selection and destination…");
+    if (selectedPair()) { setTransferReason("Copy and Move need one folder; a pair has two."); return; }
     if (!captured || !target || loading) return;
     const current = () => alive && read === transferRead;
     void coreCommands.capture(async () => {
@@ -196,6 +209,8 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     } catch (error) {
       if (alive) { setCurrentDraft(null); setCurrentError(error instanceof Error ? error.message : String(error)); }
     }
+    try { const places = await loadPlaceAvailability(); if (alive) setAvailability(places); }
+    catch { if (alive) setAvailability(null); } // Core stays the validator when the cache-only read is unavailable.
   }
 
   async function input(value: string) {
@@ -238,9 +253,51 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   async function activate(mode?: FolderOpenMode) {
     if (!canOpen() || !controller) return;
     setMenu(false); setActionError(null);
+    if (selectedPair()) { await activatePair(); return; }
     const destination = explicit() ? { target: selectedDestination()!.target } : undefined;
     const result = await controller.activate(mode ?? props.initialMode, destination);
     if (result && alive && dialog?.open) { confirmed = true; close(); }
+  }
+  // The outcome outlives the picker: the shell shows it, with Undo open, once this dialog has closed.
+  function finishPlace() {
+    if (alive && dialog?.open) { confirmed = true; close(); }
+  }
+  async function activatePair(options?: PairOptions) {
+    const row = selectedPair();
+    if (!row || !canOpen() || !controller) return;
+    setMenu(false); setActionError(null);
+    const result = await controller.activatePair(options);
+    if (!result) return;
+    void placeFeedback.showPair(result, { name: row.name, paths: { left: row.left.path, right: row.right.path } });
+    finishPlace();
+  }
+  async function runGroup(groupId: string, acceptTruncation: boolean) {
+    if (!controller) return;
+    setFailure(null);
+    const name = state().page?.groups?.find(group => group.id === groupId)?.name;
+    const result = await controller.activateGroup(groupId, acceptTruncation);
+    if (result) { void placeFeedback.showGroup(result, name); finishPlace(); return; }
+    const detail = state().groupFailure;
+    if (detail && alive) setFailure(await placeFeedback.describeGroupResult(detail, name));
+    search?.focus();
+  }
+  function openGroupAsTabs(group: FavoriteGroupSummary) {
+    if (busy() || !controller) return;
+    setMenu(false); setActionError(null);
+    if (group.eligible > GROUP_TAB_LIMIT) controller.askGroupTruncation(group); else void runGroup(group.id, false);
+  }
+  async function addBothPanes() {
+    const captured = context();
+    if (busy() || !captured || !store()?.mutations_available) return;
+    setSaving(true); setActionError(null);
+    try {
+      const result = await execute("hotlist.add", { both_panes: captured, expected_revision: state().page?.store_revision });
+      if (!result || !("FavoriteMutation" in result)) throw new Error("expected a persisted favorite result");
+      if (!alive) return;
+      setFeedback(result.FavoriteMutation);
+      await controller?.refresh(); await refreshCurrent();
+    } catch (error) { if (alive) setActionError(bothPanesFailure(error)); }
+    finally { if (alive) setSaving(false); }
   }
   async function addCurrent() {
     if (busy() || !context()) return;
@@ -328,6 +385,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d" && binding().includes("Ctrl+D")) {
       event.preventDefault(); close(); return;
     }
+    if (event.key === "Escape" && state().truncation) { event.preventDefault(); controller?.cancelGroupTruncation(); search?.focus(); return; }
     if (event.key === "Escape") { transferKeys.reset(); event.preventDefault(); if (menu()) { setMenu(false); search?.focus(); } else close(); return; }
     const chord = chordFromEvent(event) ?? "";
     if (/^[1-9]$/.test(event.key) && chord === bindings()?.quick_key_modifier + "+" + event.key) {
@@ -377,17 +435,30 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
         <Show when={context.error}><p class="shell-overlay__error" role="alert">{String(context.error)}</p></Show>
         <Show when={state().page?.diagnostic}><p class="shell-overlay__error" role="alert">{state().page?.diagnostic}</p></Show>
         <ul id="favorites-results" role="listbox" aria-label="Folder results">
-          <Show when={explicit()} fallback={<For each={state().page?.rows ?? []}>{row =>
+          <Show when={explicit()} fallback={<><For each={state().page?.rows ?? []}>{row =>
             <li id={optionId(row.id)} role="option" aria-selected={row.id === state().selectedId} class="favorites-picker__row"
               classList={{ "favorites-picker__row--selected": row.id === state().selectedId }} title={row.path}
-              aria-label={[row.name, row.path, folderRowSources(row), folderRowAction(row, context()?.source.pane)].join(", ")}
+              aria-label={[row.name, row.path, folderRowSources(row), folderRowAction(row, context()?.source.pane), presetSummary(row.view)].filter(Boolean).join(", ")}
               onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(row.id); void activate(); }}>
               <Glyph path={row.favorite_id ? phosphorPaths.star : phosphorPaths.dir} />
-              <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path">{folderDisplayPath(row.path)}</span></span>
+              <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path">{folderDisplayPath(row.path)}</span>
+                <Show when={presetSummary(row.view)}>{summary => <span class="favorites-picker__preset">{summary()}</span>}</Show></span>
               <span class="favorites-picker__badges">{row.group ? row.group + " · " : ""}{folderRowSources(row)}
                 <Show when={row.quick_key}><kbd>{bindings()?.quick_key_modifier}+{row.quick_key}</kbd></Show><Show when={row.switch_tab}><span>{folderRowAction(row)}</span></Show></span>
             </li>
-          }</For>}>
+          }</For>
+          <For each={state().page?.pairs ?? []}>{pair =>
+            <li id={optionId(pair.id)} role="option" aria-selected={pair.id === state().selectedId} class="favorites-picker__row favorites-picker__row--pair"
+              classList={{ "favorites-picker__row--selected": pair.id === state().selectedId }} title={pairDestinations(pair, false)} aria-label={pairRowLabel(pair)}
+              onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(pair.id); void activate(); }}>
+              <Glyph path={phosphorPaths.columns} />
+              <span class="favorites-picker__identity"><span class="favorites-picker__name">{pair.name}</span>
+                <For each={[pair.left, pair.right]}>{sideRow => <span class="favorites-picker__path">
+                  <span class="favorites-picker__side">{sideRow.side === "left" ? "Left" : "Right"}</span> {folderDisplayPath(sideRow.path)}
+                  <Show when={[presetSummary(sideRow.view), availabilityNote(sideRow.availability)].filter(Boolean).join(" · ")}>{detail => <span class="favorites-picker__preset"> {detail()}</span>}</Show></span>}</For></span>
+              <span class="favorites-picker__badges">{pair.group ? pair.group + " · " : ""}Pair</span>
+            </li>
+          }</For></>}>
             <Show when={path()}>{destination => <li id={optionId("path")} role="option" aria-selected={pathIndex() === -1}
               class="favorites-picker__row" classList={{ "favorites-picker__row--selected": pathIndex() === -1 }}
               aria-label={"Open path, " + destination().path} onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(-1); void activate(); }}>
@@ -400,7 +471,22 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             </li>}</For>
           </Show>
         </ul>
-        <Show when={!explicit() && !state().loading && (state().page?.rows.length ?? 0) === 0}><p class="favorites-picker__empty">
+        <Show when={visibleGroups().length}><section class="favorites-picker__groups" aria-label="Favorite groups">
+          <For each={visibleGroups()}>{group => <div class="favorites-picker__group">
+            <span class="favorites-picker__identity"><span class="favorites-picker__name">{group.name}</span>
+              <span class="favorites-picker__path">{group.eligible} {group.eligible === 1 ? "folder" : "folders"}{group.pairs ? " · " + group.pairs + (group.pairs === 1 ? " pair (opens from its own row)" : " pairs (open from their own rows)") : ""}</span></span>
+            <button type="button" class="shell-overlay__btn" aria-label={groupOpenLabel(group, context()?.source.pane ?? "left")}
+              disabled={busy() || !context() || group.eligible === 0} title={group.eligible === 0 ? "This group has no single-folder favorites to open." : undefined}
+              onClick={() => openGroupAsTabs(group)}>Open group as tabs ({group.eligible})</button>
+          </div>}</For></section></Show>
+        <Show when={state().groupFailure ? failure() : null}>{model => <div class="favorites-picker__failure" role="alert" data-testid="place-failure">
+          <PlaceOutcome model={model()} onConnection={() => {}} /></div>}</Show>
+        <Show when={state().truncation}>{ask => <div class="favorites-picker__confirm" role="alertdialog" aria-modal="false" aria-label="Open group as tabs">
+          <p>Only the first {ask().limit} of {ask().eligible} folders in {ask().name} will open as tabs in the {paneName(context()?.source.pane ?? "left")}.</p>
+          <button type="button" class="shell-overlay__btn shell-overlay__btn--primary" disabled={busy()} ref={element => queueMicrotask(() => element.focus())} onClick={() => void runGroup(ask().groupId, true)}>Open first {ask().limit}</button>
+          <button type="button" class="shell-overlay__btn" onClick={() => { controller?.cancelGroupTruncation(); search?.focus(); }}>Cancel</button>
+        </div>}</Show>
+        <Show when={!explicit() && !state().loading && (state().page?.rows.length ?? 0) + (state().page?.pairs?.length ?? 0) === 0}><p class="favorites-picker__empty">
           {text() ? "No matching folders. Try another search or enter a full path." : state().source === "recent" ? "No recent folders this session." : state().source === "open_tabs" ? "No folder tabs are open." : "No favorites yet. Add this folder, or enter a path above."}</p></Show>
         <Show when={state().selectionMissing}><p class="favorites-picker__status" role="status">The selected folder is no longer available. Choose another result.</p></Show>
         <Show when={completion()?.incomplete}><p class="favorites-picker__status" role="status">More folders may match. Type more of the name to narrow completion.</p></Show>
@@ -410,8 +496,8 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             onClick={() => void saveFavorite(pendingFavorite()!)}>Retry saving favorite</button></Show>
           <Show when={unsavedFavorite()}><button type="button" class="favorites-picker__link" onClick={() => setManager({ draft: unsavedFavorite()! })}>Choose saved connection</button></Show>
           <Show when={state().progress?.connection_attempt != null}><button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void signIn()}>Connection options…</button></Show>
-          <Show when={state().refusal}><button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void retryOpen()}>Retry opening</button>
-            <Show when={selectedRow()?.favorite_id}><button type="button" class="favorites-picker__link" onClick={() => void manage(selectedRow()!.favorite_id!)}>Repair favorite…</button></Show>
+          <Show when={state().refusal}><Show when={!state().failedPair}><button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void retryOpen()}>Retry opening</button></Show>
+            <Show when={state().failedPair ?? selectedRow()?.favorite_id}>{id => <button type="button" class="favorites-picker__link" onClick={() => void manage(id())}>Repair favorite…</button>}</Show>
           </Show></p></Show>
       </div>
       <footer ref={footer} class="favorites-picker__footer">
@@ -421,22 +507,27 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
         <Show when={!feedback() && currentDraft()?.saved_id}><p class="favorites-picker__feedback" role="status">Current folder is saved.
           <button type="button" class="favorites-picker__link" onClick={() => void manage(currentDraft()!.saved_id!)}>Edit</button></p></Show>
         <Show when={currentError()}><p class="favorites-picker__status" role="status">{currentError()}</p></Show>
-        <Show when={state().opening}><p class="favorites-picker__status" role="status">Opening folder…
-          <button type="button" class="favorites-picker__link" onClick={() => controller?.cancelOpening()}>Cancel opening</button></p></Show>
-        <Show when={!explicit() && state().page && state().page!.total > 50}><div class="favorites-picker__paging">
+        <Show when={state().opening}><p class="favorites-picker__status" role="status">{state().openingPlace ? "Opening…" : "Opening folder…"}
+          <Show when={!state().openingPlace}><button type="button" class="favorites-picker__link" onClick={() => controller?.cancelOpening()}>Cancel opening</button></Show></p></Show>
+        <Show when={!explicit() && state().page && needsPager(state().page!, 50)}><div class="favorites-picker__paging">
           <button type="button" disabled={busy() || state().loading || !state().page?.offset} onClick={() => void controller?.search(text(), state().source, Math.max(0, state().page!.offset - 50))}>Previous</button>
-          <span>{state().page!.offset + 1}–{state().page!.offset + state().page!.rows.length} of {state().page!.total}</span>
-          <button type="button" disabled={busy() || state().loading || !state().page?.more} onClick={() => void controller?.search(text(), state().source, state().page!.offset + 50)}>Next</button></div></Show>
+          <span>{pagerSummary(state().page!)}</span>
+          <button type="button" disabled={busy() || state().loading || !hasMorePages(state().page!)} onClick={() => void controller?.search(text(), state().source, state().page!.offset + 50)}>Next</button></div></Show>
         <Show when={explicit() ? selectedDestination()?.path : selectedRow()?.path}>{full =>
           <p class="favorites-picker__full-path" tabIndex={0} aria-label="Selected full path">{full()}</p>}</Show>
+        <Show when={selectedPair()}>{pair =>
+          <p class="favorites-picker__full-path" tabIndex={0} aria-label="Pair destinations">{pairDestinations(pair(), false)}</p>}</Show>
         <div class="favorites-picker__actions">
           <button type="button" class="shell-overlay__btn" disabled={busy() || !context() || !currentDraft() || !store()?.mutations_available} onClick={() => void addCurrent()}>Add current folder</button>
+          <button type="button" class="shell-overlay__btn" disabled={busy() || !context() || !store()?.mutations_available || addReason() !== null}
+            aria-describedby={addReason() ? "place-add-reason" : undefined} onClick={() => void addBothPanes()}>Add both panes as pair</button>
           <button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void manage()}>Manage favorites</button>
           <span class="favorites-picker__open"><button type="button" class="shell-overlay__btn shell-overlay__btn--primary" disabled={!canOpen()} onClick={() => void activate()}>
             {selectedRow()?.switch_tab && !explicit() ? "Switch to tab" : "Open"}</button>
             <button type="button" class="shell-overlay__btn" aria-label="More folder actions" aria-expanded={menu()} disabled={busy() || !context()}
               onClick={() => setMenu(open => !open)}><Glyph path={phosphorPaths.caretDown} /></button></span>
         </div>
+        <Show when={addReason()}><p id="place-add-reason" class="favorites-picker__status" role="status">{addReason()}</p></Show>
         <Show when={menu()}><div ref={menuElement} class="favorites-picker__menu" aria-label="Folder actions">
           <For each={[["Copy", "Copy selection here…"], ["Move", "Move selection here…"]] as const}>{([operation, label]) =>
             <button type="button" disabled={busy() || state().loading || !!transferReason()} title={transferReason() ?? undefined}
@@ -444,10 +535,14 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
               onClick={() => void transferHere(operation)}>{label} ({context()?.source.pane} pane)
               <Show when={operation === "Copy" ? bindings()?.copy_here : bindings()?.move_here}>{key => <> <kbd>{key()}</kbd></>}</Show></button>}</For>
           <Show when={transferReason()}><p id="picker-transfer-reason" class="favorites-picker__status" role="status">{transferReason()}</p></Show>
-          <For each={[["new_tab", "New tab"], ["other", "Other pane"], ["other_new_tab", "New tab in other pane"]] as const}>{([mode, label]) =>
-            <button type="button" disabled={!canOpen()} onClick={() => void activate(mode)}>{label}</button>}</For>
-          <Show when={!explicit() && selectedRow()?.existing_tabs.length}><button type="button" disabled={!canOpen()} onClick={() => void activate("switch_tab")}>Switch to existing tab</button></Show>
-          <button type="button" disabled={!canOpen()} onClick={() => void copyPath()}>Copy path</button>
+          <Show when={selectedPair()} fallback={<>
+            <For each={[["new_tab", "New tab"], ["other", "Other pane"], ["other_new_tab", "New tab in other pane"]] as const}>{([mode, label]) =>
+              <button type="button" disabled={!canOpen()} onClick={() => void activate(mode)}>{label}</button>}</For>
+            <Show when={!explicit() && selectedRow()?.existing_tabs.length}><button type="button" disabled={!canOpen()} onClick={() => void activate("switch_tab")}>Switch to existing tab</button></Show>
+            <button type="button" disabled={!canOpen()} onClick={() => void copyPath()}>Copy path</button></>}>
+            {pair => <For each={PAIR_MENU_ACTIONS}>{item => <button type="button" disabled={!canOpen()} aria-label={item.label + ", " + pairDestinations(pair(), item.options.swap)}
+              onClick={() => void activatePair(item.options)}>{item.label}<span class="favorites-picker__menu-detail"> {pairDestinations(pair(), item.options.swap)}</span></button>}</For>}
+          </Show>
           <button type="button" onClick={() => void controller?.clearRecent()}>Clear recent folders</button>
           <button type="button" onClick={() => { close(); props.onLocations?.(context()!.source.pane); }}>Locations…</button>
           <button type="button" onClick={() => { void execute("hotlist.refresh").then(async () => { await controller?.refresh(); await refreshCurrent(); }).catch(error => setActionError(String(error))); }}>Reload favorites</button>

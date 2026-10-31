@@ -1,12 +1,12 @@
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { onFavoritesInvalidated } from "../events";
-import type { ConnectionInfo, FavoriteGroup, FolderOpenContext } from "../generated/api";
+import type { ConnectionInfo, FavoriteGroup, FolderOpenContext, HotlistEntry } from "../generated/api";
 import type { FavoriteMutationResult } from "../generated/api";
 import { closeShellDialog } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
 import { folderDisplayPath } from "./folderPicker";
-import { FavoritesManagerController, groupMove, type FavoriteDraft, type FavoritesManagerState } from "./favoritesManager";
+import { FavoritesManagerController, groupMove, placeErrorPart, type FavoriteDraft, type FavoriteSideDraft, type FavoritesManagerState, type ViewDraft } from "./favoritesManager";
 import { FavoriteShortcutField } from "./FavoriteShortcutField";
 
 export interface FavoritesManagerOverlayProps {
@@ -105,14 +105,17 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
             onInput={event => { setFilter(event.currentTarget.value); void controller.search(event.currentTarget.value); }} />
           <ul id="favorite-manager-list" role="listbox" aria-label="Saved favorites">
             <For each={state().page?.entries ?? []}>{row => <li id={"manager-favorite-" + row.id} class="favorites-picker__row" role="option"
-              aria-label={row.name + ", " + row.path}
+              aria-label={rowLabel(row)}
               aria-selected={row.id === state().original?.id} classList={{ "favorites-picker__row--selected": row.id === state().original?.id }}
-              draggable={editable() && !state().dirty} title={row.path} onClick={() => void controller.select(row.id)}
+              draggable={editable() && !state().dirty} title={row.kind === "pair" && row.pair ? row.pair.left.path + " → " + row.pair.right.path : row.path} onClick={() => void controller.select(row.id)}
               onDragStart={event => { dragged = row.id; event.dataTransfer?.setData("text/plain", dragged); }}
               onDragOver={event => { if (dragged && dragged !== row.id) event.preventDefault(); }}
               onDrop={event => { event.preventDefault(); if (dragged && dragged !== row.id) void controller.reorder(dragged, row.id); dragged = null; }}
               onDragEnd={() => { dragged = null; }}>
-              <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path">{folderDisplayPath(row.path)}</span></span>
+              <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span>
+                <Show when={row.kind === "pair" ? row.pair : null} fallback={<span class="favorites-picker__path">{folderDisplayPath(row.path)}</span>}>{sides => <>
+                  <span class="favorites-picker__path"><span class="favorites-picker__side">Left</span> {folderDisplayPath(sides().left.path)}</span>
+                  <span class="favorites-picker__path"><span class="favorites-picker__side">Right</span> {folderDisplayPath(sides().right.path)}</span></>}</Show></span>
             </li>}</For>
           </ul>
           <Show when={state().page?.entries.length === 0}><p class="favorites-picker__empty">{filter() ? "No matching favorites." : "No favorites saved yet."}</p></Show>
@@ -129,28 +132,24 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
             <fieldset disabled={!editable()} class="favorites-manager__fields">
               <label for="favorite-name">Name<input id="favorite-name" data-testid="favorite-name" value={draft().name} aria-invalid={errorFor("name")}
                 aria-describedby={errorFor("name") ? "favorite-manager-error" : undefined} onInput={event => edit("name", event.currentTarget.value)} /></label>
-              <label for="favorite-target-kind">Folder type<select id="favorite-target-kind" value={draft().targetKind}
-                onChange={event => controller.edit({ targetKind: event.currentTarget.value as FavoriteDraft["targetKind"] })}>
-                <option value="path">Folder path</option><option value="saved_connection">Saved connection</option>
+              <label for="favorite-kind">Kind<select id="favorite-kind" value={draft().kind} disabled={!!draft().id}
+                onChange={event => controller.edit({ kind: event.currentTarget.value as FavoriteDraft["kind"] })}>
+                <option value="folder">Folder</option><option value="pair">Pair</option>
               </select></label>
-              <Show when={draft().targetKind === "path"} fallback={<>
-                <label for="favorite-connection">Saved connection<select id="favorite-connection" value={draft().connectionId} aria-invalid={errorFor("connection_id")}
-                  onChange={event => edit("connectionId", event.currentTarget.value)}>
-                  <option value="">Choose a saved connection</option>
-                  <Show when={draft().connectionId && !connections().some(connection => connection.id === draft().connectionId)}>
-                    <option value={draft().connectionId}>Missing saved connection — choose another</option>
-                  </Show>
-                  <For each={connections()}>{connection => <option value={connection.id}>{connection.nickname} · {connection.host}</option>}</For>
-                </select></label>
-                <label for="favorite-relative-path">Folder within connection<input id="favorite-relative-path" value={draft().relativePath}
-                  aria-invalid={errorFor("relative_path")} placeholder="Leave empty for the starting folder" onInput={event => edit("relativePath", event.currentTarget.value)} /></label>
-                <Show when={connectionError()}><p class="shell-overlay__error">{connectionError()}</p></Show>
-              </>}>
-                <label for="favorite-path">Folder path<input id="favorite-path" data-testid="favorite-path" value={draft().path}
-                  aria-invalid={errorFor("path") || errorFor("target")} aria-describedby="favorite-path-help" onInput={event => edit("path", event.currentTarget.value)} /></label>
-                <p class="favorites-manager__help" id="favorite-path-help">Use a full path or an explicit relative path such as ../projects.</p>
+              <Show when={draft().kind === "pair"} fallback={
+                <SideFields prefix="favorite" side={draft()} legend="View preset" error={placeErrorPart(draft(), state().errorField, state().error)?.side === "primary" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
+                  errorFor={errorFor} connections={connections()} connectionError={connectionError()} patch={patch => controller.edit(patch)} />}>
+                <fieldset class="favorites-manager__side"><legend>Left target</legend>
+                  <SideFields prefix="favorite-left" side={draft()} legend="Left view preset" error={placeErrorPart(draft(), state().errorField, state().error)?.side === "primary" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
+                    errorFor={errorFor} connections={connections()} connectionError={connectionError()} patch={patch => controller.edit(patch)} />
+                </fieldset>
+                <button type="button" class="shell-overlay__btn favorites-manager__swap" onClick={() => controller.swapSides()}>Swap sides</button>
+                <fieldset class="favorites-manager__side"><legend>Right target</legend>
+                  <SideFields prefix="favorite-right" side={draft().right} legend="Right view preset" error={placeErrorPart(draft(), state().errorField, state().error)?.side === "right" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
+                    errorFor={() => false} connections={connections()} connectionError={null} patch={patch => controller.edit({ right: { ...draft().right, ...patch } })} />
+                </fieldset>
               </Show>
-              <Show when={state().original?.target.kind === "unresolved_legacy"}><p class="favorites-manager__help" role="status">
+              <Show when={unresolvedLegacy(state().original)}><p class="favorites-manager__help" role="status">
                 This older favorite needs a new folder path or a saved connection.</p></Show>
               <label for="favorite-group">Group<select id="favorite-group" value={draft().groupId} onChange={event => edit("groupId", event.currentTarget.value)}>
                 <option value="">Ungrouped</option><For each={state().metadata?.groups ?? []}>{group => <option value={group.id}>{group.name}</option>}</For>
@@ -174,7 +173,9 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
             <button type="button" class="favorites-picker__link" disabled={!editable() || state().dirty} onClick={() => void controller.remove()}>Remove favorite</button>
           </div></Show>
           <Show when={state().dirty && state().original}><details class="favorites-manager__saved"><summary>Saved version</summary>
-            <p>{state().original?.name}</p><p>{state().original?.path}</p><p>Alias: {state().original?.alias || "Unassigned"}</p>
+            <p>{state().original?.name}</p>
+            <Show when={state().original?.kind === "pair" ? state().original?.pair : null} fallback={<p>{state().original?.path}</p>}>{sides =>
+              <><p>Left: {sides().left.path}</p><p>Right: {sides().right.path}</p></>}</Show><p>Alias: {state().original?.alias || "Unassigned"}</p>
           </details></Show>
         </form>
       </div>
@@ -189,6 +190,69 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
     </dialog>
     <Show when={groupsOpen()}><FavoriteGroupsOverlay groups={() => state().metadata?.groups ?? []} state={state} controller={controller}
       onClose={() => setGroupsOpen(false)} /></Show>
+  </>;
+}
+
+function rowLabel(row: HotlistEntry): string {
+  return row.kind === "pair" && row.pair ? `Pair, ${row.name}, Left: ${row.pair.left.path}, Right: ${row.pair.right.path}` : row.name + ", " + row.path;
+}
+function unresolvedLegacy(entry: HotlistEntry | null): boolean {
+  return entry?.kind === "pair" && entry.pair
+    ? [entry.pair.left.target, entry.pair.right.target].some(target => target.kind === "unresolved_legacy")
+    : entry?.target.kind === "unresolved_legacy";
+}
+
+const SORT_OPTIONS = [["name", "Name"], ["ext", "Extension"], ["size", "Size"], ["mtime", "Modified"]] as const;
+
+/** One place target's controls: where it points, and the view it arrives with. */
+function SideFields(props: {
+  prefix: string; side: FavoriteSideDraft; legend: string; error: "filter" | "target" | null;
+  errorFor: (field: string) => boolean; connections: ConnectionInfo[]; connectionError: string | null;
+  patch: (patch: Partial<FavoriteSideDraft>) => void;
+}) {
+  const id = (name: string) => `${props.prefix}-${name}`;
+  const target = () => props.error === "target";
+  const view = (patch: Partial<ViewDraft>) => props.patch({ view: { ...props.side.view, ...patch } });
+  return <>
+    <label for={id("target-kind")}>Folder type<select id={id("target-kind")} value={props.side.targetKind}
+      onChange={event => props.patch({ targetKind: event.currentTarget.value as FavoriteSideDraft["targetKind"] })}>
+      <option value="path">Folder path</option><option value="saved_connection">Saved connection</option>
+    </select></label>
+    <Show when={props.side.targetKind === "path"} fallback={<>
+      <label for={id("connection")}>Saved connection<select id={id("connection")} value={props.side.connectionId} aria-invalid={target() || props.errorFor("connection_id")}
+        onChange={event => props.patch({ connectionId: event.currentTarget.value })}>
+        <option value="">Choose a saved connection</option>
+        <Show when={props.side.connectionId && !props.connections.some(connection => connection.id === props.side.connectionId)}>
+          <option value={props.side.connectionId}>Missing saved connection — choose another</option>
+        </Show>
+        <For each={props.connections}>{connection => <option value={connection.id}>{connection.nickname} · {connection.host}</option>}</For>
+      </select></label>
+      <label for={id("relative-path")}>Folder within connection<input id={id("relative-path")} value={props.side.relativePath}
+        aria-invalid={target() || props.errorFor("relative_path")} placeholder="Leave empty for the starting folder" onInput={event => props.patch({ relativePath: event.currentTarget.value })} /></label>
+      <Show when={props.connectionError}><p class="shell-overlay__error">{props.connectionError}</p></Show>
+    </>}>
+      <label for={id("path")}>Folder path<input id={id("path")} data-testid={id("path")} value={props.side.path}
+        aria-invalid={target() || props.errorFor("path") || props.errorFor("target")} aria-describedby={target() ? "favorite-manager-error" : id("path-help")}
+        onInput={event => props.patch({ path: event.currentTarget.value })} /></label>
+      <p class="favorites-manager__help" id={id("path-help")}>Use a full path or an explicit relative path such as ../projects.</p>
+    </Show>
+    <fieldset class="favorites-manager__preset"><legend>{props.legend}</legend>
+      <label for={id("sort")}>Sort<select id={id("sort")} value={props.side.view.sortKey} onChange={event => view({ sortKey: event.currentTarget.value as ViewDraft["sortKey"] })}>
+        <option value="">Keep</option><For each={SORT_OPTIONS}>{([key, label]) => <option value={key}>{label}</option>}</For>
+      </select></label>
+      <label for={id("sort-direction")}>Sort direction<select id={id("sort-direction")} value={props.side.view.sortDirection} disabled={!props.side.view.sortKey}
+        onChange={event => view({ sortDirection: event.currentTarget.value as ViewDraft["sortDirection"] })}>
+        <option value="asc">Ascending</option><option value="desc">Descending</option>
+      </select></label>
+      <label for={id("filter")}>Filter text<input id={id("filter")} value={props.side.view.filter} aria-invalid={props.error === "filter"}
+        aria-describedby={props.error === "filter" ? "favorite-manager-error" : undefined} placeholder="Keep the current filter" onInput={event => view({ filter: event.currentTarget.value })} /></label>
+      <label for={id("hidden")}>Hidden files<select id={id("hidden")} value={props.side.view.hidden} onChange={event => view({ hidden: event.currentTarget.value as ViewDraft["hidden"] })}>
+        <option value="">Keep</option><option value="show">Show</option><option value="hide">Hide</option>
+      </select></label>
+      <label for={id("cursor")}>Cursor<select id={id("cursor")} value={props.side.view.landing} onChange={event => view({ landing: event.currentTarget.value as ViewDraft["landing"] })}>
+        <option value="">Keep</option><option value="newest-file">Newest file</option>
+      </select></label>
+    </fieldset>
   </>;
 }
 

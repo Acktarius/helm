@@ -446,6 +446,32 @@ describe("hotlist.go name-needed", () => {
     expect(resolver.sequence).toEqual([]);
   });
 
+  it("hands a bound pair, group or Undo open result to place feedback instead of dropping it", async () => {
+    const seen: unknown[] = [];
+    const results = [
+      { PairOpen: { id: "pair-a", mode: "new_tabs", swapped: false, undo_available: true,
+        left: { pane: "left", outcome: { kind: "opened", tab: 1 } }, right: { pane: "right", outcome: { kind: "opened", tab: 2 } } } },
+      { GroupOpen: { group_id: "g", pane: "left", eligible: 0, entries: [], not_attempted: 0, skipped_pair_ids: [], skipped_pairs: 0, undo_available: false } },
+      { UndoOpen: { focus: "left", reactivated: [], tabs: [] } },
+    ];
+    for (const [index, id] of ["hotlist.go", "hotlist.open_group", "hotlist.undo_open"].entries()) {
+      resolves({ Command: { id, args: id === "hotlist.go" ? { id: "pair-a" } : {} } });
+      executeMock.mockResolvedValueOnce(results[index]);
+      const resolver = new ChordResolver({ onPlaceResult: result => seen.push(result) });
+      const outcome = await resolver.feed(press("h", { altKey: true, shiftKey: true }));
+      expect(outcome).toMatchObject({ kind: "executed", id });
+    }
+    expect(seen).toEqual(results);
+  });
+
+  it("does not offer place feedback for an ordinary folder result", async () => {
+    const seen: unknown[] = [];
+    resolves({ Command: { id: "hotlist.go", args: { id: "favorite-archive" } } });
+    executeMock.mockResolvedValueOnce({ FolderOpen: { intent: "i", status: "opened", tab: 1 } });
+    await new ChordResolver({ onPlaceResult: result => seen.push(result) }).feed(press("h", { altKey: true, shiftKey: true }));
+    expect(seen).toEqual([]);
+  });
+
   it("returns needsHotlist without executing when the chord resolves to hotlist.go", async () => {
     resolves({ Command: { id: "hotlist.go", args: {} } });
     const resolver = new ChordResolver();

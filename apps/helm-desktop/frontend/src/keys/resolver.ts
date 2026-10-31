@@ -28,6 +28,9 @@ import {
 } from "./confirmDelete";
 import { requiresInlineRename, requiresNamePrompt } from "./namePrompt";
 
+/** The answers of pair and group activation and of Undo open. */
+export type PlaceActivationResult = Extract<QueryResult, { PairOpen: unknown } | { GroupOpen: unknown } | { UndoOpen: unknown }>;
+
 /** Pane side carried on executed outcomes when chord args include `pane`. */
 export type ExecutedPane = "left" | "right";
 
@@ -36,6 +39,8 @@ export interface ChordResolverOptions {
   /** Capture rendered identity synchronously, before asynchronous chord resolution. */
   captureShellAction?: () => (id: string) => Promise<boolean>;
   onFolderOpenProgress?: (progress: FolderOpenResult | null, args: HotlistGoArgs) => void;
+  /** A pair, group or Undo open answer to a command run from a chord; the shell shows its outcome. */
+  onPlaceResult?: (result: PlaceActivationResult) => void;
   /**
    * The active pane's current page size in rows, consulted when a resolved
    * `cursor.page_up`/`cursor.page_down` carries no `rows` of its own. Core
@@ -128,6 +133,7 @@ interface MovementDelivery {
 export class ChordResolver {
   #captureShellAction: ChordResolverOptions["captureShellAction"];
   #onFolderOpenProgress: ChordResolverOptions["onFolderOpenProgress"];
+  #onPlaceResult: ChordResolverOptions["onPlaceResult"];
   #folderOperation = 0;
   #sequence: string[] = [];
   #pageRows: ((pane?: ExecutedPane) => number | undefined) | undefined;
@@ -170,6 +176,7 @@ export class ChordResolver {
   constructor(options: ChordResolverOptions = {}) {
     this.#captureShellAction = options.captureShellAction;
     this.#onFolderOpenProgress = options.onFolderOpenProgress;
+    this.#onPlaceResult = options.onPlaceResult;
     this.#pageRows = options.pageRows;
     this.#onWillExecute = options.onWillExecute;
   }
@@ -523,6 +530,7 @@ export class ChordResolver {
       const response = await execute(id, args, bindingChord);
       // Dispatch owns the short queue turn; provider/connection polling stays
       // outside it so another key or modal can run while this intent is held.
+      if (response && ("PairOpen" in response || "GroupOpen" in response || "UndoOpen" in response)) this.#onPlaceResult?.(response);
       const folderOpen = response && "FolderOpen" in response
         ? await waitForFolderOpen(response.FolderOpen, undefined, progress => {
           if (favoriteArgs && folderOperation === this.#folderOperation) this.#onFolderOpenProgress?.(progress, favoriteArgs);

@@ -1,29 +1,78 @@
 import { query } from "../api";
 import { execute } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
-import type { FavoriteGroup, FavoriteMutation, FavoriteMutationResult, FavoriteRecord, FavoriteTarget, FolderOpenContext, HotlistEntry, HotlistWindow } from "../generated/api";
+import type {
+  FavoriteGroup, FavoriteHiddenEntries, FavoriteLanding, FavoriteMutation, FavoriteMutationResult, FavoritePlaceTarget, FavoriteRecord,
+  FavoriteSortDirection, FavoriteSortKey, FavoriteTarget, FavoriteViewPreset, FolderOpenContext, HotlistEntry, HotlistWindow,
+} from "../generated/api";
 
-export interface FavoriteDraft {
-  id: string;
-  name: string;
+/** A target's arrival preset as form fields. An empty string is "Keep". */
+export interface ViewDraft {
+  sortKey: "" | FavoriteSortKey;
+  sortDirection: FavoriteSortDirection;
+  filter: string;
+  hidden: "" | FavoriteHiddenEntries;
+  landing: "" | FavoriteLanding;
+}
+/** One place target as form fields: a folder, or one side of a pair. */
+export interface FavoriteSideDraft {
   path: string;
   originalPath: string;
   target: FavoriteTarget | null;
   targetKind: "path" | "saved_connection";
   connectionId: string;
   relativePath: string;
+  view: ViewDraft;
+}
+/**
+ * The primary side's fields are flat: they are the folder, or a pair's Left
+ * side. `right` is a pair's Right side and is empty for a folder.
+ */
+export interface FavoriteDraft extends FavoriteSideDraft {
+  id: string;
+  name: string;
+  kind: "folder" | "pair";
+  right: FavoriteSideDraft;
   groupId: string;
   alias: string;
   quickKey: string;
 }
-function draftFrom(entry?: HotlistEntry): FavoriteDraft {
+const SIDE_KEYS = ["path", "originalPath", "target", "targetKind", "connectionId", "relativePath", "view"] as const;
+function viewDraft(view?: FavoriteViewPreset | null): ViewDraft {
+  return { sortKey: view?.sort?.key ?? "", sortDirection: view?.sort?.direction ?? "asc", filter: view?.filter ?? "", hidden: view?.hidden ?? "", landing: view?.landing ?? "" };
+}
+/** Fields the form left on Keep are omitted, so an untouched side saves exactly what was observed. */
+function viewPreset(view: ViewDraft): FavoriteViewPreset | null {
+  const preset: FavoriteViewPreset = {};
+  if (view.sortKey) preset.sort = { key: view.sortKey, direction: view.sortDirection };
+  if (view.filter) preset.filter = view.filter;
+  if (view.hidden) preset.hidden = view.hidden;
+  if (view.landing) preset.landing = view.landing;
+  return Object.keys(preset).length ? preset : null;
+}
+function sideDraft(path = "", target: FavoriteTarget | null = null, view?: FavoriteViewPreset | null): FavoriteSideDraft {
   return {
-    id: entry?.id ?? "", name: entry?.name ?? "", path: entry?.path ?? "", originalPath: entry?.path ?? "",
-    target: entry?.target ?? null, targetKind: entry?.target.kind === "saved_connection" ? "saved_connection" : "path",
-    connectionId: entry?.target.kind === "saved_connection" ? entry.target.connection_id : "",
-    relativePath: entry?.target.kind === "saved_connection" ? entry.target.relative_path : "",
+    path, originalPath: path, target, targetKind: target?.kind === "saved_connection" ? "saved_connection" : "path",
+    connectionId: target?.kind === "saved_connection" ? target.connection_id : "",
+    relativePath: target?.kind === "saved_connection" ? target.relative_path : "", view: viewDraft(view),
+  };
+}
+const sideOf = (draft: FavoriteDraft): FavoriteSideDraft => Object.fromEntries(SIDE_KEYS.map(key => [key, draft[key]])) as unknown as FavoriteSideDraft;
+function draftFrom(entry?: HotlistEntry): FavoriteDraft {
+  // A pair entry repeats its left side in `target`/`path` for older readers; `pair` is authoritative.
+  const pair = entry?.kind === "pair" ? entry.pair : null;
+  const left = pair ? sideDraft(pair.left.path, pair.left.target, pair.left.view) : sideDraft(entry?.path, entry?.target, entry?.view);
+  return {
+    id: entry?.id ?? "", name: entry?.name ?? "", kind: pair ? "pair" : "folder", ...left,
+    right: pair ? sideDraft(pair.right.path, pair.right.target, pair.right.view) : sideDraft(),
     groupId: entry?.group_id ?? "", alias: entry?.alias ?? "", quickKey: entry?.quick_key?.toString() ?? "",
   };
+}
+/** Which part of a refused place the typed error concerns: a pair names its side, a folder says `view`. */
+export function placeErrorPart(draft: FavoriteDraft, field: string | null, message: string | null): { side: "primary" | "right"; part: "filter" | "target" } | null {
+  if (draft.kind === "folder") return field === "view" ? { side: "primary", part: "filter" } : null;
+  if (field !== "left" && field !== "right") return null;
+  return { side: field === "left" ? "primary" : "right", part: /preset filter/i.test(message ?? "") ? "filter" : "target" };
 }
 type Pending = { kind: "select"; id: string } | { kind: "new" } | { kind: "close" };
 export interface FavoritesManagerState {
@@ -113,6 +162,12 @@ export class FavoritesManagerController {
         errorField: null });
     } else await this.load(this.#state.original?.id);
   }
+  /** Exchange the two stored sides, targets and presets together. */
+  swapSides(): void {
+    const draft = this.#state.draft;
+    if (!draft || draft.kind !== "pair") return;
+    this.edit({ ...draft.right, right: sideOf(draft) });
+  }
   edit(patch: Partial<FavoriteDraft>): void {
     if (!this.#state.draft || this.#state.busy) return;
     const draft = { ...this.#state.draft, ...patch };
@@ -141,19 +196,33 @@ export class FavoritesManagerController {
     else if (pending?.kind === "new") await this.load();
     else await this.load(this.#state.original?.id);
   }
-  async #record(): Promise<FavoriteRecord> {
-    const draft = this.#state.draft!;
+  async #place(side: FavoriteSideDraft): Promise<FavoritePlaceTarget> {
     let target: FavoriteTarget;
-    if (draft.targetKind === "saved_connection") target = { kind: "saved_connection", connection_id: draft.connectionId, relative_path: draft.relativePath };
-    else if (draft.target && draft.path === draft.originalPath) target = draft.target;
+    if (side.targetKind === "saved_connection") target = { kind: "saved_connection", connection_id: side.connectionId, relative_path: side.relativePath };
+    else if (side.target && side.path === side.originalPath) target = side.target;
     else {
-      const result = await execute("folders.resolve", { path: draft.path, context: this.context });
+      const result = await execute("folders.resolve", { path: side.path, context: this.context });
       if (!result || !("FolderDestination" in result)) throw new Error("expected a typed folder target");
       target = result.FolderDestination.target;
     }
+    const view = viewPreset(side.view);
+    return view ? { ...target, view } : target;
+  }
+  /** The whole observed record: kind, every side and every preset, never a folder rebuilt from one field. */
+  async #record(): Promise<FavoriteRecord> {
+    const draft = this.#state.draft!;
+    // A pair names the side a refusal concerns, as core's own pair validation does.
+    const named = async (side: FavoriteSideDraft, name: "left" | "right") => {
+      try { return await this.#place(side); }
+      catch (error) { throw draft.kind === "pair" && error instanceof CoreError ? new CoreError({ ...error.api, target: name }) : error; }
+    };
+    const left = await named(sideOf(draft), "left");
+    const right = draft.kind === "pair" ? await named(draft.right, "right") : null;
     if (draft.quickKey && !/^[1-9]$/.test(draft.quickKey))
       throw new CoreError({ kind: { FavoriteValidation: { field: "quick_key" } }, target: "quick_key", reason: "Choose a quick key from 1 to 9, or leave it unassigned.", action: null });
-    return { id: draft.id, name: draft.name, target, group_id: draft.groupId || null, alias: draft.alias || null, quick_key: draft.quickKey ? Number(draft.quickKey) : null };
+    const common = { id: draft.id, name: draft.name };
+    const tail = { group_id: draft.groupId || null, alias: draft.alias || null, quick_key: draft.quickKey ? Number(draft.quickKey) : null };
+    return right ? { ...common, kind: "pair", left, right, ...tail } : { ...common, target: left, ...tail };
   }
   async #mutate(command: string, mutation: FavoriteMutation, expectedRevision = this.#revision): Promise<FavoriteMutationResult> {
     const result = await execute(command, { expected_revision: expectedRevision, mutation });
