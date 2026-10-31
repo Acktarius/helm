@@ -4803,6 +4803,7 @@ expression: rendered
             },
             "expected_revision": {
               "default": null,
+              "description": "The store revision the editor read. Required when `record` is a pair or carries a view preset (else `FavoriteValidation { field: \"expected_revision\" }`); a stale one is `FavoriteConflict`.",
               "type": [
                 "string",
                 "null"

@@ -290,13 +290,13 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Add Current Folder to Favorites",
             Category::Hotlist,
             None,
-        ),
+        ).with_description("Add the current folder to favorites (bookmarks, hotlist). With the both_panes capture it adds both panes' folders as one favorite pair."),
         CommandMeta::new::<helm_api::HotlistGoCommandArgs>(
             CommandId::new("hotlist.go"),
             "Go to Favorite",
             Category::Hotlist,
             Some("Ctrl+D"),
-        ).with_description("Search Favorites & folders: bookmarks, hotlist, recent folders and open tabs; enter a path or choose where to open it.")
+        ).with_description("Search Favorites & folders: bookmarks, hotlist, recent folders and open tabs; enter a path or choose where to open it. A favorite pair opens its two folders in both panes.")
             .with_binding_args::<helm_api::FavoriteBindingArgs>(),
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.quick_menu"), "Favorites Quick Menu", Category::Hotlist, None)
             .with_description("Open the bookmarks menu: favorites, hotlist and recent folders."),

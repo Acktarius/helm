@@ -1028,6 +1028,11 @@ fn handle_query_core(
                 .ok_or(CoreError::NoWorkspace)?
                 .capture_folder_context(pane),
         )),
+        Query::PlaceAvailability { group_id } => Ok(QueryResult::PlaceAvailability(
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .place_availability(group_id.as_deref()),
+        )),
         Query::FileTool {
             request_id,
             offset,

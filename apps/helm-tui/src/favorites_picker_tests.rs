@@ -1771,6 +1771,10 @@ fn bound_pair_shortcut_opens_both_panes_and_reports_success() {
             alias: None,
             quick_key: None,
         }),
+        expected_revision: Some(
+            app.shell
+                .with_workspace(|ws, _, _| ws.hotlist_window(0, 0, None).unwrap().revision),
+        ),
         ..Default::default()
     }));
     app.execute_command("hotlist.add", serde_json::to_value(args).unwrap())

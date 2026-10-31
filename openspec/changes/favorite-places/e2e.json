@@ -6,6 +6,11 @@
       "name": "Headless pair, group, preset, Undo open and v2/v3 store lifecycle",
       "cmd": "cargo test --locked -p helm-cli --test favorite_places --jobs 1 -- --nocapture",
       "timeoutMs": 900000
+    },
+    {
+      "name": "Remote pair recovery, forgotten connection and one attempt per connection over the SFTP fixture",
+      "cmd": "cargo test --locked -p helm-cli --test favorite_places_remote --jobs 1 -- --nocapture",
+      "timeoutMs": 900000
     }
   ]
 }

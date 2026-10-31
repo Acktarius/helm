@@ -800,7 +800,8 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query connection-attempt <attempt> [--generation G]` | Print `connection-attempt: <json>` — one attempt's typed stage while pending, or its separate connect/open/save/keychain/folder outcomes once settled — or `connection-attempt: (none)` for an id that is neither pending nor retained |
 | `query connection-attempts [--offset N] [--len N] [--generation G]` | Print `connection-attempts: <json>` — a bounded `ConnectionAttemptsResult` window (default 64 terminal outcomes, max 128, `--len 0` count-only) or a `ReAnchor` on a stale `--generation` |
 | `query connection-attempt-subscribe <attempt>` | Print `connection-attempt-subscribers: <json>` (`attempt`, `subscribers`) after joining one more anonymous observer; the 33rd subscriber is refused |
-| `query hotlist [JSON offset/len/filter/expected_revision fields]` | Print one `hotlist: <json>` bounded `HotlistWindow`: stable ID/typed target/display path entries, revision, groups, total, offset and write availability. Default 50, maximum 200; `len:0` reads metadata only |
+| `query hotlist [JSON offset/len/filter/expected_revision fields]` | Print one `hotlist: <json>` bounded `HotlistWindow`: stable ID/typed target/display path entries (a pair has `kind` and a `pair` with both sides and their `view` presets), revision, groups, total, offset and write availability. Default 50, maximum 200; `len:0` reads metadata only |
+| `query place-availability [GROUP_ID]` | Print `place-availability: <json>`: for Add both panes, Open group as tabs (when `GROUP_ID` names a group) and Undo open, `{"state":"available"}` or `{"state":"unavailable","reasons":[...]}` (`pane_not_durable`, `group_empty`, `unknown_group`, `no_receipt`). Cache-only; see *Favorite places* below |
 | `query folders [JSON text/source/offset/len/expected_revision fields]` | Print one `folders: <json>` cached `FolderSearchWindow` over all favorites, session recents and tabs; sources `all`, `favorites`, `recent`, `open_tabs`. Default 50, maximum 200; query limit 1,024 UTF-8 bytes |
 | `query-api <JSON Query>` | Print one typed `result: <json>` for the public API, including `Favorite`, `FolderContext`, `FolderOpen`, `FolderCompletion` and `FolderFavoriteDraft` |
 | `query saved-searches` | Print one `saved-searches: <json>` `SavedSearchInfo` (`name`, `scope`) per saved find search, in saved order (nothing when there are none); a malformed / newer / unreadable file fails typed (`SavedSearchSyntax` / `SavedSearchUnsupportedVersion` / `SavedSearchIo`) |
@@ -869,6 +870,169 @@ These queries submit no job and perform no writes. Confirm through
 `command-nowait {"ConfirmTransfer":{"capture":1,"destination":"/out/new-name","interpretation":"ExactPath"}}`
 only after reviewing the returned validation, substituting the actual capture,
 destination and interpretation. A refusal returns no job.
+
+### Favorite places: pairs, presets, group tabs and Undo open
+
+A favorite is a folder or a **pair** (a left folder plus a right folder, each
+with an optional arrival view preset). Every place action runs through `exec`
+on the shared dispatch, so the CLI drives exactly what the desktop and terminal
+do. There is no default chord for any of them: Ctrl+Z stays file Undo and Ctrl+D
+the favorites picker. Command search finds them by *favorites, bookmarks,
+hotlist, pair, both panes* and *tabs*.
+
+| Action | Command and arguments | Answer |
+| ------ | --------------------- | ------ |
+| Add both panes as a pair | `exec hotlist.add {"both_panes": <query folder-context>, "expected_revision": R}` | `favorite-mutation:` |
+| Add a pair from explicit targets | `exec hotlist.add {"record": {"id":"","name":N,"kind":"pair","left":T,"right":T}, "expected_revision": R}` | `favorite-mutation:` |
+| Edit a pair; set or clear a side's preset | `exec hotlist.edit {"expected_revision":R,"mutation":{"kind":"edit","record":…}}`; the preset is `view` inside that side's target, and omitting `view` clears it | `favorite-mutation:` |
+| Open a pair | `exec hotlist.go {"id":ID}`; add `"pair_mode":"current_tabs"` and/or `"swap":true` | `pair-open:` |
+| Pick one side only | `exec hotlist.go {"id":ID,"side":"left"\|"right"}` (opens nothing) | `folder-destination:` |
+| Open a group as tabs | `exec hotlist.open_group {"group_id":G}`; `"accept_truncation":true` when it holds more than 16 folders | `group-open:` |
+| Undo open | `exec hotlist.undo_open` | `undo-open:` |
+| Can it run now? | `query place-availability [GROUP_ID]` | `place-availability:` |
+
+`expected_revision` is the `revision` of `query hotlist {"len":0}`; a pair or a
+preset is refused without it, and a stale one is `FavoriteConflict`. The
+`both_panes` capture is the exact `folder-context` record (both panes' active
+tab and route generation), so a pane that moved on since is `FolderTargetStale`
+and nothing is saved. The left pane's folder becomes the pair's `left`
+whichever pane invoked the command. A pane showing a catalogue (or a remote
+folder with no single saved connection) has no durable folder target:
+`query place-availability` lists it, and the Add is refused naming `left` or
+`right`.
+
+Both queries print whole records, never a bare path, but their pair shapes
+differ:
+
+- `query hotlist` entries (`HotlistEntry`, one per saved record in saved order)
+  carry `"kind":"pair"` and a nested `pair` object holding both sides
+  (`pair.left` and `pair.right`, each with `side`, `path`, `target`, `view`,
+  `availability`). The entry's own `target` and `path` repeat the left side only
+  so older readers still parse; treat a record with `kind` as a pair, never as
+  its left folder.
+- `query folders` keeps pairs out of `rows`. It returns a separate `pairs`
+  collection (`FolderSearchPairRow`, with `pairs_total`) whose rows have direct
+  `left` and `right` fields (same side shape), plus `id`, `name`, `alias`,
+  `group` and `bindings`; `rows` lists single folders only.
+
+Real output for a pair added with both panes (`query folders
+{"source":"favorites"}` shows `"rows":[]` and the pair under `pairs`; an
+ellipsis marks shortened output):
+
+```text
+query folders {"source":"favorites"}
+folders: {"mode":"browse","generation":0,"path_input":false,"bindings":{"open":"Enter","new_tab":"Ctrl+Enter","other":"Alt+Enter","quick_key_modifier":"Alt","copy_here":"F5","move_here":"F6"},"revision":"folders:42a72acd472ceef5","store_revision":"1:82fd5e14cbc688ef","offset":0,"total":0,"rows":[],"diagnostic":null,"more":false,"text":"","source":"favorites","quick_keys":[],"pairs":[{"id":"c20101b7495bb09f6","name":"app + archive","alias":null,"group":null,"quick_key":null,"bindings":[],"left":{"side":"left","path":"/S/demo/projects/app","target":{"kind":"local","segments":[…]},"view":null,"availability":{"kind":"ready"}},"right":{"side":"right","path":"/S/demo/archive","target":{"kind":"local","segments":[…]},"view":null,"availability":{"kind":"ready"}}}],"pairs_total":1,"groups":[]}
+```
+
+The same pair under `query hotlist` is the `kind`/`pair` entry shown in the
+transcript below. The label Add both panes gives a pair is `left + right`
+folder names, shortened with an ellipsis (at most 256 bytes) when both are
+long; the targets are never altered.
+
+The answers list one outcome per pair side or group entry. `opened` and
+`reused` name the tab; **`pending_connection` means a remote side was accepted
+into the shared connection path and is not open yet**, never success; `failed`
+and `stale` may name the tab that remains; `skipped` carries the repair.
+`not_attempted` counts eligible group entries past the 16-tab limit.
+`undo_available` says whether `exec hotlist.undo_open` has a receipt. `exec`
+does not yet wait for pending remote sides to settle: poll
+`query-api {"FolderOpen":{"intent":I}}` with the `pending_connection` outcome's
+`intent` until its `status` leaves `pending` (`opened` or `failed`), and read
+`query-api {"ConnectionAttempts":{"query":{}}}` for the attempt count (one per
+saved connection per activation). A failed side keeps its tab in recovery at the
+saved folder (`query-api {"RecoverySnapshot":{"window":{}}}`); signing in again
+with `exec connections.attempt.begin {…,"pane":"right"}` reopens that folder in
+the same tab.
+
+The transcript below is a real run of `helm-cli workspace --root DIR
+--hotlist-store FILE` on Windows (`/S/demo/...` is `S:\demo\...`; on Unix the
+paths read like `/home/me/demo/...`). Add `--session-store`,
+`--connections-store` and `--settings-store` to keep a scratch run out of your
+profile. Folders: `projects/app`, `projects/docs`, `archive`, `inbox`,
+`reading/{a,b,c}` and `big/n00` to `big/n16`. IDs are generated per store. An
+ellipsis marks output shortened here.
+
+```text
+navigate "/S/demo/projects/app"
+exec panel.switch
+navigate "/S/demo/archive"
+query folder-context
+folder-context: {"source":{"pane":"right","tab":1,"route_generation":1},"other":{"pane":"left","tab":0,"route_generation":1}}
+
+# Add both panes (revision read with: query hotlist {"len":0})
+exec hotlist.add {"both_panes":{"source":{"pane":"right","tab":1,"route_generation":1},"other":{"pane":"left","tab":0,"route_generation":1}},"expected_revision":"0:d1fba762150c532c"}
+favorite-mutation: {"revision":"1:5c5637460c94ba60","record_id":"ca6f4e373e1dff319","changed":true,"undo_token":"c814cf277110b2f74"}
+
+# Add an explicit pair
+exec hotlist.add {"record":{"id":"","name":"Docs and inbox","kind":"pair","left":{"kind":"local","segments":[{"kind":"text","value":"S"},{"kind":"text","value":"demo"},{"kind":"text","value":"projects"},{"kind":"text","value":"docs"}]},"right":{"kind":"local","segments":[{"kind":"text","value":"S"},{"kind":"text","value":"demo"},{"kind":"text","value":"inbox"}]}},"expected_revision":"1:5c5637460c94ba60"}
+favorite-mutation: {"revision":"2:e86710571c6b8f7c","record_id":"c81c0c1eb55c29004","changed":true,"undo_token":"cb08442482b324180"}
+
+# Set a preset on the left side (newest file under the cursor, sorted newest first)
+exec hotlist.edit {"expected_revision":"2:e86710571c6b8f7c","mutation":{"kind":"edit","record":{"id":"ca6f4e373e1dff319","name":"app + archive","kind":"pair","left":{"kind":"local","segments":[{"kind":"text","value":"S"},{"kind":"text","value":"demo"},{"kind":"text","value":"projects"},{"kind":"text","value":"app"}],"view":{"sort":{"key":"mtime","direction":"desc"},"landing":"newest-file"}},"right":{"kind":"local","segments":[{"kind":"text","value":"S"},{"kind":"text","value":"demo"},{"kind":"text","value":"archive"}]}}}}
+favorite-mutation: {"revision":"3:4961bf9ac9b487b9","record_id":"ca6f4e373e1dff319","changed":true,"undo_token":"ce882f6bb870cbf6b"}
+query hotlist {"len":1}
+hotlist: {"revision":"3:4961bf9ac9b487b9","offset":0,"total":2,"entries":[{"id":"ca6f4e373e1dff319","name":"app + archive","path":"/S/demo/projects/app","target":{"kind":"local","segments":[…]},"group_id":null,"alias":null,"quick_key":null,"bindings":[],"destination":null,"kind":"pair","pair":{"left":{"side":"left","path":"/S/demo/projects/app","target":{…},"view":{"sort":{"key":"mtime","direction":"desc"},"landing":"newest-file"},"availability":{"kind":"ready"}},"right":{"side":"right","path":"/S/demo/archive","target":{…},"view":null,"availability":{"kind":"ready"}}}}],"groups":[],"diagnostic":null,"mutations_available":true}
+
+# Open the pair in new tabs (each pane gains a tab at its side's folder)
+exec hotlist.go {"id":"ca6f4e373e1dff319"}
+pair-open: {"id":"ca6f4e373e1dff319","mode":"new_tabs","swapped":false,"left":{"pane":"left","outcome":{"kind":"opened","tab":2}},"right":{"pane":"right","outcome":{"kind":"opened","tab":3}},"undo_available":true}
+
+# Open the other pair in the current tabs, swapped (its left folder goes to the right pane)
+exec hotlist.go {"id":"c81c0c1eb55c29004","pair_mode":"current_tabs","swap":true}
+pair-open: {"id":"c81c0c1eb55c29004","mode":"current_tabs","swapped":true,"left":{"pane":"right","outcome":{"kind":"opened","tab":3}},"right":{"pane":"left","outcome":{"kind":"opened","tab":2}},"undo_available":true}
+
+# Pick one side without opening anything
+exec hotlist.go {"id":"ca6f4e373e1dff319","side":"right"}
+folder-destination: {"target":{"kind":"local","segments":[{"kind":"text","value":"S"},{"kind":"text","value":"demo"},{"kind":"text","value":"archive"}]},"path":"/S/demo/archive","source":"favorites"}
+
+# Clear the preset: the same edit without `view`
+exec hotlist.edit {"expected_revision":"3:4961bf9ac9b487b9","mutation":{"kind":"edit","record":{"id":"ca6f4e373e1dff319","name":"app + archive","kind":"pair","left":{"kind":"local","segments":[{"kind":"text","value":"S"},{"kind":"text","value":"demo"},{"kind":"text","value":"projects"},{"kind":"text","value":"app"}]},"right":{"kind":"local","segments":[{"kind":"text","value":"S"},{"kind":"text","value":"demo"},{"kind":"text","value":"archive"}]}}}}
+favorite-mutation: {"revision":"4:e86710571c6b8f7c","record_id":"ca6f4e373e1dff319","changed":true,"undo_token":"c1cfa4f5de1ea62be"}
+
+# A group (saved with hotlist.group_save, its folders added with group_id), opened in the left pane
+exec hotlist.group_save {"expected_revision":"4:e86710571c6b8f7c","mutation":{"kind":"save_group","group":{"id":"","name":"Reading"}}}
+favorite-mutation: {"revision":"5:12ab09acf5231754","record_id":null,"changed":true,"undo_token":"c4198db4881a66bb3"}
+exec hotlist.open_group {"group_id":"c6f2d7229d8c746c1"}
+group-open: {"group_id":"c6f2d7229d8c746c1","pane":"left","eligible":3,"entries":[{"id":"c6a143d1cc3019eaf","outcome":{"kind":"opened","tab":4}},{"id":"c256f1e7edc33cdfe","outcome":{"kind":"opened","tab":5}},{"id":"c76c1c033821b2196","outcome":{"kind":"opened","tab":6}}],"not_attempted":0,"skipped_pair_ids":[],"skipped_pairs":0,"undo_available":true}
+
+# A group of 17 folders needs accept_truncation
+query place-availability c1a49a98d3cc12b1c
+place-availability: {"add_both_panes":{"state":"available"},"open_group":{"state":"available"},"undo_open":{"state":"available"}}
+exec-refused hotlist.open_group {"group_id":"c1a49a98d3cc12b1c"}
+refused: {"error":"GroupExceedsTabLimit { eligible: 17, limit: 16 } `c1a49a98d3cc12b1c`: Group `c1a49a98d3cc12b1c` has 17 folders to open; at most 16 open at once (hint: confirm opening the first entries only)","id":"hotlist.open_group"}
+exec hotlist.open_group {"group_id":"c1a49a98d3cc12b1c","accept_truncation":true}
+group-open: {"group_id":"c1a49a98d3cc12b1c","pane":"left","eligible":17,"entries":[{"id":"c3c7eeaf921c5c45b","outcome":{"kind":"opened","tab":7}},{"id":"c21f00cc49b721e0d","outcome":{"kind":"opened","tab":8}},…,{"id":"cf4de87c26ccc37af","outcome":{"kind":"opened","tab":22}}],"not_attempted":1,"skipped_pair_ids":[],"skipped_pairs":0,"undo_available":true}
+
+# Undo open closes the 16 tabs the last activation created; the receipt is consumed
+exec hotlist.undo_open
+undo-open: {"tabs":[{"pane":"left","tab":7,"outcome":"closed"},{"pane":"left","tab":8,"outcome":"closed"},…,{"pane":"left","tab":22,"outcome":"closed"}],"reactivated":[4,3],"focus":"left"}
+query place-availability
+place-availability: {"add_both_panes":{"state":"available"},"undo_open":{"state":"unavailable","reasons":[{"kind":"no_receipt"}]}}
+```
+
+Availability reasons are typed: `pane_not_durable` (with the `pane`),
+`group_empty` and `unknown_group` (with the `group_id`), and `no_receipt`. Add
+both panes with the right pane on a catalogue (a fresh run, after
+`exec locations.browse_network {"pane":"right"}`):
+
+```text
+query place-availability
+place-availability: {"add_both_panes":{"state":"unavailable","reasons":[{"kind":"pane_not_durable","pane":"right"}]},"undo_open":{"state":"unavailable","reasons":[{"kind":"no_receipt"}]}}
+exec-refused hotlist.add {"both_panes":{"source":{"pane":"left","tab":0,"route_generation":0},"other":{"pane":"right","tab":2,"route_generation":0}},"expected_revision":"0:d1fba762150c532c"}
+refused: {"error":"FavoriteValidation { field: \"right\" } `right`: right: This pane has no durable folder target; open a folder (a remote one needs a saved connection) first (hint: correct the highlighted field)","id":"hotlist.add"}
+query place-availability nope
+place-availability: {"add_both_panes":{"state":"unavailable","reasons":[{"kind":"pane_not_durable","pane":"right"}]},"open_group":{"state":"unavailable","reasons":[{"kind":"unknown_group","group_id":"nope"}]},"undo_open":{"state":"unavailable","reasons":[{"kind":"no_receipt"}]}}
+```
+
+[`favorite_places_cli.rs`](../apps/helm-cli/tests/favorite_places_cli.rs) asserts
+the store file, the tab strips and the parsed records for every action above.
+[`favorite_places.rs`](../apps/helm-cli/tests/favorite_places.rs) is the local
+product loop across fresh processes (store `version` header and v2 backup, the
+preset's sort, filter, rows and newest-file cursor, current-tab history, swap,
+group tabs, the 16-tab limit and Undo open), and
+[`favorite_places_remote.rs`](../apps/helm-cli/tests/favorite_places_remote.rs)
+drives the remote sides against the loopback SFTP fixture (a side failing after
+acceptance and its retry, a forgotten connection, one attempt per connection).
 
 ### Favorites as transfer destinations
 
@@ -2606,8 +2770,9 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.delete_permanent` | `Shift+Delete` | Recursive and unrecoverable, which is why the id says so; refuses an unconfirmed call with a typed error naming the target(s) while `[safety] confirm_permanent_delete` is on (the default) — see the settings row above and ADR-0058 |
 | `file.open_system` | — (document card button) | `{"path":"…"?}` — hand a local file to the OS default handler, detached (cursor file if `path` omitted); refuses without spawning for a non-OS-mapped path (remote/archive) or a missing target |
 | `file.activate` | `Enter` | Optional `{"index","generation","source_id","pane","tab"}` like `select.context_prepare`. Current row if omitted. Directories / synthetic parents / allowlisted archives navigate once; a platform-runnable launches; an ordinary local file reuses `file.open_system`. Unrelated marks are not opened. Stale click, missing path, missing handler, permission/spawn failure, unsupported runnable, or a non-OS-mapped remote/archive member: typed refusal, no spawn. See the runnable matrix below. |
-| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Add a captured folder or typed record, returning persisted ID/revision/changed/Undo. Go by stable ID, or legacy name only when unique; captured pane/tab/route guards apply. Desktop opens Favorites & folders |
+| `hotlist.add` / `hotlist.go` | — / `Ctrl+D` | Add a captured folder, a typed record, or (`both_panes` with `expected_revision`) both panes' folders as a pair, returning persisted ID/revision/changed/Undo. Go by stable ID (a pair takes `pair_mode`/`swap`; `side` only picks a destination), or legacy name only when unique; captured pane/tab/route guards apply. Desktop opens Favorites & folders |
 | `hotlist.edit` / `.remove` / `.reorder` / `.group_save` / `.group_remove` / `.group_reorder` / `.undo` | — | Typed `mutation` plus required `expected_revision`. Metadata only; stale revisions and alias/slot conflicts refuse without changing disk folders |
+| `hotlist.open_group` / `hotlist.undo_open` | — / — | Open a favorites group as at most 16 tabs in the invoking pane (`{"group_id","context"?,"accept_truncation"?}`) / close what the last pair or group activation opened. No default chord (Ctrl+Z stays file Undo); see *Favorite places* in §3 |
 | `hotlist.refresh` / `.manage_open` | — | Explicit store reload / desktop manager entrance; normal cached queries perform no store reads |
 | `folders.resolve` / `.open` / `.complete` / `.cancel` / `.recent_clear` | — | Pick-only resolution, captured activation, asynchronous local completion, exact intent cancellation and session recent clearing; see below |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |

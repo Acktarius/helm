@@ -442,13 +442,14 @@ fn pair_activation_opens_a_tab_in_each_pane_and_keeps_prior_tabs_and_marks() {
     assert_eq!(before.0 .2, 1);
     assert_eq!(before.1 .2, 1);
 
+    let read = ws.hotlist_window(0, 0, None).expect("window").revision;
     let added = execute(
         &mut ws,
         "hotlist.add",
         json!({"record": {
             "id": "", "name": "Both panes", "kind": "pair",
             "left": target_json("/pair-left"), "right": target_json("/pair-right"),
-        }}),
+        }, "expected_revision": read}),
     )
     .expect("a pair record is accepted");
     let id = record_id(added);

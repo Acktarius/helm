@@ -194,6 +194,57 @@ fn place_outcome(result: Result<FolderOpenResult>) -> PlaceOpenOutcome {
 }
 
 impl Workspace {
+    /// Whether the place commands can run now, with the reasons they cannot.
+    /// Cache-only; opens no provider. `group_id` names the group Open group as
+    /// tabs would act on.
+    pub fn place_availability(&self, group_id: Option<&str>) -> helm_api::PlaceAvailability {
+        use helm_api::{PlaceCommandState, PlaceUnavailable};
+        let state = |reasons: Vec<PlaceUnavailable>| {
+            if reasons.is_empty() {
+                PlaceCommandState::Available
+            } else {
+                PlaceCommandState::Unavailable { reasons }
+            }
+        };
+        let not_durable = [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .filter(|&pane| {
+                self.cached_folder_target(self.column(pane).active())
+                    .is_none()
+            })
+            .map(|pane| PlaceUnavailable::PaneNotDurable { pane })
+            .collect();
+        let open_group = group_id.map(|group_id| {
+            let known = self
+                .hotlist
+                .groups()
+                .iter()
+                .any(|group| group.id == group_id);
+            let has_folder = self.hotlist.entries().iter().any(|record| {
+                record.group_id.as_deref() == Some(group_id)
+                    && matches!(record.place, FavoritePlace::Folder(_))
+            });
+            state(match (known, has_folder) {
+                (false, _) => vec![PlaceUnavailable::UnknownGroup {
+                    group_id: group_id.to_owned(),
+                }],
+                (true, false) => vec![PlaceUnavailable::GroupEmpty {
+                    group_id: group_id.to_owned(),
+                }],
+                (true, true) => Vec::new(),
+            })
+        });
+        helm_api::PlaceAvailability {
+            add_both_panes: state(not_durable),
+            open_group,
+            undo_open: state(if self.place_receipt.is_none() {
+                vec![PlaceUnavailable::NoReceipt]
+            } else {
+                Vec::new()
+            }),
+        }
+    }
+
     /// The latest pair or group activation's receipt, if any.
     pub fn place_open_receipt(&self) -> Option<&PlaceOpenReceipt> {
         self.place_receipt.as_ref()

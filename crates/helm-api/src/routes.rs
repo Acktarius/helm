@@ -107,6 +107,11 @@ pub enum PaneRoute {
     /// restart or a route that never had one — core never manufactures rows
     /// to make this `true`.
     Unavailable {
+        /// Display locator only. For a remote side whose share is not yet
+        /// mounted this is a core stand-in (for SMB, a `/remote/smb/...` path),
+        /// never navigated and never a real mount path: recovery resolves the
+        /// endpoint and relative path from the live mount (`remote` and the
+        /// saved relative path), so retry ignores this value.
         path: crate::VPathRepr,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remote: Option<RemoteRouteIdentity>,

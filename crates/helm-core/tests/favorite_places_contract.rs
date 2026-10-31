@@ -231,8 +231,8 @@ fn pair_arguments_on_a_folder_favorite_are_refused_by_name() {
 
 /// Task 2.2 replaced the fail-closed write: pairs and presets sent under their
 /// frozen names through the shared dispatch are published as a v3 document,
-/// after the v2 document is backed up. `hotlist.add { both_panes }` stays
-/// refused until task 4.2 and changes nothing.
+/// after the v2 document is backed up. `hotlist.add { both_panes }` (task 4.2)
+/// without the revision the editor read is refused and changes nothing.
 #[test]
 fn pair_and_preset_writes_publish_v3_through_the_shared_dispatch() {
     let (mut ws, store, id, _dir) = workspace_with_folder_favorite();
@@ -252,14 +252,16 @@ fn pair_and_preset_writes_publish_v3_through_the_shared_dispatch() {
     let both_panes = ws.capture_folder_context(None);
     assert_field_error(
         execute(&mut ws, "hotlist.add", json!({"both_panes": both_panes})),
-        "both_panes",
+        "expected_revision",
     );
     assert_eq!(std::fs::read(store.path()).expect("file"), before);
 
+    let read = store.load().expect("load").revision();
     execute(
         &mut ws,
         "hotlist.add",
-        json!({"record": {"id": "", "name": "P", "kind": "pair", "left": target, "right": target}}),
+        json!({"record": {"id": "", "name": "P", "kind": "pair", "left": target, "right": target},
+            "expected_revision": read}),
     )
     .expect("a pair is published");
     assert_eq!(declared(&store), 3);
@@ -329,7 +331,8 @@ b"}),
     for target in [target, plain] {
         let command: Command = serde_json::from_value(json!({"Execute": {
             "id": "hotlist.add",
-            "args": {"record": {"id": "", "name": "Fav again", "target": target}},
+            "args": {"record": {"id": "", "name": "Fav again", "target": target},
+                "expected_revision": revision},
         }}))
         .expect("wire");
         match handle_command(&mut ws, &build_registry().expect("registry"), command) {

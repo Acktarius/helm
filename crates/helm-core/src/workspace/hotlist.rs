@@ -205,6 +205,41 @@ impl FavoriteWriteFailure {
     }
 }
 
+/// `left + right`, within the favorite name limit. When the sides do not fit
+/// together, the shorter keeps its whole name (up to half the space) and each
+/// longer one is cut on a character boundary and ends in an ellipsis.
+fn pair_label(left: &str, right: &str) -> String {
+    const SEPARATOR: &str = " + ";
+    let room = crate::MAX_FAVORITE_NAME_BYTES - SEPARATOR.len();
+    let half = room / 2;
+    let (left_room, right_room) = if left.len() + right.len() <= room {
+        (left.len(), right.len())
+    } else if left.len() <= half {
+        (left.len(), room - left.len())
+    } else if right.len() <= half {
+        (room - right.len(), right.len())
+    } else {
+        (half, room - half)
+    };
+    format!(
+        "{}{SEPARATOR}{}",
+        fit_label(left, left_room),
+        fit_label(right, right_room)
+    )
+}
+
+fn fit_label(label: &str, max: usize) -> String {
+    const ELLIPSIS: char = '\u{2026}';
+    if label.len() <= max {
+        return label.to_owned();
+    }
+    let mut cut = max.saturating_sub(ELLIPSIS.len_utf8());
+    while !label.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}{ELLIPSIS}", &label[..cut])
+}
+
 pub(super) fn default_label(path: &VPath) -> String {
     path.segments()
         .last()
@@ -367,6 +402,53 @@ impl Workspace {
         Ok(())
     }
 
+    /// Add both panes: the two captured active tabs become one pair record,
+    /// the left pane's folder on the left, whichever pane invoked the command.
+    /// A pane with no durable folder target (a catalogue or other virtual
+    /// route, or a remote folder without one saved connection) refuses the
+    /// whole pair by naming that pane. Cache-only; no provider I/O.
+    fn both_panes_record(&self, context: &helm_api::FolderOpenContext) -> Result<FavoriteRecord> {
+        self.captured_folder_context_index(context)?;
+        let mut sides = Vec::with_capacity(2);
+        for (pane, field) in [
+            (helm_api::PaneSide::Left, "left"),
+            (helm_api::PaneSide::Right, "right"),
+        ] {
+            let captured = if context.source.pane == pane {
+                &context.source
+            } else {
+                &context.other
+            };
+            let index = self.captured_folder_index(captured)?;
+            let tab = self
+                .column(pane)
+                .tab(index)
+                .ok_or(CoreError::FolderTargetStale)?;
+            let target = self.cached_folder_target(tab).ok_or_else(|| {
+                invalid(
+                    field,
+                    "This pane has no durable folder target; open a folder (a remote one needs a saved connection) first",
+                )
+            })?;
+            sides.push((default_label(tab.file()?.path()), target));
+        }
+        let (Some((right_label, right)), Some((left_label, left))) = (sides.pop(), sides.pop())
+        else {
+            return Err(CoreError::FolderTargetStale);
+        };
+        Ok(FavoriteRecord {
+            id: String::new(),
+            name: pair_label(&left_label, &right_label),
+            place: helm_api::FavoritePlace::Pair {
+                left: left.into(),
+                right: right.into(),
+            },
+            group_id: None,
+            alias: None,
+            quick_key: None,
+        })
+    }
+
     pub fn prepare_hotlist_add(&self, args: HotlistAddArgs) -> Result<FavoriteWrite> {
         let mut fields = match args {
             HotlistAddArgs::Fields(fields) => *fields,
@@ -376,6 +458,7 @@ impl Workspace {
             + usize::from(fields.source.is_some())
             + usize::from(fields.folder_context.is_some())
             + usize::from(fields.dropped_folder.is_some())
+            + usize::from(fields.both_panes.is_some())
             > 1
         {
             return Err(invalid(
@@ -384,13 +467,8 @@ impl Workspace {
             )
             .into());
         }
-        if fields.both_panes.is_some() {
-            // Frozen argument; capture lands with favorite-places 4.2.
-            return Err(invalid(
-                "both_panes",
-                "Adding both panes as a pair is not available yet; add an explicit pair record",
-            )
-            .into());
+        if let Some(context) = fields.both_panes.take() {
+            fields.record = Some(self.both_panes_record(&context)?);
         }
         if fields.saved_connection_id.is_some() && fields.dropped_folder.is_none() {
             return Err(invalid(
@@ -456,6 +534,17 @@ impl Workspace {
                     })?;
                 }
             }
+        }
+        // frontend-api: an Add that creates a pair or a preset carries the
+        // revision its editor read; only legacy folder Adds may omit it.
+        let has_place = matches!(record.place, helm_api::FavoritePlace::Pair { .. })
+            || record.place.targets().any(|place| place.view.is_some());
+        if has_place && fields.expected_revision.is_none() {
+            return Err(invalid(
+                "expected_revision",
+                "Adding a pair or a view preset requires the store revision you read",
+            )
+            .into());
         }
         Ok(FavoriteWrite {
             store: self.favorite_store_for_write()?,

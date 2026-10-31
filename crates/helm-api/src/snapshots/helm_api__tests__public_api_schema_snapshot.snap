@@ -54,6 +54,7 @@ expression: rendered
     "query_result_multi_rename_preview",
     "query_result_pair_open",
     "query_result_pane_chrome",
+    "query_result_place_availability",
     "query_result_queue_summary",
     "query_result_queue_window",
     "query_result_recent_search",
@@ -215,6 +216,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_pane_chrome": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_place_availability": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_queue_summary": {
@@ -9704,6 +9708,7 @@ expression: rendered
           "minimum": 0.0
         },
         "expected_revision": {
+          "description": "The store revision the editor read. Required when `record` is a pair or carries a view preset (else `FavoriteValidation { field: \"expected_revision\" }`); a stale one is `FavoriteConflict`.",
           "default": null,
           "type": [
             "string",
@@ -11423,6 +11428,7 @@ expression: rendered
               ]
             },
             "path": {
+              "description": "Display locator only. For a remote side whose share is not yet mounted this is a core stand-in (for SMB, a `/remote/smb/...` path), never navigated and never a real mount path: recovery resolves the endpoint and relative path from the live mount (`remote` and the saved relative path), so retry ignores this value.",
               "type": "string"
             },
             "remote": {
@@ -11558,6 +11564,83 @@ expression: rendered
         "Transferring",
         "Finalizing",
         "Settled"
+      ]
+    },
+    "PlaceAvailability": {
+      "description": "Answer to `Query::PlaceAvailability`.",
+      "type": "object",
+      "required": [
+        "add_both_panes",
+        "undo_open"
+      ],
+      "properties": {
+        "add_both_panes": {
+          "description": "`hotlist.add { both_panes }`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PlaceCommandState"
+            }
+          ]
+        },
+        "open_group": {
+          "description": "`hotlist.open_group` for the queried group; absent when none was named.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PlaceCommandState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "undo_open": {
+          "description": "`hotlist.undo_open`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PlaceCommandState"
+            }
+          ]
+        }
+      }
+    },
+    "PlaceCommandState": {
+      "description": "Whether one place command can run now.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "available"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reasons",
+            "state"
+          ],
+          "properties": {
+            "reasons": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/PlaceUnavailable"
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            }
+          }
+        }
       ]
     },
     "PlaceOpenOutcome": {
@@ -11729,6 +11812,83 @@ expression: rendered
             },
             "reason": {
               "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "PlaceUnavailable": {
+      "description": "Why a place command cannot run right now. Cache-only: no provider I/O.",
+      "oneOf": [
+        {
+          "description": "Add both panes: this pane's active route has no durable folder target (a catalogue or other virtual route, or a remote folder without one saved connection). Both panes are listed when both lack one.",
+          "type": "object",
+          "required": [
+            "kind",
+            "pane"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "pane_not_durable"
+              ]
+            },
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            }
+          }
+        },
+        {
+          "description": "Open group as tabs: the group holds no single-folder favorite.",
+          "type": "object",
+          "required": [
+            "group_id",
+            "kind"
+          ],
+          "properties": {
+            "group_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "group_empty"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Open group as tabs: no such group.",
+          "type": "object",
+          "required": [
+            "group_id",
+            "kind"
+          ],
+          "properties": {
+            "group_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unknown_group"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Undo open: no pair or group activation left a receipt.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "no_receipt"
+              ]
             }
           }
         }
@@ -12233,6 +12393,28 @@ expression: rendered
                     {
                       "type": "null"
                     }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Whether Add both panes, Open group as tabs (for `group_id`) and Undo open can run now, with the reasons they cannot. Cache-only; requires a live workspace.",
+          "type": "object",
+          "required": [
+            "PlaceAvailability"
+          ],
+          "properties": {
+            "PlaceAvailability": {
+              "type": "object",
+              "properties": {
+                "group_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 }
               }
@@ -13638,6 +13820,19 @@ expression: rendered
           "properties": {
             "FolderContext": {
               "$ref": "#/definitions/FolderOpenContext"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::PlaceAvailability`].",
+          "type": "object",
+          "required": [
+            "PlaceAvailability"
+          ],
+          "properties": {
+            "PlaceAvailability": {
+              "$ref": "#/definitions/PlaceAvailability"
             }
           },
           "additionalProperties": false

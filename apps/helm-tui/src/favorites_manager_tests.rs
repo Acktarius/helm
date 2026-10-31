@@ -437,11 +437,15 @@ fn favorites_places_manager_label_edit_keeps_pair_sides_and_presets() {
     let folder = helm_api::FavoritePlace::Folder(side(&targets[1], ".png"));
     let mut app = open_at(root.path());
     for (name, place) in [("Import", pair.clone()), ("Library", folder.clone())] {
+        let revision = app
+            .shell
+            .with_workspace(|ws, _, _| ws.hotlist_window(0, 0, None).expect("window").revision);
         let args = helm_api::HotlistAddArgs::Fields(Box::new(helm_api::HotlistAddFields {
             record: Some(helm_api::FavoriteRecord {
                 place,
                 ..helm_api::FavoriteRecord::folder("", name, targets[0].clone())
             }),
+            expected_revision: Some(revision),
             ..Default::default()
         }));
         app.execute_command("hotlist.add", serde_json::to_value(args).expect("args"))

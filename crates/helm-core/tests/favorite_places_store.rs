@@ -778,7 +778,8 @@ fn hotlist_add_of_an_existing_pair_reveals_it_and_edit_validates_presets() {
         &mut ws,
         "hotlist.add",
         json!({"record": {"id": "", "name": "Again", "kind": "pair",
-            "left": target_json(&target("a")), "right": target_json(&target("b"))}}),
+            "left": target_json(&target("a")), "right": target_json(&target("b"))},
+            "expected_revision": revision}),
     )
     .expect("reveal");
     match result {
@@ -903,6 +904,111 @@ fn hotlist_add_names_the_side_whose_saved_connection_is_unknown() {
         "{error:?}"
     );
     assert_eq!(live_revision(&ws), revision);
+}
+
+/// favorite-places task 4.1 (frontend-api): mutation arguments that create or
+/// edit pairs or presets carry the expected store revision, a stale one is
+/// refused with nothing written, and the store's bounds apply at the boundary.
+#[test]
+fn place_mutations_carry_and_enforce_the_expected_store_revision() {
+    let fixture = fixture_with(&place_records());
+    let mut ws = workspace(&fixture);
+    let read = live_revision(&ws);
+    let pair = json!({"id": "", "name": "P", "kind": "pair",
+        "left": target_json(&local("/a")), "right": target_json(&local("/b"))});
+    let mut preset_target = target_json(&local("/b"));
+    preset_target["view"] = json!({"landing": "newest-file"});
+    let preset = json!({"id": "", "name": "F", "target": preset_target});
+
+    // Without a revision, a pair or a preset is refused by name and nothing
+    // is written.
+    let before = bytes(&fixture.store);
+    for (label, record) in [("pair", &pair), ("preset", &preset)] {
+        let error = execute(&mut ws, "hotlist.add", json!({"record": record})).expect_err(label);
+        assert_eq!(
+            error.kind,
+            ApiErrorKind::FavoriteValidation {
+                field: "expected_revision".into()
+            },
+            "{label}: {error:?}"
+        );
+        assert_eq!(live_revision(&ws), read, "{label}: live collection");
+        assert_eq!(bytes(&fixture.store), before, "{label}: durable bytes");
+    }
+
+    // Another writer moves the store on: the revision this editor read is
+    // stale, so its add and its edit are refused as conflicts.
+    fixture
+        .store
+        .mutate(
+            None,
+            add(FavoriteRecord::folder("", "Other", local("/left"))),
+        )
+        .expect("out-of-band write");
+    let before = bytes(&fixture.store);
+    let mut edited = serde_json::to_value(&place_records()[0]).expect("record");
+    edited["target"]["view"] = json!({"hidden": "show"});
+    for (label, id, args) in [
+        (
+            "stale add",
+            "hotlist.add",
+            json!({"record": pair, "expected_revision": read}),
+        ),
+        (
+            "stale edit",
+            "hotlist.edit",
+            json!({"expected_revision": read, "mutation": {"kind": "edit", "record": edited}}),
+        ),
+    ] {
+        let error = execute(&mut ws, id, args).expect_err(label);
+        assert_eq!(error.kind, ApiErrorKind::FavoriteConflict, "{label}");
+        assert_eq!(bytes(&fixture.store), before, "{label}: durable bytes");
+    }
+
+    // An oversized preset filter is the store's typed field error at the
+    // boundary, even with a current revision.
+    let current = fresh(&fixture.store).revision();
+    edited["target"]["view"] =
+        json!({"filter": "f".repeat(helm_core::MAX_FAVORITE_FILTER_BYTES + 1)});
+    let error = execute(
+        &mut ws,
+        "hotlist.edit",
+        json!({"expected_revision": current, "mutation": {"kind": "edit", "record": edited}}),
+    )
+    .expect_err("oversized filter");
+    assert_eq!(
+        error.kind,
+        ApiErrorKind::FavoriteValidation {
+            field: "view".into()
+        }
+    );
+    assert_eq!(
+        bytes(&fixture.store),
+        before,
+        "oversized filter: durable bytes"
+    );
+
+    // With the current revision the pair is published; a legacy folder Add
+    // without a preset still needs none.
+    execute(
+        &mut ws,
+        "hotlist.add",
+        json!({"record": pair, "expected_revision": current}),
+    )
+    .expect("current revision");
+    execute(
+        &mut ws,
+        "hotlist.add",
+        json!({"record": {"id": "", "name": "Plain", "target": target_json(&local("/right"))}}),
+    )
+    .expect("a plain folder needs no revision");
+    let names: Vec<_> = fresh(&fixture.store)
+        .entries()
+        .iter()
+        .map(|record| record.name.clone())
+        .collect();
+    assert!(names.contains(&"P".to_string()), "{names:?}");
+    assert!(names.contains(&"Plain".to_string()), "{names:?}");
 }
 
 // -- task 2.2: the lowest-version writer, the v2 backup and the downgrade --
@@ -1353,12 +1459,14 @@ fn undo_publishes_the_version_its_restored_content_needs() {
     let (fixture, earlier) = v2_seeded();
     let mut ws = workspace(&fixture);
     let v2 = bytes(&fixture.store);
+    let read = live_revision(&ws);
     let added = mutation_result(
         execute(
             &mut ws,
             "hotlist.add",
             json!({"record": {"id": "", "name": "Pair", "kind": "pair",
-                "left": target_json(&local("/a")), "right": target_json(&local("/b"))}}),
+                "left": target_json(&local("/a")), "right": target_json(&local("/b"))},
+                "expected_revision": read}),
         )
         .expect("the first pair is published"),
     );

@@ -877,6 +877,9 @@ pub struct HotlistAddFields {
     /// captured active tabs; the Left capture becomes `left`.
     #[serde(default)]
     pub both_panes: Option<FolderOpenContext>,
+    /// The store revision the editor read. Required when `record` is a pair
+    /// or carries a view preset (else `FavoriteValidation { field:
+    /// "expected_revision" }`); a stale one is `FavoriteConflict`.
     #[serde(default)]
     pub expected_revision: Option<String>,
 }
@@ -1077,6 +1080,42 @@ pub struct UndoOpenResult {
     #[schemars(length(max = 2))]
     pub reactivated: Vec<TabId>,
     pub focus: PaneSide,
+}
+
+/// Why a place command cannot run right now. Cache-only: no provider I/O.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlaceUnavailable {
+    /// Add both panes: this pane's active route has no durable folder target
+    /// (a catalogue or other virtual route, or a remote folder without one
+    /// saved connection). Both panes are listed when both lack one.
+    PaneNotDurable { pane: PaneSide },
+    /// Open group as tabs: the group holds no single-folder favorite.
+    GroupEmpty { group_id: String },
+    /// Open group as tabs: no such group.
+    UnknownGroup { group_id: String },
+    /// Undo open: no pair or group activation left a receipt.
+    NoReceipt,
+}
+
+/// Whether one place command can run now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PlaceCommandState {
+    Available,
+    Unavailable { reasons: Vec<PlaceUnavailable> },
+}
+
+/// Answer to `Query::PlaceAvailability`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlaceAvailability {
+    /// `hotlist.add { both_panes }`.
+    pub add_both_panes: PlaceCommandState,
+    /// `hotlist.open_group` for the queried group; absent when none was named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_group: Option<PlaceCommandState>,
+    /// `hotlist.undo_open`.
+    pub undo_open: PlaceCommandState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

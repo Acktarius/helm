@@ -49,6 +49,63 @@
 //! Meta chord. After downgrading, recover by removing the affected overrides
 //! from the user keymap file while the application is closed.
 //!
+//! # Favorite places compatibility (favorite-places)
+//!
+//! Pairs, per-target view presets, group tabs and Undo open extend frontend
+//! API v2 / crate 0.2.0 additively. A folder record has no `kind` and keeps
+//! its earlier JSON and TOML bytes; a pair is `kind = "pair"` with `left` and
+//! `right` [`FavoritePlaceTarget`]s, each with an optional
+//! [`FavoriteViewPreset`]. Old `hotlist.go`, `folders.resolve`, destination
+//! and Add requests without the new fields keep their meaning. What an
+//! existing caller should know:
+//!
+//! - **New variants require the updated paired core.** [`QueryResult::PairOpen`],
+//!   [`QueryResult::GroupOpen`], [`QueryResult::UndoOpen`], the
+//!   `hotlist.open_group` and `hotlist.undo_open` commands, and the distinct
+//!   refusals [`ApiErrorKind::PairSideInvalid`],
+//!   [`ApiErrorKind::PairSideRequired`], [`ApiErrorKind::GroupExceedsTabLimit`],
+//!   [`ApiErrorKind::GroupEmpty`], [`ApiErrorKind::GroupNothingOpened`] and
+//!   [`ApiErrorKind::NothingToUndoOpen`] are new; a stale capture stays
+//!   [`ApiErrorKind::FolderTargetStale`]. An older client that receives one
+//!   fails to decode that answer rather than misreading it; an older core
+//!   refuses the new commands as unknown. No variant was removed or renamed.
+//! - **Observations add defaulted fields.** [`HotlistEntry`] gains `kind`,
+//!   `view` and `pair`; [`FolderSearchWindow`] gains `pairs`, `pairs_total`
+//!   and `groups` (each group's eligible count). For a pair, `HotlistEntry`
+//!   `target`/`path` repeat the left side only so earlier decoders still
+//!   parse; a reader built for folders only would show a pair as its left
+//!   folder, so every in-tree consumer reads `kind` and `pair`. Folder search
+//!   rows never carry pairs.
+//! - **Outcomes are bounded and typed.** Pair sides and at most
+//!   [`PLACE_GROUP_TAB_LIMIT`] group entries report [`PlaceOpenOutcome`]s
+//!   with their tab IDs; remaining eligible entries are a `not_attempted`
+//!   count. Connection acceptance is `pending_connection`, never `opened`.
+//!   `undo_available` states whether an Undo-open receipt exists.
+//! - **Place writes carry the revision.** `hotlist.add` with a pair or preset
+//!   `record` requires `expected_revision` (`FavoriteValidation { field:
+//!   "expected_revision" }` otherwise); `hotlist.edit` already requires it. A
+//!   stale revision is `FavoriteConflict`, and presets meet the store's
+//!   bounds (a 1-256 byte filter without control characters) at the
+//!   boundary. A legacy folder Add without a preset still needs no revision.
+//! - **Add both panes is a capture form.** `hotlist.add { both_panes }` takes
+//!   the two panes' captured active tabs and saves a pair (left pane's folder
+//!   on the left); it needs `expected_revision` like any pair Add. A pane with
+//!   no durable folder target refuses with `FavoriteValidation { field:
+//!   "left" | "right" }`, a moved tab is `FolderTargetStale`.
+//! - **Availability is a query.** [`Query::PlaceAvailability`] answers
+//!   [`QueryResult::PlaceAvailability`]: for Add both panes, Open group as
+//!   tabs (the named `group_id`) and Undo open, `available` or the typed
+//!   [`PlaceUnavailable`] reasons (each non-durable pane, an empty or unknown
+//!   group, no receipt). Cache-only; an older core refuses the query as
+//!   unknown.
+//! - **No credentials.** A remote side is a typed saved-connection ID plus
+//!   relative path; its display path is a URI, never a mount path.
+//!
+//! The persisted store writes version 3 only while a pair or preset exists,
+//! after backing up the version-2 file. `FavoriteRecord { target, .. }` is a
+//! Rust API break (the target moved into [`FavoritePlace`]); schema
+//! snapshots, generated desktop types and in-tree consumers move together.
+//!
 //! # Route union compatibility (workspace-network-browser)
 //!
 //! A pane tab used to be a directory path. It is now a [`PaneRoute`] union —
@@ -400,8 +457,8 @@ pub use favorites::{
     FavoriteSortDirection, FavoriteSortKey, FavoriteViewPreset, FavoriteViewSort,
     FolderSearchPairRow, GroupEntryOutcome, GroupNothingOpened, GroupOpenResult,
     HotlistOpenGroupArgs, PairOpenMode, PairOpenResult, PairSide, PairSideOutcome,
-    PlaceOpenOutcome, PlaceSkipReason, UndoOpenResult, UndoOpenTab, UndoOpenTabOutcome,
-    PLACE_GROUP_TAB_LIMIT,
+    PlaceAvailability, PlaceCommandState, PlaceOpenOutcome, PlaceSkipReason, PlaceUnavailable,
+    UndoOpenResult, UndoOpenTab, UndoOpenTabOutcome, PLACE_GROUP_TAB_LIMIT,
 };
 pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity, UnavailableCause};
 
@@ -1310,6 +1367,13 @@ pub enum Query {
     FolderContext {
         pane: Option<PaneSide>,
     },
+    /// Whether Add both panes, Open group as tabs (for `group_id`) and Undo
+    /// open can run now, with the reasons they cannot. Cache-only; requires a
+    /// live workspace.
+    PlaceAvailability {
+        #[serde(default)]
+        group_id: Option<String>,
+    },
     /// Nonblocking status/page read. `len` is clamped to 256.
     FileTool {
         request_id: u64,
@@ -1961,6 +2025,8 @@ pub enum QueryResult {
     FolderSearch(FolderSearchWindow),
     FolderQuickMenu(FolderQuickMenu),
     FolderContext(FolderOpenContext),
+    /// Answers [`Query::PlaceAvailability`].
+    PlaceAvailability(PlaceAvailability),
     FileToolStarted {
         request_id: u64,
         total: u64,
@@ -6433,6 +6499,7 @@ pub struct PublicApiSurface {
     pub query_result_pair_open: QueryResult,
     pub query_result_group_open: QueryResult,
     pub query_result_undo_open: QueryResult,
+    pub query_result_place_availability: QueryResult,
     pub query_result_folder_completion: QueryResult,
     pub query_result_folder_favorite_draft: QueryResult,
     pub command: Command,
@@ -7654,6 +7721,21 @@ mod tests {
                 skipped_pair_ids: vec!["pair-import".into()],
                 skipped_pairs: 1,
                 undo_available: true,
+            }),
+            query_result_place_availability: QueryResult::PlaceAvailability(PlaceAvailability {
+                add_both_panes: PlaceCommandState::Unavailable {
+                    reasons: vec![PlaceUnavailable::PaneNotDurable {
+                        pane: PaneSide::Right,
+                    }],
+                },
+                open_group: Some(PlaceCommandState::Unavailable {
+                    reasons: vec![PlaceUnavailable::GroupEmpty {
+                        group_id: "group-work".into(),
+                    }],
+                }),
+                undo_open: PlaceCommandState::Unavailable {
+                    reasons: vec![PlaceUnavailable::NoReceipt],
+                },
             }),
             query_result_undo_open: QueryResult::UndoOpen(UndoOpenResult {
                 tabs: vec![

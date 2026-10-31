@@ -1231,6 +1231,7 @@ Stdin grammar:
   query hotlist [JSON paging fields]
   query folders [JSON text/source/paging fields]
   query folder-context [left|right]
+  query place-availability [GROUP_ID]   # Add both panes / Open group (GROUP_ID) / Undo open: available or the reasons
   query find|view|quick-view|tab-history|session
   query saved-searches            # saved find searches (name, scope)
   query saved-search <JSON name>  # load one as a draft; starts nothing
@@ -5211,6 +5212,10 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     };
                     Ok(Directive::QueryFolders { query: Query::FolderContext { pane } })
                 }
+                "place-availability" => {
+                    let group_id = it.next().map(str::trim).filter(|group| !group.is_empty()).map(str::to_owned);
+                    Ok(Directive::QueryFolders { query: Query::PlaceAvailability { group_id } })
+                }
                 "network-catalogue" => parse_network_catalogue(it.next().unwrap_or("").trim()),
                 "connection-record" => parse_connection_record(it.next().unwrap_or("").trim()),
                 "saved-search" => parse_saved_search(it.next().unwrap_or("").trim()),
@@ -5740,6 +5745,12 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
         QueryResult::FolderOpen(result) => json_record("folder-open", result),
         QueryResult::FolderCompletion(result) => json_record("folder-completion", result),
         QueryResult::FolderQuickMenu(result) => json_record("folder-quick-menu", result),
+        // Place answers carry per-side and per-entry outcomes (a pending remote
+        // side is `pending_connection`, never `opened`), tab IDs, the
+        // not-attempted count and the Undo-open receipt flag.
+        QueryResult::PairOpen(result) => json_record("pair-open", result),
+        QueryResult::GroupOpen(result) => json_record("group-open", result),
+        QueryResult::UndoOpen(result) => json_record("undo-open", result),
         _ => Ok(String::new()),
     }
 }
@@ -6712,6 +6723,9 @@ pub fn run_workspace_with_queue(
                     QueryResult::FolderSearch(page) => print!("{}", json_record("folders", &page)?),
                     QueryResult::FolderContext(context) => {
                         print!("{}", json_record("folder-context", &context)?)
+                    }
+                    QueryResult::PlaceAvailability(availability) => {
+                        print!("{}", json_record("place-availability", &availability)?)
                     }
                     _ => unreachable!("folder query has a typed folder result"),
                 }
