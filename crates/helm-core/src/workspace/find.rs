@@ -466,9 +466,26 @@ impl Workspace {
                         "Preview the alias root before committing",
                     )
                 })?;
+            let needs_repair = |cause| {
+                CoreError::AliasPath(Box::new(helm_api::AliasPathError::TargetNeedsRepair {
+                    text: text.clone(),
+                    favorite_id: alias.favorite_id.clone(),
+                    cause,
+                }))
+            };
             let (path, remote) = match &alias.target {
                 helm_api::FavoriteTarget::Local { .. } => {
-                    (crate::favorites::favorite_local_path(&alias.target)?, None)
+                    let path = crate::favorites::favorite_local_path(&alias.target)?;
+                    if self
+                        .mounts
+                        .provider_kind_at(&path)
+                        .is_ok_and(|kind| kind != helm_vfs::ProviderKind::Local)
+                    {
+                        return Err(needs_repair(
+                            "This runtime route has no durable local-folder identity".into(),
+                        ));
+                    }
+                    (path, None)
                 }
                 helm_api::FavoriteTarget::SavedConnection {
                     connection_id,
@@ -485,6 +502,15 @@ impl Workspace {
                                 connection_label: saved.nickname.clone(),
                             }))
                         })?;
+                    // A mounted endpoint does not own a child hidden by a
+                    // different mount. Reuse the cached route-ownership check.
+                    use helm_api::FolderDestinationAvailability as Availability;
+                    if let Availability::NeedsRepair { reason }
+                    | Availability::Unsupported { reason } =
+                        self.cached_transfer_destination(&alias.target).availability
+                    {
+                        return Err(needs_repair(reason));
+                    }
                     let identity =
                         super::folder_remotes::saved_identity(&saved, relative_path.clone());
                     (path, Some(identity))

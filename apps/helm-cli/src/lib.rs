@@ -1256,6 +1256,7 @@ Stdin grammar:
   query-api <JSON-encoded Query>   # any Query variant, e.g. RecoverySnapshot/RestoreSnapshot
   command <JSON-encoded Command>   # any Command variant, e.g. StopRecoveryAttempt
   command-nowait <JSON-encoded Command>   # typed dispatch without settling background jobs
+  command-refused <JSON-encoded Command>   # must refuse; prints the typed ApiError and continues
 
 Pane directives require the literal side `left` or `right`."
     )]
@@ -4486,6 +4487,10 @@ enum Directive {
         command: Command,
         settle: bool,
     },
+    /// Observe a typed command refusal without ending the live workspace script.
+    CommandRefused {
+        command: Command,
+    },
     /// `query-api <JSON Query>`: issue an exact addressed API query.
     QueryApi {
         query: Query,
@@ -4724,6 +4729,10 @@ enum Directive {
     /// [`Command::SessionFlush`].
     FlushSession,
 }
+
+#[cfg(test)]
+#[path = "command_refused_tests.rs"]
+mod command_refused_tests;
 
 fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
     match text {
@@ -5125,6 +5134,9 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
         "command" | "command-nowait" => serde_json::from_str(rest)
             .map(|command| Directive::Command { command, settle: keyword == "command" })
             .map_err(|error| CliError::Msg(format!("invalid JSON Command: {error}"))),
+        "command-refused" => serde_json::from_str(rest)
+            .map(|command| Directive::CommandRefused { command })
+            .map_err(|error| CliError::Msg(format!("invalid JSON Command: {error}"))),
         "query-api" => serde_json::from_str(rest)
             .map(|query| Directive::QueryApi { query })
             .map_err(|error| CliError::Msg(format!("invalid JSON Query: {error}"))),
@@ -5327,7 +5339,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `command-nowait`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -6325,6 +6337,24 @@ pub fn run_workspace_with_queue(
                         ));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            Directive::CommandRefused { command } => {
+                let result = helm_core::handle_command_with_keymap(
+                    &mut ws,
+                    &ctx.registry,
+                    &ctx.keymap,
+                    command,
+                );
+                let pending = ws.take_pending_executable_launch();
+                match helm_core::merge_pending_executable_launch(result, pending) {
+                    Err(error) => print!("{}", json_record("command-refused", &error)?),
+                    Ok(_) => {
+                        return Err(CliError::Msg(
+                            "`command-refused` was accepted; the script expected core to refuse it"
+                                .into(),
+                        ))
+                    }
                 }
             }
             Directive::Command { command, settle } => {

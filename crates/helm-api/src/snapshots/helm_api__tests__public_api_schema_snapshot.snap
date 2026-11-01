@@ -12800,6 +12800,16 @@ expression: rendered
                 "destination"
               ],
               "properties": {
+                "alias_expectation": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/AliasPathExpectation"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "capture": {
                   "type": "integer",
                   "format": "uint64",
@@ -15901,6 +15911,13 @@ expression: rendered
         },
         "display": {
           "type": "string"
+        },
+        "existing_tabs": {
+          "description": "Exact cached folder matches, bounded by the workspace's open tabs. Empty for pure, workspace-free alias resolution.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FolderExistingTab"
+          }
         },
         "favorite_id": {
           "type": "string"

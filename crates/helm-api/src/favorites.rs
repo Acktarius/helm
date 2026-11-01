@@ -20,6 +20,10 @@ pub struct ResolvedAliasPath {
     pub directory_intent: bool,
     pub bare: bool,
     pub store_revision: String,
+    /// Exact cached folder matches, bounded by the workspace's open tabs.
+    /// Empty for pure, workspace-free alias resolution.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub existing_tabs: Vec<FolderExistingTab>,
 }
 
 /// The typed destination shown to the user, rechecked before committing.
@@ -726,7 +730,7 @@ pub struct FolderDestinationResolution {
     pub destination: FolderTransferDestination,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct FolderExistingTab {
     pub pane: PaneSide,
     pub tab: TabId,

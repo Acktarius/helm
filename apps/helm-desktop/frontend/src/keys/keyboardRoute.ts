@@ -29,6 +29,7 @@ import type { KeyEventLike } from "./chord";
 import type { ExecutedPane, FeedOutcome } from "./resolver";
 import type { FolderOpenResult, HotlistGoArgs } from "../generated/api";
 import type { CoreError } from "../coreError";
+import { isEditableTarget, isTextEntryKey } from "./textInput";
 
 /** A key event this can both read and claim. */
 export type RoutableKeyEvent = KeyEventLike & {
@@ -98,6 +99,7 @@ export async function routeKeyDown(
   event: RoutableKeyEvent,
   deps: KeyboardRouteDeps,
 ): Promise<void> {
+  if (isTextEntryKey(event)) return;
   // Before every early return: an unclaimed F5/Ctrl+R reloads the WebView2
   // page (white window while it reboots), and Tauri then replays the
   // in-flight `file.copy` over postMessage — two jobs from one keypress.
@@ -299,17 +301,4 @@ function isQuickViewPreviewScrollKey(event: KeyEventLike): boolean {
     return false;
   }
   return QUICK_VIEW_PREVIEW_SCROLL_KEYS.has(event.key);
-}
-
-function isEditableTarget(target: unknown): boolean {
-  if (typeof target !== "object" || target === null) return false;
-  const element = target as {
-    tagName?: unknown;
-    isContentEditable?: unknown;
-    closest?: (selector: string) => unknown;
-  };
-  const tag = typeof element.tagName === "string" ? element.tagName.toUpperCase() : "";
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  if (element.isContentEditable === true) return true;
-  return typeof element.closest === "function" && element.closest("[contenteditable]") !== null;
 }

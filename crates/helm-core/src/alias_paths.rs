@@ -324,6 +324,7 @@ impl AliasIndex {
             }
         })?;
         Ok(ResolvedAliasPath {
+            existing_tabs: Vec::new(),
             text: parsed.text.clone(),
             alias: record.alias.clone().unwrap_or_default(),
             favorite_id: record.id.clone(),

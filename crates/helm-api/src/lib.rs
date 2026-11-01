@@ -19,6 +19,11 @@
 //! require the matching updated core and consumers. An older consumer must never
 //! receive raw alias text disguised as a typed destination. Display strings are
 //! presentation only; execution uses typed targets and rechecked expectations.
+//! `ValidateTransfer.alias_expectation` optionally carries a picker preview's
+//! exact native identity; omitted ordinary requests keep their original wire.
+//! `ResolvedAliasPath.existing_tabs` optionally carries bounded cached typed tab
+//! matches for SwitchTab; missing or empty matches retain the original wire.
+//! Completed native children and stale current outcomes carry their own matches.
 //! No protocol negotiation or persisted favorite-store schema change is added.
 //!
 //! # Favorites as transfer destinations
@@ -597,7 +602,7 @@ impl std::fmt::Display for JobId {
 /// `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`)
 /// instead of keeping a second, parallel type with a boundary conversion —
 /// see the group-7 report for the reasoning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PaneSide {
     /// The left pane.
@@ -1340,6 +1345,8 @@ pub enum Query {
     ValidateTransfer {
         capture: u64,
         destination: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alias_expectation: Option<AliasPathExpectation>,
     },
     /// Release an abandoned capture; an outstanding probe retains its admission permit.
     ReleaseTransfer {

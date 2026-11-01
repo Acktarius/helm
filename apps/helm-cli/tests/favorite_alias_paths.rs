@@ -1,5 +1,5 @@
 //! Alias preview/commit through the real, isolated workspace stdin entry point.
-//! Transfer submission is covered when its alias wiring lands (F4 task 5).
+//! Transfer confirmation uses the same live source capture across stale refusals.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use helm_api::{AliasPathExpectation, FavoriteMutation, FavoritePlace, FavoriteRecord};
@@ -299,6 +299,137 @@ fn expectation(resolution: &Value) -> Value {
         bare: resolution["bare"].as_bool().unwrap(),
     })
     .unwrap()
+}
+
+#[test]
+fn alias_transfer_same_capture_refusal_then_fresh_confirm_writes_once() {
+    let fixture = Fixture::new();
+    let connections = helm_core::ConnectionStore::at(fixture.stores.join("connections.toml"));
+    let saved = connections
+        .create(helm_core::SavedConnection {
+            id: String::new(),
+            nickname: "Offline archive".into(),
+            kind: helm_core::ConnectionKind::Sftp,
+            host: "offline.invalid".into(),
+            port: 22,
+            username: "fixture".into(),
+            remote_root: None,
+            share: None,
+            auto_reconnect: false,
+        })
+        .unwrap();
+    let mut remote = FavoriteRecord::folder(
+        "offline",
+        "Offline",
+        helm_api::FavoriteTarget::SavedConnection {
+            connection_id: saved.id,
+            relative_path: "archive".into(),
+        },
+    );
+    remote.alias = Some("server".into());
+    fixture.add(remote);
+    let mut cli = LiveCli::start(fixture.command());
+    cli.send("exec select.pattern {\"pattern\":\"marked.txt\"}");
+    let draft = cli.query(json!({"PrepareTransfer":{"operation":"Copy"}}))["TransferDraft"].clone();
+    let preview = cli
+        .query(json!({"ValidateTransfer":{"capture":draft["capture"],"destination":"@proj"}}))
+        ["TransferValidation"]
+        .clone();
+    let before = cli.observations();
+    let journal = fixture.journal();
+    for (text, kind) in [
+        ("@missing", "unknown_alias"),
+        ("@proj/../escape", "invalid_alias_path"),
+        ("@server/in", "not_connected"),
+    ] {
+        let mut command = json!({"ConfirmTransfer":{"capture":draft["capture"],"destination":text,"interpretation":"Directory"}});
+        if text == "@server/in" {
+            let resolved = cli.query(json!({"FolderSearch":{"query":{"text":text}}}));
+            command["ConfirmTransfer"]["alias_expectation"] =
+                expectation(&resolved["FolderSearch"]["entry"]["outcome"]["resolution"]);
+        }
+        cli.send(&format!("command-refused {command}"));
+        let refused = cli.record("command-refused");
+        let _: helm_api::ApiError = serde_json::from_value(refused.clone()).unwrap();
+        assert_eq!(refused["kind"]["AliasPath"]["error"]["kind"], kind);
+        assert_eq!(cli.observations(), before);
+        assert_eq!(fixture.journal(), journal);
+        assert!(!fixture.base.join("marked.txt").exists());
+        assert!(!fixture.changed.join("marked.txt").exists());
+    }
+    fixture
+        .store()
+        .mutate(
+            None,
+            FavoriteMutation::Edit {
+                record: fixture.project(&fixture.changed),
+            },
+        )
+        .unwrap();
+    cli.send("exec hotlist.refresh");
+    cli.workspace();
+    let confirm = |resolution: &Value| json!({"ConfirmTransfer":{"capture":draft["capture"],"destination":"@proj","interpretation":"Directory","alias_expectation":expectation(resolution)}});
+    cli.send(&format!("command-refused {}", confirm(&preview["alias"])));
+    let refused = cli.record("command-refused");
+    let error: helm_api::ApiError = serde_json::from_value(refused).unwrap();
+    assert!(
+        matches!(error.kind, helm_api::ApiErrorKind::AliasPath { error } if matches!(*error, helm_api::AliasPathError::StaleResolution { .. }))
+    );
+    assert_eq!(cli.observations(), before);
+    assert_eq!(fixture.journal(), journal);
+    assert!(!fixture.base.join("marked.txt").exists());
+    assert!(!fixture.changed.join("marked.txt").exists());
+    let fresh = cli
+        .query(json!({"ValidateTransfer":{"capture":draft["capture"],"destination":"@proj"}}))
+        ["TransferValidation"]
+        .clone();
+    assert_eq!(
+        fresh["alias"]["target"],
+        serde_json::to_value(local(&fixture.changed)).unwrap()
+    );
+    cli.send(&format!("command {}", confirm(&fresh["alias"])));
+    let result = cli.record("result");
+    assert!(
+        result["TransferConfirmation"]["job"].is_number(),
+        "{result}"
+    );
+    let jobs = cli.query(json!("Jobs"));
+    let jobs = jobs["Jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0]["state"], "Completed");
+    assert!(!serde_json::to_string(jobs).unwrap().contains("@proj"));
+    assert!(!String::from_utf8(fixture.journal())
+        .unwrap()
+        .contains("@proj"));
+    cli.send("flush-session");
+    cli.workspace();
+    assert!(!fs::read_to_string(fixture.stores.join("session.toml"))
+        .unwrap()
+        .contains("@proj"));
+    assert_eq!(
+        fs::read(fixture.changed.join("marked.txt")).unwrap(),
+        fs::read(fixture.source.join("marked.txt")).unwrap()
+    );
+    assert!(!fixture.base.join("marked.txt").exists());
+    cli.finish();
+}
+
+#[test]
+fn command_refused_observes_typed_errors_and_rejects_success_or_malformed_input() {
+    for (directive, success, diagnostic) in [
+        ("command-refused {\"ConfirmTransfer\":{\"capture\":999,\"destination\":\"@missing\",\"interpretation\":\"Directory\"}}", true, "command-refused: "),
+        ("command {\"ConfirmTransfer\":{\"capture\":999,\"destination\":\"@missing\",\"interpretation\":\"Directory\"}}", false, "UnknownAlias"),
+        ("command-refused {\"SessionFlush\":null}", false, "was accepted"),
+        ("command-refused {broken", false, "invalid JSON Command"),
+    ] {
+        let fixture = Fixture::new();
+        let mut child = fixture.command().spawn().unwrap();
+        writeln!(child.stdin.take().unwrap(), "{directive}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.status.success(), success, "{text}");
+        assert!(text.contains(diagnostic), "{text}");
+    }
 }
 
 fn open_args(text: &str, context: &Value, resolution: &Value, mode: &str, intent: &str) -> Value {

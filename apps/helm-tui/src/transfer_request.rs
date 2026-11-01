@@ -5,6 +5,10 @@ use helm_api::{
 };
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+#[cfg(test)]
+#[path = "transfer_alias_tests.rs"]
+mod alias_tests;
+
 pub(super) struct TransferDialog {
     owner: u64,
     return_to_picker: bool,
@@ -14,6 +18,7 @@ pub(super) struct TransferDialog {
     destination: String,
     revision: u64,
     validation: Option<TransferValidation>,
+    preview_alias: Option<helm_api::ResolvedAliasPath>,
     error: Option<String>,
     dirty: bool,
     confirming: bool,
@@ -25,6 +30,23 @@ pub(super) struct TransferWorker {
     revision: u64,
     interpretation: Option<TransferInterpretation>,
     receiver: Receiver<helm_core::TransferValidationOutcome>,
+}
+
+impl TransferDialog {
+    fn refuse(&mut self, error: ApiError) {
+        self.error = Some(format_api_error(&error));
+        self.confirming = false;
+        if let helm_api::ApiErrorKind::AliasPath { error } = error.kind {
+            self.validation = None;
+            self.preview_alias = None;
+            if let helm_api::AliasPathError::StaleResolution { current, .. } = *error {
+                if let helm_api::AliasPathOutcome::Resolved { resolution } = *current {
+                    self.preview_alias = Some(resolution);
+                }
+                self.dirty = true;
+            }
+        }
+    }
 }
 
 impl App {
@@ -46,6 +68,7 @@ impl App {
                     draft,
                     revision: 0,
                     validation: None,
+                    preview_alias: None,
                     error: None,
                     dirty: true,
                     confirming: false,
@@ -139,6 +162,7 @@ impl App {
                     draft,
                     revision: 0,
                     validation: None,
+                    preview_alias: None,
                     error: None,
                     dirty: true,
                     confirming: false,
@@ -186,8 +210,33 @@ impl App {
         dialog.dirty = false;
         dialog.confirming = interpretation.is_some();
         let prepared = self.shell.with_workspace_mut(|ws, _| {
-            ws.prepare_transfer_validation(dialog.draft.capture, dialog.destination.clone())
+            let expectation = dialog
+                .validation
+                .as_ref()
+                .and_then(|v| v.alias.as_ref())
+                .or(dialog.preview_alias.as_ref())
+                .map(alias_expectation);
+            if interpretation.is_some() {
+                ws.prepare_transfer_confirmation(
+                    dialog.draft.capture,
+                    dialog.destination.clone(),
+                    expectation,
+                )
+            } else {
+                ws.prepare_transfer_preview(
+                    dialog.draft.capture,
+                    dialog.destination.clone(),
+                    expectation.as_ref(),
+                )
+            }
         });
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                dialog.refuse(ApiError::from(error));
+                return;
+            }
+        };
         let (sender, receiver) = mpsc::sync_channel(1);
         self.transfer_worker = Some(TransferWorker {
             owner: dialog.owner,
@@ -245,8 +294,7 @@ impl App {
                             }
                             Err(error) => {
                                 if let Some(dialog) = &mut self.transfer_dialog {
-                                    dialog.error = Some(error.to_string());
-                                    dialog.confirming = false;
+                                    dialog.refuse(ApiError::from(error));
                                 }
                             }
                         }
@@ -256,6 +304,7 @@ impl App {
                             .with_workspace_mut(|ws, _| ws.finish_transfer_validation(outcome));
                         if let Some(dialog) = &mut self.transfer_dialog {
                             dialog.dirty = validation.refusal == Some(TransferRefusal::Busy);
+                            dialog.preview_alias = validation.alias.clone();
                             dialog.validation = Some(validation);
                         }
                     }
@@ -312,7 +361,7 @@ impl App {
                 if window.generation == generation
                     && window.text == text
                     && window.mode == helm_api::FolderSearchMode::Destination
-                    && !window.rows.is_empty() =>
+                    && suggestion_count(&window) > 0 =>
             {
                 dialog.suggestions = Some(window);
             }
@@ -324,6 +373,26 @@ impl App {
     }
 
     fn choose_transfer_suggestion(&mut self) {
+        if let Some(text) = self.transfer_dialog.as_ref().and_then(|dialog| {
+            let window = dialog.suggestions.as_ref()?;
+            alias_completions(window)?
+                .get(dialog.suggestion_index.unwrap_or(0))
+                .map(|row| row.insert_text.clone())
+        }) {
+            if let Some(dialog) = &mut self.transfer_dialog {
+                dialog.destination = text;
+                dialog.cursor = dialog.destination.len();
+                dialog.revision = dialog.revision.wrapping_add(1);
+                dialog.validation = None;
+                dialog.preview_alias = None;
+                dialog.error = None;
+                dialog.dirty = true;
+                dialog.suggestions = None;
+                dialog.suggestion_index = None;
+            }
+            self.start_transfer_probe(None);
+            return;
+        }
         let Some((owner, revision, query)) = self.transfer_dialog.as_ref().and_then(|dialog| {
             let window = dialog.suggestions.as_ref()?;
             let row = window.rows.get(dialog.suggestion_index?)?;
@@ -379,6 +448,7 @@ impl App {
                 dialog.cursor = dialog.destination.len();
                 dialog.revision = dialog.revision.wrapping_add(1);
                 dialog.validation = None;
+                dialog.preview_alias = None;
                 dialog.error = None;
                 dialog.dirty = true;
                 dialog.suggestions = None;
@@ -410,17 +480,16 @@ impl App {
             KeyCode::Down | KeyCode::Up => {
                 if let Some(dialog) = &mut self.transfer_dialog {
                     if let Some(window) = &dialog.suggestions {
-                        dialog.suggestion_index = if event.code == KeyCode::Down {
-                            Some(
+                        dialog.suggestion_index =
+                            if event.code == KeyCode::Down {
+                                Some(dialog.suggestion_index.map_or(0, |index| {
+                                    (index + 1).min(suggestion_count(window) - 1)
+                                }))
+                            } else {
                                 dialog
                                     .suggestion_index
-                                    .map_or(0, |index| (index + 1).min(window.rows.len() - 1)),
-                            )
-                        } else {
-                            dialog
-                                .suggestion_index
-                                .and_then(|index| index.checked_sub(1))
-                        };
+                                    .and_then(|index| index.checked_sub(1))
+                            };
                     }
                 }
             }
@@ -447,6 +516,16 @@ impl App {
                 if interpretation.is_some() {
                     self.start_transfer_probe(interpretation);
                 }
+            }
+            KeyCode::Tab
+                if self
+                    .transfer_dialog
+                    .as_ref()
+                    .and_then(|dialog| dialog.suggestions.as_ref())
+                    .and_then(alias_completions)
+                    .is_some() =>
+            {
+                self.choose_transfer_suggestion();
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End => {
                 if let Some(dialog) = &mut self.transfer_dialog {
@@ -490,6 +569,7 @@ impl App {
                         }
                         dialog.revision = dialog.revision.wrapping_add(1);
                         dialog.validation = None;
+                        dialog.preview_alias = None;
                         dialog.error = None;
                         dialog.dirty = true;
                     }
@@ -578,9 +658,41 @@ impl App {
                 .map(presentation::escape)
                 .unwrap_or_default()
         );
+        if let Some(alias) = dialog.validation.as_ref().and_then(|v| v.alias.as_ref()) {
+            text.push_str(&format!(
+                "\n{} | {} → {}{}",
+                presentation::escape(&alias.label),
+                presentation::escape(&alias.text),
+                presentation::escape(&alias.display),
+                alias
+                    .connection_label
+                    .as_ref()
+                    .map(|label| format!(" | {}", presentation::escape(label)))
+                    .unwrap_or_default()
+            ));
+        }
         if let Some(window) = &dialog.suggestions {
-            text.push_str("\nFavorites suggestions (Down to choose):");
+            text.push_str(if alias_completions(window).is_some() {
+                "\nAlias names (Tab fills):"
+            } else {
+                "\nFavorites suggestions (Down to choose):"
+            });
             let start = dialog.suggestion_index.unwrap_or(0).saturating_sub(4);
+            if let Some(rows) = alias_completions(window) {
+                for (index, row) in rows.iter().enumerate().skip(start).take(5) {
+                    text.push_str(&format!(
+                        "\n{} {} | {} | {}",
+                        if dialog.suggestion_index == Some(index) {
+                            ">"
+                        } else {
+                            " "
+                        },
+                        presentation::escape(&row.insert_text),
+                        presentation::escape(&row.label),
+                        presentation::escape(&row.display)
+                    ));
+                }
+            }
             for (index, row) in window.rows.iter().enumerate().skip(start).take(5) {
                 let reason = row
                     .destination
@@ -627,6 +739,30 @@ impl App {
             );
         }
     }
+}
+
+fn alias_expectation(alias: &helm_api::ResolvedAliasPath) -> helm_api::AliasPathExpectation {
+    helm_api::AliasPathExpectation {
+        text: alias.text.clone(),
+        store_revision: alias.store_revision.clone(),
+        target: alias.target.clone(),
+        directory_intent: alias.directory_intent,
+        bare: alias.bare,
+    }
+}
+fn alias_completions(
+    window: &helm_api::FolderSearchWindow,
+) -> Option<&[helm_api::AliasCompletion]> {
+    match &window.entry {
+        Some(helm_api::FolderEntryObservation::Alias {
+            completions: Some(window),
+            ..
+        }) => Some(&window.rows),
+        _ => None,
+    }
+}
+fn suggestion_count(window: &helm_api::FolderSearchWindow) -> usize {
+    alias_completions(window).map_or(window.rows.len(), <[_]>::len)
 }
 
 fn previous_boundary(text: &str, cursor: usize) -> usize {

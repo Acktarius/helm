@@ -793,6 +793,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `exec <command-id> <json>` | Run a command with a JSON argument object |
 | `command <JSON Command>` | Dispatch a typed shared API command, print its result, and settle queued work |
 | `command-nowait <JSON Command>` | The same typed dispatch and errors, without settling background work; poll with `query-api` |
+| `command-refused <JSON Command>` | Require typed dispatch to refuse; print `command-refused: <ApiError JSON>` and continue in the same workspace. Unexpected success fails the script. Normal `command` errors still abort. |
 | `query-api <JSON Query>` | Issue an addressed shared API query and print `result: <json>` |
 | `wait-file-tool <id>` | Poll a file-tool request for up to 30 seconds; print its first bounded page, and fail on a failed request or timeout |
 | `query export <pane>` | Print `export: <json>` containing the coherent chosen set, exact names/VPaths and available native paths |

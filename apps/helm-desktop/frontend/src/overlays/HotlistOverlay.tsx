@@ -1,8 +1,8 @@
-import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { coreCommands, execute } from "../coreCommandGateway";
 import { onFavoritesInvalidated } from "../events";
-import type { FavoriteGroupSummary, FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderDestinationInput, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, HotlistWindow, PaneSide, PlaceAvailability, ResolvedFolderDestination, TransferOperation } from "../generated/api";
+import type { FavoriteGroupSummary, FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderDestinationInput, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, FolderSearchWindow, HotlistWindow, PaneSide, PlaceAvailability, ResolvedFolderDestination, TransferOperation } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { AddNetworkLocationOverlay } from "./AddNetworkLocationOverlay";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
@@ -10,7 +10,8 @@ import { FavoritesManagerOverlay } from "./FavoritesManagerOverlay";
 import type { FavoriteDraft } from "./favoritesManager";
 import { closeShellDialog } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
-import { FolderPickerController, FOLDER_SOURCES, folderDisplayPath, folderRowAction, folderRowSources, isExplicitFolderPath, type FolderPickerState } from "./folderPicker";
+import { FolderPickerController, FOLDER_SOURCES, folderDisplayPath, folderRowAction, folderRowSources, type FolderPickerState } from "./folderPicker";
+import { aliasErrorText } from "./aliasPath";
 import { captureFolderContext } from "./hotlist";
 import { pickerBindings } from "./pickerHint";
 import { loadFolderConnectionOptions } from "./folderConnectionOptions";
@@ -21,6 +22,7 @@ import { placeFeedback, type PlaceFeedbackModel } from "./placeFeedback";
 import { PlaceOutcome } from "./PlaceFeedbackView";
 import { bothPanesFailure, GROUP_TAB_LIMIT, groupOpenLabel, hasMorePages, loadPlaceAvailability, needsPager, pagerSummary, PAIR_MENU_ACTIONS, pairDestinations, pairRowLabel, paneName, presetSummary, unavailableReason, availabilityNote, type PairOptions } from "./places";
 import { chordFromEvent } from "../keys/chord";
+import { isTextEntryKey } from "../keys/textInput";
 import "../styles/favorites.css";
 
 export interface HotlistOverlayProps {
@@ -77,13 +79,18 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   let controller: FolderPickerController | undefined;
   let dialog: HTMLDialogElement | undefined, search: HTMLInputElement | undefined;
   let menuElement: HTMLDivElement | undefined, footer: HTMLElement | undefined;
+  let acceptedChild: ResolvedFolderDestination | null = null;
 
-  const explicit = () => isExplicitFolderPath(text());
+  const entry = () => state().page?.text === text() ? state().page?.entry : null;
+  const explicit = () => entry()?.kind === "path" || entry()?.kind === "alias";
+  const aliasCompletions = () => { const observation = entry(); return observation?.kind === "alias" ? observation.completions : null; };
+  const completionCount = () => aliasCompletions()?.rows?.length ?? completion()?.rows.length ?? 0;
   const selectedRow = () => { state(); return controller?.selected() ?? null; };
   const selectedDestination = () => pathIndex() < 0 ? path() : completion()?.rows[pathIndex()]?.destination ?? null;
+  const existingTabs = () => explicit() ? selectedDestination()?.alias?.existing_tabs ?? [] : selectedRow()?.existing_tabs ?? [];
   const optionId = (id: string) => "folder-option-" + encodeURIComponent(id);
   const selectedOption = () => explicit()
-    ? (selectedDestination() ? optionId(pathIndex() < 0 ? "path" : "complete-" + pathIndex()) : undefined)
+    ? (pathIndex() >= 0 ? optionId("complete-" + pathIndex()) : path() ? optionId("path") : undefined)
     : (state().selectedId ? optionId(state().selectedId!) : undefined);
   const busy = () => state().opening || saving() || transferPending() || transferOpen();
   const bindings = () => liveBindings() ?? state().page?.bindings;
@@ -114,7 +121,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     const current = () => alive && read === transferRead;
     void coreCommands.capture(async () => {
       if (!current()) return;
-      await pickerDestination(query, target, read);
+      await pickerDestination(query, target, read, selectedDestination()?.alias ?? undefined);
       if (!current()) return;
       const source = await pickerFileSource(query, captured);
       if (!current()) return;
@@ -129,6 +136,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
 
   async function transferHere(operation: TransferOperation) {
     const captured = context(), target = transferTarget();
+    const transferAlias = selectedDestination()?.alias ?? undefined;
     if (busy() || state().loading || transferReason() || !captured || !target) return;
     setTransferPending(true); setActionError(null);
     const read = ++transferRead;
@@ -136,12 +144,13 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
       // openRecorded queues synchronously: later selection commands cannot pass it.
       const opened = await coreCommands.transfers.openRecorded(async readCore => {
         const source = await pickerFileSource(readCore, captured);
-        const destination = await pickerDestination(readCore, target, read);
+        const resolvedText = await pickerDestination(readCore, target, read, transferAlias);
+        const destination = transferAlias?.text ?? resolvedText;
         return readCore({ PrepareRecordedTransfer: { operation, destination, source: { kind: "pane", source } } });
       }, () => alive && !!dialog?.open, {
         cancelled: () => { transferOwner = undefined; if (alive) { setTransferOpen(false); search?.focus(); } },
         accepted: () => { transferOwner = undefined; if (alive) { setTransferOpen(false); confirmed = true; transferConfirmedPane = captured.source.pane; close(); } },
-      });
+      }, () => transferAlias);
       if (alive && opened) { transferOwner = coreCommands.transfers.state()?.owner; setTransferOpen(transferOwner !== undefined); }
       else if (alive && dialog?.open) setActionError("Another transfer request is already opening or open.");
     } catch (error) { if (alive) setActionError(String(error)); }
@@ -213,30 +222,47 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     catch { if (alive) setAvailability(null); } // Core stays the validator when the cache-only read is unavailable.
   }
 
-  async function input(value: string) {
+  async function input(value: string, child: ResolvedFolderDestination | null = null) {
+    acceptedChild = child;
     setText(value); setPath(null); setPathError(null); setCompletion(null); setPathIndex(-1);
-    const read = ++pathRead, captured = context();
+    ++pathRead;
+    if (completionIssued) { completionIssued = false; void execute("folders.cancel", { intent: completionIntent }).catch(() => {}); }
+    if (controller) await controller.search(value, state().source);
+  }
+  createEffect(on(() => state().page, page => { if (page && page.text === text()) void previewEntry(page); }));
+  async function previewEntry(page: FolderSearchWindow) {
+    const value = page.text, observation = page.entry, read = ++pathRead, captured = context();
+    setPath(null); setPathError(null); setCompletion(null); setPathIndex(-1);
     if (!captured || !controller) return;
-    void controller.search(value, state().source);
-    if (!isExplicitFolderPath(value)) {
-      if (completionIssued) { completionIssued = false; void execute("folders.cancel", { intent: completionIntent }).catch(() => {}); }
-      return;
-    }
-    try {
-      const response = await execute("folders.resolve", { path: value, context: captured });
-      if (!alive || read !== pathRead) return;
-      if (!response || !("FolderDestination" in response)) throw new Error("expected a folder destination");
-      setPath(response.FolderDestination);
-    } catch (error) { if (alive && read === pathRead) setPathError(error instanceof Error ? error.message : String(error)); }
+    if (observation?.kind === "alias") {
+      if (state().aliasChanged && acceptedChild) {
+        const outcome = observation.outcome;
+        acceptedChild = outcome.kind === "resolved" ? { alias: outcome.resolution, target: outcome.resolution.target, path: outcome.resolution.display, source: page.source } : null;
+      }
+      if (acceptedChild?.alias?.text === value) setPath(acceptedChild);
+      else if (observation.outcome.kind === "resolved") {
+        const alias = observation.outcome.resolution;
+        setPath({ alias, target: alias.target, path: alias.display, source: page.source });
+      } else { setPathError(aliasErrorText(observation.outcome.error)); return; }
+      // Alias-name windows are cache-only; remote children are never enumerated.
+      if (observation.completions || path()?.target.kind !== "local") return;
+    } else if (observation?.kind === "path") {
+      try {
+        const response = await execute("folders.resolve", { path: value, context: captured });
+        if (!alive || read !== pathRead) return;
+        if (!response || !("FolderDestination" in response)) throw new Error("expected a folder destination");
+        setPath(response.FolderDestination);
+      } catch (error) { if (alive && read === pathRead) setPathError(error instanceof Error ? error.message : String(error)); }
+    } else return;
     if (!alive || read !== pathRead) return;
-    // Only explicitly typed local parents are enumerated.
-    if (/^[^/\\]+:\/\//.test(value) || value.startsWith("\\\\")) return;
+    if (path()?.target.kind !== "local") return;
     try {
       completionIssued = true;
       const response = await execute("folders.complete", { intent: completionIntent, generation: read, text: value, context: captured, len: 50 });
       if (!response || !("FolderCompletion" in response)) throw new Error("expected folder completion");
       let page = response.FolderCompletion;
       while (alive && read === pathRead) {
+        if (page.intent !== completionIntent || page.generation !== read || page.text !== value) return;
         setCompletion(page);
         if (page.status !== "pending") break;
         await new Promise(resolve => setTimeout(resolve, 20));
@@ -251,12 +277,20 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     }
   }
   async function activate(mode?: FolderOpenMode) {
+    if (aliasCompletions() && pathIndex() >= 0) { await acceptCompletion(); return; }
     if (!canOpen() || !controller) return;
     setMenu(false); setActionError(null);
     if (selectedPair()) { await activatePair(); return; }
-    const destination = explicit() ? { target: selectedDestination()!.target } : undefined;
-    const result = await controller.activate(mode ?? props.initialMode, destination);
+    const selected = selectedDestination(), alias = selected?.alias ?? undefined;
+    const destination = explicit() ? alias && pathIndex() < 0 && acceptedChild !== selected ? { path: text() } : { target: selected!.target } : undefined;
+    const result = await controller.activate(mode ?? props.initialMode, destination, explicit() ? existingTabs()[0] : undefined, alias);
     if (result && alive && dialog?.open) { confirmed = true; close(); }
+  }
+  async function acceptCompletion() {
+    const index = Math.max(0, pathIndex()), alias = aliasCompletions()?.rows?.[index];
+    if (alias) { await input(alias.insert_text); return; }
+    const child = completion()?.rows[index]?.destination;
+    if (child) await input(child.alias?.text ?? child.path.replace(/[/\\]$/, "") + "/", child.alias ? child : null);
   }
   // The outcome outlives the picker: the shell shows it, with Undo open, once this dialog has closed.
   function finishPlace() {
@@ -371,11 +405,16 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   }
   function onKeyDown(event: KeyboardEvent) {
     event.stopPropagation();
+    if (state().opening && event.key !== "Escape") {
+      if (event.key === "Tab") { trapTabFocus(dialog, event); return; }
+      if (event.target instanceof HTMLButtonElement && (event.key === "Enter" || event.key === " ")) return;
+      event.preventDefault(); return;
+    }
+    if (isTextEntryKey(event, composing)) return;
     // These browser keys stay consumed even when unbound, unavailable, or
     // while the picker is suspended beneath its transfer confirmation.
     if (event.key === "F5" || event.key === "F6") event.preventDefault();
     if (transferPending() || transferOpen()) { event.preventDefault(); return; }
-    if (event.isComposing || composing || event.keyCode === 229) return;
     const transfer = transferKeys.feed(event, bindings());
     if (transfer.consumed) {
       event.preventDefault();
@@ -395,12 +434,12 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     }
     if (event.target === search && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault(); const delta = event.key === "ArrowDown" ? 1 : -1;
-      if (explicit()) setPathIndex(index => Math.max(-1, Math.min((completion()?.rows.length ?? 0) - 1, index + delta)));
+      if (explicit()) setPathIndex(index => Math.max(-1, Math.min(completionCount() - 1, index + delta)));
       else controller?.move(delta);
     } else if (event.target === search && [bindings()?.open, bindings()?.new_tab, bindings()?.other].includes(chord)) {
       event.preventDefault(); void activate(chord === bindings()?.new_tab ? "new_tab" : chord === bindings()?.other ? "other" : undefined);
-    } else if (event.target === search && event.key === "Tab" && !event.shiftKey && explicit() && (completion()?.rows.length ?? 0) > 0) {
-      event.preventDefault(); void input(completion()!.rows[Math.max(0, pathIndex())]!.destination.path.replace(/[/\\]$/, "") + "/");
+    } else if (event.target === search && event.key === "Tab" && !event.shiftKey && explicit() && completionCount() > 0) {
+      event.preventDefault(); void acceptCompletion();
     } else trapTabFocus(dialog, event);
   }
   function outside(event: PointerEvent) {
@@ -424,8 +463,8 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           <button type="button" class="favorites-picker__close" aria-label="Close Favorites" onClick={close}><Glyph path={phosphorPaths.close} /></button></div>
         <input ref={search} type="search" class="shell-overlay__filter favorites-picker__search" data-testid="favorites-search"
           role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="favorites-results" aria-activedescendant={selectedOption()}
-          aria-label="Search favorites or enter a folder path" placeholder="Search favorites or enter a folder path" value={text()} disabled={!context() || state().opening}
-          onInput={event => void input(event.currentTarget.value)} onCompositionStart={() => { composing = true; }} onCompositionEnd={() => { composing = false; }} />
+          aria-label="Search favorites or enter a folder path" placeholder="Search favorites or enter a folder path" value={text()} disabled={!context()} readOnly={state().opening}
+          onInput={event => { if (!state().opening) void input(event.currentTarget.value); }} onCompositionStart={() => { composing = true; }} onCompositionEnd={() => { composing = false; }} />
         <div class="favorites-picker__sources" aria-label="Folder sources"><For each={FOLDER_SOURCES}>{source =>
           <button type="button" aria-pressed={state().source === source.id} disabled={busy()}
             onClick={() => { void controller?.search(text(), source.id); search?.focus(); }}>{source.label}</button>
@@ -461,9 +500,17 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           }</For></>}>
             <Show when={path()}>{destination => <li id={optionId("path")} role="option" aria-selected={pathIndex() === -1}
               class="favorites-picker__row" classList={{ "favorites-picker__row--selected": pathIndex() === -1 }}
-              aria-label={"Open path, " + destination().path} onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(-1); void activate(); }}>
-              <Glyph path={phosphorPaths.dirOpen} /><span class="favorites-picker__identity"><span class="favorites-picker__name">Open path</span><span class="favorites-picker__path">{destination().path}</span></span>
+              aria-label={["Open path", destination().alias?.label, destination().alias?.text, destination().path, destination().alias?.connection_label].filter(Boolean).join(", ")}
+              onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(-1); void activate(); }}>
+              <Glyph path={phosphorPaths.dirOpen} /><span class="favorites-picker__identity"><span class="favorites-picker__name">Open path<Show when={destination().alias}>{alias => <> · {alias().label}</>}</Show></span>
+                <Show when={destination().alias}>{alias => <span class="favorites-picker__path">{alias().text}<Show when={alias().connection_label}>{label => <> · {label()}</>}</Show></span>}</Show>
+                <span class="favorites-picker__path">{destination().path}</span></span>
             </li>}</Show>
+            <For each={aliasCompletions()?.rows ?? []}>{(row, index) => <li id={optionId("complete-" + index())} role="option" aria-selected={pathIndex() === index()}
+              class="favorites-picker__row" classList={{ "favorites-picker__row--selected": pathIndex() === index() }} aria-label={row.label + ", " + row.insert_text + ", alias completion"}
+              onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(index()); void acceptCompletion(); }}>
+              <Glyph path={phosphorPaths.dir} /><span class="favorites-picker__identity"><span class="favorites-picker__name">{row.label}</span><span class="favorites-picker__path">{row.insert_text} · {row.display}</span></span>
+            </li>}</For>
             <For each={completion()?.rows ?? []}>{(row, index) => <li id={optionId("complete-" + index())} role="option" aria-selected={pathIndex() === index()}
               class="favorites-picker__row" classList={{ "favorites-picker__row--selected": pathIndex() === index() }}
               aria-label={row.name + ", " + row.destination.path + ", folder completion"} onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(index()); void activate(); }}>
@@ -490,6 +537,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           {text() ? "No matching folders. Try another search or enter a full path." : state().source === "recent" ? "No recent folders this session." : state().source === "open_tabs" ? "No folder tabs are open." : "No favorites yet. Add this folder, or enter a path above."}</p></Show>
         <Show when={state().selectionMissing}><p class="favorites-picker__status" role="status">The selected folder is no longer available. Choose another result.</p></Show>
         <Show when={completion()?.incomplete}><p class="favorites-picker__status" role="status">More folders may match. Type more of the name to narrow completion.</p></Show>
+        <Show when={aliasCompletions()?.more}><p class="favorites-picker__status" role="status">More aliases match. Type more of the name to narrow completion.</p></Show>
         <Show when={completion()?.error}><p class="favorites-picker__status">{completion()?.error?.reason}</p></Show>
         <Show when={pathError() || state().error || actionError()}><p class="shell-overlay__error" role="alert" data-testid="favorites-error">
           {actionError() ?? pathError() ?? state().error}<Show when={pendingFavorite()}><button type="button" class="favorites-picker__link" disabled={busy()}
@@ -538,7 +586,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           <Show when={selectedPair()} fallback={<>
             <For each={[["new_tab", "New tab"], ["other", "Other pane"], ["other_new_tab", "New tab in other pane"]] as const}>{([mode, label]) =>
               <button type="button" disabled={!canOpen()} onClick={() => void activate(mode)}>{label}</button>}</For>
-            <Show when={!explicit() && selectedRow()?.existing_tabs.length}><button type="button" disabled={!canOpen()} onClick={() => void activate("switch_tab")}>Switch to existing tab</button></Show>
+            <Show when={existingTabs().length}><button type="button" disabled={!canOpen()} onClick={() => void activate("switch_tab")}>Switch to existing tab</button></Show>
             <button type="button" disabled={!canOpen()} onClick={() => void copyPath()}>Copy path</button></>}>
             {pair => <For each={PAIR_MENU_ACTIONS}>{item => <button type="button" disabled={!canOpen()} aria-label={item.label + ", " + pairDestinations(pair(), item.options.swap)}
               onClick={() => void activatePair(item.options)}>{item.label}<span class="favorites-picker__menu-detail"> {pairDestinations(pair(), item.options.swap)}</span></button>}</For>}

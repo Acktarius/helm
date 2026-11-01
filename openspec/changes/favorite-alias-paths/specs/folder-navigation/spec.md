@@ -75,6 +75,10 @@ Every surface that accepts alias paths SHALL display the resolved destination be
 - **WHEN** another favorite is renamed between display and commit of `@logs/2026`
 - **THEN** the commit proceeds to the displayed destination
 
+#### Scenario: Native child and stale alias observations match their exact current tabs
+- **WHEN** a native child completion is published and its alias parent is later repointed before commit, with display-identical native and text tabs open
+- **THEN** the child's observation identifies only its exact typed child tab; the stale current outcome identifies only the repointed exact typed child tab with its live route generation, and a second deliberate SwitchTab activates that tab without touching the source listing
+
 ### Requirement: Only folder-entry surfaces treat `@` specially
 Alias paths SHALL be accepted by: the Favorites & folders picker's path entry, whether opened from Ctrl+D, the toolbar, a pane's path-bar star or Go to folder; the transfer destination field; the `find.start` root text; the terminal picker; `helm-cli` file and folder path arguments; and the text-path arguments of shared workspace commands. `@` SHALL NOT be special in listing names or row activation; rename, new-folder, new-file and multi-rename names; quick filter, find name and content patterns, viewer search, or palette, help and settings search; the favorite editor's label, alias and target fields; connection, config, store and fixture path fields; environment variables; typed wire paths, routes, stored targets, session or queue data; or dropped and pasted file lists. A resolved alias path SHALL be passed on as a typed destination, and the `@alias` text SHALL NOT be persisted as a destination anywhere.
 

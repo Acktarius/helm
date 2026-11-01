@@ -76,13 +76,18 @@ function pageQueries(calls: Query[]) {
 }
 
 /**
- * Every query the controller made is a rows-free `FindStatus` or a
- * `FindResults` page bounded to the window — never the whole hit list.
+ * Search reads stay rows-free or window-bounded; path previews use the
+ * cache-only raw-path resolver, never a listing or connection attempt.
  */
 function assertEveryFindQueryBounded(calls: Query[]): void {
   expect(pageQueries(calls).length).toBeGreaterThan(0);
   for (const q of calls) {
     if (typeof q === "object" && "FindStatus" in q) continue;
+    if (typeof q === "object" && "ResolveTransferDestination" in q) {
+      expect(q.ResolveTransferDestination.query.input).toEqual({ kind: "path", text: "/search" });
+      expect(q.ResolveTransferDestination.query.generation).toBe(1);
+      continue;
+    }
     expect(q).toHaveProperty("FindResults");
     if (typeof q === "object" && "FindResults" in q) {
       expect(q.FindResults.len).toBe(FIND_WINDOW_LEN);
@@ -143,8 +148,9 @@ describe("createFindController", () => {
         },
       },
     ]);
-    // One fetch: the status, then one page of the session it reported.
+    // Cache-only root preview, then status and one page of its session.
     expect(queries).toEqual([
+      { ResolveTransferDestination: { query: { input: { kind: "path", text: "/search" }, generation: 1 } } },
       { FindStatus: {} },
       {
         FindResults: {

@@ -213,7 +213,7 @@ impl Workspace {
         self.check_alias_commit(text, expectation, field, false)
     }
 
-    fn check_alias_commit(
+    pub(super) fn check_alias_commit(
         &self,
         text: &str,
         expectation: Option<&helm_api::AliasPathExpectation>,
@@ -246,10 +246,19 @@ impl Workspace {
                 .ok_or_else(|| invalid(field, "Preview the alias destination before committing"))?;
             // Only a retained completion supplies trustworthy native child data.
             // Its display text is deliberately never parsed back into a name.
+            // Retain the exact native child name across a parent repoint. The
+            // newly resolved full target is still compared below; neither its
+            // base nor the native name is reconstructed from display spelling.
             let matches_expected = |alias: &helm_api::ResolvedAliasPath| {
+                let same_native_child = match (&alias.target, &expected.target) {
+                    (
+                        FavoriteTarget::Local { segments: retained },
+                        FavoriteTarget::Local { segments: entered },
+                    ) => retained.last() == entered.last(),
+                    _ => false,
+                };
                 alias.text == expected.text
-                    && alias.target == expected.target
-                    && alias.store_revision == expected.store_revision
+                    && same_native_child
                     && alias.directory_intent == expected.directory_intent
                     && alias.bare == expected.bare
             };
@@ -399,6 +408,7 @@ impl Workspace {
             })
             .map_err(|error| CoreError::AliasPath(Box::new(error)))?;
         resolution.display = self.folder_target_display(&resolution.target);
+        resolution.existing_tabs = self.existing_folder_tabs(&resolution.target);
         Ok(Some(resolution))
     }
 
@@ -1436,6 +1446,7 @@ impl Workspace {
                                 alias.display = child.display();
                                 alias.directory_intent = true;
                                 alias.bare = false;
+                                alias.existing_tabs.clear();
                                 alias
                             });
                             page.rows.push(FolderCompletionRow {
@@ -1630,6 +1641,11 @@ impl Workspace {
                     if self.captured_folder_index(&args.context.source).is_err() {
                         page.status = FolderWorkStatus::Stale;
                         page.rows.clear();
+                    }
+                    for row in &mut page.rows {
+                        if let Some(alias) = &mut row.destination.alias {
+                            alias.existing_tabs = self.existing_folder_tabs(&alias.target);
+                        }
                     }
                     self.folder_work.completions.push_front(page);
                     self.folder_work.completions.truncate(MAX_RETAINED);

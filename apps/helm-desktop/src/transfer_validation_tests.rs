@@ -114,6 +114,7 @@ fn blocked_provider(asynchronous: bool) {
     let validation_state = state.clone();
     let validation = std::thread::spawn(move || {
         let query = Query::ValidateTransfer {
+            alias_expectation: None,
             capture,
             destination: "/blocked".into(),
         };
@@ -135,6 +136,7 @@ fn blocked_provider(asynchronous: bool) {
         let busy = ask(
             &query_state,
             Query::ValidateTransfer {
+                alias_expectation: None,
                 capture,
                 destination: "/out/new".into(),
             },

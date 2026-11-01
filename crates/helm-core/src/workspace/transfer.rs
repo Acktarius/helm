@@ -66,15 +66,118 @@ pub struct PreparedTransferValidation {
     result: TransferValidation,
     revision: u64,
     permit: Option<Permit>,
+    destination: Option<(VPath, bool)>,
+    alias_expectation: Option<helm_api::AliasPathExpectation>,
 }
 
 pub struct TransferValidationOutcome {
     capture: Option<Arc<Capture>>,
     result: TransferValidation,
     revision: u64,
+    destination: Option<VPath>,
+    alias_expectation: Option<helm_api::AliasPathExpectation>,
 }
 
 impl Workspace {
+    /// Check the displayed identity before admitting the off-lock preflight.
+    pub fn prepare_transfer_confirmation(
+        &mut self,
+        capture: u64,
+        destination: String,
+        expectation: Option<helm_api::AliasPathExpectation>,
+    ) -> Result<PreparedTransferValidation> {
+        self.check_alias_commit(
+            &destination,
+            expectation.as_ref(),
+            "alias_expectation",
+            true,
+        )?;
+        let mut prepared =
+            self.prepare_transfer_preview(capture, destination, expectation.as_ref())?;
+        prepared.alias_expectation = expectation;
+        Ok(prepared)
+    }
+    /// Classify editable text through the shared alias snapshot before any
+    /// provider work. The native target is retained separately from its display.
+    pub fn prepare_transfer_preview(
+        &mut self,
+        capture: u64,
+        destination: String,
+        expectation: Option<&helm_api::AliasPathExpectation>,
+    ) -> Result<PreparedTransferValidation> {
+        let alias = if expectation.is_some() {
+            self.check_alias_commit(&destination, expectation, "alias_expectation", true)?
+        } else {
+            self.resolve_alias_entry(&destination)?
+        };
+        let concrete = alias
+            .as_ref()
+            .map(|alias| self.transfer_alias_destination(alias))
+            .transpose()?;
+        let mut prepared = self.prepare_transfer_validation(capture, destination);
+        if let Some(path) = concrete {
+            let directory = alias.as_ref().is_some_and(|a| a.bare || a.directory_intent);
+            prepared.destination = Some((path, directory));
+        }
+        prepared.result.alias = alias;
+        Ok(prepared)
+    }
+
+    fn transfer_alias_destination(&self, alias: &helm_api::ResolvedAliasPath) -> Result<VPath> {
+        use helm_api::FolderDestinationAvailability as Availability;
+        // Keep F1's cached endpoint, supported-provider and shadowed-route
+        // checks. Alias spelling supplies no authority over mounted storage.
+        match self.cached_transfer_destination(&alias.target).availability {
+            Availability::Available | Availability::NotRepresentable => {}
+            Availability::NotConnected {
+                connection_id,
+                label,
+            } => {
+                return Err(CoreError::AliasPath(Box::new(
+                    helm_api::AliasPathError::NotConnected {
+                        text: alias.text.clone(),
+                        alias: alias.alias.clone(),
+                        connection_id,
+                        connection_label: label,
+                    },
+                )));
+            }
+            Availability::NeedsRepair { reason } | Availability::Unsupported { reason } => {
+                return Err(CoreError::AliasPath(Box::new(
+                    helm_api::AliasPathError::TargetNeedsRepair {
+                        text: alias.text.clone(),
+                        favorite_id: alias.favorite_id.clone(),
+                        cause: reason,
+                    },
+                )));
+            }
+        }
+        match &alias.target {
+            helm_api::FavoriteTarget::Local { .. } => {
+                Ok(crate::favorites::favorite_local_path(&alias.target)?)
+            }
+            helm_api::FavoriteTarget::SavedConnection {
+                connection_id,
+                relative_path,
+            } => {
+                let saved = self.cached_saved_folder_connection(connection_id)?;
+                self.mounted_saved_folder(&saved, relative_path)?
+                    .ok_or_else(|| {
+                        CoreError::AliasPath(Box::new(helm_api::AliasPathError::NotConnected {
+                            text: alias.text.clone(),
+                            alias: alias.alias.clone(),
+                            connection_id: saved.id,
+                            connection_label: saved.nickname,
+                        }))
+                    })
+            }
+            helm_api::FavoriteTarget::UnresolvedLegacy { .. } => Err(crate::favorites::invalid(
+                "destination",
+                "Repair the alias target before transferring",
+            )
+            .into()),
+        }
+    }
     /// Borrow listed facts without taking ownership of an existing transfer.
     pub(super) fn retained_favorite_folder(&self, token: u64) -> Result<VPath> {
         let capture = self
@@ -454,6 +557,8 @@ impl Workspace {
             result,
             revision: self.transfer.revision,
             permit,
+            destination: None,
+            alias_expectation: None,
         }
     }
 
@@ -480,7 +585,22 @@ impl Workspace {
         interpretation: Interpretation,
     ) -> Result<helm_api::TransferConfirmation> {
         let capture = outcome.capture.clone();
+        let destination = outcome.destination.clone();
+        let alias = self.check_alias_commit(
+            &outcome.result.destination,
+            outcome.alias_expectation.as_ref(),
+            "alias_expectation",
+            true,
+        )?;
+        // A durable remote identity cannot reuse an old concrete mount path.
+        let current_destination = alias
+            .as_ref()
+            .map(|alias| self.transfer_alias_destination(alias))
+            .transpose()?;
         let mut validation = self.finish_transfer_validation(outcome);
+        if current_destination.is_some() && current_destination != destination {
+            validation.refusal = Some(Refusal::StaleCapture);
+        }
         if validation.refusal.is_none() && validation.interpretation != Some(interpretation) {
             validation.refusal = Some(Refusal::InterpretationChanged);
         }
@@ -492,9 +612,7 @@ impl Workspace {
             return Ok(result);
         }
         let capture = capture.ok_or(CoreError::ContextScopeStale)?;
-        let destination = parse_destination(&result.validation.destination)
-            .map_err(|_| CoreError::ContextScopeStale)?
-            .0;
+        let destination = destination.ok_or(CoreError::ContextScopeStale)?;
         let mut sources = capture
             .sources
             .iter()
@@ -551,11 +669,21 @@ impl PreparedTransferValidation {
     /// Read-only provider/native work. Dropping an unperformed preparation also
     /// returns its permit; cancelling a UI does not admit another blocked syscall.
     pub fn perform(mut self) -> TransferValidationOutcome {
+        let destination = self
+            .destination
+            .take()
+            .or_else(|| parse_destination(&self.result.destination).ok());
         if self.result.refusal.is_none() {
             if let Some(capture) = &self.capture {
                 if self.mounts.routing_revision() != capture.routing_revision {
                     self.result.refusal = Some(Refusal::StaleCapture);
-                } else if let Err(reason) = validate(&self.mounts, capture, &mut self.result) {
+                } else if let Err(reason) = destination
+                    .as_ref()
+                    .ok_or(Refusal::InvalidPath)
+                    .and_then(|(path, trailing)| {
+                        validate(&self.mounts, capture, &mut self.result, path, *trailing)
+                    })
+                {
                     self.result.refusal = Some(reason);
                 }
             }
@@ -565,6 +693,8 @@ impl PreparedTransferValidation {
             capture: self.capture,
             result: self.result,
             revision: self.revision,
+            destination: destination.map(|(path, _)| path),
+            alias_expectation: self.alias_expectation,
         }
     }
 }
@@ -624,10 +754,11 @@ fn validate(
     mounts: &MountedProvider,
     capture: &Capture,
     result: &mut TransferValidation,
+    destination: &VPath,
+    trailing: bool,
 ) -> std::result::Result<(), Refusal> {
-    let (destination, trailing) = parse_destination(&result.destination)?;
     let (destination_provider, destination_relative) = mounts
-        .resolve(&destination)
+        .resolve(destination)
         .map_err(|_| Refusal::Unavailable)?;
     // A selected provider validates its own native geometry; Unsupported denotes
     // a virtual namespace, whose names must not acquire host-only restrictions.
@@ -664,7 +795,7 @@ fn validate(
         directory(dest_meta.as_ref())?;
         destination.clone()
     } else {
-        parent(&destination).ok_or(Refusal::InvalidPath)?
+        parent(destination).ok_or(Refusal::InvalidPath)?
     };
     let (receiving_provider, receiving_relative) = mounts
         .resolve(&receiving)

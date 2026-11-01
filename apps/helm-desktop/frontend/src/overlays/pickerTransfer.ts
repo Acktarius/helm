@@ -1,4 +1,4 @@
-import type { FileSource, FolderDestinationInput, FolderOpenContext, FolderTransferDestination } from "../generated/api";
+import type { FileSource, FolderDestinationInput, FolderOpenContext, FolderTransferDestination, ResolvedAliasPath } from "../generated/api";
 import type { TransferQuery } from "../transferRequest";
 
 export function destinationRefusal(destination: FolderTransferDestination): string | null {
@@ -29,7 +29,7 @@ export async function pickerFileSource(query: TransferQuery, context: FolderOpen
 }
 
 /** Cache-only resolution, carrying the selected row's stable identity and revision. */
-export async function pickerDestination(query: TransferQuery, input: FolderDestinationInput, generation: number): Promise<string> {
+export async function pickerDestination(query: TransferQuery, input: FolderDestinationInput, generation: number, alias?: ResolvedAliasPath): Promise<string> {
   const addressed = input.kind === "search_result" ? { ...input, query: { ...input.query, generation } } : input;
   const result = await query({ ResolveTransferDestination: { query: { input: addressed, generation } } });
   if (typeof result === "string" || !("TransferDestination" in result)
@@ -37,7 +37,11 @@ export async function pickerDestination(query: TransferQuery, input: FolderDesti
     || (input.kind === "search_result" && result.TransferDestination.result_id !== input.id)) {
     throw new Error("The destination changed. Choose the folder again.");
   }
-  const reason = destinationRefusal(result.TransferDestination.destination);
+  const destination = result.TransferDestination.destination;
+  // A displayed alias retains typed native data separately; its editable entry
+  // does not need to be reconstructed from a native path's display spelling.
+  if (alias && (destination.availability.kind === "available" || (destination.availability.kind === "not_representable" && alias.target.kind === "local"))) return alias.text;
+  const reason = destinationRefusal(destination);
   if (reason) throw new Error(reason);
   return result.TransferDestination.destination.editable_text!;
 }

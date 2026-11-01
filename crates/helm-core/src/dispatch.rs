@@ -530,13 +530,13 @@ fn handle_command_core(
             Ok(None)
         }
         Command::ConfirmTransfer {
-            alias_expectation: _,
+            alias_expectation,
             capture,
             destination,
             interpretation,
         } => {
             let outcome = workspace
-                .prepare_transfer_validation(capture, destination)
+                .prepare_transfer_confirmation(capture, destination, alias_expectation)?
                 .perform();
             workspace
                 .finish_transfer_confirmation(outcome, interpretation)
@@ -969,9 +969,14 @@ fn handle_query_core(
         Query::ValidateTransfer {
             capture,
             destination,
+            alias_expectation,
         } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
-            let prepared = workspace.prepare_transfer_validation(capture, destination);
+            let prepared = workspace.prepare_transfer_preview(
+                capture,
+                destination,
+                alias_expectation.as_ref(),
+            )?;
             Ok(QueryResult::TransferValidation(
                 workspace.finish_transfer_validation(prepared.perform()),
             ))

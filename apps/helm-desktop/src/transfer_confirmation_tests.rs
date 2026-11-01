@@ -140,6 +140,7 @@ fn blocked_provider(asynchronous: bool) {
         let busy = ask(
             &query_state,
             Query::ValidateTransfer {
+                alias_expectation: None,
                 capture,
                 destination: "/out/new".into(),
             },

@@ -7,6 +7,14 @@ When core classifies the picker's entry text as an alias path, the Favorites & f
 - **WHEN** the user types `@proj/src` and chooses Open → Other pane
 - **THEN** the other pane lists the resolved `src` folder, and the source pane's folder, selection and focus are unchanged
 
+#### Scenario: Switch an alias path to an existing inactive tab
+- **WHEN** a resolved alias path or selected native child matches an inactive folder tab and the user chooses Open → Switch to existing tab
+- **THEN** the picker submits core's exact matching pane, tab ID and route generation with the displayed alias expectation, and core switches to that tab without creating a tab or reconstructing the target from display text; default Enter and the other four open modes retain their meanings
+
+#### Scenario: Stale alias switch uses only current target tab matches
+- **WHEN** an alias switch to target A is refused after the alias changes to B
+- **THEN** the picker displays B and waits for another deliberate action; Switch and Retry use only B's typed tab observations, and no switch is submitted if B has no matching tab
+
 #### Scenario: Literal @ folder through the escape
 - **WHEN** the user types `./@types` in a pane whose folder contains `@types`
 - **THEN** the picker offers 8b's ordinary Open path result for that relative folder and no alias result

@@ -253,14 +253,16 @@ impl ShellState {
         command: helm_api::Command,
     ) -> Result<Option<helm_api::QueryResult>, helm_api::ApiError> {
         if let helm_api::Command::ConfirmTransfer {
-            alias_expectation: _,
+            alias_expectation,
             capture,
             destination,
             interpretation,
         } = command
         {
-            let prepared = self
-                .with_workspace_mut(|ws, _| ws.prepare_transfer_validation(capture, destination));
+            let prepared = self.with_workspace_mut(|ws, _| {
+                ws.prepare_transfer_confirmation(capture, destination, alias_expectation)
+                    .map_err(helm_api::ApiError::from)
+            })?;
             let outcome = prepared.perform();
             return self.with_workspace_mut(|ws, _| {
                 ws.finish_transfer_confirmation(outcome, interpretation)

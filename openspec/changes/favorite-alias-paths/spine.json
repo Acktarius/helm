@@ -4,12 +4,12 @@
   "rows": [
     {
       "capability": "Cached alias grammar, resolution, completion and stale protection",
-      "library": "crates/helm-core/src/workspace/folder_navigation.rs and shared alias resolver",
-      "runtimeOwner": "folders search, resolve, complete and open API dispatch",
+      "library": "crates/helm-core/src/alias_paths.rs; workspace/folders.rs and folder_navigation.rs",
+      "runtimeOwner": "Workspace.folder_search/resolve_folder_destination/folder_complete and folders.open dispatch",
       "writes": "Typed displayed destinations, completion windows, explicit folder navigation",
       "reads": "In-memory favorite and saved-connection snapshots; raw entry text",
-      "uiConsumer": "Desktop and terminal Favorites pickers",
-      "evidence": "tasks/2.1-grammar through 2.5-stale; planned CLI favorite_alias_paths integration target; e2e-results.json"
+      "uiConsumer": "HotlistOverlay/FolderPickerController; terminal picker wiring remains registered under task6.1",
+      "evidence": "helm-core favorite_alias_paths/favorite_alias_commit and alias_query tests; helm-cli favorite_alias_paths all five open modes; desktop native matrix linux-ui/20261101T221055415752Z"
     },
     {
       "capability": "Alias store token validation with tolerant legacy loading",
@@ -18,16 +18,16 @@
       "writes": "Validated favorite mutations; legacy alias usability observations",
       "reads": "Favorite document and mutation fields",
       "uiConsumer": "Favorites managers, CLI observations",
-      "evidence": "tasks/2.6-store; planned alias store regression tests"
+      "evidence": "helm-core favorite_alias_store and helm-cli favorite_alias_store fresh-process durable-state regressions; task2.6 executed receipts"
     },
     {
       "capability": "Read-only alias path arguments in CLI",
-      "library": "Shared core resolver and apps/helm-cli path argument preparation",
+      "library": "AliasIndex and apps/helm-cli/src/alias_paths.rs read-only argument resolver",
       "runtimeOwner": "helm-cli ls, sort, filter, watch, find, view, edit, terminal, copy, move, multi-rename and workspace root",
       "writes": "Resolved content paths and normal command domain effects",
       "reads": "OS path arguments and at most one read-only favorite snapshot",
       "uiConsumer": "CLI output",
-      "evidence": "tasks/3.2-cli and 3.3-product-loop; planned favorite_alias_paths integration target"
+      "evidence": "helm-cli alias_content_paths/favorite_alias_paths_baseline/favorite_alias_paths; tasks3.2/3.3 executed receipts and restored navigation/Find no-op checks"
     },
     {
       "capability": "Find root preview and guarded search start",
@@ -35,26 +35,26 @@
       "runtimeOwner": "find.start and Find root preview",
       "writes": "Search rooted at displayed alias destination or typed refusal preserving previous results",
       "reads": "Alias resolution and mounted connection cache",
-      "uiConsumer": "Desktop and terminal Find forms",
-      "evidence": "tasks/2.7-find, 4.3-find and native acceptance"
+      "uiConsumer": "FindOverlay/controller; terminal Find alias preview remains task6.1",
+      "evidence": "helm-core favorite_alias_commit find_* including provider-ownership refusals; desktop FindOverlay.alias DOM tests; current native Find hit/session preservation matrix"
     },
     {
       "capability": "Alias transfer destination preview and confirmation",
-      "library": "Shared folder resolver and transfer request preparation/confirmation",
-      "runtimeOwner": "F5/F6 transfer preview and confirm",
+      "library": "workspace/transfer.rs shared prepare_transfer_preview/confirmation/final admission helpers",
+      "runtimeOwner": "ResolveTransferDestination/ValidateTransfer/ConfirmTransfer, desktop TransferRequests and TUI transfer_request",
       "writes": "Exactly one queued operation to the confirmed typed destination, with file effects",
       "reads": "Transfer selection, entered destination and displayed alias resolution",
-      "uiConsumer": "Desktop transfer overlay and existing TUI transfer destination field",
-      "evidence": "tasks/5.1-transfer and 5.2-transfer-confirm; native and CLI domain-side-effect acceptance"
+      "uiConsumer": "TransferRequestDialog and TUI transfer destination field; TUI alias picker prefill remains task6.1",
+      "evidence": "helm-core favorite_alias_transfer; CLI alias_transfer_same_capture_refusal_then_fresh_confirm_writes_once; native F5 stale keyboard refusal/one B job/exact bytes matrix"
     },
     {
       "capability": "AltGr, composition and real frontend alias input",
-      "library": "Desktop input routing and terminal text-field key handling",
-      "runtimeOwner": "Picker, transfer and Find root text entry",
+      "library": "Desktop keys/textInput.ts/chord/keyboardRoute and overlay composition handlers; terminal implementation remains task6.1",
+      "runtimeOwner": "Desktop picker/transfer/Find editable key routes; terminal text routing registered task6.1",
       "writes": "Entered text and explicit shared-core actions",
       "reads": "Native keyboard/composition events and core observations",
       "uiConsumer": "Desktop and TUI entry fields",
-      "evidence": "tasks/4.2-text-input, 4.4-native, 6.1-tui and 6.2-pty; native coverage record"
+      "evidence": "Desktop aliasTextInput/chord/keyboardRoute DOM tests; Windows Slovenian V/German Q in all3fields windows-ui/2026-11-01T21-45-53-777Z; current Linux keyboard focus/cancellation matrix; terminal event/PTY proof pending tasks6.1/6.2"
     }
   ]
 }

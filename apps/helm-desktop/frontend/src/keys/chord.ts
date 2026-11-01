@@ -30,6 +30,8 @@
  * table to drift into a place where a key could be *renamed* rather than
  * transcribed.
  */
+import { isTextEntryKey, type TextInputKeyEvent } from "./textInput";
+
 const DOM_KEY_RENAMES: Readonly<Record<string, string>> = {
   ArrowUp: "Up",
   ArrowDown: "Down",
@@ -63,7 +65,7 @@ const MODIFIER_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /** The subset of a `KeyboardEvent` this needs — so tests need no DOM. */
-export interface KeyEventLike {
+export interface KeyEventLike extends TextInputKeyEvent {
   key: string;
   code?: string;
   ctrlKey: boolean;
@@ -81,6 +83,7 @@ export interface KeyEventLike {
  * generate a burst of round trips before the real chord arrived.
  */
 export function chordFromEvent(event: KeyEventLike): string | null {
+  if (isTextEntryKey(event)) return null;
   if (MODIFIER_KEYS.has(event.key)) {
     return null;
   }

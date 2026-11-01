@@ -75,7 +75,8 @@ beforeEach(() => {
       const args = q.FolderSearch.query;
       const rows = args.mode === "destination" ? (args.text === "archive" ? [favorite] : []) : [favorite];
       return { FolderSearch: { rows, revision: "search", store_revision: "store", text: args.text, source: args.source,
-        mode: args.mode ?? "browse", generation: args.generation ?? 0, path_input: false,
+        mode: args.mode ?? "browse", generation: args.generation ?? 0, path_input: args.text === "/archive",
+        entry: { kind: args.text === "/archive" ? "path" : "search" },
         offset: 0, more: false, total: rows.length, quick_keys: [],
         bindings: { open: "Enter", new_tab: "Ctrl+Enter", other: "Alt+Enter", quick_key_modifier: "Alt", copy_here: "F5", move_here: "F6" } } } as QueryResult;
     }

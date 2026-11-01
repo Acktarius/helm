@@ -2,10 +2,11 @@ import { query } from "../api";
 import { execute } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
 import type {
-  ApiError, FolderExistingTab, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderResolveArgs,
+  ApiError, ResolvedAliasPath, FolderExistingTab, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderResolveArgs,
   FolderSearchPairRow, FolderSearchRow, FolderSearchSource, FolderSearchWindow, GroupNothingOpened, GroupOpenResult, PairOpenResult, PaneSide,
 } from "../generated/api";
 import { openFolder } from "./hotlist";
+import { aliasError, aliasErrorText, aliasExpectation } from "./aliasPath";
 import { errorKind, GROUP_TAB_LIMIT, groupExceedsLimit, openGroup, openPair, pairFailureText, type PairOptions } from "./places";
 
 export const FOLDER_SOURCES: readonly { id: FolderSearchSource; label: string }[] = [
@@ -47,6 +48,8 @@ export interface FolderPickerState {
   error: string | null;
   refusal: ApiError | null;
   progress: FolderOpenResult | null;
+  /** The current alias outcome came from a refused commit, not a text query. */
+  aliasChanged?: boolean;
   /** A pair or group activation is awaiting core; it has no abortable folder intent. */
   openingPlace?: boolean;
   /** The pair activation that core refused synchronously, kept for repair and retry. */
@@ -66,7 +69,7 @@ export class FolderPickerController {
   #read = 0;
   #alive = true;
   #opening: AbortController | null = null;
-  #retry: { mode: FolderOpenMode; destination: FolderResolveArgs; existingTab?: FolderExistingTab } | null = null;
+  #retry: { mode: FolderOpenMode; destination: FolderResolveArgs; existingTab?: FolderExistingTab; alias?: ResolvedAliasPath } | null = null;
 
   constructor(readonly context: FolderOpenContext, private readonly publish: (state: FolderPickerState) => void) {}
 
@@ -94,9 +97,9 @@ export class FolderPickerController {
     if (changed) this.#retry = null;
     const revision = offset > 0 && previous.text === text && previous.source === source
       ? previous.page?.revision : undefined;
-    this.#change({ text, source, loading: true, error: null, refusal: null, groupFailure: null, ...(changed ? { progress: null } : {}) });
+    this.#change({ text, source, loading: true, error: null, refusal: null, groupFailure: null, aliasChanged: false, ...(changed ? { progress: null } : {}) });
     try {
-      const result = await query({ FolderSearch: { query: { text, source, offset, len: 50, expected_revision: revision } } });
+      const result = await query({ FolderSearch: { query: { text, source, offset, len: 50, alias_len: 20, generation: read, expected_revision: revision } } });
       if (!this.#alive || read !== this.#read) return;
       if (!("FolderSearch" in result)) throw new Error("expected a FolderSearch result");
       const page = result.FolderSearch;
@@ -129,28 +132,38 @@ export class FolderPickerController {
     this.cancelOpening(); this.#alive = false; this.#read += 1;
   }
 
-  async activate(mode?: FolderOpenMode, destination?: FolderResolveArgs, existingTab?: FolderExistingTab): Promise<FolderOpenResult | null> {
+  async activate(mode?: FolderOpenMode, destination?: FolderResolveArgs, existingTab?: FolderExistingTab, alias?: ResolvedAliasPath): Promise<FolderOpenResult | null> {
     if (this.#state.opening || this.#state.loading) return null;
     const row = this.selected();
     if (!destination && !row) return null;
     const defaultMode = row?.switch_tab && !destination ? "switch_tab" : "current";
     const target = destination ?? (row!.favorite_id ? { favorite_id: row!.favorite_id } : { target: row!.target });
+    const switchTab = existingTab ?? (alias ? alias.existing_tabs?.[0] : row?.switch_tab ?? row?.existing_tabs[0]);
+    if ((mode ?? defaultMode) === "switch_tab" && alias && !switchTab) return null;
     const abort = new AbortController();
     this.#opening = abort;
-    const switchTab = existingTab ?? row?.switch_tab ?? row?.existing_tabs[0];
-    this.#retry = { mode: mode ?? defaultMode, destination: target, existingTab: switchTab };
+    this.#retry = { mode: mode ?? defaultMode, destination: target, existingTab: switchTab, alias };
     this.#change({ opening: true, error: null, refusal: null, progress: null });
     try {
       const receipt = await openFolder({
         intent: `favorite-open-${crypto.randomUUID()}`, context: this.context,
         destination: { ...target, context: this.context, source: this.#state.source },
         mode: mode ?? defaultMode,
+        alias_expectation: alias ? aliasExpectation(alias) : undefined,
         existing_tab: (mode ?? defaultMode) === "switch_tab" ? switchTab : undefined,
       }, abort.signal, progress => this.#change({ progress }));
       return this.#alive && !abort.signal.aborted ? receipt : null;
     } catch (error) {
+      const stale = aliasError(error);
+      if (stale?.kind === "stale_resolution" && this.#state.page && this.#state.text === stale.text) {
+        const current = stale.current;
+        this.#change({ aliasChanged: true, page: { ...this.#state.page, entry: { kind: "alias", outcome: current } } });
+        // A retry is another deliberate activation of the freshly displayed identity.
+        this.#retry = current.kind === "resolved" ? { mode: mode ?? defaultMode,
+          destination: destination?.target ? { target: current.resolution.target } : { path: current.resolution.text }, alias: current.resolution } : null;
+      }
       if (!(error instanceof DOMException && error.name === "AbortError"))
-        this.#change({ error: error instanceof Error ? error.message : String(error), refusal: error instanceof CoreError ? error.api : null });
+        this.#change({ error: stale ? aliasErrorText(stale) : error instanceof Error ? error.message : String(error), refusal: error instanceof CoreError ? error.api : null });
       return null;
     } finally {
       this.#opening = null;
@@ -197,7 +210,7 @@ export class FolderPickerController {
     return key ? this.activate("current", { favorite_id: key.id }) : null;
   }
   async retry(): Promise<FolderOpenResult | null> {
-    return this.#retry ? this.activate(this.#retry.mode, this.#retry.destination, this.#retry.existingTab) : null;
+    return this.#retry ? this.activate(this.#retry.mode, this.#retry.destination, this.#retry.existingTab, this.#retry.alias) : null;
   }
   async clearRecent(): Promise<void> {
     try { await execute("folders.recent_clear"); await this.refresh(); }

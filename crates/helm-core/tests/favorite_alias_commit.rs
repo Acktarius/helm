@@ -76,6 +76,114 @@ fn native_name() -> std::ffi::OsString {
         std::ffi::OsString::from_wide(&[110, 0xd800])
     }
 }
+
+#[test]
+fn alias_existing_tabs_native_child_and_stale_current_use_their_own_typed_targets() {
+    let (mut ws, vfs, _temp, store) = fixture();
+    let mut native_a = path("/base");
+    native_a.push(native_name().into());
+    let mut native_b = path("/changed");
+    native_b.push(native_name().into());
+    let decoy = path(&native_b.display());
+    assert_ne!(native_b, decoy, "native and text names must discriminate");
+    vfs.mkdir(&decoy).unwrap();
+    let mut observed = Vec::new();
+    for target in [&native_a, &native_b, &decoy] {
+        ws.navigate(PaneSide::Right, target.clone()).unwrap();
+        let tab = ws.column(PaneSide::Right).active();
+        observed.push(helm_api::FolderExistingTab {
+            pane: PaneSide::Right,
+            tab: tab.id(),
+            route_generation: tab.route_generation(),
+        });
+        ws.new_tab(PaneSide::Right).unwrap();
+    }
+    ws.navigate(PaneSide::Right, path("/base")).unwrap();
+    let context = ws.capture_folder_context(Some(PaneSide::Left));
+    ws.begin_folder_completion(helm_api::FolderCompletionArgs {
+        intent: "existing-child".into(),
+        generation: 1,
+        text: "@proj/n".into(),
+        context: context.clone(),
+        len: 20,
+    })
+    .unwrap();
+    let page = loop {
+        let page = ws.folder_completion_window("existing-child", 1).unwrap();
+        if page.status != FolderWorkStatus::Pending {
+            break page;
+        }
+        std::thread::yield_now();
+    };
+    let child = page
+        .rows
+        .iter()
+        .find(|row| row.destination.target == favorite_local_target(&native_a))
+        .unwrap();
+    let alias = child.destination.alias.as_ref().unwrap();
+    assert_eq!(
+        serde_json::to_value(alias).unwrap()["existing_tabs"],
+        serde_json::json!([observed[0]])
+    );
+    let mut open = args(
+        &ws,
+        &alias.text,
+        Some(AliasPathExpectation {
+            text: alias.text.clone(),
+            store_revision: alias.store_revision.clone(),
+            target: alias.target.clone(),
+            directory_intent: alias.directory_intent,
+            bare: alias.bare,
+        }),
+        FolderOpenMode::SwitchTab,
+    );
+    open.destination.path = None;
+    open.destination.target = Some(alias.target.clone());
+    open.existing_tab = Some(observed[0].clone());
+    store
+        .mutate(
+            None,
+            FavoriteMutation::Edit {
+                record: record("proj", "/changed"),
+            },
+        )
+        .unwrap();
+    ws.attach_hotlist_store(store).unwrap();
+    let before = ws.session_snapshot();
+    let AliasPathOutcome::Resolved { resolution } =
+        stale(ws.begin_folder_open(open.clone()).unwrap_err())
+    else {
+        panic!("fresh resolution")
+    };
+    assert_eq!(ws.session_snapshot(), before);
+    assert_eq!(resolution.target, favorite_local_target(&native_b));
+    assert_eq!(
+        serde_json::to_value(&resolution).unwrap()["existing_tabs"],
+        serde_json::json!([observed[1]])
+    );
+    open.intent = "switch-current-child".into();
+    open.destination.target = Some(resolution.target.clone());
+    open.alias_expectation = Some(AliasPathExpectation {
+        text: resolution.text,
+        store_revision: resolution.store_revision,
+        target: resolution.target,
+        directory_intent: resolution.directory_intent,
+        bare: resolution.bare,
+    });
+    open.existing_tab = Some(observed[1].clone());
+    let switched = ws.begin_folder_open(open).unwrap();
+    assert_eq!(switched.status, FolderWorkStatus::Switched);
+    assert_eq!(switched.tab, Some(observed[1].tab));
+    assert_eq!(
+        ws.column(PaneSide::Right).active().file().unwrap().path(),
+        &native_b
+    );
+    assert_eq!(ws.column(PaneSide::Left).active().id(), context.source.tab);
+    assert_eq!(
+        ws.column(PaneSide::Left).active().file().unwrap().path(),
+        &path("/active")
+    );
+}
 fn destination(text: &str) -> FolderResolveArgs {
     FolderResolveArgs {
         path: Some(text.into()),
@@ -816,4 +924,197 @@ fn find_alias_remote_requires_current_mount_without_connection_admission() {
         ),
         attempts
     );
+}
+
+fn assert_find_alias_availability_refusal(
+    ws: &mut Workspace,
+    temp: &tempfile::TempDir,
+    args: helm_core::FindStartArgs,
+    absolute: &VPath,
+    shadow: &FakeVfs,
+) {
+    history(ws, temp);
+    ws.start_find(find_args(
+        serde_json::json!({"root":"/base/src", "name":"*.rs"}),
+    ))
+    .unwrap();
+    find_settle(ws);
+    let before = ws.find_results_page(None, None, 0, None).unwrap();
+    assert_eq!(
+        before
+            .hits
+            .iter()
+            .map(|hit| hit.name.as_str())
+            .collect::<Vec<_>>(),
+        ["hit.rs"]
+    );
+    let submitted = serde_json::to_value(ws.find_session().unwrap().submitted()).unwrap();
+    let recent = ws.recent_searches().unwrap();
+    assert!(!recent.entries.is_empty());
+    let recent_path = helm_core::SavedSearchStore::at(temp.path().join("saved.json")).recent_path();
+    let durable = std::fs::read(&recent_path).unwrap();
+    let attempts = (
+        ws.connection_attempts().generation(),
+        ws.connection_attempts().pending_count(),
+        ws.connection_attempts().retained_count(),
+    );
+    shadow.schedule(FaultRule::delay(OpKind::List, Duration::ZERO));
+    let error = match ws.start_find(args) {
+        Err(error) => error,
+        Ok(()) => {
+            find_settle(ws);
+            panic!(
+                "alias searched the shadow provider: {:?}",
+                ws.find_results_page(None, None, 0, None).unwrap().hits
+            );
+        }
+    };
+    assert!(
+        matches!(error, helm_core::CoreError::AliasPath(ref error) if matches!(**error, AliasPathError::TargetNeedsRepair { .. })),
+        "{error:?}"
+    );
+    assert_eq!(ws.find_results_page(None, None, 0, None).unwrap(), before);
+    assert_eq!(
+        serde_json::to_value(ws.find_session().unwrap().submitted()).unwrap(),
+        submitted
+    );
+    assert_eq!(ws.recent_searches().unwrap(), recent);
+    assert_eq!(std::fs::read(recent_path).unwrap(), durable);
+    assert_eq!(
+        (
+            ws.connection_attempts().generation(),
+            ws.connection_attempts().pending_count(),
+            ws.connection_attempts().retained_count()
+        ),
+        attempts
+    );
+    assert!(shadow
+        .fault_reports()
+        .iter()
+        .all(|report| report.calls_seen == 0));
+
+    // Ordinary absolute input still uses the currently mounted route.
+    ws.start_find(find_args(
+        serde_json::json!({"root":absolute.display(), "name":"*.rs"}),
+    ))
+    .unwrap();
+    find_settle(ws);
+    let found = ws.find_results_page(None, None, 0, None).unwrap();
+    assert_eq!(
+        found
+            .hits
+            .iter()
+            .map(|hit| hit.name.as_str())
+            .collect::<Vec<_>>(),
+        ["shadow.rs"]
+    );
+    assert!(shadow
+        .fault_reports()
+        .iter()
+        .any(|report| report.calls_seen > 0));
+}
+
+#[test]
+fn find_alias_availability_refuses_local_identity_under_nonlocal_mount() {
+    for legacy in [true, false] {
+        let (mut ws, _, temp, _) = fixture();
+        let expected = expectation(&ws, "@other");
+        assert_eq!(expected.target, favorite_local_target(&path("/changed")));
+        let shadow = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/shadow.rs", b"wrong provider")
+                .build()
+                .with_kind(ProviderKind::Sftp),
+        );
+        ws.mounted_provider()
+            .mount(path("/changed"), shadow.clone());
+        let mut value = serde_json::json!({"name":"*.rs", "alias_expectations":[{"root_index":0,"expectation":expected}]});
+        if legacy {
+            value["root"] = "@other".into();
+        } else {
+            value["roots"] = serde_json::json!([{"path":"@other"}]);
+        }
+        assert_find_alias_availability_refusal(
+            &mut ws,
+            &temp,
+            find_args(value),
+            &path("/changed"),
+            &shadow,
+        );
+    }
+}
+
+#[test]
+fn find_alias_availability_refuses_saved_child_owned_by_another_mount() {
+    use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
+    let server = FixtureServer::start(&[(
+        "base",
+        FixtureNode::Dir(&[(
+            "deep",
+            FixtureNode::Dir(&[("remote.rs", FixtureNode::File(b"remote"))]),
+        )]),
+    )]);
+    for kind in [ProviderKind::Local, ProviderKind::Sftp] {
+        let (mut ws, _, temp, store) = fixture();
+        let connections = helm_core::ConnectionStore::at(temp.path().join("connections.toml"));
+        let saved = connections
+            .create(helm_core::SavedConnection {
+                id: String::new(),
+                nickname: "Vault".into(),
+                kind: helm_core::ConnectionKind::Sftp,
+                host: server.addr().ip().to_string(),
+                port: server.addr().port(),
+                username: FIXTURE_USER.into(),
+                remote_root: Some("/base".into()),
+                share: None,
+                auto_reconnect: false,
+            })
+            .unwrap();
+        ws.set_connection_store(connections);
+        let mut remote = FavoriteRecord::folder(
+            "remote",
+            "Remote",
+            helm_api::FavoriteTarget::SavedConnection {
+                connection_id: saved.id.clone(),
+                relative_path: String::new(),
+            },
+        );
+        remote.alias = Some("server".into());
+        store
+            .mutate(None, FavoriteMutation::Add { record: remote })
+            .unwrap();
+        ws.attach_hotlist_store(store).unwrap();
+        let id = ws
+            .connect_sftp(helm_vfs::SftpConnectOptions {
+                host: saved.host,
+                port: saved.port,
+                username: saved.username,
+                password: FIXTURE_PASS.into(),
+                remote_root: "/base".into(),
+                insecure_accept_any_host_key: true,
+                accept_new_host_key: false,
+                known_hosts_path: None,
+            })
+            .unwrap();
+        let root = ws
+            .list_locations(false)
+            .into_iter()
+            .find(|location| location.id == id)
+            .unwrap()
+            .root;
+        let mut child = VPath::from_os_path(&root).unwrap();
+        child.push("deep".into());
+        let expected = expectation(&ws, "@server/deep");
+        let shadow = Arc::new(
+            FakeVfs::builder()
+                .file_with_content("/shadow.rs", b"wrong provider")
+                .build()
+                .with_kind(kind),
+        );
+        ws.mounted_provider().mount(child.clone(), shadow.clone());
+        let args = find_args(
+            serde_json::json!({"root":"@server/deep", "name":"*.rs", "alias_expectations":[{"root_index":0,"expectation":expected}]}),
+        );
+        assert_find_alias_availability_refusal(&mut ws, &temp, args, &child, &shadow);
+    }
 }

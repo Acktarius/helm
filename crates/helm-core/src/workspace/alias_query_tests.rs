@@ -6,6 +6,104 @@ use helm_vfs::{MountTable, ProviderKind, VPath};
 use std::sync::Arc;
 
 #[test]
+fn alias_query_existing_tabs_are_exact_cached_inactive_observations() {
+    let provider = Arc::new(
+        FakeVfs::builder()
+            .dir("/source")
+            .dir("/target")
+            .dir("/other")
+            .build()
+            .with_kind(ProviderKind::Local),
+    );
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), provider.clone());
+    let mut ws = Workspace::new(
+        mounts,
+        VPath::parse("/source").unwrap(),
+        VPath::parse("/other").unwrap(),
+    )
+    .unwrap();
+    ws.navigate(PaneSide::Right, VPath::parse("/target").unwrap())
+        .unwrap();
+    let existing = FolderExistingTab {
+        pane: PaneSide::Right,
+        tab: ws.column(PaneSide::Right).active().id(),
+        route_generation: ws.column(PaneSide::Right).active().route_generation(),
+    };
+    ws.new_tab(PaneSide::Right).unwrap();
+    ws.navigate(PaneSide::Right, VPath::parse("/other").unwrap())
+        .unwrap();
+    ws.new_tab(PaneSide::Right).unwrap();
+    for side in [PaneSide::Left, PaneSide::Right] {
+        for tab in ws.column(side).tabs() {
+            while !tab.file().unwrap().session().is_complete() {
+                std::thread::yield_now();
+            }
+        }
+    }
+    ws.navigate_route(
+        PaneSide::Right,
+        helm_api::PaneRoute::Network {
+            view: helm_api::NetworkRouteView::SavedConnected,
+            filter: String::new(),
+            cursor: None,
+        },
+    )
+    .unwrap();
+    let mut record = FavoriteRecord::folder(
+        "project",
+        "Project",
+        favorite_local_target(&VPath::parse("/target").unwrap()),
+    );
+    record.alias = Some("proj".into());
+    let snapshot = FavoriteSnapshot {
+        version: 3,
+        favorite: vec![record],
+        ..Default::default()
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let store = FavoriteStore::at(temp.path().join("favorites.toml"));
+    std::fs::write(store.path(), toml::to_string(&snapshot).unwrap()).unwrap();
+    ws.attach_hotlist_store(store).unwrap();
+    for op in [
+        helm_testkit::OpKind::List,
+        helm_testkit::OpKind::Metadata,
+        helm_testkit::OpKind::Read,
+    ] {
+        provider.schedule(helm_testkit::FaultRule::delay(
+            op,
+            std::time::Duration::ZERO,
+        ));
+    }
+    SEARCH_CANDIDATE_WORK.with(|work| work.set(0));
+    let builds = ws.favorite_state.index_builds;
+    let before = ws.session_snapshot();
+    let page = ws
+        .folder_search(FolderSearchArgs {
+            text: "@proj".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let Some(FolderEntryObservation::Alias { outcome, .. }) = page.entry else {
+        panic!("alias observation")
+    };
+    let helm_api::AliasPathOutcome::Resolved { resolution } = *outcome else {
+        panic!("resolved alias")
+    };
+    assert_eq!(
+        serde_json::to_value(&resolution).unwrap()["existing_tabs"],
+        serde_json::json!([existing])
+    );
+    assert_eq!(SEARCH_CANDIDATE_WORK.with(|work| work.get()), 0);
+    assert_eq!(ws.favorite_state.index_builds, builds);
+    assert_eq!(ws.session_snapshot(), before);
+    assert!(provider
+        .fault_reports()
+        .iter()
+        .all(|report| report.calls_seen == 0));
+}
+
+#[test]
 fn alias_query_materializes_no_ordinary_candidates_or_rebuilds() {
     let provider = Arc::new(
         FakeVfs::builder()

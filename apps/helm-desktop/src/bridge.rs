@@ -148,15 +148,21 @@ impl ConfigDiagnostics {
 /// typed `BridgeResult<()>` would say the shell can never learn a job id.
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
     if let Command::ConfirmTransfer {
-        alias_expectation: _,
+        alias_expectation,
         capture,
         destination,
         interpretation,
     } = &command
     {
         let prepared = state.with_workspace(|workspace, _, _| {
-            workspace.prepare_transfer_validation(*capture, destination.clone())
-        });
+            workspace
+                .prepare_transfer_confirmation(
+                    *capture,
+                    destination.clone(),
+                    alias_expectation.clone(),
+                )
+                .map_err(ApiError::from)
+        })?;
         let outcome = prepared.perform();
         return state.with_workspace(|workspace, _, _| {
             workspace
@@ -298,11 +304,14 @@ pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult>
     if let Query::ValidateTransfer {
         capture,
         destination,
+        alias_expectation,
     } = query
     {
         let prepared = state.with_workspace(|workspace, _, _| {
-            workspace.prepare_transfer_validation(capture, destination)
-        });
+            workspace
+                .prepare_transfer_preview(capture, destination, alias_expectation.as_ref())
+                .map_err(ApiError::from)
+        })?;
         let outcome = prepared.perform();
         return Ok(QueryResult::TransferValidation(state.with_workspace(
             |workspace, _, _| workspace.finish_transfer_validation(outcome),
@@ -329,15 +338,17 @@ pub(crate) async fn dispatch_async(
     command: Command,
 ) -> BridgeResult<Option<QueryResult>> {
     if let Command::ConfirmTransfer {
-        alias_expectation: _,
+        alias_expectation,
         capture,
         destination,
         interpretation,
     } = command
     {
         let prepared = state.with_workspace(|workspace, _, _| {
-            workspace.prepare_transfer_validation(capture, destination)
-        });
+            workspace
+                .prepare_transfer_confirmation(capture, destination, alias_expectation)
+                .map_err(ApiError::from)
+        })?;
         let outcome = if prepared.requires_provider_work() {
             tauri::async_runtime::spawn_blocking(move || prepared.perform())
                 .await
@@ -404,11 +415,14 @@ pub(crate) async fn ask_async(state: &ShellState, query: Query) -> BridgeResult<
     if let Query::ValidateTransfer {
         capture,
         destination,
+        alias_expectation,
     } = query
     {
         let prepared = state.with_workspace(|workspace, _, _| {
-            workspace.prepare_transfer_validation(capture, destination)
-        });
+            workspace
+                .prepare_transfer_preview(capture, destination, alias_expectation.as_ref())
+                .map_err(ApiError::from)
+        })?;
         let outcome = if prepared.requires_provider_work() {
             tauri::async_runtime::spawn_blocking(move || prepared.perform())
                 .await

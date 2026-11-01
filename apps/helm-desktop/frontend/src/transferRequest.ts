@@ -1,6 +1,7 @@
 import { createSignal } from "solid-js";
-import type { Command, FolderSearchArgs, FolderSearchRow, FolderSearchWindow, Query, QueryResult, TransferDraft, TransferOperation, TransferValidation } from "./generated/api";
+import type { AliasCompletionWindow, Command, FolderSearchArgs, FolderSearchRow, FolderSearchWindow, Query, QueryResult, ResolvedAliasPath, TransferDraft, TransferOperation, TransferValidation } from "./generated/api";
 import { trackStarting } from "./queue/starting";
+import { aliasError, aliasErrorText, aliasExpectation } from "./overlays/aliasPath";
 
 export type TransferQuery = (query: Query) => Promise<QueryResult>;
 export interface TransferRequestLifecycle {
@@ -18,6 +19,8 @@ export interface TransferRequestState {
   error?: string;
   accepted: boolean;
   suggestions?: FolderSearchWindow;
+  aliasCompletions?: AliasCompletionWindow;
+  previewAlias?: ResolvedAliasPath;
   suggestionsError?: string;
   resolvingSuggestion?: boolean;
 }
@@ -71,7 +74,7 @@ export class TransferRequests {
 
   /** Queue the entire cache-only source/destination capture before yielding to input. */
   async openRecorded(prepare: (query: TransferQuery) => Promise<QueryResult>,
-    current: () => boolean, hooks: TransferRequestLifecycle): Promise<boolean> {
+    current: () => boolean, hooks: TransferRequestLifecycle, previewAlias?: () => ResolvedAliasPath | undefined): Promise<boolean> {
     if (this.#recording || this.state()) return false;
     this.#recording = true;
     const owner = ++this.#owner;
@@ -84,7 +87,7 @@ export class TransferRequests {
         return false;
       }
       this.#lifecycle = { owner, hooks };
-      this.#set({ owner, operation: draft.operation, draft, destination: draft.destination, revision: 0, confirming: false, accepted: false });
+      this.#set({ owner, operation: draft.operation, draft, destination: draft.destination, previewAlias: previewAlias?.(), revision: 0, confirming: false, accepted: false });
       this.#dirty = true;
       void this.#validate();
       return true;
@@ -121,7 +124,7 @@ export class TransferRequests {
     const s = this.state();
     if (!s?.draft || s.confirming || s.accepted) return;
     this.closeSuggestions();
-    this.#set({ ...s, destination, revision: s.revision + 1, validation: undefined, error: undefined, suggestions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
+    this.#set({ ...s, destination, revision: s.revision + 1, validation: undefined, previewAlias: undefined, error: undefined, suggestions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
     this.#dirty = true;
     void this.#validate();
     if (suggest && destination.trim()) void this.#searchDestinations();
@@ -129,7 +132,7 @@ export class TransferRequests {
 
   closeSuggestions(): void {
     ++this.#suggestionGeneration;
-    this.#set(s => s && { ...s, suggestions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
+    this.#set(s => s && { ...s, suggestions: undefined, aliasCompletions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
   }
 
   async #searchDestinations(): Promise<void> {
@@ -143,10 +146,16 @@ export class TransferRequests {
       if (typeof result === "string" || !("FolderSearch" in result)) throw new Error("Favorite suggestions did not return a result.");
       const window = result.FolderSearch;
       if (window.generation !== generation || window.text !== s.destination || window.mode !== "destination" || window.source !== "favorites") return;
-      if (!window.path_input && window.rows.length) this.#set(current => current && { ...current, suggestions: window });
+      if (window.entry?.kind === "alias") this.#set(current => current && { ...current, aliasCompletions: window.entry?.kind === "alias" ? window.entry.completions ?? undefined : undefined });
+      else if (!window.path_input && window.rows.length) this.#set(current => current && { ...current, suggestions: window });
     } catch (error) {
       if (this.#currentSuggestion(s, generation)) this.#set(current => current && { ...current, suggestionsError: String(error) });
     }
+  }
+
+  chooseAliasCompletion(index: number): void {
+    const row = this.state()?.aliasCompletions?.rows?.[index];
+    if (row) this.#edit(row.insert_text, true);
   }
 
   #currentSuggestion(s: TransferRequestState, generation: number): boolean {
@@ -193,6 +202,7 @@ export class TransferRequests {
     try {
       const result = await trackStarting(s.operation === "Copy" ? "file.copy" : "file.move", this.send({ ConfirmTransfer: {
         capture: s.draft.capture, destination: s.destination, interpretation: s.validation.interpretation,
+        ...(s.validation.alias ? { alias_expectation: aliasExpectation(s.validation.alias) } : {}),
       } }));
       if (this.state()?.owner !== s.owner) return;
       if (!result || typeof result === "string" || !("TransferConfirmation" in result)) throw new Error("Transfer confirmation did not return a result.");
@@ -204,7 +214,12 @@ export class TransferRequests {
   }
 
   #error(owner: number, error: unknown): void {
-    if (this.state()?.owner === owner) this.#set(s => s && { ...s, confirming: false, error: String(error) });
+    if (this.state()?.owner !== owner) return;
+    const alias = aliasError(error);
+    const current = alias?.kind === "stale_resolution" && alias.current.kind === "resolved" ? alias.current.resolution : undefined;
+    this.#set(s => s && { ...s, confirming: false, validation: alias ? undefined : s.validation, previewAlias: alias ? current : s.previewAlias, error: alias ? aliasErrorText(alias) : String(error) });
+    // A stale refusal is an observation, never an implicit second submission.
+    if (alias?.kind === "stale_resolution") this.#dirty = true;
   }
 
   async #validate(): Promise<void> {
@@ -213,11 +228,13 @@ export class TransferRequests {
     this.#probe = true;
     this.#dirty = false;
     try {
-      const result = await this.query({ ValidateTransfer: { capture: s.draft.capture, destination: s.destination } });
+      const result = await this.query({ ValidateTransfer: { capture: s.draft.capture, destination: s.destination,
+        ...(s.previewAlias ? { alias_expectation: aliasExpectation(s.previewAlias) } : {}),
+      } });
       const current = this.state();
       if (current?.owner !== s.owner || current.revision !== s.revision) return;
       if (typeof result === "string" || !("TransferValidation" in result)) throw new Error("Destination validation did not return a result.");
-      this.#set({ ...current, validation: result.TransferValidation });
+      this.#set({ ...current, validation: result.TransferValidation, previewAlias: result.TransferValidation.alias ?? undefined });
       if (result.TransferValidation.refusal === "Busy") this.#retryCurrent();
     } catch (error) { this.#error(s.owner, error); }
     finally {

@@ -15,6 +15,9 @@
  * dispatch leaves the shell.
  */
 import type {
+  AliasPathError,
+  FolderDestinationResolution,
+  ResolvedAliasPath,
   Command,
   EnumerationPhase,
   FindAgeUnit,
@@ -47,6 +50,7 @@ import type {
 } from "../generated/api";
 import { formatBytes } from "../panel/format";
 import { remoteEndpointLabel, remoteProtocolLabel } from "../panel/recoveryPane";
+import { aliasError, aliasErrorText, aliasExpectation } from "./aliasPath";
 
 /**
  * Page size for every `Query::FindResults` request.
@@ -436,6 +440,8 @@ export interface FindDialogMemory {
 }
 
 export interface FindController {
+  /** Cache-only raw-path observation; no navigation or connection admission. */
+  rootPathPreview: (text: string) => FindRootPathPreview | null;
   snapshot: () => FindSnapshot;
   /** Where the dialog was when it was last hidden (page, view, result scroll). */
   dialogMemory: () => FindDialogMemory;
@@ -641,7 +647,8 @@ function rootLimitMessage(): string {
  * segments, bounded length); saying so before anything is sent keeps the
  * reason next to the row.
  */
-export function validateRootPath(path: string): string | null {
+export function validateRootPath(path: string, aliasPaths?: ReadonlySet<string>): string | null {
+  if (aliasPaths?.has(path)) return null;
   const text = path.trim();
   if (text === "") return "Enter a folder to add";
   if (text.includes("\u0000")) return "The path contains an invalid character";
@@ -688,19 +695,20 @@ export interface RootsEdit {
 export function withRootAdded(
   form: FindFormState,
   entry: FindPaneFolder | null,
+  aliasPaths?: ReadonlySet<string>,
 ): RootsEdit | { error: string } {
   const typed = entry == null;
-  const problem = validateRootPath(typed ? form.root : entry.path);
+  const problem = validateRootPath(typed ? form.root : entry.path, aliasPaths);
   if (problem != null) return { error: problem };
   let base = form.roots;
   if (base.length === 0 && !typed && form.scope === "custom" && form.root.trim() !== "") {
-    const single = validateRootPath(form.root);
+    const single = validateRootPath(form.root, aliasPaths);
     if (single != null) return { error: single };
-    base = [{ path: normalizeRootPath(form.root), unavailable: false }];
+    base = [{ path: aliasPaths?.has(form.root) ? form.root : normalizeRootPath(form.root), unavailable: false }];
   }
   if (base.length >= FIND_MAX_ROOTS) return { error: rootLimitMessage() };
   const added: FindFormRoot = {
-    path: normalizeRootPath(typed ? form.root : entry.path),
+    path: typed && aliasPaths?.has(form.root) ? form.root : normalizeRootPath(typed ? form.root : entry.path),
     ...(entry?.remote != null ? { remote: entry.remote } : {}),
     unavailable: false,
   };
@@ -765,7 +773,7 @@ export function rootNotes(roots: readonly FindFormRoot[]): (string | null)[] {
  */
 export function validateFindForm(
   form: FindFormState,
-  context: { selectedCount?: number | null } = {},
+  context: { selectedCount?: number | null; aliasPaths?: ReadonlySet<string> } = {},
 ): { field: FindField; message: string; rootIndex?: number } | null {
   const depthText = form.maxDepth.trim();
   if (depthText !== "") {
@@ -792,7 +800,7 @@ export function validateFindForm(
     for (const [rootIndex, root] of form.roots.entries()) {
       // A remote folder's path is core's or a saved identity's, not typed.
       if (root.remote != null) continue;
-      const problem = validateRootPath(root.path);
+      const problem = validateRootPath(root.path, context.aliasPaths);
       if (problem != null) return { field: "root", message: problem, rootIndex };
     }
   }
@@ -1163,8 +1171,9 @@ export function findPaneFolder(workspace: WorkspaceSnapshot, side: "left" | "rig
  */
 export function buildFindStartArgs(
   form: FindFormState,
+  aliasPaths?: ReadonlySet<string>,
 ): { args: Record<string, unknown> } | { error: string } {
-  const invalid = validateFindForm(form);
+  const invalid = validateFindForm(form, { aliasPaths });
   if (invalid != null) {
     return { error: invalid.message };
   }
@@ -2213,6 +2222,15 @@ function sessionFailed(status: FindStatus): boolean {
   return status.outcome === "failed" || status.enumeration_phase === "Failed";
 }
 
+/** One cache-only core observation of the raw Search in text. */
+export interface FindRootPathPreview {
+  loading: boolean;
+  resolution?: ResolvedAliasPath;
+  error?: string;
+  aliasFailure?: AliasPathError;
+  destination?: FolderDestinationResolution["destination"];
+}
+
 /**
  * Stateful find panel machine over injected query/dispatch (no live Tauri).
  * Interval APIs are injectable so vitest can drive the poll loop with fakes.
@@ -2246,6 +2264,9 @@ export function createFindController(deps: {
   let backgroundFailures = 0;
   let dialogMemory: FindDialogMemory = { page: "search", view: "criteria", scrollTop: 0 };
   let fetchGeneration = 0;
+  let rootGeneration = 0;
+  const rootPreviews = new Map<string, FindRootPathPreview>();
+  const rootReads = new Map<string, Promise<void>>();
   const listeners = new Set<() => void>();
   /**
    * The draft of the last search core accepted from this dialog — what the
@@ -2255,6 +2276,50 @@ export function createFindController(deps: {
   let submittedDraft: FindFormState | null = null;
   /** The `find.start` arguments core last accepted — what Retry repeats. */
   let lastStartArgs: Record<string, unknown> | null = null;
+
+  function rootTexts(form = state.form): string[] {
+    if (form.scope === "both_panes" || form.scope === "selected_folders") return [];
+    return [...form.roots.map(root => root.path), ...(form.root !== "" ? [form.root] : [])];
+  }
+
+  function aliasPaths(): Set<string> {
+    return new Set([...rootPreviews].filter(([, value]) => value.resolution || value.aliasFailure).map(([text]) => text));
+  }
+
+  function observeRoots(): void {
+    const texts = new Set(rootTexts());
+    for (const text of rootPreviews.keys()) {
+      if (!texts.has(text)) {
+        rootPreviews.delete(text);
+        rootReads.delete(text);
+      }
+    }
+    for (const text of texts) {
+      if (rootPreviews.has(text)) continue;
+      const preview: FindRootPathPreview = { loading: true };
+      const generation = ++rootGeneration;
+      rootPreviews.set(text, preview);
+      const read = (async () => {
+        try {
+          const result = await deps.query({ ResolveTransferDestination: { query: { input: { kind: "path", text }, generation } } });
+          if (rootPreviews.get(text) !== preview) return;
+          if (!(typeof result === "object" && "TransferDestination" in result) || result.TransferDestination.generation !== generation) {
+            rootPreviews.set(text, { loading: false });
+          } else {
+            const { alias, destination } = result.TransferDestination;
+            rootPreviews.set(text, { loading: false, ...(alias?.text === text ? { resolution: alias, destination } : {}) });
+          }
+        } catch (err) {
+          if (rootPreviews.get(text) !== preview) return;
+          const failure = aliasError(err);
+          rootPreviews.set(text, { loading: false, ...(failure?.text === text ? { aliasFailure: failure, error: aliasErrorText(failure) } : {}) });
+        }
+        notify();
+      })();
+      rootReads.set(text, read);
+      void read.finally(() => { if (rootReads.get(text) === read) rootReads.delete(text); });
+    }
+  }
 
   /** What Retry sends: the accepted `find.start` args, else the recorded query. */
   function retryArgs(snap: FindSnapshot): Record<string, unknown> | null {
@@ -2279,6 +2344,7 @@ export function createFindController(deps: {
       draftChanged: differsFromSubmitted(next.form),
       retryable: retryArgs(next) != null,
     };
+    observeRoots();
     notify();
   }
 
@@ -2535,9 +2601,29 @@ export function createFindController(deps: {
   }
 
   async function start(): Promise<void> {
-    stopPolling();
-    const invalid = validateFindForm(state.form, { selectedCount: state.selectedCount });
-    const built = buildFindStartArgs(state.form);
+    const form = state.form;
+    await Promise.all(rootTexts(form).map(text => rootReads.get(text)));
+    if (state.form !== form) return;
+    const failedRoots = rootTexts(form).filter(text => {
+      const preview = rootPreviews.get(text);
+      return preview?.aliasFailure && !preview.resolution;
+    });
+    if (failedRoots.length > 0) {
+      for (const text of failedRoots) rootPreviews.delete(text);
+      observeRoots();
+      await Promise.all(failedRoots.map(text => rootReads.get(text)));
+      if (state.form !== form) return;
+      const repaired = failedRoots.find(text => rootPreviews.get(text)?.resolution);
+      if (repaired != null) {
+        const index = form.roots.findIndex(root => root.path === repaired);
+        commit({ ...state, error: "Review the resolved folder, then Search again.", errorField: "root", errorRoot: index < 0 ? null : index });
+        return;
+      }
+    }
+    const draft = { ...state.form };
+    const paths = aliasPaths();
+    const invalid = validateFindForm(draft, { selectedCount: state.selectedCount, aliasPaths: paths });
+    const built = buildFindStartArgs(draft, paths);
     if (invalid != null || "error" in built) {
       // Malformed criteria: refuse before anything is dispatched. The
       // previous search's results stay exactly as they were.
@@ -2551,8 +2637,14 @@ export function createFindController(deps: {
       resumeObserving();
       return;
     }
+    const submittedTexts = draft.roots.length > 0 ? draft.roots.map(root => root.path) : [draft.root];
+    const expectations = submittedTexts.flatMap((text, root_index) => {
+      const resolution = rootPreviews.get(text)?.resolution;
+      return resolution ? [{ root_index, expectation: aliasExpectation(resolution) }] : [];
+    });
+    if (expectations.length > 0) built.args.alias_expectations = expectations;
     if (await dispatchStart(built.args)) {
-      submittedDraft = { ...state.form };
+      submittedDraft = draft;
       commit({ ...state });
       await fetchWindow(0);
     }
@@ -2565,6 +2657,7 @@ export function createFindController(deps: {
    * reported (on its field when core names one) and false is returned.
    */
   async function dispatchStart(args: Record<string, unknown>): Promise<boolean> {
+    const submittedForm = state.form;
     commit({
       ...state,
       open: true,
@@ -2584,15 +2677,36 @@ export function createFindController(deps: {
       // scope with nothing selected, … — InvalidFindCriteria naming the
       // argument). Nothing replaced the running session, so the results on
       // screen stay; the refusal is shown on its field when it names one.
+      const failure = aliasError(err);
+      if (failure && rootTexts().includes(failure.text)) {
+        const current = failure.kind === "stale_resolution" ? failure.current : null;
+        const prior = failure.kind === "not_connected" ? rootPreviews.get(failure.text) : null;
+        rootPreviews.set(failure.text, {
+          loading: false,
+          ...(prior?.resolution ? { resolution: prior.resolution, destination: prior.destination } : {}),
+          ...(current?.kind === "resolved" ? { resolution: current.resolution } : {}),
+          aliasFailure: failure,
+          error: [aliasErrorText(failure), current?.kind === "error" ? aliasErrorText(current.error) : null].filter(Boolean).join(" "),
+        });
+      }
       commit({
         ...state,
         loading: false,
-        error: findRefusalMessage(err),
-        errorField: refusedFindField(err),
-        errorRoot: refusedRootIndex(err),
+        ...(submittedForm === state.form ? {
+          error: failure ? rootPreviews.get(failure.text)?.error ?? aliasErrorText(failure) : findRefusalMessage(err),
+          errorField: failure ? "root" as const : refusedFindField(err),
+          errorRoot: failure ? (state.form.roots.findIndex(root => root.path === failure.text) < 0 ? null : state.form.roots.findIndex(root => root.path === failure.text)) : refusedRootIndex(err),
+        } : {}),
       });
       resumeObserving();
       return false;
+    }
+    stopPolling();
+    stopBackground();
+    fetchGeneration += 1;
+    for (const text of rootTexts()) {
+      const preview = rootPreviews.get(text);
+      if (preview?.aliasFailure || (preview?.resolution && preview.destination?.availability.kind !== "available")) rootPreviews.delete(text);
     }
     lastStartArgs = args;
     commit({ ...state, actionError: null, discarded: false });
@@ -2632,13 +2746,14 @@ export function createFindController(deps: {
 
   /**
    * After a refused start: the search that was running is still core's, so
-   * keep observing it (polling was stopped only in case a new one replaced
-   * it). A settled or absent session needs nothing.
+   * keep observing it. Polling stops only once a replacement is accepted.
+   * A settled or absent session needs nothing.
    */
   function resumeObserving(): void {
     if (state.session == null || state.complete) return;
-    if (state.open) beginPolling();
-    else watchInBackground();
+    if (state.open) {
+      if (timer == null) beginPolling();
+    } else watchInBackground();
   }
 
   /**
@@ -2663,7 +2778,6 @@ export function createFindController(deps: {
   }
 
   async function retry(): Promise<void> {
-    stopPolling();
     const args = retryArgs(state);
     if (args == null) {
       throw new Error("the submitted search cannot be repeated exactly — search again from the form");
@@ -2733,7 +2847,9 @@ export function createFindController(deps: {
   async function resume(): Promise<void> {
     hiddenWatch = false;
     stopBackground();
-    commit({ ...state, open: true });
+    const aliases = aliasPaths();
+    for (const text of aliases) rootPreviews.delete(text);
+    commit({ ...state, open: true, ...(aliases.size > 0 && state.errorField === "root" ? { error: null, errorField: null, errorRoot: null } : {}) });
     await fetchWindow(state.offset);
   }
 
@@ -3028,6 +3144,21 @@ export function createFindController(deps: {
       setSaved({ feedback: failure("Enter a name for the saved search."), overwriteName: null });
       return false;
     }
+    const form = state.form;
+    await Promise.all(rootTexts(form).map(text => rootReads.get(text)));
+    if (state.form !== form) {
+      setSaved({ feedback: failure("Not saved: the criteria changed. Review them and save again."), overwriteName: null });
+      return false;
+    }
+    if (rootTexts().some(text => aliasPaths().has(text))) {
+      setSaved({ feedback: failure("Not saved: replace alias roots with their resolved folder paths before saving. Your search and results are kept."), overwriteName: null });
+      return false;
+    }
+    const invalidRoot = rootTexts().map(text => validateRootPath(text)).find(problem => problem != null);
+    if (invalidRoot != null) {
+      setSaved({ feedback: failure(`Not saved: ${invalidRoot}`), overwriteName: null });
+      return false;
+    }
     const built = savedCriteriaArgs(state.form);
     if ("error" in built) {
       setSaved({ feedback: failure(`Not saved: ${built.error}`), overwriteName: null });
@@ -3136,7 +3267,7 @@ export function createFindController(deps: {
   }
 
   function addRoot(entry: FindPaneFolder | null): boolean {
-    const edit = withRootAdded(state.form, entry);
+    const edit = withRootAdded(state.form, entry, aliasPaths());
     if ("error" in edit) {
       commit({ ...state, error: edit.error, errorField: "root", errorRoot: null });
       return false;
@@ -3165,6 +3296,7 @@ export function createFindController(deps: {
   }
 
   return {
+    rootPathPreview: (text) => rootPreviews.get(text) ?? null,
     saved: () => ({ ...savedState, entries: [...savedState.entries], recent: [...savedState.recent] }),
     refreshSaved,
     saveCurrent,

@@ -272,6 +272,23 @@ impl Workspace {
         .then(|| favorite_local_target(file.path()))
     }
 
+    /// Match typed cached folder identities without search candidates or I/O.
+    pub(super) fn existing_folder_tabs(&self, target: &FavoriteTarget) -> Vec<FolderExistingTab> {
+        let mut matches = Vec::new();
+        for pane in [PaneSide::Left, PaneSide::Right] {
+            for tab in self.column(pane).tabs() {
+                if self.cached_folder_target(tab).as_ref() == Some(target) {
+                    matches.push(FolderExistingTab {
+                        pane,
+                        tab: tab.id(),
+                        route_generation: tab.route_generation(),
+                    });
+                }
+            }
+        }
+        matches
+    }
+
     /// Observe terminal success, never listing batches, cancellation or failure.
     /// Callers also observe before replacing/closing a route so a completed
     /// generation cannot be lost when its tab moves on.

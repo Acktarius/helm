@@ -111,6 +111,7 @@
  * otherwise (no hits, or on Advanced / Saved) the footer's Search / Stop
  * search — the action the dialog is currently about.
  */
+import { isTextEntryKey } from "../keys/textInput";
 import {
   createEffect,
   createMemo,
@@ -421,6 +422,7 @@ export function FindOverlay(props: FindOverlayProps) {
   /** The Discard search confirmation (its scope said) is showing. */
   const [discardOpen, setDiscardOpen] = createSignal(false);
   let dialogRef: HTMLDialogElement | undefined;
+  let composing = false;
   let nameInputRef: HTMLInputElement | undefined;
   let typesToggleRef: HTMLButtonElement | undefined;
   let discardRef: HTMLButtonElement | undefined;
@@ -771,11 +773,24 @@ export function FindOverlay(props: FindOverlayProps) {
 
   /** The row a core or dialog refusal is about, if it is one row's. */
   const rowRefusal = (index: number): string | null =>
-    snap().errorField === "root" && snap().errorRoot === index ? snap().error : null;
+    (snap().errorField === "root" && snap().errorRoot === index ? snap().error : null) ?? rootPreviewError(form().roots[index]?.path ?? "");
 
   /** The Search in field's own refusal — not a row's. */
   const rootFieldError = (): string | null =>
-    snap().errorField === "root" && snap().errorRoot == null ? snap().error : null;
+    (snap().errorField === "root" && snap().errorRoot == null ? snap().error : null) ?? rootPreviewError(form().root);
+
+  function rootPreviewError(text: string): string | null {
+    snap();
+    const preview = controller.rootPathPreview(text);
+    const availability = preview?.destination?.availability;
+    return preview?.error ?? (availability?.kind === "not_connected" ? `${availability.label} is not connected. Open the connection first.` : null);
+  }
+
+  function rootPreviewLabel(text: string): string | null {
+    snap();
+    const resolution = controller.rootPathPreview(text)?.resolution;
+    return resolution ? `${resolution.label} · ${resolution.text} → ${resolution.display}${resolution.connection_label ? ` · ${resolution.connection_label}` : ""}` : null;
+  }
 
   /** File types: core's groups, then any chosen id core no longer offers. */
   const typeChoices = () => {
@@ -806,6 +821,7 @@ export function FindOverlay(props: FindOverlayProps) {
 
   /** Enter beside a list adds the typed folder instead of searching. */
   function onRootKeyDown(event: KeyboardEvent) {
+    if (isTextEntryKey(event, composing)) return;
     if (event.key !== "Enter" || !loadedRoots() || form().root.trim() === "") return;
     event.preventDefault();
     event.stopPropagation();
@@ -819,6 +835,7 @@ export function FindOverlay(props: FindOverlayProps) {
 
   function onFormSubmit(event: Event) {
     event.preventDefault();
+    if (composing) return;
     void startSearch();
   }
 
@@ -1184,6 +1201,7 @@ export function FindOverlay(props: FindOverlayProps) {
   };
 
   function onKeyDown(event: KeyboardEvent) {
+    if (isTextEntryKey(event, composing)) { event.stopPropagation(); return; }
     // Re-Alt+F7 while open: chords are suppressed; hide (never cancel) so
     // a later reopen shows the same search.
     if (event.key === "F7" && event.altKey) {
@@ -1279,6 +1297,8 @@ export function FindOverlay(props: FindOverlayProps) {
       aria-label="Find files"
       onClose={onDialogClose}
       onKeyDown={onKeyDown}
+      onCompositionStart={() => { composing = true; }}
+      onCompositionEnd={() => { composing = false; }}
     >
       <header class="shell-overlay__header find-overlay__header">
         <h2 class="shell-overlay__title">Find files</h2>
@@ -1547,7 +1567,7 @@ export function FindOverlay(props: FindOverlayProps) {
                     data-testid="find-root-input"
                     disabled={busy()}
                     aria-invalid={rootFieldError() != null}
-                    aria-describedby={rootFieldError() != null ? "find-root-error" : undefined}
+                    aria-describedby={[rootFieldError() != null ? "find-root-error" : "", rootPreviewLabel(form().root) ? "find-root-alias-preview" : ""].filter(Boolean).join(" ") || undefined}
                     onKeyDown={onRootKeyDown}
                     onInput={(e) => {
                       if (loadedRoots()) {
@@ -1627,6 +1647,9 @@ export function FindOverlay(props: FindOverlayProps) {
                       : "Searches the folders selected in the active pane — resolved when you search."}
                   </p>
                 </Show>
+                <Show when={rootPreviewLabel(form().root)}>
+                  {(label) => <p class="find-overlay__hint" id="find-root-alias-preview" data-testid="find-root-alias-preview" role="status">{label()}</p>}
+                </Show>
                 <Show when={loadedRoots()}>
                   <p class="find-overlay__roots-count" data-testid="find-roots-count">
                     {`${form().roots.length} folder${form().roots.length === 1 ? "" : "s"}`}
@@ -1682,6 +1705,9 @@ export function FindOverlay(props: FindOverlayProps) {
                           >
                             Remove
                           </button>
+                          <Show when={rootPreviewLabel(root.path)}>
+                            {(label) => <p class="find-overlay__hint" data-testid="find-root-row-alias-preview">{label()}</p>}
+                          </Show>
                           <Show when={rowRefusal(index())}>
                             {(message) => (
                               <p class="find-overlay__field-error find-overlay__root-error" data-testid="find-root-row-error" role="alert">
