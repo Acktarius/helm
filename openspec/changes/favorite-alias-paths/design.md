@@ -23,6 +23,41 @@ See proposal.md for the motivation. This section separates what exists today fro
 
 **Other dependencies.** Order 9 adds the terminal picker. `copy-move-dialog` adds the editable F5/F6 destination field, and its interpretation rule decides between a destination directory and a rename. F1 (`favorites-as-destinations`) adds plain-text favorite suggestions to that field and states that `@alias` belongs to F4.
 
+## Current-source amendment — 2026-11-01 (task 1.2)
+
+The September context above is historical. The prerequisite reconciliation and
+implementation-ready contract freeze are in
+[`evidence/favorite-alias-paths/README.md`](../../../design/workspace-refresh/evidence/favorite-alias-paths/README.md#contract-freeze--task-12-2026-11-01).
+Use that freeze for the exact additive fields and production seams; the decisions
+below retain the original rationale with these current-source corrections:
+
+- 8b, order 9, F1 and F3 are shipped. The shared parser and both pick-only APIs
+  exist; extend them. Pairs refuse alias resolution as not one folder, while
+  ordinary folder aliases ignore view presets. The TUI transfer field already
+  exists and consumes the same contracts as desktop.
+- Final 8b validation still uses the generic name rule, so decision 10's tolerant
+  legacy load is required. Enforce addressable tokens on new/changed aliases;
+  retain unchanged legacy tokens during unrelated writes and flag their usability.
+- One pure OS-string lexical resolver serves cached workspace and immutable CLI
+  snapshots. Rebuild its index at `FavoriteState::index_snapshot`, never by reading
+  during typing. Keep native rest data lossless and ordinary input unchanged.
+- Read-only CLI resolution accepts shipped v2 and v3, refuses versionless/v1,
+  and caches at most one lazy read result per process. Workspace's ordinary store
+  attachment retains its existing lifecycle independently of alias expansion.
+- Retain frontend API v2 / `helm-api` 0.2.0 with an explicit F4 feature compatibility
+  narrative, optional/defaulted additions and matching updated consumers. This
+  supersedes Migration Plan step 2's proposed API version bump; no new version
+  mechanism or persisted schema version is introduced.
+- Folder-open, Find (legacy and multiple custom roots), and transfer confirmation
+  carry the displayed typed target, raw entry and store revision through commit.
+  Recheck before side effects; changed outcomes show a stale result and require a
+  new deliberate commit. Existing generations and captured-source fences remain.
+
+The freeze introduces no new command IDs, global bindings, dependency, target kind
+or store schema. Alias names complete at 20 default / 50 maximum; child completion
+continues only through the existing local picker seam. Frontends submit raw text
+and render core classification without alias parsing.
+
 ## Goals / Non-Goals
 
 **Goals:**

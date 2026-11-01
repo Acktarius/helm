@@ -1,0 +1,20 @@
+<!-- forge-brief-specs-hash:97d4cc36740d6619 -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Favorite alias paths</title>
+<style>body{max-width:48rem;margin:3rem auto;padding:0 1.5rem;font:17px/1.6 system-ui,sans-serif;color:#20242a;background:#fff}h1,h2{line-height:1.2}code{background:#f0f2f4;padding:.1rem .3rem}li{margin:.35rem 0}</style>
+<h1>Favorite alias paths</h1>
+<h2>What we are building</h2>
+<p>A saved favorite becomes a reusable path: type <code>@logs/2026</code> to reach a folder below the favorite named by the alias <code>logs</code>. The same rule works in Favorites, Find, copy/move destinations, the terminal interface and supported CLI path arguments.</p>
+<h2>What you will get</h2>
+<ul><li>Exact, case-insensitive alias lookup and bounded name completion.</li><li>A visible resolved destination before confirmation; if a favorite changes, confirmation stops and shows the new destination.</li><li>Useful errors and a <code>./@name</code> escape for literal folder names.</li><li>Remote destinations resolve without connecting; Find and transfers require an existing connection.</li><li>Printable AltGr and composed text works in the affected entry fields.</li></ul>
+<h2>How it works</h2>
+<p>Core classifies the entered text, looks up an alias in the cached favorites and joins literal subfolders below its target. Consumers display the typed result. Confirmation rechecks the displayed destination before opening, searching or queuing a transfer. Lookup and alias-name completion perform no filesystem or network work.</p>
+<h2>What changes for you</h2>
+<p>CLI file and folder arguments beginning with <code>@</code> become aliases. Quote them in PowerShell, for example <code>helm-cli ls '@logs'</code>. Use <code>./@logs</code> for a literal relative name. CLI workspace store selection also honors <code>HELM_HOTLIST_FILE</code>.</p>
+<h2>Risks and open questions</h2>
+<p>The planned API must be reconciled with the shipped pair and view-preset contracts. Pairs cannot resolve to one folder. Previously stored aliases with unsupported characters must remain readable and searchable. Native acceptance will distinguish Windows keyboard-layout checks, Linux desktop checks and terminal coverage.</p>
+<h2>Out of scope</h2>
+<p>No editable breadcrumb bar, command execution, alias chains, dynamic templates, remote child completion, new bindings or store schema change. Ordinary names, searches, configuration paths and typed wire paths keep their existing meanings.</p>
+<h2>Work overview</h2>
+<ul><li>Reconcile dependencies and freeze the contract (3 tasks).</li><li>Implement grammar, cached resolution, completion, stale checks, store validation and Find roots (7 tasks).</li><li>Update the API and prove CLI behavior (3 tasks).</li><li>Wire desktop entry and native acceptance (4 tasks).</li><li>Wire transfer interpretation and confirmation (2 tasks).</li><li>Wire terminal entry and real-binary acceptance (2 tasks).</li><li>Update documentation and examples (2 tasks).</li><li>Verify, measure, review, commit and archive (4 tasks).</li></ul>
+</html>

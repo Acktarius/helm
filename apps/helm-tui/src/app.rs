@@ -61,6 +61,9 @@ mod favorites_manager_tests;
 #[cfg(test)]
 #[path = "favorites_picker_tests.rs"]
 mod favorites_picker_tests;
+#[cfg(test)]
+#[path = "favorite_alias_paths_baseline_tests.rs"]
+mod favorite_alias_paths_baseline_tests;
 #[path = "place_actions.rs"]
 mod place_actions;
 #[cfg(test)]

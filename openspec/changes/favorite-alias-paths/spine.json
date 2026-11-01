@@ -1,0 +1,60 @@
+{
+  "change": "favorite-alias-paths",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Cached alias grammar, resolution, completion and stale protection",
+      "library": "crates/helm-core/src/workspace/folder_navigation.rs and shared alias resolver",
+      "runtimeOwner": "folders search, resolve, complete and open API dispatch",
+      "writes": "Typed displayed destinations, completion windows, explicit folder navigation",
+      "reads": "In-memory favorite and saved-connection snapshots; raw entry text",
+      "uiConsumer": "Desktop and terminal Favorites pickers",
+      "evidence": "tasks/2.1-grammar through 2.5-stale; planned CLI favorite_alias_paths integration target; e2e-results.json"
+    },
+    {
+      "capability": "Alias store token validation with tolerant legacy loading",
+      "library": "crates/helm-core/src/favorites.rs and hotlist store transaction code",
+      "runtimeOwner": "Favorite add/edit and store load",
+      "writes": "Validated favorite mutations; legacy alias usability observations",
+      "reads": "Favorite document and mutation fields",
+      "uiConsumer": "Favorites managers, CLI observations",
+      "evidence": "tasks/2.6-store; planned alias store regression tests"
+    },
+    {
+      "capability": "Read-only alias path arguments in CLI",
+      "library": "Shared core resolver and apps/helm-cli path argument preparation",
+      "runtimeOwner": "helm-cli ls, sort, filter, watch, find, view, edit, terminal, copy, move, multi-rename and workspace root",
+      "writes": "Resolved content paths and normal command domain effects",
+      "reads": "OS path arguments and at most one read-only favorite snapshot",
+      "uiConsumer": "CLI output",
+      "evidence": "tasks/3.2-cli and 3.3-product-loop; planned favorite_alias_paths integration target"
+    },
+    {
+      "capability": "Find root preview and guarded search start",
+      "library": "crates/helm-core/src/workspace/find.rs",
+      "runtimeOwner": "find.start and Find root preview",
+      "writes": "Search rooted at displayed alias destination or typed refusal preserving previous results",
+      "reads": "Alias resolution and mounted connection cache",
+      "uiConsumer": "Desktop and terminal Find forms",
+      "evidence": "tasks/2.7-find, 4.3-find and native acceptance"
+    },
+    {
+      "capability": "Alias transfer destination preview and confirmation",
+      "library": "Shared folder resolver and transfer request preparation/confirmation",
+      "runtimeOwner": "F5/F6 transfer preview and confirm",
+      "writes": "Exactly one queued operation to the confirmed typed destination, with file effects",
+      "reads": "Transfer selection, entered destination and displayed alias resolution",
+      "uiConsumer": "Desktop transfer overlay",
+      "evidence": "tasks/5.1-transfer and 5.2-transfer-confirm; native and CLI domain-side-effect acceptance"
+    },
+    {
+      "capability": "AltGr, composition and real frontend alias input",
+      "library": "Desktop input routing and terminal text-field key handling",
+      "runtimeOwner": "Picker, transfer and Find root text entry",
+      "writes": "Entered text and explicit shared-core actions",
+      "reads": "Native keyboard/composition events and core observations",
+      "uiConsumer": "Desktop and TUI entry fields",
+      "evidence": "tasks/4.2-text-input, 4.4-native, 6.1-tui and 6.2-pty; native coverage record"
+    }
+  ]
+}
