@@ -121,7 +121,6 @@ fn favorite_alias_baseline_find_root_reports_typed_unknown_alias() {
 }
 
 #[test]
-#[ignore = "F4 red baseline; task 3.2 owns one-shot alias expansion and must remove this ignore"]
 fn favorite_alias_baseline_ls_uses_alias_instead_of_relative_literal() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("target");

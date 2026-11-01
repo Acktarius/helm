@@ -108,6 +108,24 @@ cargo build --release -p helm-cli --features dev-fixtures
 
 These open a directory, do one thing, print, and exit.
 
+Content paths beginning with `@` now address a saved favorite alias, such as
+`helm-cli ls '@proj/src'`. This changes the meaning of leading `@` for `ls`,
+`sort`, `filter`, `watch`, `find --root`, `view`, `edit`, `terminal`, `copy`,
+`move`, `multi-rename`, and `workspace --root`. Quote PowerShell arguments
+(`'@logs'`); use `./@name` (or `.\@name` on Windows) for a literal relative
+filename. There is no `@argfile` response-file expansion. Patterns, names,
+store, settings, session, connections, queue, fixture and known-hosts options
+remain literal.
+
+Alias arguments use one lazy read-only favorites snapshot per invocation:
+explicit `--hotlist-store` where available, then `HELM_HOTLIST_FILE`, then
+`data_dir()/hotlist.toml`. Plain content paths do not load that snapshot.
+Current v2/v3 stores are read without a mutation lock, migration or writes;
+v1/versionless stores require opening Helm or `helm-cli workspace` first to
+migrate. One-shots accept local aliases; remote aliases refuse locally and
+direct you to `helm-cli workspace`. Workspace still attaches its normal
+writable favorites store independently, including when its root is plain.
+
 | Command | What it does |
 | --- | --- |
 | `helm-cli ls [PATH]` | List a bounded window of rows. Defaults to `.` |

@@ -98,6 +98,32 @@ impl FavoriteStore {
         self.load_observed().map(|(snapshot, _)| snapshot)
     }
 
+    /// One-shot alias readers never migrate, acquire a writer lock or publish.
+    /// Reuse the bounded read and current-document validation used by `load`.
+    pub fn load_alias_index(&self) -> Result<crate::AliasIndex, helm_api::AliasPathError> {
+        use helm_api::{AliasPathError, AliasUnavailableCause};
+        let unavailable = |cause, diagnostic| AliasPathError::AliasUnavailable {
+            text: String::new(),
+            cause,
+            diagnostic,
+        };
+        let failed = |error: FavoriteError| {
+            unavailable(AliasUnavailableCause::LoadFailed, Some(error.to_string()))
+        };
+        let Some(body) = self.read().map_err(failed)? else {
+            return Err(unavailable(AliasUnavailableCause::NoStore, None));
+        };
+        if self.version(&body).map_err(failed)? == 1 {
+            return Err(unavailable(
+                AliasUnavailableCause::MigrationRequired,
+                Some("Open Helm or run helm-cli workspace to migrate the favorites store, then retry.".into()),
+            ));
+        }
+        self.parse_current(&body)
+            .map(|snapshot| crate::AliasIndex::new(&snapshot))
+            .map_err(failed)
+    }
+
     pub(crate) fn stamp(&self) -> Result<Option<FavoriteFileStamp>, FavoriteError> {
         match std::fs::metadata(&self.path) {
             Ok(metadata) => Ok(Some(FavoriteFileStamp::from_metadata(&metadata))),

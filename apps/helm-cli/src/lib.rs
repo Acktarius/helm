@@ -83,6 +83,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod alias_paths;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
     ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
@@ -1945,7 +1947,8 @@ pub fn run_main() -> Result<(), CliError> {
 
 #[inline(never)]
 fn run_main_inner() -> Result<(), CliError> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    alias_paths::resolve_content_paths(&mut cli.command)?;
     match cli.command {
         Commands::Ls {
             path,
@@ -7089,7 +7092,7 @@ fn session_store_from_flag(store: Option<PathBuf>) -> Result<helm_core::SessionS
 }
 
 fn hotlist_store_from_flag(store: Option<PathBuf>) -> Result<HotlistStore, CliError> {
-    match store {
+    match store.or_else(|| std::env::var_os("HELM_HOTLIST_FILE").map(PathBuf::from)) {
         Some(path) => Ok(HotlistStore::at(path)),
         None => HotlistStore::open_default()
             .map_err(helm_core::CoreError::from)
