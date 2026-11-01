@@ -191,7 +191,7 @@ fn opened(
 
 /// Search text has no filesystem meaning until an explicit path prefix is entered.
 pub fn is_explicit_folder_path(text: &str) -> bool {
-    text.starts_with(['/', '\\', '~'])
+    text.starts_with(['@', '/', '\\', '~'])
         || text.starts_with("./")
         || text.starts_with("../")
         || text.starts_with(".\\")
@@ -202,6 +202,221 @@ pub fn is_explicit_folder_path(text: &str) -> bool {
 }
 
 impl Workspace {
+    /// Recheck the displayed alias before a caller admits any work. The store
+    /// revision is an observation token; an unchanged destination stays valid.
+    pub fn check_alias_expectation(
+        &self,
+        text: &str,
+        expectation: Option<&helm_api::AliasPathExpectation>,
+        field: &str,
+    ) -> Result<Option<helm_api::ResolvedAliasPath>> {
+        self.check_alias_commit(text, expectation, field, false)
+    }
+
+    fn check_alias_commit(
+        &self,
+        text: &str,
+        expectation: Option<&helm_api::AliasPathExpectation>,
+        field: &str,
+        typed_completion: bool,
+    ) -> Result<Option<helm_api::ResolvedAliasPath>> {
+        use helm_api::{AliasPathError, AliasPathOutcome};
+        let fresh = self.resolve_alias_entry(text);
+        let native_completion = typed_completion
+            && expectation.is_some_and(|expected| {
+                let native_tail = match &expected.target {
+                    FavoriteTarget::Local { segments } => matches!(
+                        segments.last(),
+                        Some(helm_api::FavoritePathSegment::Native { .. })
+                    ),
+                    _ => false,
+                };
+                native_tail
+                    && crate::parse_alias_path(std::ffi::OsStr::new(text)).is_some_and(|parsed| {
+                        parsed.is_ok_and(|parsed| !parsed.segments.is_empty())
+                    })
+                    && !fresh.as_ref().is_ok_and(|current| {
+                        current
+                            .as_ref()
+                            .is_some_and(|current| current.target == expected.target)
+                    })
+            });
+        let fresh = if native_completion {
+            let expected = expectation
+                .ok_or_else(|| invalid(field, "Preview the alias destination before committing"))?;
+            // Only a retained completion supplies trustworthy native child data.
+            // Its display text is deliberately never parsed back into a name.
+            let matches_expected = |alias: &helm_api::ResolvedAliasPath| {
+                alias.text == expected.text
+                    && alias.target == expected.target
+                    && alias.store_revision == expected.store_revision
+                    && alias.directory_intent == expected.directory_intent
+                    && alias.bare == expected.bare
+            };
+            let (page, row) = self.folder_work.completions.iter()
+                .filter(|page| page.status == FolderWorkStatus::Complete)
+                .find_map(|page| {
+                    page.rows.iter().find(|row| row.destination.alias.as_ref().is_some_and(matches_expected))
+                        .map(|row| (page, row))
+                })
+                .ok_or_else(|| invalid(field, "Preview this child completion again; its native identity is no longer retained"))?;
+            let cut = page
+                .text
+                .rfind(if cfg!(windows) {
+                    &['/', '\\'][..]
+                } else {
+                    &['/'][..]
+                })
+                .ok_or_else(|| invalid(field, "Preview this child completion again"))?;
+            let target = favorite_local_path(&row.destination.target)?;
+            let name = target
+                .segments()
+                .last()
+                .ok_or_else(|| invalid(field, "Preview this child completion again"))?;
+            let mut native_text = std::ffi::OsString::from(&page.text[..=cut]);
+            native_text.push(name.as_os_str());
+            native_text.push(&page.text[cut..=cut]);
+            self.resolve_native_alias_entry(&native_text)
+        } else {
+            fresh
+        };
+        let Some(expected) = expectation else {
+            return match fresh? {
+                Some(_) => {
+                    Err(invalid(field, "Preview the alias destination before committing").into())
+                }
+                None => Ok(None),
+            };
+        };
+        let current = match fresh {
+            Ok(Some(resolution)) => resolution,
+            Err(CoreError::AliasPath(error)) => {
+                return Err(CoreError::AliasPath(Box::new(
+                    AliasPathError::StaleResolution {
+                        text: text.into(),
+                        expected_revision: expected.store_revision.clone(),
+                        current_revision: Some(self.favorite_state.aliases.revision().into()),
+                        current: Box::new(AliasPathOutcome::Error { error: *error }),
+                    },
+                )));
+            }
+            Ok(None) => {
+                return Err(
+                    invalid(field, "This expectation does not describe an alias entry").into(),
+                )
+            }
+            Err(error) => return Err(error),
+        };
+        if expected.text != text
+            || expected.target != current.target
+            || expected.directory_intent != current.directory_intent
+            || expected.bare != current.bare
+        {
+            return Err(CoreError::AliasPath(Box::new(
+                AliasPathError::StaleResolution {
+                    text: text.into(),
+                    expected_revision: expected.store_revision.clone(),
+                    current_revision: Some(current.store_revision.clone()),
+                    current: Box::new(AliasPathOutcome::Resolved {
+                        resolution: current,
+                    }),
+                },
+            )));
+        }
+        Ok(Some(current))
+    }
+
+    pub(super) fn folder_entry_observation(
+        &self,
+        text: &str,
+        alias_len: u32,
+    ) -> Result<helm_api::FolderEntryObservation> {
+        use helm_api::{AliasPathOutcome, FolderEntryObservation};
+        let outcome = match self.resolve_alias_entry(text) {
+            Ok(Some(resolution)) => AliasPathOutcome::Resolved { resolution },
+            Ok(None) => {
+                return Ok(if is_explicit_folder_path(text) {
+                    FolderEntryObservation::Path
+                } else {
+                    FolderEntryObservation::Search
+                })
+            }
+            Err(CoreError::AliasPath(error)) => AliasPathOutcome::Error { error: *error },
+            Err(other) => return Err(other),
+        };
+        let mut completions = if self.alias_unavailable(text).is_none() {
+            self.favorite_state.aliases.completions(text, alias_len)?
+        } else {
+            None
+        };
+        if let Some(window) = &mut completions {
+            for row in &mut window.rows {
+                if let Some(record) = self.favorite_state.aliases.record(&row.alias) {
+                    row.display = match &record.place {
+                        helm_api::FavoritePlace::Folder(folder) => {
+                            self.folder_target_display(&folder.target)
+                        }
+                        helm_api::FavoritePlace::Pair { left, right } => format!(
+                            "{} | {}",
+                            self.folder_target_display(&left.target),
+                            self.folder_target_display(&right.target)
+                        ),
+                    };
+                }
+            }
+        }
+        Ok(FolderEntryObservation::Alias {
+            outcome: Box::new(outcome),
+            completions,
+        })
+    }
+
+    pub(super) fn resolve_alias_entry(
+        &self,
+        text: &str,
+    ) -> Result<Option<helm_api::ResolvedAliasPath>> {
+        self.resolve_native_alias_entry(std::ffi::OsStr::new(text))
+    }
+
+    fn resolve_native_alias_entry(
+        &self,
+        text: &std::ffi::OsStr,
+    ) -> Result<Option<helm_api::ResolvedAliasPath>> {
+        let Some(parsed) = crate::parse_alias_path(text) else {
+            return Ok(None);
+        };
+        let parsed = parsed.map_err(|error| CoreError::AliasPath(Box::new(error)))?;
+        if let Some(error) = self.alias_unavailable(&text.to_string_lossy()) {
+            return Err(CoreError::AliasPath(Box::new(error)));
+        }
+        let mut resolution = self
+            .favorite_state
+            .aliases
+            .resolve(&parsed, |id| {
+                self.cached_saved_folder_connection(id)
+                    .ok()
+                    .map(|saved| saved.nickname)
+            })
+            .map_err(|error| CoreError::AliasPath(Box::new(error)))?;
+        resolution.display = self.folder_target_display(&resolution.target);
+        Ok(Some(resolution))
+    }
+
+    pub(super) fn alias_unavailable(&self, text: &str) -> Option<helm_api::AliasPathError> {
+        let cause = if self.hotlist_store.is_none() {
+            helm_api::AliasUnavailableCause::NoStore
+        } else if self.favorite_diagnostic().is_some() {
+            helm_api::AliasUnavailableCause::LoadFailed
+        } else {
+            return None;
+        };
+        Some(helm_api::AliasPathError::AliasUnavailable {
+            text: text.into(),
+            cause,
+            diagnostic: self.favorite_diagnostic(),
+        })
+    }
+
     /// Observe the current durable destination without recent accounting or I/O.
     pub fn resolve_transfer_destination(
         &self,
@@ -211,6 +426,7 @@ impl Workspace {
         if let Some(context) = &args.context {
             self.captured_folder_context_index(context)?;
         }
+        let mut alias = None;
         let (target, favorite_id, result_id) = match args.input {
             FolderDestinationInput::Favorite { id, side } => {
                 self.check_favorite_cache()?;
@@ -248,14 +464,22 @@ impl Workspace {
                 (row.target, row.favorite_id, Some(id))
             }
             FolderDestinationInput::Target { target, .. } => (target, None, None),
-            FolderDestinationInput::Path { text } => (
-                self.parse_folder_path(&text, args.context.as_ref())?,
-                None,
-                None,
-            ),
+            FolderDestinationInput::Path { text } => {
+                alias = self.resolve_alias_entry(&text)?;
+                let target = match &alias {
+                    Some(alias) => alias.target.clone(),
+                    None => self.parse_folder_path(&text, args.context.as_ref())?,
+                };
+                (
+                    target,
+                    alias.as_ref().map(|alias| alias.favorite_id.clone()),
+                    None,
+                )
+            }
         };
         validate_target(&target)?;
         Ok(helm_api::FolderDestinationResolution {
+            alias,
             generation: args.generation,
             favorite_id,
             result_id,
@@ -290,6 +514,7 @@ impl Workspace {
         if args.side.is_some() && args.favorite_id.is_none() {
             return Err(invalid("side", "A side applies only to a pair favorite").into());
         }
+        let mut alias = None;
         let target = if let Some(id) = args.favorite_id {
             self.check_favorite_cache()?;
             let record = self
@@ -300,10 +525,12 @@ impl Workspace {
         } else if let Some(target) = args.target {
             target
         } else {
-            self.parse_folder_path(
-                args.path.as_deref().unwrap_or_default(),
-                args.context.as_ref(),
-            )?
+            let text = args.path.as_deref().unwrap_or_default();
+            alias = self.resolve_alias_entry(text)?;
+            match &alias {
+                Some(alias) => alias.target.clone(),
+                None => self.parse_folder_path(text, args.context.as_ref())?,
+            }
         };
         validate_target(&target)?;
         if let FavoriteTarget::SavedConnection { connection_id, .. } = &target {
@@ -331,6 +558,7 @@ impl Workspace {
             .into());
         }
         Ok(ResolvedFolderDestination {
+            alias,
             path: self.folder_target_display(&target).into(),
             target,
             source: args.source,
@@ -342,6 +570,9 @@ impl Workspace {
         text: &str,
         context: Option<&helm_api::FolderOpenContext>,
     ) -> Result<FavoriteTarget> {
+        if let Some(alias) = self.resolve_alias_entry(text)? {
+            return Ok(alias.target);
+        }
         if text.len() > 1024 {
             return Err(limit("query", 1024).into());
         }
@@ -416,6 +647,35 @@ impl Workspace {
 
     pub fn begin_folder_open(&mut self, args: FolderOpenArgs) -> Result<FolderOpenResult> {
         check_intent(&args.intent)?;
+        if args.alias_expectation.is_some() && args.destination.favorite_id.is_some() {
+            return Err(invalid(
+                "alias_expectation",
+                "Commit an alias as an explicit path or typed destination",
+            )
+            .into());
+        }
+        let alias_text = args.destination.path.as_deref().or_else(|| {
+            args.alias_expectation
+                .as_ref()
+                .map(|expected| expected.text.as_str())
+        });
+        if let Some(text) = alias_text {
+            let alias = self.check_alias_commit(
+                text,
+                args.alias_expectation.as_ref(),
+                "alias_expectation",
+                args.destination.path.is_none(),
+            )?;
+            if let (Some(alias), Some(target)) = (&alias, &args.destination.target) {
+                if &alias.target != target {
+                    return Err(invalid(
+                        "alias_expectation",
+                        "The typed destination must equal the displayed alias destination",
+                    )
+                    .into());
+                }
+            }
+        }
         self.poll_folder_work();
         if let Some(pending) = self
             .folder_work
@@ -1098,7 +1358,32 @@ impl Workspace {
             })?;
         let parent_text = &args.text[..=cut];
         let prefix = args.text[cut + 1..].to_lowercase();
-        let target = self.parse_folder_path(parent_text, Some(&args.context))?;
+        let alias_parent = self.resolve_alias_entry(parent_text)?;
+        if alias_parent
+            .as_ref()
+            .is_some_and(|alias| matches!(alias.target, FavoriteTarget::SavedConnection { .. }))
+        {
+            for pending in &self.folder_work.pending {
+                if pending.intent == args.intent {
+                    pending.cancel.store(true, Ordering::Release);
+                }
+            }
+            self.folder_work
+                .completions
+                .retain(|page| page.intent != args.intent);
+            let mut page = completion_page(&args);
+            page.status = FolderWorkStatus::Complete;
+            self.folder_work.completions.push_back(page.clone());
+            while self.folder_work.completions.len() > MAX_RETAINED {
+                self.folder_work.completions.pop_front();
+            }
+            return Ok(page);
+        }
+        let target = match &alias_parent {
+            Some(alias) => alias.target.clone(),
+            None => self.parse_folder_path(parent_text, Some(&args.context))?,
+        };
+        let alias_prefix = parent_text.to_owned();
         let parent = favorite_local_path(&target)?;
         let (provider, relative) = self.mounts.resolve(&parent)?;
         if provider.kind() != ProviderKind::Local {
@@ -1142,9 +1427,21 @@ impl Workspace {
                             let mut child = parent.clone();
                             child.push(entry.name);
                             let target = favorite_local_target(&child);
+                            let alias = alias_parent.as_ref().map(|parent| {
+                                let mut alias = parent.clone();
+                                let separator = alias_prefix.chars().last().unwrap_or('/');
+                                alias.text = format!("{alias_prefix}{name}{separator}");
+                                alias.rest = format!("{}{name}{separator}", parent.rest);
+                                alias.target = target.clone();
+                                alias.display = child.display();
+                                alias.directory_intent = true;
+                                alias.bare = false;
+                                alias
+                            });
                             page.rows.push(FolderCompletionRow {
                                 name,
                                 destination: ResolvedFolderDestination {
+                                    alias,
                                     path: child.display().into(),
                                     target,
                                     source: Default::default(),

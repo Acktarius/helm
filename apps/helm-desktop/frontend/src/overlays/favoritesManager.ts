@@ -203,6 +203,7 @@ export class FavoritesManagerController {
     else {
       const result = await execute("folders.resolve", { path: side.path, context: this.context });
       if (!result || !("FolderDestination" in result)) throw new Error("expected a typed folder target");
+      if (result.FolderDestination.alias) throw new CoreError({ kind: { FavoriteValidation: { field: "target" } }, target: "target", reason: "A favorite target cannot reference an alias. Enter a folder path or choose a saved connection.", action: null });
       target = result.FolderDestination.target;
     }
     const view = viewPreset(side.view);

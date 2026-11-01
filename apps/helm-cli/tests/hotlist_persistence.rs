@@ -543,6 +543,7 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
                 .expect("recents");
         assert_eq!(recents.total, 0);
         let same = FolderOpenArgs {
+            alias_expectation: None,
             destination: FolderResolveArgs {
                 target: Some(helm_core::favorite_local_target(
                     &helm_vfs::VPath::parse(&canonical(&source)).expect("path"),
@@ -569,6 +570,7 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
         assert_eq!(same_result.status, FolderWorkStatus::Unchanged);
         assert_eq!(cli.window(context.source.tab), source_before);
         let open = FolderOpenArgs {
+            alias_expectation: None,
             destination: resolve,
             context: context.clone(),
             mode,
@@ -650,6 +652,7 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
             })
             .expect("exact tab");
         let switch = FolderOpenArgs {
+            alias_expectation: None,
             destination: FolderResolveArgs {
                 favorite_id: None,
                 target: Some(row.target.clone()),

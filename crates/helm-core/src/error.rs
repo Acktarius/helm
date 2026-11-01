@@ -159,6 +159,8 @@ pub enum CoreError {
     },
     #[error(transparent)]
     Favorite(crate::FavoriteError),
+    #[error("Alias path refused: {0:?}")]
+    AliasPath(Box<helm_api::AliasPathError>),
     #[error("The captured folder tab closed, moved, or navigated. Open Favorites again.")]
     FolderTargetStale,
     /// Pair activation refused before any pane changed (favorite-places).
@@ -1344,6 +1346,13 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::FolderTargetStale,
             None,
             Some("open Favorites again for the current tab"),
+        ),
+        CoreError::AliasPath(error) => (
+            Kind::AliasPath {
+                error: error.clone(),
+            },
+            None,
+            Some("review the alias destination or enter ./@name for a literal folder"),
         ),
         CoreError::PairSideInvalid { id, sides, .. } => (
             Kind::PairSideInvalid {

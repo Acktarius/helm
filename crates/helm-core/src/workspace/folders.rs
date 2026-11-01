@@ -18,6 +18,15 @@ const MAX_RECENT_FOLDERS: usize = 200;
 #[path = "folder_quick_menu_tests.rs"]
 mod quick_menu_tests;
 
+#[cfg(test)]
+#[path = "alias_query_tests.rs"]
+mod alias_query_tests;
+
+#[cfg(test)]
+std::thread_local! {
+    static SEARCH_CANDIDATE_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) struct FolderState {
     visits: Mutex<FolderVisits>,
 }
@@ -67,6 +76,8 @@ struct Candidate {
 
 impl Candidate {
     fn new(id: String, name: String, target: FavoriteTarget, order: usize) -> Self {
+        #[cfg(test)]
+        SEARCH_CANDIDATE_WORK.with(|work| work.set(work.get() + 1));
         let path = favorite_target_display(&target);
         Self {
             exact: vec![name.to_lowercase()],
@@ -74,6 +85,7 @@ impl Candidate {
             order,
             favorite_order: None,
             row: FolderSearchRow {
+                alias_token: None,
                 bindings: Vec::new(),
                 destination: None,
                 availability: helm_api::FolderAvailability::Ready,
@@ -331,7 +343,7 @@ impl Workspace {
 
     pub fn folder_search(&self, query: FolderSearchArgs) -> Result<FolderSearchWindow> {
         validate_search_args(&query)?;
-        if query.mode == FolderSearchMode::Browse {
+        if query.mode == FolderSearchMode::Browse && !query.text.starts_with('@') {
             self.record_successful_folder_visits();
         }
         self.cached_folder_search(query)
@@ -352,9 +364,50 @@ impl Workspace {
         query: FolderSearchArgs,
         result_id: Option<&str>,
     ) -> Result<(FolderSearchWindow, Option<FolderSearchRow>)> {
+        if query.text.starts_with('@') {
+            let entry = self.folder_entry_observation(&query.text, query.alias_len)?;
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            entry.hash(&mut hash);
+            query.text.hash(&mut hash);
+            (query.mode as u8).hash(&mut hash);
+            (query.source as u8).hash(&mut hash);
+            let revision = format!("aliases:{:016x}", hash.finish());
+            if query
+                .expected_revision
+                .as_ref()
+                .is_some_and(|expected| *expected != revision)
+            {
+                return Err(crate::FavoriteError::Conflict.into());
+            }
+            return Ok((
+                FolderSearchWindow {
+                    entry: Some(entry),
+                    mode: query.mode,
+                    generation: query.generation,
+                    path_input: true,
+                    bindings: self.folder_picker_bindings().clone(),
+                    revision,
+                    store_revision: self.favorite_state.aliases.revision().into(),
+                    offset: query.offset,
+                    total: 0,
+                    rows: Vec::new(),
+                    diagnostic: self.favorite_diagnostic(),
+                    more: false,
+                    text: query.text,
+                    source: query.source,
+                    quick_keys: self.favorite_state.alias_quick_keys.clone(),
+                    pairs: Vec::new(),
+                    pairs_total: 0,
+                    groups: self.favorite_state.alias_groups.clone(),
+                },
+                None,
+            ));
+        }
         let destination = query.mode == FolderSearchMode::Destination;
-        let path_input =
-            destination && super::folder_navigation::is_explicit_folder_path(query.text.trim());
+        let path_input = query.text.starts_with('@')
+            || (destination
+                && !query.text.trim().starts_with('@')
+                && super::folder_navigation::is_explicit_folder_path(query.text.trim()));
         let visits = self.folder_state.visits();
         let recent = if destination {
             VecDeque::new()
@@ -666,6 +719,7 @@ impl Workspace {
                 row.path = entry.path;
                 row.target = entry.target;
                 row.favorite_id = Some(entry.id);
+                row.alias_token = entry.alias_token;
                 row.view = entry.view;
                 if row.switch_tab.is_none() {
                     row.quick_key = entry.quick_key;
@@ -703,6 +757,9 @@ impl Workspace {
                     return None;
                 };
                 Some(helm_api::FolderSearchPairRow {
+                    alias_token: crate::alias_paths::alias_token_observation(
+                        record.alias.as_deref(),
+                    ),
                     id: record.id.clone(),
                     name: record.name.clone(),
                     alias: record.alias.clone(),
@@ -737,6 +794,7 @@ impl Workspace {
             .collect();
         Ok((
             FolderSearchWindow {
+                entry: Some(self.folder_entry_observation(&query.text, query.alias_len)?),
                 pairs,
                 pairs_total,
                 groups: group_summaries,
@@ -761,6 +819,9 @@ impl Workspace {
 }
 
 pub(super) fn validate_search_args(query: &FolderSearchArgs) -> Result<()> {
+    if !(1..=50).contains(&query.alias_len) {
+        return Err(limit("alias_window", 50).into());
+    }
     if query.text.len() > 1024 {
         return Err(limit("query", 1024).into());
     }

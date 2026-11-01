@@ -239,6 +239,7 @@ fn native_projection_and_confirmed_job_use_original_rows_after_marks_and_listing
         &mut ws,
         &helm_core::build_registry().expect("registry"),
         helm_api::Command::ConfirmTransfer {
+            alias_expectation: None,
             capture: attached.capture,
             destination,
             interpretation: helm_api::TransferInterpretation::Directory,

@@ -15,6 +15,7 @@ expression: rendered
     "event_job",
     "favorite_binding_args",
     "favorite_commands",
+    "find_alias_expectation",
     "job_submission",
     "path",
     "provider_kind",
@@ -100,6 +101,14 @@ expression: rendered
     },
     "favorite_commands": {
       "$ref": "#/definitions/FavoriteCommandContracts"
+    },
+    "find_alias_expectation": {
+      "description": "Schema inventory for the transient Find command argument owned by core.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/FindAliasExpectation"
+        }
+      ]
     },
     "job_submission": {
       "$ref": "#/definitions/JobSubmission"
@@ -362,6 +371,434 @@ expression: rendered
         }
       }
     },
+    "AliasCompletion": {
+      "type": "object",
+      "required": [
+        "alias",
+        "display",
+        "favorite_id",
+        "insert_text",
+        "label"
+      ],
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "display": {
+          "type": "string"
+        },
+        "favorite_id": {
+          "type": "string"
+        },
+        "insert_text": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AliasCompletionWindow": {
+      "type": "object",
+      "required": [
+        "more",
+        "store_revision"
+      ],
+      "properties": {
+        "more": {
+          "type": "boolean"
+        },
+        "rows": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AliasCompletion"
+          },
+          "maxItems": 50
+        },
+        "store_revision": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AliasPathError": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "entered_name",
+            "kind",
+            "literal_hint",
+            "text"
+          ],
+          "properties": {
+            "entered_name": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unknown_alias"
+              ]
+            },
+            "literal_hint": {
+              "type": "string"
+            },
+            "suggestions": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/AliasSuggestion"
+              },
+              "maxItems": 5
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "cause",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "cause": {
+              "$ref": "#/definitions/AliasUnavailableCause"
+            },
+            "diagnostic": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "alias_unavailable"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "reason",
+            "text"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "invalid_alias_path"
+              ]
+            },
+            "reason": {
+              "$ref": "#/definitions/AliasPathInvalidReason"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "cause",
+            "favorite_id",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "cause": {
+              "type": "string"
+            },
+            "favorite_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "target_needs_repair"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "favorite_id",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "favorite_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "not_a_folder_destination"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "current",
+            "expected_revision",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "current": {
+              "description": "Fresh resolution or failure; producers never nest another stale wrapper.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/AliasPathOutcome"
+                }
+              ]
+            },
+            "current_revision": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_revision": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "stale_resolution"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "alias",
+            "connection_id",
+            "connection_label",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "alias": {
+              "type": "string"
+            },
+            "connection_id": {
+              "type": "string"
+            },
+            "connection_label": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "local_only"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "alias",
+            "connection_id",
+            "connection_label",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "alias": {
+              "type": "string"
+            },
+            "connection_id": {
+              "type": "string"
+            },
+            "connection_label": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "not_connected"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AliasPathExpectation": {
+      "description": "The typed destination shown to the user, rechecked before committing.",
+      "type": "object",
+      "required": [
+        "bare",
+        "directory_intent",
+        "store_revision",
+        "target",
+        "text"
+      ],
+      "properties": {
+        "bare": {
+          "type": "boolean"
+        },
+        "directory_intent": {
+          "type": "boolean"
+        },
+        "store_revision": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/definitions/FavoriteTarget"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AliasPathInvalidReason": {
+      "type": "string",
+      "enum": [
+        "empty",
+        "too_long",
+        "forbidden_character",
+        "escapes_target",
+        "unsupported_separator"
+      ]
+    },
+    "AliasPathOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "resolution"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "resolved"
+              ]
+            },
+            "resolution": {
+              "$ref": "#/definitions/ResolvedAliasPath"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "kind"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/AliasPathError"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "error"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AliasSuggestion": {
+      "type": "object",
+      "required": [
+        "favorite_id",
+        "label"
+      ],
+      "properties": {
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "favorite_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AliasTokenObservation": {
+      "description": "Tolerantly loaded legacy aliases can remain searchable but unaddressable.",
+      "type": "object",
+      "required": [
+        "usable"
+      ],
+      "properties": {
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AliasPathInvalidReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "usable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AliasUnavailableCause": {
+      "type": "string",
+      "enum": [
+        "no_store",
+        "load_failed",
+        "no_valid_revision",
+        "migration_required"
+      ]
+    },
     "ApiError": {
       "description": "A serde- and schema-derived error every core failure converts into before crossing the frontend boundary (`docs/ARCHITECTURE.md` §8.5): what failed (`kind`), on which target (`target`), why (`reason`), and what the caller can do next (`action`). No failure reaches a frontend as an opaque string.",
       "type": "object",
@@ -406,6 +843,27 @@ expression: rendered
             "FolderTargetStale",
             "TransferCaptureBusy"
           ]
+        },
+        {
+          "description": "Alias-specific refusal; never reinterpret the raw entry as an ordinary path.",
+          "type": "object",
+          "required": [
+            "AliasPath"
+          ],
+          "properties": {
+            "AliasPath": {
+              "type": "object",
+              "required": [
+                "error"
+              ],
+              "properties": {
+                "error": {
+                  "$ref": "#/definitions/AliasPathError"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "A file-only operation targeted a catalogue route.",
@@ -2649,6 +3107,16 @@ expression: rendered
                 "interpretation"
               ],
               "properties": {
+                "alias_expectation": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/AliasPathExpectation"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "capture": {
                   "type": "integer",
                   "format": "uint64",
@@ -6341,6 +6809,25 @@ expression: rendered
         }
       ]
     },
+    "FindAliasExpectation": {
+      "description": "A transient preview fence for one submitted custom Find root.",
+      "type": "object",
+      "required": [
+        "expectation",
+        "root_index"
+      ],
+      "properties": {
+        "expectation": {
+          "$ref": "#/definitions/AliasPathExpectation"
+        },
+        "root_index": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
     "FindContentMode": {
       "description": "How the content text matches a file.",
       "oneOf": [
@@ -8614,6 +9101,16 @@ expression: rendered
         "generation"
       ],
       "properties": {
+        "alias": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ResolvedAliasPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "destination": {
           "$ref": "#/definitions/FolderTransferDestination"
         },
@@ -8636,6 +9133,70 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "FolderEntryObservation": {
+      "description": "Core classifies the raw entry; frontends render this observation.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "search"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "path"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "outcome"
+          ],
+          "properties": {
+            "completions": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/AliasCompletionWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "alias"
+              ]
+            },
+            "outcome": {
+              "$ref": "#/definitions/AliasPathOutcome"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "FolderExistingTab": {
       "type": "object",
@@ -8711,6 +9272,16 @@ expression: rendered
         "intent"
       ],
       "properties": {
+        "alias_expectation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AliasPathExpectation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "context": {
           "$ref": "#/definitions/FolderOpenContext"
         },
@@ -9199,6 +9770,12 @@ expression: rendered
     "FolderSearchArgs": {
       "type": "object",
       "properties": {
+        "alias_len": {
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 50.0,
+          "minimum": 1.0
+        },
         "expected_revision": {
           "default": null,
           "type": [
@@ -9271,6 +9848,16 @@ expression: rendered
             "null"
           ]
         },
+        "alias_token": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AliasTokenObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "bindings": {
           "description": "Live shortcuts for this record ID, if any.",
           "default": [],
@@ -9320,6 +9907,16 @@ expression: rendered
         "target"
       ],
       "properties": {
+        "alias_token": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AliasTokenObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "availability": {
           "$ref": "#/definitions/FolderAvailability"
         },
@@ -9453,6 +10050,16 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderEntryObservation"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "generation": {
@@ -9819,6 +10426,16 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "alias_token": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AliasTokenObservation"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "bindings": {
@@ -15251,6 +15868,61 @@ expression: rendered
         }
       }
     },
+    "ResolvedAliasPath": {
+      "description": "A cache-only alias resolution; display strings never reconstruct the target.",
+      "type": "object",
+      "required": [
+        "alias",
+        "bare",
+        "directory_intent",
+        "display",
+        "favorite_id",
+        "label",
+        "rest",
+        "store_revision",
+        "target",
+        "text"
+      ],
+      "properties": {
+        "alias": {
+          "type": "string"
+        },
+        "bare": {
+          "type": "boolean"
+        },
+        "connection_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "directory_intent": {
+          "type": "boolean"
+        },
+        "display": {
+          "type": "string"
+        },
+        "favorite_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "rest": {
+          "type": "string"
+        },
+        "store_revision": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/definitions/FavoriteTarget"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "ResolvedFolderDestination": {
       "type": "object",
       "required": [
@@ -15259,6 +15931,16 @@ expression: rendered
         "target"
       ],
       "properties": {
+        "alias": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ResolvedAliasPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "path": {
           "type": "string"
         },
@@ -16557,6 +17239,16 @@ expression: rendered
         "destination"
       ],
       "properties": {
+        "alias": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ResolvedAliasPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "capture": {
           "type": "integer",
           "format": "uint64",

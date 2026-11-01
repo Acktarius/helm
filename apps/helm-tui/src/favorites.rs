@@ -166,6 +166,7 @@ mod scoped_binding_tests {
             ..Default::default()
         };
         picker.apply_search(FolderSearchWindow {
+            entry: None,
             mode: helm_api::FolderSearchMode::Browse,
             generation: 0,
             path_input: false,
@@ -409,6 +410,7 @@ impl FavoritesPicker {
 
     pub(crate) fn search_args(&self) -> FolderSearchArgs {
         FolderSearchArgs {
+            alias_len: 20,
             text: self.query.clone(),
             source: self.source,
             offset: 0,

@@ -64,6 +64,7 @@ fn saved(server: &FixtureServer) -> SavedConnection {
 }
 fn remote_args(ws: &Workspace, id: &str, mode: FolderOpenMode) -> FolderOpenArgs {
     FolderOpenArgs {
+        alias_expectation: None,
         destination: FolderResolveArgs {
             target: Some(FavoriteTarget::SavedConnection {
                 connection_id: id.into(),

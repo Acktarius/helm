@@ -47,6 +47,12 @@ use crate::find::{
 use super::history::HistoryMode;
 use super::{PaneSide, TabId, Workspace};
 
+struct ResolvedFindAlias {
+    index: usize,
+    path: VPath,
+    remote: Option<helm_api::RemoteRouteIdentity>,
+}
+
 /// Parent of `path`, or `None` at mount root.
 fn parent_of(path: &VPath) -> Option<VPath> {
     let segments = path.segments();
@@ -319,7 +325,11 @@ impl Workspace {
     /// criteria are recorded in the recent-searches history once the new
     /// session is in place (see `workspace::saved_searches`); a refused start
     /// records nothing, and a failed recording does not fail the start.
+    /// Native custom roots that cannot be stored losslessly report the
+    /// recording limitation through `Query::RecentSearches`.
     pub fn start_find(&mut self, args: FindStartArgs) -> Result<()> {
+        let mut args = args;
+        let aliases = self.resolve_find_alias_entries(&mut args)?;
         let mut criteria = args.criteria()?;
         // Relative ages and calendar days resolve once, now, against the
         // workspace's wall clock and local zone; the submitted query records
@@ -338,9 +348,21 @@ impl Workspace {
         if let Some(dates) = &dates {
             criteria.modified = Some(dates.recorded.clone());
         }
-        let roots = self.resolve_find_roots(&criteria)?;
+        let roots = self.resolve_find_roots(&criteria, &aliases)?;
         let resolved_remotes: Vec<_> = roots.iter().map(|(_, remote)| remote.clone()).collect();
-        let recordable = self.recordable_criteria(&args, &resolved_remotes);
+        // The persisted custom-root contract is text-only. Do not record a
+        // lossy spelling of an exact native alias destination.
+        let native_custom_root = criteria.scope == FindScope::Custom
+            && roots.iter().any(|(path, _)| {
+                path.segments()
+                    .iter()
+                    .any(|part| part.as_os_str().to_str().is_none())
+            });
+        let recordable = if native_custom_root {
+            None
+        } else {
+            self.recordable_criteria(&args, &resolved_remotes)
+        };
         let Some((root, _)) = roots.first().cloned() else {
             return Err(CoreError::InvalidFindCriteria {
                 field: "roots".to_owned(),
@@ -389,8 +411,115 @@ impl Workspace {
         self.find_session = Some(session);
         if let Some(recorded) = recordable {
             self.record_recent_search(&recorded);
+        } else if native_custom_root && self.recording_recent_searches() {
+            self.recent_record_error = Some(
+                "This search used a native folder name that recent-search history cannot store losslessly."
+                    .into(),
+            );
         }
         Ok(())
+    }
+
+    /// Resolve every alias before criteria parsing, cancellation or recording.
+    /// Transient root-index fences never enter saved criteria or session data.
+    fn resolve_find_alias_entries(
+        &self,
+        args: &mut FindStartArgs,
+    ) -> Result<Vec<ResolvedFindAlias>> {
+        let texts: Vec<_> = if let Some(root) = &args.root {
+            vec![root.clone()]
+        } else {
+            args.roots
+                .as_ref()
+                .map(|roots| roots.iter().map(|root| root.path.clone()).collect())
+                .unwrap_or_default()
+        };
+        let mut expected = std::collections::HashMap::new();
+        for fence in &args.alias_expectations {
+            let index = usize::try_from(fence.root_index).map_err(|_| {
+                crate::favorites::invalid(
+                    "alias_expectations",
+                    "Choose a submitted alias root index",
+                )
+            })?;
+            if !texts.get(index).is_some_and(|text| text.starts_with('@'))
+                || expected.insert(index, &fence.expectation).is_some()
+            {
+                return Err(crate::favorites::invalid(
+                    "alias_expectations",
+                    "Provide one expectation for each submitted alias root index",
+                )
+                .into());
+            }
+        }
+        let mut resolved = Vec::new();
+        for (index, text) in texts
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| text.starts_with('@'))
+        {
+            let alias = self
+                .check_alias_expectation(text, expected.get(&index).copied(), "alias_expectations")?
+                .ok_or_else(|| {
+                    crate::favorites::invalid(
+                        "alias_expectations",
+                        "Preview the alias root before committing",
+                    )
+                })?;
+            let (path, remote) = match &alias.target {
+                helm_api::FavoriteTarget::Local { .. } => {
+                    (crate::favorites::favorite_local_path(&alias.target)?, None)
+                }
+                helm_api::FavoriteTarget::SavedConnection {
+                    connection_id,
+                    relative_path,
+                } => {
+                    let saved = self.cached_saved_folder_connection(connection_id)?;
+                    let path = self
+                        .mounted_saved_folder(&saved, relative_path)?
+                        .ok_or_else(|| {
+                            CoreError::AliasPath(Box::new(helm_api::AliasPathError::NotConnected {
+                                text: text.clone(),
+                                alias: alias.alias.clone(),
+                                connection_id: saved.id.clone(),
+                                connection_label: saved.nickname.clone(),
+                            }))
+                        })?;
+                    let identity =
+                        super::folder_remotes::saved_identity(&saved, relative_path.clone());
+                    (path, Some(identity))
+                }
+                helm_api::FavoriteTarget::UnresolvedLegacy { .. } => {
+                    return Err(crate::favorites::invalid(
+                        "roots",
+                        "Repair the alias target before searching",
+                    )
+                    .into())
+                }
+            };
+            if let Some(root) = args.roots.as_ref().and_then(|roots| roots.get(index)) {
+                if root.remote.is_some() && root.remote != remote {
+                    return Err(CoreError::InvalidFindCriteria {
+                        field: format!("roots[{index}].remote"),
+                        problem: helm_api::FindCriteriaProblem::InvalidValue,
+                        reason: "this alias no longer names that remote location".into(),
+                    });
+                }
+            }
+            if let Some(root) = args.roots.as_mut().and_then(|roots| roots.get_mut(index)) {
+                root.path = path.display();
+                root.remote = remote.clone();
+            } else if let Some(root) = &mut args.root {
+                *root = path.display();
+            }
+            resolved.push(ResolvedFindAlias {
+                index,
+                path,
+                remote,
+            });
+        }
+        args.alias_expectations.clear();
+        Ok(resolved)
     }
 
     /// Resolve `criteria`'s scope to concrete folders, once, at submission:
@@ -402,6 +531,7 @@ impl Workspace {
     fn resolve_find_roots(
         &self,
         criteria: &FindCriteria,
+        aliases: &[ResolvedFindAlias],
     ) -> Result<Vec<(VPath, Option<helm_api::RemoteRouteIdentity>)>> {
         match criteria.scope {
             FindScope::CurrentPane => {
@@ -417,7 +547,10 @@ impl Workspace {
             FindScope::Custom => {
                 let mut resolved = Vec::with_capacity(criteria.roots.len());
                 for (index, root) in criteria.roots.iter().enumerate() {
-                    let path = if criteria.legacy_root {
+                    let alias = aliases.iter().find(|alias| alias.index == index);
+                    let path = if let Some(alias) = alias {
+                        alias.path.clone()
+                    } else if criteria.legacy_root {
                         // The legacy `root` keeps its old refusal.
                         VPath::parse(&root.path)?
                     } else {
@@ -427,7 +560,10 @@ impl Workspace {
                             reason: err.to_string(),
                         })?
                     };
-                    let remote = self.remote_identity_at(&path);
+                    let remote = alias.map_or_else(
+                        || self.remote_identity_at(&path),
+                        |alias| alias.remote.clone(),
+                    );
                     if root.remote.is_some() && root.remote != remote {
                         return Err(CoreError::InvalidFindCriteria {
                             field: format!("roots[{index}].remote"),

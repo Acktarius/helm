@@ -42,6 +42,7 @@ fn fixture() -> (Workspace, Arc<FakeVfs>) {
 }
 fn args(ws: &Workspace, intent: &str, mode: FolderOpenMode, value: &str) -> FolderOpenArgs {
     FolderOpenArgs {
+        alias_expectation: None,
         destination: FolderResolveArgs {
             favorite_id: None,
             target: Some(favorite_local_target(&path(value))),

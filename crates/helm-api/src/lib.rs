@@ -10,6 +10,17 @@
 //! no process-local references (ADR-0004) — see the
 //! `public_api_surface_round_trips_through_json` test.
 //!
+//! # Favorite alias paths compatibility (favorite-alias-paths)
+//!
+//! Alias observations and preview expectations extend API v2 / crate 0.2.0.
+//! Optional fields default to none and are omitted when absent; added vectors
+//! default empty. Non-alias requests and existing result/error meanings remain
+//! unchanged. New classification and error variants, and alias entry itself,
+//! require the matching updated core and consumers. An older consumer must never
+//! receive raw alias text disguised as a typed destination. Display strings are
+//! presentation only; execution uses typed targets and rechecked expectations.
+//! No protocol negotiation or persisted favorite-store schema change is added.
+//!
 //! # Favorites as transfer destinations
 //!
 //! Destination-mode folder search, destination resolution, recorded transfer
@@ -438,18 +449,20 @@ pub use catalogue::{
     DiscoveryStatusSnapshot, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
 };
 pub use favorites::{
-    CapturedFolderPane, DroppedFavoriteDraft, FavoriteBindingArgs, FavoriteCommandContracts,
-    FavoriteGroup, FavoriteMutation, FavoriteMutationArgs, FavoriteMutationResult,
-    FavoritePathSegment, FavoriteQuickKey, FavoriteRecord, FavoriteStoreState, FavoriteTarget,
-    FolderAvailability, FolderCancelArgs, FolderCompletionArgs, FolderCompletionRow,
-    FolderCompletionWindow, FolderDestinationArgs, FolderDestinationAvailability,
-    FolderDestinationInput, FolderDestinationResolution, FolderExistingTab, FolderFavoriteDraft,
-    FolderOpenArgs, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderPickerBindings,
-    FolderQuickMenu, FolderQuickMenuRow, FolderQuickMenuSection, FolderRemoteDraft,
-    FolderResolveArgs, FolderSearchArgs, FolderSearchMode, FolderSearchRow, FolderSearchSource,
-    FolderSearchWindow, FolderTransferDestination, FolderWorkStatus, HotlistAddArgs,
-    HotlistAddFields, HotlistGoArgs, HotlistGoCommandArgs, HotlistWindow,
-    ResolvedFolderDestination,
+    AliasCompletion, AliasCompletionWindow, AliasPathError, AliasPathExpectation,
+    AliasPathInvalidReason, AliasPathOutcome, AliasSuggestion, AliasTokenObservation,
+    AliasUnavailableCause, CapturedFolderPane, DroppedFavoriteDraft, FavoriteBindingArgs,
+    FavoriteCommandContracts, FavoriteGroup, FavoriteMutation, FavoriteMutationArgs,
+    FavoriteMutationResult, FavoritePathSegment, FavoriteQuickKey, FavoriteRecord,
+    FavoriteStoreState, FavoriteTarget, FindAliasExpectation, FolderAvailability, FolderCancelArgs,
+    FolderCompletionArgs, FolderCompletionRow, FolderCompletionWindow, FolderDestinationArgs,
+    FolderDestinationAvailability, FolderDestinationInput, FolderDestinationResolution,
+    FolderEntryObservation, FolderExistingTab, FolderFavoriteDraft, FolderOpenArgs,
+    FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderPickerBindings, FolderQuickMenu,
+    FolderQuickMenuRow, FolderQuickMenuSection, FolderRemoteDraft, FolderResolveArgs,
+    FolderSearchArgs, FolderSearchMode, FolderSearchRow, FolderSearchSource, FolderSearchWindow,
+    FolderTransferDestination, FolderWorkStatus, HotlistAddArgs, HotlistAddFields, HotlistGoArgs,
+    HotlistGoCommandArgs, HotlistWindow, ResolvedAliasPath, ResolvedFolderDestination,
 };
 pub use favorites::{
     FavoriteGroupSummary, FavoriteHiddenEntries, FavoriteLanding, FavoritePairKind,
@@ -753,6 +766,8 @@ pub enum Command {
     /// Revalidate the displayed destination against a captured chosen set and
     /// submit exactly one interactive job. A refused confirmation creates none.
     ConfirmTransfer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alias_expectation: Option<AliasPathExpectation>,
         capture: u64,
         destination: String,
         interpretation: TransferInterpretation,
@@ -1286,6 +1301,8 @@ pub enum TransferRefusal {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TransferValidation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<ResolvedAliasPath>,
     pub capture: u64,
     /// Echoed input identifies this answer; a frontend must discard obsolete answers.
     pub destination: String,
@@ -4664,6 +4681,8 @@ pub struct CommandInfo {
 /// One named hotlist shortcut — answers part of [`Query::Hotlist`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HotlistEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_token: Option<AliasTokenObservation>,
     pub id: String,
     pub name: String,
     /// Display only. Activation uses the stable ID or exact typed target.
@@ -6040,6 +6059,10 @@ pub struct PresentedHostKey {
 /// every failure into one stringly-typed variant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ApiErrorKind {
+    /// Alias-specific refusal; never reinterpret the raw entry as an ordinary path.
+    AliasPath {
+        error: Box<AliasPathError>,
+    },
     /// A file-only operation targeted a catalogue route.
     NotFileRoute,
     /// A file-only operation or listing query targeted a
@@ -6487,6 +6510,8 @@ pub struct ApiError {
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
+    /// Schema inventory for the transient Find command argument owned by core.
+    pub find_alias_expectation: FindAliasExpectation,
     pub favorite_binding_args: FavoriteBindingArgs,
     pub query_result_folder_quick_menu: QueryResult,
     pub query_result_binding_preview: QueryResult,
@@ -6639,6 +6664,7 @@ pub struct ShareBrowseState {
 mod tests {
     fn favorite_entry(name: &str, path: &str) -> super::HotlistEntry {
         super::HotlistEntry {
+            alias_token: None,
             id: format!("fixture-{name}"),
             name: name.into(),
             path: path.into(),
@@ -7476,6 +7502,16 @@ mod tests {
             side: Some(PairSide::Right),
         };
         let surface = PublicApiSurface {
+            find_alias_expectation: FindAliasExpectation {
+                root_index: 0,
+                expectation: AliasPathExpectation {
+                    text: "@projects/".into(),
+                    store_revision: "1:content".into(),
+                    target: favorite_entry("projects", "/home/me/projects").target,
+                    directory_intent: true,
+                    bare: true,
+                },
+            },
             favorite_binding_args: FavoriteBindingArgs {
                 id: "favorite-projects".into(),
             },
@@ -7609,6 +7645,7 @@ mod tests {
                     intent: "complete-projects".into(),
                 },
                 open: FolderOpenArgs {
+                    alias_expectation: None,
                     destination,
                     context: context.clone(),
                     mode: FolderOpenMode::OtherNewTab,
@@ -7624,6 +7661,7 @@ mod tests {
             }),
             query_result_folder_destination: QueryResult::FolderDestination(
                 ResolvedFolderDestination {
+                    alias: None,
                     target: favorite_entry("projects", "/home/me/projects").target,
                     path: "/home/me/projects".into(),
                     source: FolderSearchSource::Favorites,
@@ -7766,6 +7804,7 @@ mod tests {
                 rows: vec![FolderCompletionRow {
                     name: "projects".into(),
                     destination: ResolvedFolderDestination {
+                        alias: None,
                         target: favorite_entry("projects", "/home/me/projects").target,
                         path: "/home/me/projects".into(),
                         source: FolderSearchSource::All,
@@ -7777,6 +7816,7 @@ mod tests {
             }),
             query_result_folder_context: QueryResult::FolderContext(context),
             query_result_folder_search: QueryResult::FolderSearch(FolderSearchWindow {
+                entry: Some(FolderEntryObservation::Search),
                 mode: FolderSearchMode::Browse,
                 generation: 0,
                 path_input: false,
@@ -7786,6 +7826,7 @@ mod tests {
                 offset: 0,
                 total: 1,
                 rows: vec![FolderSearchRow {
+                    alias_token: None,
                     bindings: vec!["Meta+H".into()],
                     destination: None,
                     availability: FolderAvailability::Ready,
@@ -7815,6 +7856,7 @@ mod tests {
                     name: "Projects".into(),
                 }],
                 pairs: vec![FolderSearchPairRow {
+                    alias_token: None,
                     id: "pair-projects".into(),
                     name: "Projects and builds".into(),
                     alias: None,

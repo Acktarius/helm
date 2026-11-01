@@ -1,5 +1,6 @@
 //! Helm core (session, listing engine, commands).
 
+mod alias_paths;
 mod atomic_file;
 mod availability;
 mod clock;
@@ -29,6 +30,9 @@ mod workspace;
 #[cfg(test)]
 mod generation_coherence_tests;
 
+pub use alias_paths::{
+    alias_key, alias_token_reason, parse_alias_path, AliasIndex, ParsedAliasPath,
+};
 pub use availability::{connection_availability, location_availability};
 pub use clock::{Clock, SystemClock, SystemWallClock, WallClock};
 pub use command::{

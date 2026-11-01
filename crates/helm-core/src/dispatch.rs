@@ -530,6 +530,7 @@ fn handle_command_core(
             Ok(None)
         }
         Command::ConfirmTransfer {
+            alias_expectation: _,
             capture,
             destination,
             interpretation,

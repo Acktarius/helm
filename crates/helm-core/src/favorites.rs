@@ -177,7 +177,7 @@ impl FavoriteSnapshot {
             }
             if let Some(alias) = &record.alias {
                 validate_name("alias", alias, MAX_FAVORITE_ALIAS_BYTES)?;
-                if !aliases.insert(alias.to_lowercase()) {
+                if !aliases.insert(crate::alias_key(alias)) {
                     return Err(invalid("alias", "This alias is already assigned"));
                 }
             }

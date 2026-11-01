@@ -148,6 +148,7 @@ impl ConfigDiagnostics {
 /// typed `BridgeResult<()>` would say the shell can never learn a job id.
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
     if let Command::ConfirmTransfer {
+        alias_expectation: _,
         capture,
         destination,
         interpretation,
@@ -328,6 +329,7 @@ pub(crate) async fn dispatch_async(
     command: Command,
 ) -> BridgeResult<Option<QueryResult>> {
     if let Command::ConfirmTransfer {
+        alias_expectation: _,
         capture,
         destination,
         interpretation,

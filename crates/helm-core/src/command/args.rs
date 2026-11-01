@@ -1235,6 +1235,9 @@ pub struct ConnectionsForgetArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindStartArgs {
+    /// Transient preview fences, indexed by the submitted custom roots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alias_expectations: Vec<helm_api::FindAliasExpectation>,
     /// Name pattern; `;` separates OR'ed alternatives (e.g. `"*.rs; README*"`).
     #[serde(default)]
     pub name: String,
@@ -1330,6 +1333,8 @@ impl<'de> Deserialize<'de> for FindStartArgs {
         #[serde(deny_unknown_fields)]
         struct Raw {
             #[serde(default)]
+            alias_expectations: Vec<helm_api::FindAliasExpectation>,
+            #[serde(default)]
             name: String,
             #[serde(default)]
             content: Option<String>,
@@ -1382,6 +1387,7 @@ impl<'de> Deserialize<'de> for FindStartArgs {
         Ok(match raw {
             None => Self::default(),
             Some(r) => Self {
+                alias_expectations: r.alias_expectations,
                 name: r.name,
                 content: r.content,
                 root: r.root,

@@ -53,6 +53,9 @@ mod commands_screen_tests;
 #[path = "connection_dialogs.rs"]
 mod connection_dialogs;
 #[cfg(test)]
+#[path = "favorite_alias_paths_baseline_tests.rs"]
+mod favorite_alias_paths_baseline_tests;
+#[cfg(test)]
 #[path = "favorite_places_tui_tests.rs"]
 mod favorite_places_tui_tests;
 #[cfg(test)]
@@ -61,9 +64,6 @@ mod favorites_manager_tests;
 #[cfg(test)]
 #[path = "favorites_picker_tests.rs"]
 mod favorites_picker_tests;
-#[cfg(test)]
-#[path = "favorite_alias_paths_baseline_tests.rs"]
-mod favorite_alias_paths_baseline_tests;
 #[path = "place_actions.rs"]
 mod place_actions;
 #[cfg(test)]
@@ -1670,6 +1670,7 @@ impl App {
         self.folder_intent = self.folder_intent.saturating_add(1);
         let intent = format!("tui-open-{}", self.folder_intent);
         let args = helm_api::FolderOpenArgs {
+            alias_expectation: None,
             destination,
             context,
             mode: activation.mode,
@@ -1804,6 +1805,7 @@ impl App {
 
     fn favorite_availability(&self) -> Result<std::collections::HashMap<String, String>, ApiError> {
         let window = self.query_folder_search(helm_api::FolderSearchArgs {
+            alias_len: 20,
             text: String::new(),
             source: helm_api::FolderSearchSource::Favorites,
             offset: 0,

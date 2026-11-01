@@ -16,6 +16,9 @@ pub use helm_api::FavoriteRecord as HotlistEntry;
 
 #[derive(Default)]
 pub(super) struct FavoriteState {
+    pub(super) aliases: crate::AliasIndex,
+    pub(super) alias_groups: Vec<helm_api::FavoriteGroupSummary>,
+    pub(super) alias_quick_keys: Vec<helm_api::FavoriteQuickKey>,
     saved_folders: std::collections::HashMap<helm_api::FavoriteTarget, helm_api::SavedFolderState>,
     #[cfg(test)]
     pub(super) index_builds: usize,
@@ -27,6 +30,7 @@ pub(super) struct FavoriteState {
 
 impl FavoriteState {
     fn index_snapshot(&mut self, snapshot: &FavoriteSnapshot) {
+        self.aliases = crate::AliasIndex::new(snapshot);
         #[cfg(test)]
         {
             self.index_builds += 1;
@@ -37,11 +41,28 @@ impl FavoriteState {
             .map(|group| (group.id.as_str(), group.name.as_str()))
             .collect();
         self.saved_folders.clear();
+        self.alias_quick_keys.clear();
+        let mut counts = std::collections::HashMap::<&str, (u64, u64)>::new();
         for record in snapshot.entries() {
+            if let Some(group) = record.group_id.as_deref() {
+                let count = counts.entry(group).or_default();
+                if record.folder_target().is_some() {
+                    count.0 += 1;
+                } else {
+                    count.1 += 1;
+                }
+            }
             // A pair side never marks the pane's saved-folder star.
             let Some(target) = record.folder_target() else {
                 continue;
             };
+            if let Some(slot) = record.quick_key {
+                self.alias_quick_keys.push(helm_api::FavoriteQuickKey {
+                    slot,
+                    id: record.id.clone(),
+                    name: record.name.clone(),
+                });
+            }
             match self.saved_folders.entry(target.clone()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(helm_api::SavedFolderState::Saved {
@@ -71,6 +92,20 @@ impl FavoriteState {
                 }
             }
         }
+        self.alias_quick_keys.sort_by_key(|key| key.slot);
+        self.alias_groups = snapshot
+            .groups()
+            .iter()
+            .map(|group| {
+                let (eligible, pairs) = counts.get(group.id.as_str()).copied().unwrap_or_default();
+                helm_api::FavoriteGroupSummary {
+                    id: group.id.clone(),
+                    name: group.name.clone(),
+                    eligible,
+                    pairs,
+                }
+            })
+            .collect();
     }
 }
 
@@ -870,6 +905,7 @@ impl Workspace {
             ),
         };
         helm_api::HotlistEntry {
+            alias_token: crate::alias_paths::alias_token_observation(record.alias.as_deref()),
             id: record.id.clone(),
             name: record.name.clone(),
             path: display
@@ -1015,6 +1051,7 @@ impl Workspace {
             .context
             .unwrap_or_else(|| self.capture_folder_context(None));
         self.begin_folder_open(helm_api::FolderOpenArgs {
+            alias_expectation: None,
             destination: helm_api::FolderResolveArgs {
                 favorite_id: Some(id),
                 target: None,

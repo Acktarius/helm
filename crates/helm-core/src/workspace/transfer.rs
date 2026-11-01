@@ -411,6 +411,7 @@ impl Workspace {
     ) -> PreparedTransferValidation {
         self.transfer.revision = self.transfer.revision.wrapping_add(1);
         let mut result = TransferValidation {
+            alias: None,
             capture,
             destination,
             interpretation: None,

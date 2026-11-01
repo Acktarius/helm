@@ -2317,6 +2317,155 @@ expression: rendered
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
       "definitions": {
+        "AliasPathExpectation": {
+          "additionalProperties": false,
+          "description": "The typed destination shown to the user, rechecked before committing.",
+          "properties": {
+            "bare": {
+              "type": "boolean"
+            },
+            "directory_intent": {
+              "type": "boolean"
+            },
+            "store_revision": {
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "bare",
+            "directory_intent",
+            "store_revision",
+            "target",
+            "text"
+          ],
+          "type": "object"
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "FindAgeUnit": {
           "description": "Unit of a relative age in [`FindModified`].",
           "oneOf": [
@@ -2356,6 +2505,25 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "FindAliasExpectation": {
+          "additionalProperties": false,
+          "description": "A transient preview fence for one submitted custom Find root.",
+          "properties": {
+            "expectation": {
+              "$ref": "#/definitions/AliasPathExpectation"
+            },
+            "root_index": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "expectation",
+            "root_index"
+          ],
+          "type": "object"
         },
         "FindContentMode": {
           "description": "How the content text matches a file.",
@@ -2620,6 +2788,13 @@ expression: rendered
           "additionalProperties": false,
           "description": "Start a recursive find (`find.start`) — the typed find criteria model on the wire.\n\n`name` is the name pattern: `;`-separated OR'ed alternatives matched per `name_mode` (default `text`: substring, or `*`/`?` wildcard). An empty `name` with `content` scans all regular files. Omitted scope/roots = the active pane's folder.\n\nThis one struct carries both the original (legacy) arguments and the expanded criteria; [`FindStartArgs::criteria`] maps and validates them into a resolved [`crate::FindCriteria`]. Legacy arguments keep their meaning when the new fields are omitted — see the compatibility table on [`crate::FindCriteria`]. Unknown keys are refused, so a misspelled criterion can never read as \"no criterion\".\n\nDeserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord (no fixed args) can dispatch without a dialog — same reason as [`ViewOpenArgs`] / [`MultiRenameArgs`].",
           "properties": {
+            "alias_expectations": {
+              "description": "Transient preview fences, indexed by the submitted custom roots.",
+              "items": {
+                "$ref": "#/definitions/FindAliasExpectation"
+              },
+              "type": "array"
+            },
             "content": {
               "default": null,
               "description": "Optional UTF-8 content text. Empty / omitted disables content search.",
@@ -3006,6 +3181,155 @@ expression: rendered
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
       "definitions": {
+        "AliasPathExpectation": {
+          "additionalProperties": false,
+          "description": "The typed destination shown to the user, rechecked before committing.",
+          "properties": {
+            "bare": {
+              "type": "boolean"
+            },
+            "directory_intent": {
+              "type": "boolean"
+            },
+            "store_revision": {
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "bare",
+            "directory_intent",
+            "store_revision",
+            "target",
+            "text"
+          ],
+          "type": "object"
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "FindAgeUnit": {
           "description": "Unit of a relative age in [`FindModified`].",
           "oneOf": [
@@ -3045,6 +3369,25 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "FindAliasExpectation": {
+          "additionalProperties": false,
+          "description": "A transient preview fence for one submitted custom Find root.",
+          "properties": {
+            "expectation": {
+              "$ref": "#/definitions/AliasPathExpectation"
+            },
+            "root_index": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "expectation",
+            "root_index"
+          ],
+          "type": "object"
         },
         "FindContentMode": {
           "description": "How the content text matches a file.",
@@ -3405,6 +3748,13 @@ expression: rendered
       },
       "description": "Start a recursive find (`find.start`) — the typed find criteria model on the wire.\n\n`name` is the name pattern: `;`-separated OR'ed alternatives matched per `name_mode` (default `text`: substring, or `*`/`?` wildcard). An empty `name` with `content` scans all regular files. Omitted scope/roots = the active pane's folder.\n\nThis one struct carries both the original (legacy) arguments and the expanded criteria; [`FindStartArgs::criteria`] maps and validates them into a resolved [`crate::FindCriteria`]. Legacy arguments keep their meaning when the new fields are omitted — see the compatibility table on [`crate::FindCriteria`]. Unknown keys are refused, so a misspelled criterion can never read as \"no criterion\".\n\nDeserializes from JSON `null` as well as `{}` so the Alt+F7 keymap chord (no fixed args) can dispatch without a dialog — same reason as [`ViewOpenArgs`] / [`MultiRenameArgs`].",
       "properties": {
+        "alias_expectations": {
+          "description": "Transient preview fences, indexed by the submitted custom roots.",
+          "items": {
+            "$ref": "#/definitions/FindAliasExpectation"
+          },
+          "type": "array"
+        },
         "content": {
           "default": null,
           "description": "Optional UTF-8 content text. Empty / omitted disables content search.",
@@ -3770,6 +4120,35 @@ expression: rendered
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
       "definitions": {
+        "AliasPathExpectation": {
+          "additionalProperties": false,
+          "description": "The typed destination shown to the user, rechecked before committing.",
+          "properties": {
+            "bare": {
+              "type": "boolean"
+            },
+            "directory_intent": {
+              "type": "boolean"
+            },
+            "store_revision": {
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "bare",
+            "directory_intent",
+            "store_revision",
+            "target",
+            "text"
+          ],
+          "type": "object"
+        },
         "CapturedFolderPane": {
           "additionalProperties": false,
           "properties": {
@@ -4063,6 +4442,16 @@ expression: rendered
         }
       },
       "properties": {
+        "alias_expectation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AliasPathExpectation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "context": {
           "$ref": "#/definitions/FolderOpenContext"
         },

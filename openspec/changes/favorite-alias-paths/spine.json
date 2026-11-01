@@ -44,7 +44,7 @@
       "runtimeOwner": "F5/F6 transfer preview and confirm",
       "writes": "Exactly one queued operation to the confirmed typed destination, with file effects",
       "reads": "Transfer selection, entered destination and displayed alias resolution",
-      "uiConsumer": "Desktop transfer overlay",
+      "uiConsumer": "Desktop transfer overlay and existing TUI transfer destination field",
       "evidence": "tasks/5.1-transfer and 5.2-transfer-confirm; native and CLI domain-side-effect acceptance"
     },
     {

@@ -144,6 +144,7 @@ fn place_open_args(
     mode: FolderOpenMode,
 ) -> FolderOpenArgs {
     FolderOpenArgs {
+        alias_expectation: None,
         destination: FolderResolveArgs {
             favorite_id: None,
             target: Some(target),

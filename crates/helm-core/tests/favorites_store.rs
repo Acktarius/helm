@@ -29,7 +29,7 @@ fn group_alias_and_component_limits_reject_without_truncation() {
     let mut edited = before.entries()[0].clone();
     edited.alias = Some("é".repeat(33));
     assert!(
-        matches!(store.mutate(Some(&before.revision()), FavoriteMutation::Edit { record: edited }), Err(FavoriteError::Limit { field, max: 64 }) if field == "alias")
+        matches!(store.mutate(Some(&before.revision()), FavoriteMutation::Edit { record: edited }), Err(FavoriteError::Validation { field, .. }) if field == "alias")
     );
     assert_eq!(fs::read(store.path()).expect("not truncated"), bytes);
     let mut document = String::from("version=2\nrevision=0\n");

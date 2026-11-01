@@ -4,6 +4,172 @@ use serde::{Deserialize, Serialize};
 
 use crate::{PaneSide, TabId, VPathRepr};
 
+/// A cache-only alias resolution; display strings never reconstruct the target.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedAliasPath {
+    pub text: String,
+    pub alias: String,
+    pub favorite_id: String,
+    pub label: String,
+    pub rest: String,
+    pub target: FavoriteTarget,
+    pub display: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_label: Option<String>,
+    pub directory_intent: bool,
+    pub bare: bool,
+    pub store_revision: String,
+}
+
+/// The typed destination shown to the user, rechecked before committing.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AliasPathExpectation {
+    pub text: String,
+    pub store_revision: String,
+    pub target: FavoriteTarget,
+    pub directory_intent: bool,
+    pub bare: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AliasSuggestion {
+    pub favorite_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AliasPathOutcome {
+    Resolved { resolution: ResolvedAliasPath },
+    Error { error: AliasPathError },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AliasPathInvalidReason {
+    Empty,
+    TooLong,
+    ForbiddenCharacter,
+    EscapesTarget,
+    UnsupportedSeparator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AliasUnavailableCause {
+    NoStore,
+    LoadFailed,
+    NoValidRevision,
+    MigrationRequired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AliasPathError {
+    UnknownAlias {
+        text: String,
+        entered_name: String,
+        #[serde(default)]
+        #[schemars(length(max = 5))]
+        suggestions: Vec<AliasSuggestion>,
+        literal_hint: String,
+    },
+    AliasUnavailable {
+        text: String,
+        cause: AliasUnavailableCause,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diagnostic: Option<String>,
+    },
+    InvalidAliasPath {
+        text: String,
+        reason: AliasPathInvalidReason,
+    },
+    TargetNeedsRepair {
+        text: String,
+        favorite_id: String,
+        cause: String,
+    },
+    NotAFolderDestination {
+        text: String,
+        favorite_id: String,
+    },
+    StaleResolution {
+        text: String,
+        expected_revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current_revision: Option<String>,
+        /// Fresh resolution or failure; producers never nest another stale wrapper.
+        current: Box<AliasPathOutcome>,
+    },
+    LocalOnly {
+        text: String,
+        alias: String,
+        connection_id: String,
+        connection_label: String,
+    },
+    NotConnected {
+        text: String,
+        alias: String,
+        connection_id: String,
+        connection_label: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AliasCompletion {
+    pub alias: String,
+    pub favorite_id: String,
+    pub label: String,
+    pub display: String,
+    pub insert_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AliasCompletionWindow {
+    #[serde(default)]
+    #[schemars(length(max = 50))]
+    pub rows: Vec<AliasCompletion>,
+    pub more: bool,
+    pub store_revision: String,
+}
+
+/// Core classifies the raw entry; frontends render this observation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FolderEntryObservation {
+    Search,
+    Path,
+    Alias {
+        outcome: Box<AliasPathOutcome>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completions: Option<AliasCompletionWindow>,
+    },
+}
+
+/// Tolerantly loaded legacy aliases can remain searchable but unaddressable.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AliasTokenObservation {
+    pub usable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AliasPathInvalidReason>,
+}
+
+/// A transient preview fence for one submitted custom Find root.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindAliasExpectation {
+    pub root_index: u32,
+    pub expectation: AliasPathExpectation,
+}
+
 /// One exact native component. Non-UTF-8 data is tagged with its OS encoding.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -552,6 +718,8 @@ pub struct FolderDestinationArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FolderDestinationResolution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<ResolvedAliasPath>,
     pub generation: u64,
     pub favorite_id: Option<String>,
     pub result_id: Option<String>,
@@ -567,6 +735,8 @@ pub struct FolderExistingTab {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_token: Option<AliasTokenObservation>,
     /// Live shortcuts for this row's canonical favorite ID, if any.
     #[serde(default)]
     pub bindings: Vec<String>,
@@ -614,6 +784,8 @@ pub struct FavoritePairSides {
 /// with the folder or recent row of either side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchPairRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_token: Option<AliasTokenObservation>,
     pub id: String,
     pub name: String,
     pub alias: Option<String>,
@@ -649,6 +821,12 @@ pub enum FolderAvailability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct FolderSearchArgs {
+    #[serde(
+        default = "default_alias_len",
+        skip_serializing_if = "is_default_alias_len"
+    )]
+    #[schemars(range(min = 1, max = 50))]
+    pub alias_len: u32,
     pub mode: FolderSearchMode,
     pub generation: u64,
     pub text: String,
@@ -661,6 +839,7 @@ pub struct FolderSearchArgs {
 impl Default for FolderSearchArgs {
     fn default() -> Self {
         Self {
+            alias_len: default_alias_len(),
             mode: FolderSearchMode::Browse,
             generation: 0,
             text: String::new(),
@@ -670,6 +849,14 @@ impl Default for FolderSearchArgs {
             expected_revision: None,
         }
     }
+}
+
+fn is_default_alias_len(value: &u32) -> bool {
+    *value == default_alias_len()
+}
+
+fn default_alias_len() -> u32 {
+    20
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -800,6 +987,8 @@ impl Default for FolderPickerBindings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchWindow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<FolderEntryObservation>,
     #[serde(default)]
     pub mode: FolderSearchMode,
     #[serde(default)]
@@ -865,6 +1054,8 @@ pub struct FavoriteMutationResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ResolvedFolderDestination {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<ResolvedAliasPath>,
     pub target: FavoriteTarget,
     pub path: VPathRepr,
     pub source: FolderSearchSource,
@@ -1162,6 +1353,8 @@ pub struct FolderResolveArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FolderOpenArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_expectation: Option<AliasPathExpectation>,
     pub destination: FolderResolveArgs,
     pub context: FolderOpenContext,
     #[serde(default)]

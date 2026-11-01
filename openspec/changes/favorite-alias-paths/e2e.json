@@ -4,7 +4,7 @@
   "steps": [
     {
       "name": "CLI aliases resolve, navigate, search and transfer with asserted domain state",
-      "cmd": "cargo test -p helm-cli --test favorite_alias_paths -- --nocapture",
+      "cmd": "cargo test -p helm-cli --test favorite_alias_paths --test favorite_alias_store -- --nocapture",
       "timeoutMs": 600000
     }
   ]

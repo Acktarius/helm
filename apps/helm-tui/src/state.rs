@@ -253,6 +253,7 @@ impl ShellState {
         command: helm_api::Command,
     ) -> Result<Option<helm_api::QueryResult>, helm_api::ApiError> {
         if let helm_api::Command::ConfirmTransfer {
+            alias_expectation: _,
             capture,
             destination,
             interpretation,

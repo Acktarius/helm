@@ -1588,6 +1588,7 @@ fn favorites_6_6_source_filters_follow_saved_order_not_a_terminal_sort() {
     let core_ids = core_row_ids(
         &app,
         FolderSearchArgs {
+            alias_len: 20,
             text: String::new(),
             source: FolderSearchSource::Recent,
             offset: 0,

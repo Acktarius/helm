@@ -94,7 +94,6 @@ fn favorite_alias_baseline_nonalias_golden_corpus() {
 }
 
 #[test]
-#[ignore = "F4 red baseline; task 2.1 owns leading-@ grammar and must remove this ignore"]
 fn favorite_alias_baseline_leading_at_subpath_is_explicit() {
     assert!(
         search(&workspace(), "@logs/2026").path_input,
@@ -103,7 +102,6 @@ fn favorite_alias_baseline_leading_at_subpath_is_explicit() {
 }
 
 #[test]
-#[ignore = "F4 red baseline; task 2.7 owns Find alias roots and must remove this ignore"]
 fn favorite_alias_baseline_find_root_reports_typed_unknown_alias() {
     let dir = tempfile::tempdir().unwrap();
     let mut ws = workspace();

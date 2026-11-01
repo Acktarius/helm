@@ -201,6 +201,7 @@ impl FavoriteStore {
     ) -> Result<Option<String>, FavoriteError> {
         match mutation {
             FavoriteMutation::Add { mut record } => {
+                validate_new_alias(record.alias.as_deref())?;
                 crate::favorites::normalize_place(&mut record.place);
                 // A new pair names the offending side; a folder keeps `target`.
                 if let Some(FavoriteTarget::UnresolvedLegacy { .. }) = record.folder_target() {
@@ -240,6 +241,9 @@ impl FavoriteStore {
                     .ok_or_else(|| FavoriteError::NotFound {
                         id: record.id.clone(),
                     })?;
+                if record.alias != existing.alias {
+                    validate_new_alias(record.alias.as_deref())?;
+                }
                 let id = record.id.clone();
                 *existing = record;
                 Ok(Some(id))
@@ -544,6 +548,30 @@ impl FavoriteStore {
             reason,
         }
     }
+}
+
+/// Only newly assigned tokens are strict; document validation and Undo retain
+/// older aliases so metadata edits never make those records unmanageable.
+fn validate_new_alias(alias: Option<&str>) -> Result<(), FavoriteError> {
+    let Some(alias) = alias else { return Ok(()) };
+    let Some(reason) = crate::alias_token_reason(alias) else {
+        return Ok(());
+    };
+    use helm_api::AliasPathInvalidReason;
+    let reason = match reason {
+        AliasPathInvalidReason::Empty => "An alias must contain at least one character".into(),
+        AliasPathInvalidReason::TooLong => "An alias must be at most 64 UTF-8 bytes".into(),
+        _ => match alias
+            .chars()
+            .find(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\'))
+        {
+            Some(character) => {
+                format!("An alias cannot contain {character:?}; choose one path token")
+            }
+            None => "An alias cannot begin with @ or be . or ..".into(),
+        },
+    };
+    Err(invalid("alias", reason))
 }
 
 fn reorder<T>(
