@@ -2943,7 +2943,11 @@ impl App {
     fn handle_palette_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        if !matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
+        let accepted = match event.code {
+            KeyCode::Char(character) => is_text_input(event.modifiers, character),
+            _ => matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT),
+        };
+        if !accepted {
             return FeedOutcome::Ignored;
         }
         if event.code == KeyCode::Esc {
@@ -3115,17 +3119,22 @@ impl App {
                 Some(crate::connections::NestedPrompt::Password { .. })
             )
         });
-        let allowed_character_modifiers = (password_prompt
+        // The password prompt and the edit form take text; the list's y/n
+        // prompts and single-letter actions take plain keys only.
+        let text_entry = password_prompt
             || self
                 .connections
                 .as_ref()
-                .is_some_and(|manager| manager.form.is_some()))
-            && matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
-        if matches!(event.code, KeyCode::Char(_))
-            && event.modifiers != KeyModifiers::NONE
-            && !allowed_character_modifiers
-        {
-            return FeedOutcome::Ignored;
+                .is_some_and(|manager| manager.form.is_some());
+        if let KeyCode::Char(character) = event.code {
+            let accepted = if text_entry {
+                is_text_input(event.modifiers, character)
+            } else {
+                event.modifiers == KeyModifiers::NONE
+            };
+            if !accepted {
+                return FeedOutcome::Ignored;
+            }
         }
 
         if password_prompt {
@@ -4018,9 +4027,7 @@ impl App {
                 self.refresh_find_alias_roots();
                 return FeedOutcome::Ignored;
             }
-            KeyCode::Char(character)
-                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
-            {
+            KeyCode::Char(character) if is_text_input(event.modifiers, character) => {
                 if search.focus == SearchFocus::Root {
                     search.controls.criteria.scope = helm_api::FindScope::Custom;
                 }
@@ -5648,7 +5655,7 @@ impl App {
     }
 
     fn handle_name_prompt_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
-        use crossterm::event::{KeyCode, KeyModifiers};
+        use crossterm::event::KeyCode;
 
         let command_id = match &self.mode {
             UiMode::NamePrompt { command_id } => command_id.clone(),
@@ -5730,9 +5737,7 @@ impl App {
                 }
                 FeedOutcome::Ignored
             }
-            KeyCode::Char(c)
-                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
-            {
+            KeyCode::Char(c) if is_text_input(event.modifiers, c) => {
                 self.name_prompt_input.push(c);
                 FeedOutcome::Ignored
             }
@@ -5897,7 +5902,7 @@ impl App {
     }
 
     fn handle_quick_filter_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
-        use crossterm::event::{KeyCode, KeyModifiers};
+        use crossterm::event::KeyCode;
 
         match event.code {
             KeyCode::Enter => {
@@ -5921,9 +5926,7 @@ impl App {
                 }
                 self.apply_filter_edit(candidate)
             }
-            KeyCode::Char(c)
-                if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
-            {
+            KeyCode::Char(c) if is_text_input(event.modifiers, c) => {
                 let mut candidate = match &self.mode {
                     UiMode::QuickFilter { draft, .. } => draft.clone(),
                     _ => return FeedOutcome::Ignored,
@@ -11816,6 +11819,24 @@ fn display_path(path: &helm_api::VPathRepr) -> String {
     path.as_str().to_string()
 }
 
+/// Whether `character` arriving with `modifiers` is typed text rather than a shortcut.
+///
+/// Plain and Shift are text. Windows crossterm reports AltGr-composed characters
+/// (`@` = AltGr+V on a Slovenian layout, `{ } [ ] \ | ~ €`) as CONTROL|ALT, so that
+/// combination (optionally plus Shift) is text too — except for ASCII letters and
+/// digits, which AltGr does not produce, so Ctrl+Alt+letter stays a shortcut. Not
+/// gated on `cfg(windows)`: other terminals do not send CONTROL|ALT for punctuation.
+fn is_text_input(modifiers: crossterm::event::KeyModifiers, character: char) -> bool {
+    use crossterm::event::KeyModifiers;
+
+    const ALT_GR: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);
+    match modifiers.difference(KeyModifiers::SHIFT) {
+        KeyModifiers::NONE => true,
+        ALT_GR => !character.is_ascii_alphanumeric(),
+        _ => false,
+    }
+}
+
 fn pane_tab_strip(pane: &PaneRender, cells: usize) -> String {
     let labels = pane
         .tabs
@@ -12248,6 +12269,109 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    /// Windows crossterm reports AltGr-composed characters (`@` = AltGr+V on a
+    /// Slovenian layout) as CONTROL|ALT; types `@{|` that way, then a real
+    /// Ctrl+Alt+V shortcut that must not type.
+    fn type_altgr_text_and_ctrl_alt_letter(app: &mut App) {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        for event in [
+            KeyEvent::new(KeyCode::Char('@'), alt_gr),
+            KeyEvent::new(KeyCode::Char('{'), alt_gr),
+            KeyEvent::new(KeyCode::Char('|'), alt_gr | KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('v'), alt_gr),
+        ] {
+            app.handle_key(event);
+        }
+    }
+
+    #[test]
+    fn altgr_characters_type_into_palette_filter() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_resize(80, 10);
+        app.handle_chord(Chord::from_str("Ctrl+P").expect("Ctrl+P"));
+        type_altgr_text_and_ctrl_alt_letter(&mut app);
+        assert_eq!(app.palette.as_ref().expect("palette").filter(), "@{|");
+    }
+
+    fn open_connection_manager_with_record(app: &mut App) {
+        save_connection_fixture(app, "altgr", "unused.example");
+        app.execute_or_confirm("connections.manager_open", serde_json::Value::Null);
+    }
+
+    #[test]
+    fn altgr_characters_type_into_connection_password_prompt() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        open_connection_manager_with_record(&mut app);
+        app.handle_key(KeyEvent::from(KeyCode::Char('c')));
+        type_altgr_text_and_ctrl_alt_letter(&mut app);
+        assert!(matches!(
+            app.connections.as_ref().and_then(|manager| manager.prompt.as_ref()),
+            Some(crate::connections::NestedPrompt::Password { input, .. }) if input == "@{|"
+        ));
+    }
+
+    #[test]
+    fn altgr_characters_type_into_connection_form() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        open_connection_manager_with_record(&mut app);
+        app.handle_key(KeyEvent::from(KeyCode::Char('n')));
+        type_altgr_text_and_ctrl_alt_letter(&mut app);
+        assert_eq!(
+            app.connections
+                .as_ref()
+                .and_then(|manager| manager.form.as_ref())
+                .expect("new form")
+                .nickname,
+            "@{|"
+        );
+    }
+
+    #[test]
+    fn altgr_characters_type_into_search_drafts() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Alt+F7").expect("Alt+F7"));
+        let initial = app.search.as_ref().expect("search").drafts.name.clone();
+        type_altgr_text_and_ctrl_alt_letter(&mut app);
+        // The search form takes every printable Ctrl+Alt character as text,
+        // letters included (favorite-alias-paths design decision 13), so the
+        // trailing Ctrl+Alt+V types `v` here rather than staying a shortcut.
+        assert_eq!(
+            app.search.as_ref().expect("search").drafts.name,
+            format!("{initial}@{{|v")
+        );
+    }
+
+    #[test]
+    fn altgr_characters_type_into_name_prompt() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("F7").expect("F7"));
+        type_altgr_text_and_ctrl_alt_letter(&mut app);
+        assert_eq!(app.name_prompt_input, "@{|");
+    }
+
+    #[test]
+    fn altgr_characters_type_into_quick_filter() {
+        let fixture = fixture();
+        let mut app = open_app(fixture.path());
+        app.handle_chord(Chord::from_str("Ctrl+F").expect("Ctrl+F"));
+        type_altgr_text_and_ctrl_alt_letter(&mut app);
+        assert!(matches!(
+            app.mode(),
+            UiMode::QuickFilter { draft, .. } if draft == "@{|"
+        ));
+    }
 
     #[test]
     fn favorite_shortcut_forwards_actual_binding_origin_and_raw_execution_omits_it() {
