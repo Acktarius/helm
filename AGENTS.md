@@ -4,6 +4,8 @@ This file is read by Claude Code, Cursor, Codex CLI, and other coding agents whe
 working in the Helm repository. It is the **canonical, agent-agnostic** instruction
 set.
 
+Running the product: [`docs/running-helm.md`](docs/running-helm.md) — build and drive
+Helm (desktop, `helm-tui`, headless `helm-cli`).
 Repo layout: [`docs/monorepo.md`](docs/monorepo.md).
 Conceptual architecture: [`docs/architecture-map.md`](docs/architecture-map.md).
 Founding document (principles, budgets, keymap, reliability): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
