@@ -49,3 +49,7 @@ None. Alias paths are one more explicit-path form of 8b's shared parser.
 - Live remote child completion (deferred by 8b), and child-folder completion in the F5/F6 field (F1 excludes it).
 - Response or argument files (`@file`) in `helm-cli`.
 - Shell, environment-variable, template or glob expansion in alias paths, and any form of command execution.
+
+## Decision record
+
+This change is recorded as [ADR-0128](../../../../docs/adr/0128-alias-text-resolves-to-guarded-typed-destinations-in-core.md): alias text resolves to guarded typed destinations in core, including the shared entry grammar and CLI compatibility boundary.
