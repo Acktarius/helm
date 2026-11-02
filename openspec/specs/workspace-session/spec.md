@@ -434,7 +434,8 @@ session-store fields from live workspace state.
 
 A newly created tab SHALL adopt the configured default sort key and direction,
 and the configured hidden-entry visibility, rather than a hardcoded default.
-A tab restored from the session store SHALL keep the state it was saved with:
+Navigating a tab opens a new listing, which SHALL likewise start from the
+configured defaults. A tab restored from the session store SHALL keep the state it was saved with:
 the configured defaults apply to tabs being created, not to tabs being
 restored, so restoring a session never silently rewrites the view the user left.
 
@@ -443,6 +444,13 @@ restored, so restoring a session never silently rewrites the view the user left.
 - **WHEN** a default sort key and direction are configured and a new tab is
   opened
 - **THEN** that tab's listing is ordered by the configured key and direction
+
+#### Scenario: Navigation opens at the configured sort
+
+- **WHEN** a default sort key and direction are configured and a tab
+  navigates into another folder
+- **THEN** the new folder's listing is ordered by the configured key and
+  direction
 
 #### Scenario: A new tab honours configured hidden-entry visibility
 

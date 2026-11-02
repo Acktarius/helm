@@ -246,6 +246,12 @@ impl Workspace {
             .map(|(location, _)| location)
             .collect();
         let new_session = open_session(&self.mounts, &target, &self.clock, &locations)?;
+        // A navigated tab gets a fresh session at the engine's defaults, so
+        // configured `[panel]` defaults must be applied here just as for a
+        // created tab (soft-fail on an unreadable store — see `new_tab`).
+        if let Some(settings) = self.settings_store().and_then(|store| store.load().ok()) {
+            super::apply_configured_panel_defaults(&new_session, &settings);
+        }
 
         self.install_folder_session(side, index, target, new_session, mode, remote)
     }
@@ -942,6 +948,52 @@ mod tests {
             .map(|r| r.name)
             .collect();
         assert_eq!(names, vec!["only.txt".to_owned()]);
+    }
+
+    /// Regression: a configured `[panel]` sort reached only tab creation —
+    /// navigating swapped in a fresh session at the engine's Name/Asc
+    /// default, so entering a folder silently dropped `sort_key = "size"`.
+    #[test]
+    fn navigation_opens_the_new_folder_at_the_configured_sort() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/a/sub")
+            .file("/a/sub/a-small.txt", 1)
+            .file("/a/sub/b-large.txt", 300)
+            .file("/a/sub/c-mid.txt", 50)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::SettingsStore::at(dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            panel: crate::PanelSettings {
+                sort_key: ApiSortKey::Size,
+                sort_direction: ApiSortDirection::Desc,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        store.save(&settings).expect("seed settings");
+        ws.set_settings_store(store);
+
+        ws.navigate(PaneSide::Left, vp("/a/sub"))
+            .expect("navigate must succeed");
+        wait_tab_complete(&ws, PaneSide::Left);
+
+        let session = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session();
+        assert_eq!(session.sort(), (SortKey::Size, SortDirection::Desc));
+        let names: Vec<String> = session
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, vec!["b-large.txt", "c-mid.txt", "a-small.txt"]);
     }
 
     /// Task 4.3: the headline claim of this whole change — network shares

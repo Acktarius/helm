@@ -577,8 +577,8 @@ executable path/name and is not shell-parsed,
 | `viewer.wrap_quick_view` | `true` \| `false` | `false` | Default line wrapping for quick view |
 | `viewer.maximized_f3` | `true` \| `false` | `false` | Whether the desktop F3 viewer dialog opens maximized (edge to edge) instead of at its large default size |
 | `panel.show_hidden` | `true` \| `false` | `false` | Initial hidden-entry visibility for a newly **created** tab (`Ctrl+H` / `panel.toggle_hidden` toggles it live; a restored tab keeps its saved visibility instead) |
-| `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab |
-| `panel.sort_direction` | `asc` \| `desc` | `asc` | Initial sort direction for a newly created tab |
+| `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab and for each folder a tab navigates into |
+| `panel.sort_direction` | `asc` \| `desc` | `asc` | Initial sort direction for a newly created tab and for each folder a tab navigates into |
 | `safety.confirm_permanent_delete` | `true` \| `false` | `true` | Whether `file.delete_permanent` (`Shift+Delete`) requires confirmation before it proceeds (§2's "`delete` requires `--yes`" note; §4's `file.delete_permanent` row) |
 | `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). **Not yet exposed by `helm-cli settings set`/`settings`** — set it through the desktop Config UI's General section, or by editing `settings.toml` directly |
 | `find.record_recent_searches` | `true` \| `false` | `false` | Record each successful `find.start` in the recent-searches history (≤ 10, newest first — "Recent searches" under Find files). Off by default because criteria can hold private content text; setting it to `false` clears the history first (pass `settings --saved-searches-store PATH` when the saved searches are not at the default path) |
@@ -603,8 +603,8 @@ keyboard resize; a rejected write leaves the current geometry usable and reports
 error instead of presenting the value as saved.
 
 `panel.show_hidden`/`sort_key`/`sort_direction` apply **when a tab is created** — the two panes a
-`helm-cli workspace` session opens at startup, and any `tab.new` afterward — not retroactively to a
-tab already open, and not to a tab restored from a session file (which keeps the view it was saved
+`helm-cli workspace` session opens at startup, and any `tab.new` afterward — and again each time a
+tab navigates (navigation opens a new listing), but not retroactively to a tab already open, and not to a tab restored from a session file (which keeps the view it was saved
 with). See ADR-0059.
 
 ### Keymap customization (Phase 7 slice 7-i — core/CLI)
