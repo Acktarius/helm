@@ -4437,6 +4437,11 @@ pub struct Row {
     /// stays pending — see `helm_core::workspace::reconcile`.
     #[serde(default)]
     pub pending_cut: bool,
+    /// True only for the pinned parent entry the active view emits at view
+    /// index 0. False for every enumerated entry. Consumers identify the
+    /// parent entry by this flag, never by the name `".."`.
+    #[serde(default)]
+    pub is_parent: bool,
     /// Opaque object-identity token for THIS row, minted by the session that
     /// produced the window — the evidence an inline single-rename draft
     /// captures and hands back to [`Query::RenameTargetValidate`].
@@ -4496,6 +4501,15 @@ pub struct WindowResult {
     pub source_id: u64,
     pub rows: Vec<Row>,
     pub total: u64,
+    /// True exactly when view index 0 is the pinned parent entry.
+    ///
+    /// `total` counts content entries only, so the view length is
+    /// `total + has_parent_entry as u64`. Every other index on the wire
+    /// (window offset, `cursor_index`, range endpoints, reveal targets) is a
+    /// view index counting the parent entry. Find-results windows always
+    /// report false.
+    #[serde(default)]
+    pub has_parent_entry: bool,
     /// The listing's current generation counter (see
     /// `helm_core::ListingSession::generation`). `0` when the window was
     /// produced with no session context (e.g. `ListingTable::query_window`
@@ -6762,6 +6776,7 @@ mod tests {
                 mtime: Some(1_700_000_000),
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: Some("oid:0000000000000001".into()),
             }],
             total: 1,
@@ -6769,6 +6784,7 @@ mod tests {
             cursor_index: Some(0),
             complete: true,
             enumeration_phase: EnumerationPhase::Complete,
+            has_parent_entry: false,
             listing_error: None,
         };
         let value = serde_json::to_value(&result).expect("WindowResult should serialize");
@@ -6797,6 +6813,7 @@ mod tests {
             cursor_index: None,
             complete: false,
             enumeration_phase: EnumerationPhase::Streaming,
+            has_parent_entry: false,
             listing_error: None,
         };
         let value = serde_json::to_value(&result).expect("WindowResult should serialize");
@@ -6824,6 +6841,7 @@ mod tests {
                 } else {
                     EnumerationPhase::Streaming
                 },
+                has_parent_entry: false,
                 listing_error: None,
             };
             let value = serde_json::to_value(&result).expect("WindowResult should serialize");
@@ -6846,6 +6864,7 @@ mod tests {
             cursor_index: None,
             complete: false,
             enumeration_phase: EnumerationPhase::Slow,
+            has_parent_entry: false,
             listing_error: None,
         };
         let value = serde_json::to_value(&slow).expect("serialize Slow");
@@ -6863,6 +6882,7 @@ mod tests {
             cursor_index: None,
             complete: true,
             enumeration_phase: EnumerationPhase::Failed,
+            has_parent_entry: false,
             listing_error: Some(ApiError {
                 kind: ApiErrorKind::ListingTimeout,
                 target: None,
@@ -6896,6 +6916,7 @@ mod tests {
             mtime: None,
             selected: true,
             pending_cut: true,
+            is_parent: false,
             entry_token: Some("oid:0000000000000001".into()),
         };
         let json = serde_json::to_string(&row).expect("Row should serialize");
@@ -7937,7 +7958,7 @@ mod tests {
                     is_hidden: false,
                     mtime: Some(1_700_000_000),
                     selected: true,
-                    pending_cut: true,
+                    pending_cut: true, is_parent: false,
                     entry_token: Some("oid:0000000000000001".into()),
                 }],
                 total: 1,
@@ -7945,7 +7966,7 @@ mod tests {
                 cursor_index: Some(0),
                 complete: false,
                 enumeration_phase: EnumerationPhase::Slow,
-                listing_error: None,
+                has_parent_entry: false, listing_error: None,
             }),
             query_result_workspace: QueryResult::Workspace(WorkspaceSnapshot {
                 active_side: PaneSide::Left,
@@ -8381,7 +8402,7 @@ mod tests {
                         is_hidden: false,
                         mtime: None,
                         selected: false,
-                        pending_cut: false,
+                        pending_cut: false, is_parent: false,
                         entry_token: Some("oid:0000000000000001".into()),
                     }],
                     total: 1,
@@ -8389,7 +8410,7 @@ mod tests {
                     cursor_index: None,
                     complete: true,
                     enumeration_phase: EnumerationPhase::Complete,
-                    listing_error: None,
+                    has_parent_entry: false, listing_error: None,
                 },
                 find_cursor: 0,
                 scanned: 5,
@@ -8702,6 +8723,7 @@ mod tests {
                 cursor_index: None,
                 complete: true,
                 enumeration_phase: EnumerationPhase::Failed,
+                has_parent_entry: false,
                 listing_error: Some(ApiError {
                     kind: ApiErrorKind::ListingTimeout,
                     target: None,
@@ -8717,7 +8739,7 @@ mod tests {
                 is_hidden: true,
                 mtime: None,
                 selected: false,
-                pending_cut: false,
+                pending_cut: false, is_parent: false,
                 entry_token: Some("oid:0000000000000001".into()),
             },
             path: VPathRepr::from("/docs"),
@@ -9647,6 +9669,7 @@ mod tests {
             cursor_index: None,
             complete: false,
             enumeration_phase: EnumerationPhase::Stalled,
+            has_parent_entry: false,
             listing_error: None,
         };
         let stalled_value = serde_json::to_value(&stalled).expect("WindowResult should serialize");
@@ -9666,6 +9689,7 @@ mod tests {
             cursor_index: None,
             complete: true,
             enumeration_phase: EnumerationPhase::Cancelled,
+            has_parent_entry: false,
             listing_error: None,
         };
         let cancelled_value =

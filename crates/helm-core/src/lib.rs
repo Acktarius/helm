@@ -189,6 +189,7 @@ mod listing_tests {
             cursor_index: _,
             complete,
             enumeration_phase: _,
+            has_parent_entry: _,
             listing_error: _,
         } = table.query_window(0, 100);
         assert_eq!(total, 4);
@@ -264,6 +265,7 @@ mod listing_tests {
                     mtime: None,
                     selected: false,
                     pending_cut: false,
+                    is_parent: false,
                     entry_token: None,
                 }),
                 0..40,

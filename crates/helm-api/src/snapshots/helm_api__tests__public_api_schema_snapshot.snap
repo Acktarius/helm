@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 9771
 expression: rendered
 ---
 {
@@ -16237,6 +16238,11 @@ expression: rendered
           "description": "Provider-native \"hidden\" convention (dotfile on Unix, `FILE_ATTRIBUTE_HIDDEN` on Windows — see `helm_vfs::Metadata::is_hidden`).",
           "type": "boolean"
         },
+        "is_parent": {
+          "description": "True only for the pinned parent entry the active view emits at view index 0. False for every enumerated entry. Consumers identify the parent entry by this flag, never by the name `\"..\"`.",
+          "default": false,
+          "type": "boolean"
+        },
         "is_symlink": {
           "description": "Whether the entry itself is a symlink (not whether its target is a dir — a symlink-to-dir is `is_symlink: true`, `is_dir: false`).",
           "type": "boolean"
@@ -18258,6 +18264,11 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "has_parent_entry": {
+          "description": "True exactly when view index 0 is the pinned parent entry.\n\n`total` counts content entries only, so the view length is `total + has_parent_entry as u64`. Every other index on the wire (window offset, `cursor_index`, range endpoints, reveal targets) is a view index counting the parent entry. Find-results windows always report false.",
+          "default": false,
+          "type": "boolean"
         },
         "listing_error": {
           "description": "When [`Self::enumeration_phase`] is [`EnumerationPhase::Failed`], the wire error (listing timeout, VFS denial, …). `None` otherwise — including while still streaming/slow.",

@@ -697,6 +697,7 @@ impl ListingTable {
                 cursor_index: None,
                 complete: true,
                 enumeration_phase: EnumerationPhase::Complete,
+                has_parent_entry: false,
                 listing_error: None,
             };
             return (result, Vec::new());
@@ -729,6 +730,7 @@ impl ListingTable {
             complete: true,
             // No session context — nothing left to stream.
             enumeration_phase: EnumerationPhase::Complete,
+            has_parent_entry: false,
             listing_error: None,
         };
         (result, ids)
@@ -1124,6 +1126,7 @@ impl ListingTable {
             // Nor of the clipboard: `Workspace::query_list_window` is the
             // one place that decorates a pending Cut (`Row::pending_cut`).
             pending_cut: false,
+            is_parent: false,
             // The object token needs the insert stamp, which this row-building
             // helper is not handed; the session decorates it while it holds
             // the table lock (`ListingSession::query_window_with_ids`).
@@ -2414,6 +2417,7 @@ mod tests {
             mtime: None,
             selected: false,
             pending_cut: false,
+            is_parent: false,
             entry_token: None,
         }]);
         let id = table.id_at(0).expect("one row");
@@ -2459,6 +2463,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             },
             Row {
@@ -2470,6 +2475,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             },
         ]);
@@ -2749,6 +2755,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             },
             Row {
@@ -2760,6 +2767,7 @@ mod tests {
                 mtime: Some(123),
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             },
         ];
@@ -2785,6 +2793,7 @@ mod tests {
             mtime: None,
             selected: false,
             pending_cut: false,
+            is_parent: false,
             entry_token: None,
         }];
         let mut flagged_table = ListingTable::from_rows(flagged);
@@ -3639,6 +3648,7 @@ mod tests {
                     mtime,
                     selected: false,
                     pending_cut: false,
+                    is_parent: false,
                     entry_token: None,
                 })
         }
@@ -3858,11 +3868,11 @@ mod tests {
                     Row { name: a.clone(), size: 0, is_dir: false, is_symlink: false,
                           is_hidden: false, mtime: None, selected: false,
                               entry_token: None,
-                          pending_cut: false, },
+                          pending_cut: false, is_parent: false, },
                     Row { name: b.clone(), size: 0, is_dir: false, is_symlink: false,
                           is_hidden: false, mtime: None, selected: false,
                               entry_token: None,
-                          pending_cut: false, },
+                          pending_cut: false, is_parent: false, },
                 ]);
                 let columns = &table.columns;
                 let expected = natural_cmp(&a.to_lowercase(), &b.to_lowercase());
@@ -3901,7 +3911,7 @@ mod tests {
                         is_hidden: false,
                         mtime: Some((i % 4) as i64),
                         selected: false,
-                        pending_cut: false,
+                        pending_cut: false, is_parent: false,
                         entry_token: None,
                     })
                     .collect();
@@ -4157,6 +4167,7 @@ mod tests {
                     mtime,
                     selected: false,
                     pending_cut: false,
+                    is_parent: false,
                     entry_token: None,
                 })
         }
@@ -4369,6 +4380,7 @@ mod tests {
                         mtime: None,
                         selected: false,
                         pending_cut: false,
+                        is_parent: false,
                         entry_token: None,
                     }
                 })
@@ -4449,6 +4461,7 @@ mod tests {
                         mtime: None,
                         selected: false,
                         pending_cut: false,
+                        is_parent: false,
                         entry_token: None,
                     }));
                 }
@@ -4513,6 +4526,7 @@ mod tests {
                     mtime,
                     selected: false,
                     pending_cut: false,
+                    is_parent: false,
                     entry_token: None,
                 })
         }
@@ -4816,6 +4830,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             },
             Row {
@@ -4827,6 +4842,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             },
             Row {
@@ -4838,6 +4854,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             },
         ];
@@ -4882,6 +4899,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             })
             .collect();
@@ -5019,6 +5037,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             })
         }

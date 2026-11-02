@@ -12447,6 +12447,7 @@ mod tests {
                         name: name.into(),
                         selected,
                         pending_cut,
+                        is_parent: false,
                         size: 23,
                         is_dir: name == "selected.txt",
                         is_symlink: false,
@@ -12469,6 +12470,7 @@ mod tests {
                                 cursor_index: Some(cursor),
                                 complete: true,
                                 enumeration_phase: EnumerationPhase::Complete,
+                                has_parent_entry: false,
                                 listing_error: None,
                             }),
                             catalogue: None,
@@ -12564,6 +12566,7 @@ mod tests {
                 mtime: None,
                 selected,
                 pending_cut,
+                is_parent: false,
                 entry_token: None,
             }
         }
@@ -19848,6 +19851,7 @@ theme = \"dark\"
                     mtime: Some(0),
                     selected: true,
                     pending_cut: true,
+                    is_parent: false,
                     entry_token: None,
                 };
                 let original = row.name.clone();
@@ -19903,6 +19907,7 @@ theme = \"dark\"
                     mtime: Some(0),
                     selected: true,
                     pending_cut: false,
+                    is_parent: false,
                     entry_token: None,
                 })
                 .collect::<Vec<_>>();
@@ -19929,6 +19934,7 @@ theme = \"dark\"
                     cursor_index: Some(0),
                     complete: true,
                     enumeration_phase: EnumerationPhase::Complete,
+                    has_parent_entry: false,
                     listing_error: None,
                 }),
             };
@@ -20622,6 +20628,7 @@ theme = \"dark\"
                 cursor_index: None,
                 complete: true,
                 enumeration_phase: EnumerationPhase::Complete,
+                has_parent_entry: false,
                 listing_error: None,
             }),
         };
@@ -20665,6 +20672,7 @@ theme = \"dark\"
             mtime: None,
             selected: true,
             pending_cut: false,
+            is_parent: false,
             entry_token: None,
         });
         pane.catalogue = Some(helm_api::PaneRoute::Unavailable {
@@ -26439,6 +26447,7 @@ theme = \"dark\"
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             })
             .collect();
@@ -26450,6 +26459,7 @@ theme = \"dark\"
             cursor_index: Some(10),
             complete: true,
             enumeration_phase: EnumerationPhase::Complete,
+            has_parent_entry: false,
             listing_error: None,
         };
         let pane = PaneRender {
@@ -26487,6 +26497,7 @@ theme = \"dark\"
             cursor_index: None,
             complete: true,
             enumeration_phase: EnumerationPhase::Failed,
+            has_parent_entry: false,
             listing_error: Some(ApiError {
                 kind: helm_api::ApiErrorKind::Vfs,
                 target: Some("/fixture".into()),

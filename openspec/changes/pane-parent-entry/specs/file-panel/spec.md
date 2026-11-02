@@ -20,6 +20,10 @@ flag, never by its name.
 - **WHEN** the cursor is on the first content row and the user presses Up
 - **THEN** the cursor moves onto the parent entry rather than stopping at the top of the content
 
+#### Scenario: Entering a folder starts on the parent entry
+- **WHEN** the user enters a non-root directory
+- **THEN** once its listing settles the cursor rests on the parent entry, as in Total Commander; in a root directory it rests on the first content row
+
 #### Scenario: It is drawn as navigation, not as a directory
 - **WHEN** a non-root directory is rendered
 - **THEN** the first row shows the up-arrow glyph and `..` with empty Ext, Size and Modified cells and no selection checkbox

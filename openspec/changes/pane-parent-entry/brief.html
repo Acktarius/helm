@@ -1,0 +1,81 @@
+<!-- forge-brief-specs-hash:aed2bd2a0bd889fb -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>pane-parent-entry — operator brief</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #1d1f23; line-height: 1.55; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  code { background: #f2f3f5; padding: 0 .25rem; border-radius: 3px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border: 1px solid #ddd; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+  .muted { color: #666; }
+</style>
+</head>
+<body>
+<h1>Parent entry (<code>..</code>) in the panes</h1>
+<p class="muted">Operator brief · change <code>pane-parent-entry</code> · 2026-11-02</p>
+
+<h2>TL;DR</h2>
+<p>Every folder that has a parent will show a <code>..</code> row with an up-arrow at the top of the pane, in both the desktop app and the terminal app. Pressing Enter or double-clicking it goes up one level. Today going up needs the toolbar's Up button, Backspace or a shortcut; the approved design draws this row and every Total Commander user looks for it.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>A <code>..</code> row with an up-arrow as the first row of every folder you can go up from, on local disks, inside archives and on network locations. It appears exactly when the Up button would go somewhere, so it is absent at the top of the namespace; at an archive's root it leads out of the archive, just as Up does.</li>
+  <li>It stays at the top whatever the sort column or direction.</li>
+  <li>The quick filter never hides it, so the way out is still there when the filter matches nothing.</li>
+  <li>The cursor can rest on it: pressing Up from the first file reaches it. When you enter a folder the cursor starts on <code>..</code>, as in Total Commander (your choice); going up still lands on the folder you just left.</li>
+  <li>Enter, double-click (desktop) or Enter (terminal) on it does exactly what the Up button does.</li>
+  <li>Its Ext, Size and Modified cells are blank, and it has no checkbox.</li>
+  <li>It can never be acted on: select-all, range selection, drag, copy, move, delete and the other file operations all skip it. It is never counted in the "N items" or selected-size footer. Find results never contain it.</li>
+  <li><code>helm-cli ls</code> output does not change. Scripts that read a pane's window see the row with a clear "this is the parent entry" flag.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>The row is produced by Helm's core when it builds a pane's view of a folder, not drawn by the frontends. The view puts it at position 0 ahead of the sort. Each row sent to a frontend carries a new <em>is-parent</em> flag, so nothing has to recognise it by the name <code>..</code>. The folder's item count keeps counting real entries only, and the window carries a second flag that says "this view starts with the parent row", so a frontend knows the view is one row longer than the item count. Whether a folder has a parent is answered by each storage provider (disk, archive, SFTP, SMB), not by looking at the path text.</p>
+<pre class="mermaid">
+flowchart LR
+  P[Provider: does this folder have a parent?] --> V[Core view: pin '..' at row 0, ahead of sort and filter]
+  V --> W[Window: rows with is-parent flag + 'starts with parent' flag; item count = real entries]
+  W --> D[Desktop pane: up-arrow row, Enter/double-click = Up]
+  W --> T[Terminal pane: same row and behaviour]
+  W --> C[helm-cli ls: hides the row]
+  V -. excluded .-> X[Selection, totals, file operations, find results]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>One extra row at the top of most folders, in both apps. Nothing else moves: the Up button, Backspace and the <code>nav.parent</code> shortcut work as before.</li>
+  <li>No settings, keybindings or stored data change.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>Off-by-one errors.</strong> Positions in the view now differ by one from the item count. Cursor restore, Page Up/Down and reveal-after-rename all do position arithmetic; core converts between the two in one place, and the conversion is tested directly.</li>
+  <li><strong>A missed exclusion could lose data.</strong> If any file operation treated <code>..</code> as a selected folder, F8 could target the parent folder. Every exclusion gets its own test that fails first.</li>
+  <li><strong>Root detection differs per provider.</strong> Getting it wrong shows a <code>..</code> that goes nowhere, or hides one that should be there. Each provider answers for itself and has its own tests.</li>
+  <li>Both open questions are now answered (you chose desktop + terminal rendering with <code>ls</code> unchanged, and blank cells).</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Any change to the Up button, Backspace or the <code>nav.parent</code> shortcut.</li>
+  <li>Showing <code>..</code> in <code>helm-cli ls</code> output.</li>
+  <li>Any change to how real entries are stored, sorted or watched.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Size</th></tr>
+  <tr><td>1. Pin the exclusions</td><td>Record the decisions, list every place that reads rows, write failing tests for all of them first</td><td>3 tasks</td></tr>
+  <tr><td>2. Core</td><td>Per-provider "has a parent", the pinned row, item counts and position conversion, selection/operation/find exclusions</td><td>5 tasks</td></tr>
+  <tr><td>3. Wire and panes</td><td>New flags on the wire, desktop pane rendering and activation, footer totals, terminal pane, <code>helm-cli</code></td><td>6 tasks</td></tr>
+  <tr><td>4. Acceptance</td><td>Test suites, the real app on disk/archive/network, every excluded operation tried for real, comparison with the reference images, review and archive</td><td>5 tasks</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

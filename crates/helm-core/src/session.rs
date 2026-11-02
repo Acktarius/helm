@@ -272,6 +272,7 @@ fn row_from(row_ref: crate::listing::RowRef<'_>) -> Row {
         // Nor of the owned Cut offer, which is the workspace's, not the
         // session's — `Workspace::query_list_window` decorates it.
         pending_cut: false,
+        is_parent: false,
         // The object token needs the slot stamp, which this path does not
         // hold; `ListingSession::query_window_with_ids` decorates it, exactly
         // as `Tab::query_window` decorates selection.

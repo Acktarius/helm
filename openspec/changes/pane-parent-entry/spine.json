@@ -1,0 +1,42 @@
+{
+  "change": "pane-parent-entry",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "listing-engine: active view pins a parent entry at view index 0 for directories nav.parent can leave; total counts content; has_parent_entry on the window",
+      "library": "PENDING group 2 (crates/helm-core view/session/tab window path)",
+      "runtimeOwner": "Workspace::query_list_window behind Query::ListWindow",
+      "writes": "WindowResult.rows[0] with Row.is_parent=true, WindowResult.has_parent_entry",
+      "reads": "Tab path + mount table (same predicate as Workspace::parent)",
+      "uiConsumer": "Desktop FilePanel, helm-tui pane, helm-cli workspace window query",
+      "evidence": "PENDING: crates/helm-core/tests/parent_entry_view.rs green"
+    },
+    {
+      "capability": "file-panel/helm-tui: activating the parent entry performs nav.parent; cursor rests on it; entering a folder lands on it",
+      "library": "PENDING group 2 (workspace activate/cursor)",
+      "runtimeOwner": "file.activate / cursor.* commands through the command gateway",
+      "writes": "Tab path (navigation), cursor position",
+      "reads": "Window view index",
+      "uiConsumer": "Desktop row Enter/double-click, TUI Enter",
+      "evidence": "PENDING: parent_entry_view.rs activation/cursor tests; desktop + TUI acceptance"
+    },
+    {
+      "capability": "file-panel: the parent entry is never a target (selection, totals, file operations, drag, find)",
+      "library": "PENDING group 2 (selection + operation target resolution)",
+      "runtimeOwner": "select.* commands, file.* operation target resolution, find session windows",
+      "writes": "Selection set, queued jobs (none for the parent entry)",
+      "reads": "Row.is_parent / view index conversion",
+      "uiConsumer": "Desktop footer totals and checkbox, TUI marks/footer",
+      "evidence": "PENDING: crates/helm-core/tests/parent_entry_exclusions.rs green"
+    },
+    {
+      "capability": "helm-cli-ls: ls/sort/filter output stays content-only; workspace window query reports the flag",
+      "library": "PENDING 3.6 (apps/helm-cli)",
+      "runtimeOwner": "helm-cli ls/sort/filter and workspace query window",
+      "writes": "CLI stdout",
+      "reads": "WindowResult rows and has_parent_entry",
+      "uiConsumer": "Scripts / CLI users",
+      "evidence": "PENDING: helm-cli tests for 3.6"
+    }
+  ]
+}

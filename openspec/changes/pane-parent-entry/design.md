@@ -17,8 +17,8 @@ other row; one place that decides it exists; no consumer matching on the literal
 name `".."`.
 
 **Non-Goals.** Changing `nav.parent`, its chord, or the toolbar's Up button. A
-parent entry in `helm-cli-ls` or the TUI unless they ask for it. Any change to
-how the listing table stores or sorts real entries.
+parent entry in `helm-cli ls` output (the TUI does render it; see Resolved
+Question 8). Any change to how the listing table stores or sorts real entries.
 
 ## Decisions
 
@@ -81,11 +81,42 @@ Additive: a new flag on `Row` defaulting false, and a view that emits one extra
 row for non-root directories. No persisted state, no keymap change, no settings
 migration. Rollback is removing the view's emission; nothing on disk records it.
 
-## Open Questions
+## Resolved Questions
 
-- Does the entry appear in `helm-cli-ls` and `helm-tui`, or is it a desktop pane
-  affordance only? Decide before implementation; the answer changes whose
-  snapshot tests move.
-- What does the entry show in the Ext, Size and Modified columns? The reference
-  draws them empty. Confirm empty rather than `—`, which is what a real
-  directory with no computed size shows, so the two do not read alike.
+Answered by the user on 2026-11-02, before implementation (task 1.1).
+
+8. **Who renders it.** Both interactive panes render the entry: the desktop
+   `FilePanel` and the `helm-tui` pane. That gives Total Commander parity, and
+   both read the same core view. `helm-cli ls` (and its `sort`/`filter`
+   subcommands) keeps printing content only, so script output is unchanged; it
+   filters by the flag, never by name. Headless workspace scripts that read a
+   tab window (`query window` and similar) see the entry with its flag, exactly
+   as the desktop does, because they exercise the same contract.
+
+9. **What its cells show.** The Ext, Size and Modified cells are **empty**, as
+   the daylight and night references draw them. They are not `—`, which is what a
+   real directory with no computed size shows, so the two do not read alike. The
+   TUI follows the same rule.
+
+10. **How a consumer learns the view length.** Because `total` counts content
+    only (Decision 5), `WindowResult` gains `has_parent_entry: bool`
+    (`#[serde(default)]`, false). It is true when view index 0 is the pinned
+    parent entry. The view length a virtualizer must size for is
+    `total + has_parent_entry as u64`. Every other index on the wire (window
+    `offset`, `cursor_index`, range endpoints, reveal targets) is a **view
+    index**, counting the parent entry. This is not a sibling row: the rows
+    stay one homogeneous `Row` array, and the flag only describes the view's
+    shape. Core converts view index ↔ content index in one place.
+
+11. **Where the cursor lands on entering a folder.** On the parent entry, as
+    Total Commander does (user, 2026-11-02). The existing "first row" landing
+    after entering a directory means view index 0, so in a non-root directory it
+    is the parent entry, and in a root it is the first content row. Going up
+    still lands on the directory just left (by name), unchanged.
+
+12. **When the entry exists.** It exists exactly when `nav.parent` would
+    navigate somewhere. One core predicate answers both, so the row can never
+    disagree with the command it performs. The predicate resolves through the
+    mount table and provider routes, not by matching path text. For example, an
+    archive's root has a parent, the folder holding the archive, because
+    `nav.parent` leaves the archive from there.

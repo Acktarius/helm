@@ -1618,6 +1618,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             },
             stamp: 1,

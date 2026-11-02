@@ -8525,6 +8525,7 @@ fn newest_file_bench_rows(entries: usize) -> (Vec<helm_api::Row>, Option<String>
                 mtime,
                 selected: false,
                 pending_cut: false,
+                is_parent: false,
                 entry_token: None,
             }
         })
@@ -13434,6 +13435,7 @@ mod tests {
                 cursor_index: None,
                 complete: matches!(phase, EnumerationPhase::Complete | EnumerationPhase::Failed),
                 enumeration_phase: phase,
+                has_parent_entry: false,
                 listing_error: error,
             }
         }

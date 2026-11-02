@@ -227,6 +227,7 @@ impl FindHit {
             // A find hit is not a row of any tab's own listing, so no owned
             // Cut offer can name it — see `Row::pending_cut`.
             pending_cut: false,
+            is_parent: false,
             // Nor a row of any enumeration the rename token identifies: a find
             // hit's name is a full path and its listing slot is not one an
             // inline rename draft can be captured from.
@@ -1016,6 +1017,7 @@ impl FindSession {
             cursor_index: None,
             complete: self.is_complete(),
             enumeration_phase: api_phase,
+            has_parent_entry: false,
             listing_error,
         }
     }

@@ -21,3 +21,20 @@ other wire change.
 #### Scenario: The addition is snapshot-guarded
 - **WHEN** the schema snapshot is regenerated
 - **THEN** the new field appears in the recorded snapshot and the guard fails on an unrecorded change
+
+### Requirement: The window reports whether it leads with the parent entry
+`WindowResult` SHALL carry a boolean `has_parent_entry`, defaulting to false,
+that is true exactly when view index 0 of the window's view is the pinned
+parent entry. Because `total` counts content entries only, the view length a
+consumer sizes for SHALL be `total` plus one when `has_parent_entry` is true.
+Every other index the window contract carries — the requested offset,
+`cursor_index`, range endpoints and reveal targets — SHALL be a view index that
+counts the parent entry. Find-results windows SHALL always report false.
+
+#### Scenario: A non-root window reports the extra row
+- **WHEN** a window is read over a non-root directory containing nine entries
+- **THEN** `has_parent_entry` is true, `total` is nine, and a window starting at offset zero returns the parent entry followed by the content rows
+
+#### Scenario: Root and find windows report none
+- **WHEN** a window is read over a provider root, or over a find session's results
+- **THEN** `has_parent_entry` is false and no row reports the parent-entry flag

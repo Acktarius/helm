@@ -51,7 +51,13 @@ None.
   treatment, activates it as a navigation rather than a file operation, and
   keeps it out of selection, totals and operation targets.
 - `frontend-api`: `Row` carries the flag that distinguishes the parent entry, so
-  no consumer identifies it by name.
+  no consumer identifies it by name, and `WindowResult` reports whether its view
+  leads with the entry, so the view length is known without counting it as
+  content.
+- `helm-tui`: the terminal pane renders and activates the entry the same way,
+  and keeps it out of marks, totals and operation targets.
+- `helm-cli-ls`: `ls` output stays content-only; workspace window queries
+  report the entry with its flag.
 
 ## Impact
 
