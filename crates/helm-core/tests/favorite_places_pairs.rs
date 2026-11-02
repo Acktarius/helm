@@ -670,7 +670,7 @@ fn pair_remote_side_failing_after_acceptance_keeps_its_recovery_tab_and_retry_re
         .into_iter()
         .map(|row| row.name)
         .collect();
-    assert_eq!(rows, ["remote-marker"]);
+    assert_eq!(rows, ["..", "remote-marker"]);
     assert_eq!(
         pane_state(&fx.ws, PaneSide::Left),
         left_before,
@@ -777,7 +777,7 @@ fn pair_remote_side_reaches_its_deep_folder_through_the_shared_coordinator() {
         .into_iter()
         .map(|row| row.name)
         .collect();
-    assert_eq!(rows, ["remote-marker"]);
+    assert_eq!(rows, ["..", "remote-marker"]);
     assert_eq!(fx.ws.column(PaneSide::Left).active().id(), left_tab);
     assert_eq!(
         fx.ws.active_side(),

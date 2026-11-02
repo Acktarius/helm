@@ -3638,7 +3638,12 @@ mod dispatch_tests {
             .collect();
         assert_eq!(
             default_names,
-            vec!["aaa_smallest.txt", "mmm_medium.txt", "zzz_largest.txt"],
+            vec![
+                "..",
+                "aaa_smallest.txt",
+                "mmm_medium.txt",
+                "zzz_largest.txt"
+            ],
             "test fixture assumption broken: unexpected default order"
         );
 
@@ -3664,7 +3669,12 @@ mod dispatch_tests {
         let names: Vec<&str> = window.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["zzz_largest.txt", "mmm_medium.txt", "aaa_smallest.txt"],
+            vec![
+                "..",
+                "zzz_largest.txt",
+                "mmm_medium.txt",
+                "aaa_smallest.txt"
+            ],
             "SetSort must actually re-order the active tab's live view, not no-op"
         );
         assert_eq!(window.total, 3);
@@ -3706,7 +3716,7 @@ mod dispatch_tests {
         );
         assert_eq!(
             window.rows.into_iter().map(|r| r.name).collect::<Vec<_>>(),
-            vec!["matching.txt"]
+            vec!["..", "matching.txt"]
         );
 
         // Empty pattern clears the filter (engine semantic, documented at
@@ -3922,7 +3932,7 @@ mod dispatch_tests {
         );
         assert_eq!(
             window.rows.into_iter().map(|r| r.name).collect::<Vec<_>>(),
-            vec!["only.txt"],
+            vec!["..", "only.txt"],
             "Navigate must really move the tab, not merely report success"
         );
     }
@@ -4013,7 +4023,12 @@ mod dispatch_tests {
             )
             .expect("initial window query"),
         );
-        let visible_names: Vec<&str> = initial.rows.iter().map(|row| row.name.as_str()).collect();
+        let visible_names: Vec<&str> = initial
+            .rows
+            .iter()
+            .filter(|row| !row.is_parent)
+            .map(|row| row.name.as_str())
+            .collect();
         assert_eq!(
             visible_names, fixture_names,
             "fixture order must be established by the fresh listing query"
@@ -4101,7 +4116,10 @@ mod dispatch_tests {
             .filter(|row| row.selected)
             .map(|row| row.name.as_str())
             .collect();
-        let expected_range = &fixture_names[anchor_index..=target_index];
+        let expected_range: Vec<&str> = initial.rows[anchor_index..=target_index]
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect();
         assert_eq!(ranged_names, expected_range);
         let ranged_cursor = ranged
             .cursor_index
@@ -4211,7 +4229,7 @@ mod dispatch_tests {
                 .into_iter()
                 .map(|r| r.name)
                 .collect::<Vec<_>>(),
-            vec!["only-in-left.txt"]
+            vec!["..", "only-in-left.txt"]
         );
 
         let right_window = expect_window(
@@ -4229,7 +4247,7 @@ mod dispatch_tests {
                 .into_iter()
                 .map(|r| r.name)
                 .collect::<Vec<_>>(),
-            vec!["only-in-right.txt"],
+            vec!["..", "only-in-right.txt"],
             "querying the right (inactive) tab must return ITS rows, not the active tab's"
         );
     }
@@ -4294,13 +4312,14 @@ mod dispatch_tests {
             )
             .expect("query must succeed"),
         );
-        assert_eq!(window.cursor_index, Some(1));
-        assert!(window.rows[0].name == "aaa.txt" && !window.rows[0].selected);
+        assert_eq!(window.cursor_index, Some(2));
+        assert!(window.rows[0].is_parent && !window.rows[0].selected);
+        assert!(window.rows[1].name == "aaa.txt" && !window.rows[1].selected);
         assert!(
-            window.rows[1].name == "bbb.txt" && window.rows[1].selected,
+            window.rows[2].name == "bbb.txt" && window.rows[2].selected,
             "bbb.txt must report selected = true"
         );
-        assert!(window.rows[2].name == "ccc.txt" && !window.rows[2].selected);
+        assert!(window.rows[3].name == "ccc.txt" && !window.rows[3].selected);
     }
 
     /// The wiring the navigation cursor landings depend on: `nav.parent`'s
@@ -4340,8 +4359,8 @@ mod dispatch_tests {
         );
         assert_eq!(
             window.cursor_index,
-            Some(1),
-            "the polled window must already carry the landing on `beta` (alpha=0, beta=1)"
+            Some(2),
+            "the polled window must already carry the landing on `beta` (parent=0, alpha=1, beta=2)"
         );
     }
 
@@ -5473,7 +5492,17 @@ mod dispatch_tests {
                 args: serde_json::Value::Null,
             },
         )
-        .expect("cursor.down must succeed");
+        .expect("cursor.down onto the parent entry");
+        handle_command(
+            &mut ws,
+            &registry,
+            Command::Execute {
+                binding_chord: None,
+                id: "cursor.down".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .expect("cursor.down onto the first file");
 
         let mut expected = vp("/a");
         expected.push(helm_vfs::VfsName::from("one.txt"));
@@ -7275,7 +7304,7 @@ mod dispatch_tests {
         );
         assert_eq!(
             window.rows.into_iter().map(|r| r.name).collect::<Vec<_>>(),
-            vec!["keep.txt"],
+            vec!["..", "keep.txt"],
             "row names specifically — data a dropped event never carried in the first place"
         );
     }
@@ -8444,7 +8473,7 @@ mod dispatch_tests {
             Command::Execute {
                 binding_chord: None,
                 id: "cursor.to".into(),
-                args: serde_json::json!({ "index": 0 }),
+                args: serde_json::json!({ "index": 1 }),
             },
         )
         .expect("cursor.to");

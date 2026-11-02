@@ -761,7 +761,16 @@ fn transfer_validation_raw_source_names_do_not_turn_into_lossy_decoys() {
         .position(|e| e.name.as_os_str() == raw.as_os_str())
         .expect("raw identity exists");
     // Both display names collide; stable listing order follows fixture order.
-    ws.cursor_to(raw_index as u64).expect("choose raw source");
+    let parent = u64::from(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .query_window(0, 1)
+            .has_parent_entry,
+    );
+    ws.cursor_to(raw_index as u64 + parent)
+        .expect("choose raw source");
     let d = draft(&mut ws);
     assert_eq!(d["total_bytes"], entries[raw_index].metadata.size);
     assert_eq!(

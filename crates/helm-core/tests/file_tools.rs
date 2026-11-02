@@ -108,9 +108,14 @@ fn command(ws: &mut Workspace, value: Value) -> Value {
 fn prepare(ws: &mut Workspace, purpose: &str) -> u64 {
     let w = window(ws);
     let tab = ws.column(PaneSide::Left).active().id();
+    let content = w
+        .rows
+        .iter()
+        .position(|row| !row.is_parent)
+        .expect("a content row");
     let response = command(
         ws,
-        json!({"PrepareFileTool":{"source":{"source_id":w.source_id,"generation":w.generation,"pane":"left","tab":tab,"fallback_index":0},"purpose":purpose}}),
+        json!({"PrepareFileTool":{"source":{"source_id":w.source_id,"generation":w.generation,"pane":"left","tab":tab,"fallback_index":content},"purpose":purpose}}),
     );
     response["FileToolStarted"]["request_id"].as_u64().unwrap()
 }

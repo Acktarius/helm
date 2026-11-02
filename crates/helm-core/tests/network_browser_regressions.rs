@@ -229,6 +229,9 @@ impl Panes {
         panes.wait(PaneSide::Left);
         panes.wait(PaneSide::Right);
         panes.exec("cursor.first", json!(null)).expect("cursor");
+        panes
+            .exec("cursor.down", json!(null))
+            .expect("first content row");
         panes.exec("select.toggle", json!(null)).expect("select");
         assert_eq!(
             panes.marks().len(),

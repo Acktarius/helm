@@ -57,7 +57,9 @@ impl Workspace {
         }
         let id = self.alloc_tab_id();
         self.bus.spawn_pump(side, id, session.events());
+        let has_parent = super::navigation::parent_target_of(&self.mounts, &path).is_some();
         let mut tab = Tab::new(id, path, session);
+        tab.set_has_parent(has_parent);
         if let helm_api::PaneRoute::File { remote, .. } = route {
             tab.set_remote_identity(remote);
         }

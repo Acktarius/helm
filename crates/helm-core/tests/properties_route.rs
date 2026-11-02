@@ -352,7 +352,11 @@ fn more_items_than_the_platform_bound_fall_back_instead_of_opening_windows() {
     }
     let mut h = Harness::local(root.path());
     let window = h.window();
-    assert_eq!(window.rows.len(), MAX_ITEMS + 1);
+    assert_eq!(window.total, (MAX_ITEMS + 1) as u64);
+    assert_eq!(
+        window.rows.len() as u64,
+        window.total + u64::from(window.has_parent_entry)
+    );
     h.exec("select.all");
 
     let route = h.route();
@@ -371,6 +375,7 @@ fn the_cursor_alone_still_routes_when_nothing_is_selected() {
     let mut h = Harness::local(root.path());
     h.window();
     h.exec("cursor.first");
+    h.exec("cursor.down");
 
     let route = h.route();
 

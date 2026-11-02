@@ -116,7 +116,7 @@ fn blocked(asynchronous: bool) {
         pane: helm_api::PaneSide::Left,
         tab: tab.id(),
         generation: window.generation,
-        fallback_index: Some(0),
+        fallback_index: Some(1),
     };
     state.with_workspace(|ws, _, _| *ws = workspace);
     provider.reads.store(0, Ordering::SeqCst);

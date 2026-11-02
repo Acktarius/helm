@@ -370,12 +370,16 @@ fn size_desc(files: &[Spec], dirs: &[&str], filter: Option<&str>, hidden: bool) 
         .filter(|(name, _, is_hidden)| (hidden || !is_hidden) && passes(name))
         .collect();
     rows.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    dirs.iter()
+    let mut names: Vec<String> = dirs
+        .iter()
         .copied()
         .filter(|name| passes(name))
         .chain(rows.into_iter().map(|(name, _, _)| *name))
         .map(str::to_owned)
-        .collect()
+        .collect();
+    // The parent entry stays pinned at view index 0, including under a filter.
+    names.insert(0, "..".to_owned());
+    names
 }
 
 /// The subfolders of a fixture folder.
@@ -739,6 +743,7 @@ fn reactivating_in_place_reapplies_the_preset_and_keeps_marks_and_history() {
         .set_sort(SortKey::Name, SortDirection::Desc)
         .expect("sort");
     fx.ws.cursor_first().expect("cursor");
+    fx.ws.cursor_down().expect("first content row");
     for _ in 0..2 {
         fx.ws.toggle_selection().expect("mark and advance");
     }
@@ -829,6 +834,7 @@ fn reused_pair_and_group_tabs_reapply_their_presets_in_place() {
         .set_sort(SortKey::Name, SortDirection::Asc)
         .expect("sort");
     fx.ws.cursor_first().expect("cursor");
+    fx.ws.cursor_down().expect("first content row");
     fx.ws.toggle_selection().expect("mark");
     let reused = fx.ws.column(PaneSide::Left).active().id();
     let first = fx.ws.column(PaneSide::Left).tabs()[0].id();
@@ -1199,5 +1205,5 @@ fn a_remote_side_applies_its_preset_when_it_arrives() {
     let view = view_of_tab(&fx.ws, tab);
     let mut rows = view.rows.clone();
     rows.sort();
-    assert_eq!(rows, ["a.log", "b.log"], "the filter hides d.txt");
+    assert_eq!(rows, ["..", "a.log", "b.log"], "the filter hides d.txt");
 }

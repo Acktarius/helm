@@ -91,6 +91,7 @@ fn engine_default_names(files: &[Spec]) -> Vec<String> {
         .map(|(name, _, _)| (*name).to_owned())
         .collect();
     names.sort_by_key(|name| name.to_lowercase());
+    names.insert(0, "..".to_owned());
     names
 }
 
@@ -355,12 +356,11 @@ fn restore_reapplies_saved_sort_and_hidden_but_not_the_filter() {
         })
         .collect();
     expected.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    let mut names: Vec<String> = expected.iter().map(|(n, _)| (*n).to_owned()).collect();
+    names.insert(0, "..".to_owned());
     assert_eq!(
         row_names(&restored, PaneSide::Left),
-        expected
-            .iter()
-            .map(|(n, _)| (*n).to_owned())
-            .collect::<Vec<_>>(),
+        names,
         "every file listed, hidden one included, in the saved size-descending order"
     );
     // The other tab was saved at defaults and stays there.
@@ -405,6 +405,7 @@ fn places(vfs: &Arc<FakeVfs>, settings: Option<SettingsStore>) -> Places {
 fn mark_first_entry(ws: &mut Workspace, side: PaneSide) {
     ws.set_active_side(side);
     ws.cursor_first().expect("cursor");
+    ws.cursor_down().expect("first content row");
     ws.toggle_selection().expect("mark");
 }
 
@@ -627,6 +628,11 @@ fn preset_arrival_overrides_configured_defaults_in_the_first_window() {
         .filter(|(name, _, _)| name.contains("log"))
         .collect();
     expected.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    let mut names: Vec<String> = expected
+        .iter()
+        .map(|(name, _, _)| (*name).to_owned())
+        .collect();
+    names.insert(0, "..".to_owned());
     let session = ws
         .column(PaneSide::Left)
         .active()
@@ -636,13 +642,7 @@ fn preset_arrival_overrides_configured_defaults_in_the_first_window() {
     assert_eq!(session.sort(), (SortKey::Size, SortDirection::Desc));
     assert_eq!(session.filter().as_deref(), Some("log"));
     assert!(session.show_hidden());
-    assert_eq!(
-        row_names(&ws, PaneSide::Left),
-        expected
-            .iter()
-            .map(|(name, _, _)| (*name).to_owned())
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(row_names(&ws, PaneSide::Left), names);
 }
 
 /// Task 3.4. `newest-file` puts the cursor on the visible file with the latest

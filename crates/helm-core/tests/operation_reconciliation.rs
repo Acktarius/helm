@@ -34,9 +34,8 @@ use helm_api::{
     PaneSide, Query, QueryResult, VPathRepr, WindowResult,
 };
 use helm_core::{
-    build_registry, default_keymap, handle_command, handle_query, is_synthetic_parent,
-    CursorReconciliation, EntryId, Keymap, OperationReconciliation, ReconciliationOutcome,
-    Registry, Workspace,
+    build_registry, default_keymap, handle_command, handle_query, CursorReconciliation, EntryId,
+    Keymap, OperationReconciliation, ReconciliationOutcome, Registry, Workspace,
 };
 use helm_testkit::{FakeVfs, WatchScript};
 use helm_vfs::{ListOptions, MountTable, VPath, VfsError, VfsProvider};
@@ -295,6 +294,39 @@ impl Wire {
     /// Names in the source pane's current view order, without polling.
     fn view_names(&self) -> Vec<String> {
         self.peek().rows.into_iter().map(|row| row.name).collect()
+    }
+
+    /// Content names in view order. The parent entry is not a file the
+    /// fixture created.
+    fn content_names(&self) -> Vec<String> {
+        self.peek()
+            .rows
+            .into_iter()
+            .filter(|row| !row.is_parent)
+            .map(|row| row.name)
+            .collect()
+    }
+
+    /// A workspace whose left pane is the namespace root, so the view has
+    /// no parent entry.
+    fn plain_root(vfs: &Arc<FakeVfs>) -> Self {
+        let ws = Workspace::new(
+            mounts(Arc::clone(vfs) as Arc<dyn VfsProvider + Send + Sync>),
+            vp("/"),
+            vp("/"),
+        )
+        .expect("workspace must open");
+        let mut wire = Self {
+            ws,
+            registry: build_registry().expect("registry must build"),
+            keymap: default_keymap().expect("shipped default keymap must load"),
+        };
+        let engine = helm_ops::Engine::new(
+            Arc::clone(vfs) as Arc<dyn VfsProvider + Send + Sync>,
+            wire.ws.job_event_sink(),
+        );
+        wire.ws.attach_engine(Arc::new(engine));
+        wire
     }
 
     /// The source pane's cursor id, exactly as the tab holds it — including
@@ -1444,7 +1476,7 @@ fn a_removed_current_row_lands_the_cursor_on_the_survivor_at_its_former_position
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let removed = order[2].clone();
     let survivor = order[3].clone();
     let next_down = order[4].clone();
@@ -1492,7 +1524,7 @@ fn moving_a_block_out_from_under_the_cursor_lands_on_the_first_survivor_after_it
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let block: Vec<String> = order[1..4].to_vec();
     let nearest = order[4].clone();
     let further = order[5].clone();
@@ -1544,7 +1576,7 @@ fn moving_out_the_tail_the_cursor_sat_in_leaves_the_last_surviving_row_current()
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let tail: Vec<String> = order[all.len() - 2..].to_vec();
     let last_survivor = order[all.len() - 3].clone();
 
@@ -1564,7 +1596,10 @@ fn moving_out_the_tail_the_cursor_sat_in_leaves_the_last_surviving_row_current()
         Some(last_survivor.as_str()),
         "the tail is gone, so the preceding survivor becomes current"
     );
-    assert_eq!(window.cursor_index, Some(window.total - 1));
+    assert_eq!(
+        window.cursor_index,
+        Some(window.total + u64::from(window.has_parent_entry) - 1)
+    );
 
     wire.cursor_down();
     assert_eq!(
@@ -1579,27 +1614,40 @@ fn moving_out_the_tail_the_cursor_sat_in_leaves_the_last_surviving_row_current()
 /// pane.
 #[test]
 fn emptying_a_root_without_a_parent_row_leaves_no_cursor_and_keeps_the_pane_focused() {
-    let all = ["only.txt"];
-    let vfs = tree(&all);
-    let script = vfs.watch_script(&vp(SOURCE_DIR));
-    let mut wire = Wire::plain(&vfs);
-    wire.settle(all.len());
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/only.txt", payload(0))
+            .build(),
+    );
+    let script = vfs.watch_script(&vp("/"));
+    let mut wire = Wire::plain_root(&vfs);
+    wire.settle(1);
+    let before = wire.peek();
     assert!(
-        !wire
-            .view_names()
-            .iter()
-            .any(|name| is_synthetic_parent(name, None)),
-        "this fixture is the no-parent-row case"
+        !before.has_parent_entry && before.rows.iter().all(|row| !row.is_parent),
+        "a namespace root has no parent row"
     );
 
-    let only = wire.view_names()[0].clone();
+    let only = wire.content_names()[0].clone();
     wire.mark(&only);
     let side_before = wire.ws.active_side();
     let tab_before = wire.ws.column(side_before).active().id();
 
-    let job = wire.delete(&[&only]);
+    let job = wire.submit(
+        JobSubmission::Delete {
+            targets: vec![rp("/only.txt")],
+            recursive: false,
+        },
+        ConflictPolicy::Fail,
+    );
     assert_eq!(wire.wait_terminal(job), JobState::Completed);
-    wire.watch_removed(&script, &only);
+    script.emit(helm_vfs::WatchEvent {
+        path: vp("/only.txt"),
+        kind: helm_vfs::WatchEventKind::Deleted,
+    });
+    until("only.txt to leave the listing", || {
+        !wire.peek().rows.iter().any(|row| row.name == "only.txt")
+    });
 
     let window = wire.poll();
     assert_eq!(window.total, 0, "the fixture must really be empty now");
@@ -1624,10 +1672,11 @@ fn emptying_a_root_without_a_parent_row_leaves_no_cursor_and_keeps_the_pane_focu
     );
 }
 
-/// A listing that still has its synthetic parent row is NOT empty: `..` is a
-/// valid last resort for the cursor once every real row has gone.
+/// A stored entry named `..` is content. The real parent entry is the row
+/// whose flag is set, and it stays at view index 0 when the other content
+/// goes. The cursor lands on the stored entry, which is a real row.
 #[test]
-fn a_synthetic_parent_row_is_a_valid_last_resort_for_the_cursor() {
+fn a_stored_dotdot_entry_is_content_and_the_flag_marks_the_parent() {
     let vfs = Arc::new(
         FakeVfs::builder()
             .dir(SOURCE_DIR)
@@ -1640,31 +1689,42 @@ fn a_synthetic_parent_row_is_a_valid_last_resort_for_the_cursor() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(2);
 
-    let order = wire.view_names();
-    let parent = order
-        .iter()
-        .find(|name| is_synthetic_parent(name, None))
-        .cloned()
-        .expect("the fixture must list a synthetic parent row");
-    let only = order
-        .iter()
-        .find(|name| !is_synthetic_parent(name, None))
-        .cloned()
-        .expect("the fixture must list one real row");
+    let before = wire.peek();
+    assert!(
+        before.has_parent_entry
+            && before
+                .rows
+                .first()
+                .is_some_and(|row| row.is_parent && row.name == ".."),
+        "the real parent entry leads the view"
+    );
+    assert!(
+        before
+            .rows
+            .iter()
+            .any(|row| row.name == ".." && !row.is_parent),
+        "a stored entry named .. is content"
+    );
 
-    wire.mark(&only);
-    let job = wire.delete(&[&only]);
+    wire.mark("only.txt");
+    let job = wire.delete(&["only.txt"]);
     assert_eq!(wire.wait_terminal(job), JobState::Completed);
-    wire.watch_removed(&script, &only);
+    wire.watch_removed(&script, "only.txt");
 
     let window = wire.poll();
-    assert_eq!(window.total, 1, "only the parent row is left");
+    assert_eq!(window.total, 1, "the stored .. entry remains content");
+    assert!(window.rows[0].is_parent && window.rows[0].name == "..");
+    let stored = window
+        .rows
+        .iter()
+        .position(|row| row.name == ".." && !row.is_parent)
+        .expect("stored .. stays a content row");
     assert_eq!(
-        wire.cursor_name().as_deref(),
-        Some(parent.as_str()),
-        "the parent row is a valid cursor when it is the only row left"
+        window.cursor_index,
+        Some(stored as u64),
+        "the cursor lands on the stored content row, not the flagged parent"
     );
-    assert_eq!(window.cursor_index, Some(0));
+    assert!(!window.rows[stored].is_parent);
 }
 
 /// Rename follows the destination the job confirmed into its new sort
@@ -1679,7 +1739,7 @@ fn a_confirmed_rename_carries_the_cursor_into_its_new_sort_position() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let subject = order[0].clone();
     wire.cursor_to(&subject);
     let former = wire.index_of(&subject);
@@ -1738,7 +1798,7 @@ fn a_completion_that_arrives_before_the_watch_event_still_lands_the_cursor() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let removed = order[1].clone();
     let survivor = order[2].clone();
 
@@ -1776,7 +1836,7 @@ fn a_watch_removal_that_lands_before_the_completion_still_lands_the_cursor() {
     let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let removed = order[1].clone();
     let survivor = order[2].clone();
 
@@ -1809,7 +1869,7 @@ fn a_cursor_the_user_moved_while_the_job_ran_is_not_moved_by_its_completion() {
     let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let removed = order[1].clone();
     let chosen = order[3].clone();
 
@@ -1847,7 +1907,7 @@ fn re_sorting_while_the_job_runs_leaves_the_cursor_where_the_user_left_it() {
     let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
     wire.settle(all.len());
 
-    let removed = wire.view_names()[1].clone();
+    let removed = wire.content_names()[1].clone();
     wire.mark(&removed);
     let untouched = wire.cursor_id();
     assert!(untouched.is_some(), "the fixture must start with a cursor");
@@ -1886,7 +1946,7 @@ fn filtering_while_the_job_runs_leaves_the_cursor_where_the_user_left_it() {
     let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
     wire.settle(all.len());
 
-    let removed = wire.view_names()[1].clone();
+    let removed = wire.content_names()[1].clone();
     wire.mark(&removed);
     let untouched = wire.cursor_id();
 
@@ -1923,7 +1983,7 @@ fn a_tab_that_navigated_away_while_the_job_ran_is_not_pulled_back() {
     let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
     wire.settle(all.len());
 
-    let removed = wire.view_names()[1].clone();
+    let removed = wire.content_names()[1].clone();
     wire.mark(&removed);
     let job = wire.move_out(&[&removed]);
     until("the job to start running", || gate.arrivals() >= 1);
@@ -1966,7 +2026,7 @@ fn a_tab_that_navigated_away_while_the_job_ran_is_not_pulled_back() {
         "completion must leave the tab where the user navigated it"
     );
     assert!(
-        !wire.view_names().is_empty(),
+        !wire.content_names().is_empty(),
         "the fixture's new directory has rows for a stray cursor to land on"
     );
     assert_eq!(
@@ -1988,7 +2048,7 @@ fn reconciling_a_background_tab_moves_no_pane_or_tab_focus() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let removed = order[1].clone();
     let survivor = order[2].clone();
     wire.mark(&removed);
@@ -2044,7 +2104,7 @@ fn a_rescan_between_submission_and_completion_never_reapplies_an_old_epoch_curso
     let mut wire = Wire::open(&vfs, StagedProvider::gated(&vfs, &gate));
     wire.settle(all.len());
 
-    let removed = wire.view_names()[1].clone();
+    let removed = wire.content_names()[1].clone();
     wire.mark(&removed);
     let job = wire.move_out(&[&removed]);
     until("the job to start running", || gate.arrivals() >= 1);
@@ -2112,7 +2172,7 @@ fn a_recycled_entry_id_is_not_mistaken_for_the_row_the_cursor_was_on() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let removed = order[0].clone();
     let survivor = order[1].clone();
     let renamed = order[3].clone();
@@ -2279,7 +2339,7 @@ fn the_report_says_which_cursor_rule_applied() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let first = order[0].clone();
     let bystander = order[3].clone();
 
@@ -2300,7 +2360,7 @@ fn the_report_says_which_cursor_rule_applied() {
     );
 
     // Now the cursor's own row goes, with the listing already caught up.
-    let remaining = wire.view_names();
+    let remaining = wire.content_names();
     let subject = remaining[0].clone();
     let survivor = remaining[1].clone();
     wire.mark(&subject);
@@ -2331,7 +2391,7 @@ fn a_followed_rename_is_reported_as_its_own_cursor_rule() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let subject = wire.view_names()[0].clone();
+    let subject = wire.content_names()[0].clone();
     wire.cursor_to(&subject);
     let job = wire.submit(
         JobSubmission::Rename {
@@ -2360,8 +2420,8 @@ fn a_landing_the_listing_has_not_caught_up_with_is_reported_as_waiting() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let subject = wire.view_names()[0].clone();
-    let survivor = wire.view_names()[1].clone();
+    let subject = wire.content_names()[0].clone();
+    let survivor = wire.content_names()[1].clone();
     wire.mark(&subject);
     wire.cursor_to(&subject);
     let job = wire.delete(&[&subject]);
@@ -2399,7 +2459,7 @@ fn a_completed_copy_owes_the_cursor_nothing_and_leaves_the_next_operation_alone(
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let subject = order[0].clone();
     let survivor = order[1].clone();
 
@@ -2457,7 +2517,7 @@ fn a_recycled_predecessor_slot_still_counts_as_removed_before_the_cursor() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let order = wire.view_names();
+    let order = wire.content_names();
     let predecessor = order[1].clone();
     let subject = order[2].clone();
     let survivor = order[3].clone();
@@ -2515,8 +2575,8 @@ fn a_settled_landing_revises_the_report_that_said_it_was_waiting() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let subject = wire.view_names()[0].clone();
-    let survivor = wire.view_names()[1].clone();
+    let subject = wire.content_names()[0].clone();
+    let survivor = wire.content_names()[1].clone();
     wire.cursor_to(&subject);
     let job = wire.delete(&[&subject]);
     assert_eq!(wire.wait_terminal(job), JobState::Completed);
@@ -2571,8 +2631,8 @@ fn an_owed_landing_never_relabels_a_newer_completions_report() {
     let mut wire = Wire::plain(&vfs);
     wire.settle(all.len());
 
-    let subject = wire.view_names()[0].clone();
-    let survivor = wire.view_names()[1].clone();
+    let subject = wire.content_names()[0].clone();
+    let survivor = wire.content_names()[1].clone();
     wire.cursor_to(&subject);
     let delete = wire.delete(&[&subject]);
     assert_eq!(wire.wait_terminal(delete), JobState::Completed);

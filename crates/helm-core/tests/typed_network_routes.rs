@@ -385,7 +385,7 @@ fn remote_disconnect_review_rust_003_checks_later_find_roots_and_clears_local_fe
                     .iter()
                     .map(|row| row.name.as_str())
                     .collect::<Vec<_>>(),
-                ["needle.txt"]
+                ["..", "needle.txt"]
             );
         } else {
             assert_eq!(
@@ -594,6 +594,9 @@ fn browse_network_leaves_the_opposite_pane_and_unrelated_tabs_untouched() {
         .dispatch(&mut ws, "cursor.first", json!(null))
         .expect("cursor");
     registry
+        .dispatch(&mut ws, "cursor.down", json!(null))
+        .expect("first content row");
+    registry
         .dispatch(&mut ws, "select.toggle", json!(null))
         .expect("select");
     let left_file_tab = ws.column(PaneSide::Left).active().id();
@@ -614,6 +617,9 @@ fn browse_network_leaves_the_opposite_pane_and_unrelated_tabs_untouched() {
     registry
         .dispatch(&mut ws, "cursor.first", json!(null))
         .expect("cursor");
+    registry
+        .dispatch(&mut ws, "cursor.down", json!(null))
+        .expect("first content row");
     registry
         .dispatch(&mut ws, "select.toggle", json!(null))
         .expect("select");

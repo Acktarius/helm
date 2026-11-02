@@ -613,6 +613,7 @@ fn deep_rows(filter: Option<&str>, hidden: bool) -> Vec<String> {
         .map(|(name, _, _)| (*name).to_owned())
         .collect();
     rows.sort();
+    rows.insert(0, "..".to_owned());
     rows
 }
 
@@ -1384,7 +1385,7 @@ fn a_denied_group_entry_does_not_fail_its_siblings_on_the_shared_connection() {
         expected.push(helm_vfs::VfsName::from(folder));
         assert_eq!(
             listing(&fx.ws, *tab_id),
-            (expected, vec![format!("{folder}-marker")])
+            (expected, vec!["..".to_owned(), format!("{folder}-marker")])
         );
     }
     assert_eq!(opener.calls(), 1, "one OS mount call");
@@ -1419,7 +1420,7 @@ fn closing_the_leading_entry_tab_keeps_its_sibling_destinations() {
     expected.push(helm_vfs::VfsName::from("other"));
     assert_eq!(
         listing(&fx.ws, sibling_tab),
-        (expected, vec!["other-marker".to_owned()])
+        (expected, vec!["..".to_owned(), "other-marker".to_owned()])
     );
     assert_ne!(settle(&mut fx.ws, &leader).status, FolderWorkStatus::Opened);
     assert_eq!(opener.calls(), 1, "one OS mount call");
@@ -1550,10 +1551,12 @@ fn reactivating_a_streaming_side_with_another_preset_reapplies_it_and_keeps_the_
     let result = go(&mut fx.ws, json!({"id": first})).expect("first");
     let (intent, right_tab, _) = pending(&result.right.outcome);
     let deadline = Instant::now() + WAIT;
-    while !tab(&fx.ws, right_tab)
-        .file()
-        .is_ok_and(|file| !file.query_window(0, 10).rows.is_empty())
-    {
+    while !tab(&fx.ws, right_tab).file().is_ok_and(|file| {
+        file.query_window(0, 10)
+            .rows
+            .iter()
+            .any(|row| !row.is_parent)
+    }) {
         let receipt = fx.ws.folder_open_result(&intent).expect("receipt");
         assert_eq!(receipt.status, FolderWorkStatus::Pending, "{receipt:?}");
         assert!(Instant::now() < deadline, "no row landed");
@@ -1562,6 +1565,7 @@ fn reactivating_a_streaming_side_with_another_preset_reapplies_it_and_keeps_the_
     fx.ws.set_active_side(PaneSide::Right);
     assert_eq!(fx.ws.column(PaneSide::Right).active().id(), right_tab);
     fx.ws.cursor_first().expect("cursor");
+    fx.ws.cursor_down().expect("first content row");
     fx.ws.toggle_selection().expect("mark");
     let marked = |ws: &Workspace| tab(ws, right_tab).file().expect("file").selection().len();
     assert_eq!(marked(&fx.ws), 1);
@@ -1949,7 +1953,10 @@ fn folders_cancel_after_the_user_navigated_leaves_the_new_listing_alone() {
     home_gate.open();
     assert_eq!(
         listing(&fx.ws, right_tab),
-        (path("/home"), vec!["home-marker".to_owned()])
+        (
+            path("/home"),
+            vec!["..".to_owned(), "home-marker".to_owned()]
+        )
     );
     assert_eq!(
         tab(&fx.ws, right_tab)
@@ -2061,7 +2068,8 @@ fn a_recovery_retry_that_fails_again_keeps_the_preset_for_the_next_retry() {
     visible.sort_by_key(|(_, size, _)| std::cmp::Reverse(*size));
     let window = list_window(&mut fx.ws, right_tab).expect("window");
     let rows: Vec<&str> = window.rows.iter().map(|row| row.name.as_str()).collect();
-    let expected: Vec<&str> = visible.iter().map(|(name, _, _)| *name).collect();
+    let mut expected: Vec<&str> = visible.iter().map(|(name, _, _)| *name).collect();
+    expected.insert(0, "..");
     assert_eq!(rows, expected, "size descending, log only, hidden off");
     let newest = visible
         .iter()
@@ -2138,10 +2146,12 @@ fn retry_streaming(fx: &mut Fixture, id: TabId) -> Arc<Gate> {
     let gate = fx.provider.hold_listing_after_first(&deep);
     retry(fx, id);
     let deadline = Instant::now() + WAIT;
-    while !tab(&fx.ws, id)
-        .file()
-        .is_ok_and(|file| !file.query_window(0, 10).rows.is_empty())
-    {
+    while !tab(&fx.ws, id).file().is_ok_and(|file| {
+        file.query_window(0, 10)
+            .rows
+            .iter()
+            .any(|row| !row.is_parent)
+    }) {
         assert!(Instant::now() < deadline, "no row landed");
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -2256,6 +2266,7 @@ fn a_streaming_retry_reactivated_with_another_preset_keeps_the_newer_preset() {
     let gate = retry_streaming(&mut fx, right_tab);
     fx.ws.set_active_side(PaneSide::Right);
     fx.ws.cursor_first().expect("cursor");
+    fx.ws.cursor_down().expect("first content row");
     fx.ws.toggle_selection().expect("mark");
     let marked = |ws: &Workspace| tab(ws, right_tab).file().expect("file").selection().len();
     assert_eq!(marked(&fx.ws), 1);

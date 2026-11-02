@@ -24,6 +24,7 @@ mod selection;
 mod session;
 mod session_store;
 mod settings;
+mod view_shape;
 mod viewer;
 mod workspace;
 
@@ -103,6 +104,7 @@ pub use saved_search_store::{
     SCHEMA_VERSION as SAVED_SEARCHES_SCHEMA_VERSION,
 };
 pub use session::{DirectorySizeHandle, ListingSession, ListingUpdated};
+pub use view_shape::ViewShape;
 // F77 diagnosis (group 1): dev/test-only session-level size accessor — see
 // `ListingSession::diag_sizes`'s doc comment.
 #[cfg(feature = "soak-diag")]

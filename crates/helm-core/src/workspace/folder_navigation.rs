@@ -1687,7 +1687,11 @@ impl Workspace {
                         ) {
                             let id = self.alloc_tab_id();
                             self.bus.spawn_pump(capture.pane, id, session.events());
+                            let has_parent =
+                                super::navigation::parent_target_of(&self.mounts, &target)
+                                    .is_some();
                             let mut tab = Tab::new(id, target, session);
+                            tab.set_has_parent(has_parent);
                             tab.set_remote_identity(remote);
                             self.column_mut(capture.pane).push_tab(tab);
                             self.mark_session_dirty();

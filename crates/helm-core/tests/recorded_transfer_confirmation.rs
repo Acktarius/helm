@@ -916,7 +916,19 @@ fn vanished_native_recorded_leaf_keeps_parent_safety_and_normal_error_ask() {
         let source = if external {
             json!({"kind":"external","paths":[native_source]})
         } else {
-            pane_source(&ws, PaneSide::Left, 0)
+            pane_source(
+                &ws,
+                PaneSide::Left,
+                ws.column(PaneSide::Left)
+                    .active()
+                    .file()
+                    .expect("file")
+                    .query_window(0, 100)
+                    .rows
+                    .iter()
+                    .position(|row| !row.is_parent)
+                    .expect("content row") as u64,
+            )
         };
         let draft = record(&mut ws, source, "Copy", &out.display());
         std::fs::remove_file(&native_source).expect("vanished leaf");

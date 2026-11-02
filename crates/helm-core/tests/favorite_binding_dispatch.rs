@@ -203,7 +203,7 @@ fn removed_favorite_names_actual_canonical_shortcut_without_effects_and_undo_rec
             .iter()
             .map(|r| r.name.as_str())
             .collect::<Vec<_>>(),
-        ["arrived.txt"]
+        ["..", "arrived.txt"]
     );
     assert_eq!(
         ws.column(PaneSide::Left)
@@ -212,7 +212,9 @@ fn removed_favorite_names_actual_canonical_shortcut_without_effects_and_undo_rec
             .expect("left")
             .query_window(0, 10)
             .rows
-            .len(),
+            .iter()
+            .filter(|row| !row.is_parent)
+            .count(),
         0
     );
 }
@@ -280,7 +282,7 @@ fn origin_never_reresolves_a_changed_mapping_or_captures_the_pane_early() {
             .iter()
             .map(|r| r.name.as_str())
             .collect::<Vec<_>>(),
-        ["other.txt"]
+        ["..", "other.txt"]
     );
     assert_eq!(
         ws.find_tab(original_right)

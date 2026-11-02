@@ -389,7 +389,7 @@ fn commit_unrelated_revision_opens_all_modes_and_ignores_preset() {
                 .iter()
                 .map(|row| row.name.as_str())
                 .collect::<Vec<_>>(),
-            ["hit.rs"]
+            ["..", "hit.rs"]
         );
     }
 }

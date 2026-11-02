@@ -698,14 +698,6 @@ fn new_shared() -> Arc<Shared> {
     })
 }
 
-/// One atomic active-view observation for an inclusive range selection.
-pub(crate) struct RangeContext {
-    pub(crate) view_ids: Vec<EntryId>,
-    pub(crate) anchor: usize,
-    pub(crate) target: usize,
-    pub(crate) epoch: u64,
-}
-
 /// Visible ids, parent-omission flags, cursor index, and epoch for a
 /// keyboard range command, observed under one table lock.
 pub(crate) struct KeyboardRangeView {
@@ -1188,7 +1180,7 @@ impl ListingSession {
             .filter_map(|id| {
                 let row = table.get(id)?;
                 Some(crate::SelectionEntryInput {
-                    is_parent: crate::is_synthetic_parent(row.name(), None),
+                    is_parent: false,
                     in_view: in_view.contains(&id),
                     is_dir: row.is_dir(),
                     size: row.size(),
@@ -1275,9 +1267,8 @@ impl ListingSession {
                 });
             }
             let row = table.get(*id).ok_or(CoreError::NothingChosen)?;
-            if !crate::is_synthetic_parent(row.name(), None) {
-                names.push((name.clone(), row_from(row)));
-            }
+            // The parent entry is not stored, so it has no id to export.
+            names.push((name.clone(), row_from(row)));
         }
         if names.is_empty() {
             return Err(CoreError::NothingChosen);
@@ -1740,40 +1731,6 @@ impl ListingSession {
         (id, epoch, visited)
     }
 
-    /// Resolve everything `select.range_to` needs from one active-view
-    /// observation: visible ids, target, cursor anchor, bound, and epoch.
-    /// The cached cursor is eligible only when it belongs to this exact
-    /// enumeration and remains visible; otherwise the target anchors itself.
-    pub(crate) fn resolve_range_context(
-        &self,
-        index: u64,
-        cursor: Option<EntryId>,
-        cursor_epoch: u64,
-    ) -> std::result::Result<RangeContext, u64> {
-        self.run_view_resolve_interleave();
-        let table = lock_or_recover(&self.shared.table);
-        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
-        let view_ids = table.view_ids();
-        let total = view_ids.len() as u64;
-        if index >= total {
-            return Err(total);
-        }
-        let target = index as usize;
-        let anchor = if cursor_epoch == epoch {
-            cursor
-                .and_then(|id| view_ids.iter().position(|&visible| visible == id))
-                .unwrap_or(target)
-        } else {
-            target
-        };
-        Ok(RangeContext {
-            view_ids,
-            anchor,
-            target,
-            epoch,
-        })
-    }
-
     /// Resolve the active view for a keyboard range in one lock hold so a
     /// racing rescan cannot pair a stale cursor with current indices.
     pub(crate) fn resolve_keyboard_range_view(
@@ -1787,12 +1744,7 @@ impl ListingSession {
         let view_ids = table.view_ids();
         let markable = view_ids
             .iter()
-            .map(|&id| {
-                table
-                    .get(id)
-                    .map(|row| !crate::is_synthetic_parent(row.name(), None))
-                    .unwrap_or(false)
-            })
+            .map(|&id| table.get(id).map(|_| true).unwrap_or(false))
             .collect();
         let cursor = if cursor_epoch == epoch {
             cursor.and_then(|id| view_ids.iter().position(|&visible| visible == id))

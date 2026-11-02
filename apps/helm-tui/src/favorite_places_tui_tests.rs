@@ -462,10 +462,17 @@ fn favorite_places_tui_enter_opens_the_pair_in_new_tabs_and_keeps_prior_tabs_and
     );
     assert_eq!(
         names(app, left_active),
-        vec!["cam-a.raw".to_string(), "cam-b.raw".to_string()],
+        vec![
+            "..".to_string(),
+            "cam-a.raw".to_string(),
+            "cam-b.raw".to_string()
+        ],
         "the left pane shows the camera side"
     );
-    assert_eq!(names(app, right_active), vec!["lib-only.txt".to_string()]);
+    assert_eq!(
+        names(app, right_active),
+        vec!["..".to_string(), "lib-only.txt".to_string()]
+    );
     assert!(
         matches!(app.mode(), UiMode::Normal),
         "a clean open closes the picker"
@@ -495,11 +502,15 @@ fn favorite_places_tui_f3_opens_the_pair_in_the_current_tabs() {
     assert_ne!(left_after[0].1, left_before[0].1);
     assert_eq!(
         names(app, active_tab(app, PaneSide::Left)),
-        vec!["cam-a.raw".to_string(), "cam-b.raw".to_string()]
+        vec![
+            "..".to_string(),
+            "cam-a.raw".to_string(),
+            "cam-b.raw".to_string()
+        ]
     );
     assert_eq!(
         names(app, active_tab(app, PaneSide::Right)),
-        vec!["lib-only.txt".to_string()]
+        vec!["..".to_string(), "lib-only.txt".to_string()]
     );
 }
 
@@ -515,12 +526,16 @@ fn favorite_places_tui_f4_opens_the_pair_swapped() {
     assert_eq!(tab_paths(app, PaneSide::Left).len(), left_before.len() + 1);
     assert_eq!(
         names(app, active_tab(app, PaneSide::Left)),
-        vec!["lib-only.txt".to_string()],
+        vec!["..".to_string(), "lib-only.txt".to_string()],
         "the right target lands in the left pane"
     );
     assert_eq!(
         names(app, active_tab(app, PaneSide::Right)),
-        vec!["cam-a.raw".to_string(), "cam-b.raw".to_string()]
+        vec![
+            "..".to_string(),
+            "cam-a.raw".to_string(),
+            "cam-b.raw".to_string()
+        ]
     );
 }
 
@@ -1073,7 +1088,11 @@ fn favorite_places_tui_hints_and_actions_follow_the_effective_picker_bindings() 
     key(app, KeyCode::F(9));
     assert_eq!(
         names(app, active_tab(app, PaneSide::Left)),
-        vec!["cam-a.raw".to_string(), "cam-b.raw".to_string()],
+        vec![
+            "..".to_string(),
+            "cam-a.raw".to_string(),
+            "cam-b.raw".to_string()
+        ],
         "F9 opens the pair in the current tabs"
     );
     assert_eq!(tab_paths(app, PaneSide::Left).len(), before.len());
@@ -1162,9 +1181,10 @@ fn favorite_places_tui_height_reduction_keeps_the_selected_pair() {
         "and its detail is shown: {screen}"
     );
     key(app, KeyCode::Enter);
-    assert_eq!(
-        names(app, active_tab(app, PaneSide::Left)).len(),
-        0,
+    assert!(
+        names(app, active_tab(app, PaneSide::Left))
+            .iter()
+            .all(|name| name == ".."),
         "Enter opens the retained pair (an empty folder)"
     );
 }

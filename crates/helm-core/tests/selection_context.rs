@@ -510,7 +510,7 @@ fn prepare_ends_the_keyboard_range_session() {
     let ranged = selected_names(&workspace);
     assert_eq!(ranged, names([&order[1], &order[2], &order[3]]));
 
-    let target = order[0].clone();
+    let target = order[4].clone();
     prepare_at(&mut workspace, &registry, Some(&target));
     exec(
         &mut workspace,

@@ -1006,7 +1006,10 @@ impl Workspace {
     ) -> (TabId, u64) {
         let id = self.alloc_tab_id();
         self.bus.spawn_pump(pane, id, session.events());
-        self.column_mut(pane).push_tab(Tab::new(id, path, session));
+        let has_parent = super::navigation::parent_target_of(&self.mounts, &path).is_some();
+        let mut tab = Tab::new(id, path, session);
+        tab.set_has_parent(has_parent);
+        self.column_mut(pane).push_tab(tab);
         self.mark_session_dirty();
         let index = self.column(pane).tabs().len() - 1;
         self.note_folder_navigation(pane, index);

@@ -1656,7 +1656,7 @@ fn smb_remount_rebinds_only_basenames_still_present_on_the_share() {
         .query_window(0, 32);
     let mut names: Vec<&str> = listing.rows.iter().map(|row| row.name.as_str()).collect();
     names.sort_unstable();
-    let mut expected: Vec<&str> = vec![GONE, SECOND, SURVIVES];
+    let mut expected: Vec<&str> = vec!["..", GONE, SECOND, SURVIVES];
     expected.sort_unstable();
     assert_eq!(
         names, expected,
@@ -1797,7 +1797,7 @@ fn smb_remount_rebinds_only_basenames_still_present_on_the_share() {
         .query_window(0, 32);
     let mut rebound_names: Vec<&str> = rebound.rows.iter().map(|row| row.name.as_str()).collect();
     rebound_names.sort_unstable();
-    let mut expected_rebound: Vec<&str> = vec![SECOND, SURVIVES];
+    let mut expected_rebound: Vec<&str> = vec!["..", SECOND, SURVIVES];
     expected_rebound.sort_unstable();
     assert_eq!(
         rebound_names, expected_rebound,
@@ -1986,8 +1986,18 @@ fn unavailable_route_on_a_different_endpoint_or_folder_captures_no_names() {
             }
         }
     }
-    ws.cursor_to(0).expect("cursor onto the real row");
-    ws.toggle_selection_at(0).expect("select the real row");
+    let alpha = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .query_window(0, 32)
+        .rows
+        .iter()
+        .position(|row| row.name == "alpha.txt" && !row.is_parent)
+        .expect("alpha.txt is content") as u64;
+    ws.cursor_to(alpha).expect("cursor onto the real row");
+    ws.toggle_selection_at(alpha).expect("select the real row");
     assert_eq!(
         ws.session_snapshot().left.tabs[0].selected_names,
         vec!["alpha.txt".to_owned()],

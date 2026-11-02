@@ -972,6 +972,7 @@ fn open_restored_tab(
         let session = open_session(mounts, safe_root, clock, locations)?;
         bus.spawn_pump(side, id, session.events());
         let mut tab = Tab::new(id, safe_root.clone(), session);
+        tab.set_has_parent(super::navigation::parent_target_of(mounts, safe_root).is_some());
         tab.seed_history(
             tab_session.history_back.clone(),
             tab_session.history_forward.clone(),
@@ -1027,7 +1028,8 @@ fn open_restored_tab(
     let id = TabId::new(*next_tab_id);
     *next_tab_id += 1;
     bus.spawn_pump(side, id, session.events());
-    let mut tab = Tab::new(id, path, session);
+    let mut tab = Tab::new(id, path.clone(), session);
+    tab.set_has_parent(super::navigation::parent_target_of(mounts, &path).is_some());
     tab.seed_history(
         tab_session.history_back.clone(),
         tab_session.history_forward.clone(),

@@ -226,8 +226,8 @@ fn additive_range_preserves_baseline_on_reversal() {
     let registry = build_registry().expect("registry");
     let mut workspace = open_workspace(range_fixture());
     let order = visible_names(&workspace);
-    let baseline_name = &order[0];
-    let anchor = &order[2];
+    let baseline_name = &order[1];
+    let anchor = &order[3];
     let baseline_index = index_of(&workspace, baseline_name);
     exec(
         &mut workspace,
@@ -272,7 +272,7 @@ fn additive_range_preserves_baseline_on_reversal() {
         reversed.contains(anchor.as_str()),
         "the range anchor stays marked while the extent contracts"
     );
-    let far = &order[4];
+    let far = &order[5];
     assert!(
         !reversed.contains(far.as_str()),
         "contraction must drop range-only marks that are no longer in the extent"
@@ -304,7 +304,12 @@ fn non_additive_range_replaces_visible_and_preserves_hidden() {
     workspace
         .quick_filter("txt")
         .expect("hide the log while leaving the txt files visible");
-    let visible = visible_names(&workspace);
+    let visible: Vec<String> = window(&workspace)
+        .rows
+        .iter()
+        .filter(|row| !row.is_parent)
+        .map(|row| row.name.clone())
+        .collect();
     assert!(
         visible.iter().all(|name| name.contains("txt")),
         "filter must hide the log"
@@ -480,8 +485,8 @@ fn plain_cursor_and_pointer_range_end_the_keyboard_session() {
         "the previous keyboard anchor must not remain the extent origin"
     );
 
-    cursor_to(&mut workspace, &registry, &order[0]);
-    let pointer_target = index_of(&workspace, &order[2]);
+    cursor_to(&mut workspace, &registry, &order[1]);
+    let pointer_target = index_of(&workspace, &order[3]);
     exec(
         &mut workspace,
         &registry,
@@ -490,7 +495,7 @@ fn plain_cursor_and_pointer_range_end_the_keyboard_session() {
     );
     assert_eq!(
         selected_names(&workspace),
-        names([&order[0], &order[1], &order[2]]),
+        names([&order[1], &order[2], &order[3]]),
         "pointer range_to must keep working"
     );
     exec(
@@ -501,7 +506,7 @@ fn plain_cursor_and_pointer_range_end_the_keyboard_session() {
     );
     let after_pointer = selected_names(&workspace);
     assert!(
-        !after_pointer.contains(order[0].as_str()),
+        !after_pointer.contains(order[1].as_str()),
         "a pointer range must end the keyboard session rather than extend from its original click"
     );
 }
@@ -514,8 +519,11 @@ fn range_boundaries_clamp_and_page_args_default_to_one_row() {
     let mut workspace = open_workspace(range_fixture());
     let order = visible_names(&workspace);
     assert!(
-        !order.iter().any(|name| name == ".."),
-        "fixture has no synthetic parent; range must not invent one"
+        window(&workspace)
+            .rows
+            .first()
+            .is_some_and(|row| row.is_parent && row.name == ".."),
+        "the parent entry leads the view"
     );
     cursor_to(&mut workspace, &registry, order.last().expect("non-empty"));
     exec(
@@ -550,11 +558,11 @@ fn range_boundaries_clamp_and_page_args_default_to_one_row() {
     );
     assert_eq!(
         selected_names(&workspace),
-        names(&order[..=2]),
-        "Shift+Home contracts/extends around the original anchor at order[2]"
+        names(&order[1..=2]),
+        "Shift+Home contracts/extends around the original anchor at order[2], skipping the parent entry"
     );
 
-    cursor_to(&mut workspace, &registry, &order[0]);
+    cursor_to(&mut workspace, &registry, &order[1]);
     exec(
         &mut workspace,
         &registry,
@@ -563,7 +571,7 @@ fn range_boundaries_clamp_and_page_args_default_to_one_row() {
     );
     assert_eq!(
         selected_names(&workspace),
-        names([&order[0], &order[1]]),
+        names([&order[1], &order[2]]),
         "omitted rows must degrade to a one-row page, the same default as cursor.page_down"
     );
 }

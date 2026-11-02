@@ -668,7 +668,10 @@ fn remote_entries_of_one_saved_connection_start_one_attempt_and_reach_their_fold
         })
         .collect();
     for (tab, folder) in opened_tabs.iter().zip(folders) {
-        assert_eq!(listing(&fx.ws, *tab), [format!("marker-{folder}")]);
+        assert_eq!(
+            listing(&fx.ws, *tab),
+            ["..".to_owned(), format!("marker-{folder}")]
+        );
     }
     assert_eq!(
         tabs(&fx.ws, PaneSide::Left).len(),
@@ -755,7 +758,7 @@ fn remote_starts_beyond_the_folder_permit_limit_are_queued_not_refused() {
         assert_eq!(receipt.status, FolderWorkStatus::Opened, "{receipt:?}");
         assert_eq!(
             listing(&fx.ws, receipt.tab.expect("tab")),
-            [format!("marker-{name}")]
+            ["..".to_owned(), format!("marker-{name}")]
         );
     }
     assert_eq!(fx.ws.column(PaneSide::Left).tabs().len(), 1 + names.len());
@@ -886,10 +889,10 @@ fn mixed_local_and_remote_entries_keep_saved_tab_order_regardless_of_arrival() {
         "arrival installs in place, never reorders"
     );
     assert_eq!(active(&fx.ws, PaneSide::Left), order[0]);
-    assert_eq!(listing(&fx.ws, order[0]), ["marker-r1"]);
-    assert_eq!(listing(&fx.ws, order[1]), ["a.txt"]);
-    assert_eq!(listing(&fx.ws, order[2]), ["marker-r2"]);
-    assert_eq!(listing(&fx.ws, order[3]), ["b.txt"]);
+    assert_eq!(listing(&fx.ws, order[0]), ["..", "marker-r1"]);
+    assert_eq!(listing(&fx.ws, order[1]), ["..", "a.txt"]);
+    assert_eq!(listing(&fx.ws, order[2]), ["..", "marker-r2"]);
+    assert_eq!(listing(&fx.ws, order[3]), ["..", "b.txt"]);
     assert_eq!(fx.ws.connection_attempts().terminal().len(), 1);
 }
 

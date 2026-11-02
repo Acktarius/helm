@@ -4,30 +4,30 @@
   "rows": [
     {
       "capability": "listing-engine: active view pins a parent entry at view index 0 for directories nav.parent can leave; total counts content; has_parent_entry on the window",
-      "library": "PENDING group 2 (crates/helm-core view/session/tab window path)",
+      "library": "crates/helm-core/src/workspace/navigation.rs parent_target_of; crates/helm-core/src/workspace/tab.rs Tab::query_window_with_ids (row splice); crates/helm-core/src/view_shape.rs ViewShape",
       "runtimeOwner": "Workspace::query_list_window behind Query::ListWindow",
       "writes": "WindowResult.rows[0] with Row.is_parent=true, WindowResult.has_parent_entry",
       "reads": "Tab path + mount table (same predicate as Workspace::parent)",
       "uiConsumer": "Desktop FilePanel, helm-tui pane, helm-cli workspace window query",
-      "evidence": "PENDING: crates/helm-core/tests/parent_entry_view.rs green"
+      "evidence": "crates/helm-core/tests/parent_entry_view.rs, parent_entry_predicate.rs, parent_entry_view_shape.rs green (tasks 2.1/2.2/2.3/1.3 tdd-runs.jsonl)"
     },
     {
       "capability": "file-panel/helm-tui: activating the parent entry performs nav.parent; cursor rests on it; entering a folder lands on it",
-      "library": "PENDING group 2 (workspace activate/cursor)",
+      "library": "crates/helm-core/src/workspace/tab.rs TabCursor::Parent; workspace/activate.rs (parent -> Workspace::parent); workspace/cursor.rs view-index movement",
       "runtimeOwner": "file.activate / cursor.* commands through the command gateway",
       "writes": "Tab path (navigation), cursor position",
       "reads": "Window view index",
       "uiConsumer": "Desktop row Enter/double-click, TUI Enter",
-      "evidence": "PENDING: parent_entry_view.rs activation/cursor tests; desktop + TUI acceptance"
+      "evidence": "parent_entry_view.rs activation/cursor/landing tests green (task 2.2); desktop + TUI acceptance PENDING (4.2)"
     },
     {
       "capability": "file-panel: the parent entry is never a target (selection, totals, file operations, drag, find)",
-      "library": "PENDING group 2 (selection + operation target resolution)",
+      "library": "crates/helm-core/src/workspace/selection.rs, session.rs, commands.rs chosen_paths/cursor_path (TabCursor::Parent = nothing chosen); find engine has_parent_entry=false",
       "runtimeOwner": "select.* commands, file.* operation target resolution, find session windows",
       "writes": "Selection set, queued jobs (none for the parent entry)",
       "reads": "Row.is_parent / view index conversion",
       "uiConsumer": "Desktop footer totals and checkbox, TUI marks/footer",
-      "evidence": "PENDING: crates/helm-core/tests/parent_entry_exclusions.rs green"
+      "evidence": "crates/helm-core/tests/parent_entry_exclusions.rs green (task 2.4); parent_entry_view.rs fed_non_root_find_window_has_no_parent_entry (task 2.5)"
     },
     {
       "capability": "helm-cli-ls: ls/sort/filter output stays content-only; workspace window query reports the flag",

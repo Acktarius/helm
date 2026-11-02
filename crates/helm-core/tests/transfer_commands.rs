@@ -460,7 +460,15 @@ fn confirmation_uses_raw_captured_source_and_write_time_collision_authority() {
         .iter()
         .position(|e| e.name.as_os_str() == raw.as_os_str())
         .expect("raw index");
-    ws.cursor_to(index as u64).expect("cursor");
+    let parent = u64::from(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .query_window(0, 1)
+            .has_parent_entry,
+    );
+    ws.cursor_to(index as u64 + parent).expect("cursor");
     let tmp = tempfile::tempdir().expect("queue");
     let engine = Arc::new(
         helm_ops::Engine::open_with_provider_identity(

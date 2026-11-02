@@ -181,7 +181,17 @@ fn favorites_current_folder_go_preserves_cursor_selection_and_history() {
         .attach_hotlist_store(HotlistStore::at(dir.path().join("hotlist.toml")))
         .expect("attach");
     execute(&mut workspace, "hotlist.add", Value::Null);
-    workspace.toggle_selection_at(0).expect("mark source");
+    let content = workspace
+        .column(workspace.active_side())
+        .active()
+        .file()
+        .expect("file")
+        .query_window(0, 64)
+        .rows
+        .iter()
+        .position(|row| !row.is_parent)
+        .expect("content row") as u64;
+    workspace.toggle_selection_at(content).expect("mark source");
     let tab = workspace.column(PaneSide::Left).active();
     let generation = tab.route_generation();
     let file = tab.file().expect("file");
@@ -205,7 +215,17 @@ fn favorites_add_captures_inactive_pane_without_switching_focus() {
     workspace
         .attach_hotlist_store(HotlistStore::at(dir.path().join("hotlist.toml")))
         .expect("attach");
-    workspace.toggle_selection_at(0).expect("mark source");
+    let content = workspace
+        .column(workspace.active_side())
+        .active()
+        .file()
+        .expect("file")
+        .query_window(0, 64)
+        .rows
+        .iter()
+        .position(|row| !row.is_parent)
+        .expect("content row") as u64;
+    workspace.toggle_selection_at(content).expect("mark source");
     let source = capture(&workspace, PaneSide::Right);
     execute(&mut workspace, "hotlist.add", json!({"source": source}));
     assert_eq!(workspace.active_side(), PaneSide::Left);
@@ -239,7 +259,17 @@ fn favorites_go_targets_the_captured_inactive_pane_and_preserves_source_marks() 
         .expect("seed destination");
     let mut workspace = workspace();
     workspace.attach_hotlist_store(store).expect("attach");
-    workspace.toggle_selection_at(0).expect("mark source");
+    let content = workspace
+        .column(workspace.active_side())
+        .active()
+        .file()
+        .expect("file")
+        .query_window(0, 64)
+        .rows
+        .iter()
+        .position(|row| !row.is_parent)
+        .expect("content row") as u64;
+    workspace.toggle_selection_at(content).expect("mark source");
     let context = json!({"source": capture(&workspace, PaneSide::Right), "other": capture(&workspace, PaneSide::Left)});
     execute(
         &mut workspace,

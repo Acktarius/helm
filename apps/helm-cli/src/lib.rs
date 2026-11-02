@@ -11757,7 +11757,7 @@ mod tests {
             Command::Execute {
                 binding_chord: None,
                 id: "cursor.to".into(),
-                args: serde_json::json!({ "index": 0 }),
+                args: serde_json::json!({ "index": 1 }),
             },
         )
         .expect("cursor.to");

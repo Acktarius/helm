@@ -85,6 +85,7 @@ use helm_vfs::VfsName;
 
 use crate::error::{CoreError, Result};
 use crate::selection as sel;
+use crate::view_shape::ViewShape;
 
 use super::Workspace;
 
@@ -144,12 +145,24 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
+        let shape = ViewShape {
+            has_parent: self.active_tab().file()?.has_parent(),
+        };
+        // The parent slot has no id. Toggling it changes neither marks nor
+        // the cursor.
+        let Some(content) = shape.to_content(index) else {
+            return Ok(());
+        };
         self.clear_keyboard_range_session();
-        let (id, total, epoch) = self
+        let (id, content_total, epoch) = self
             .active_tab()
             .file()?
             .session()
-            .resolve_id_at_with_total(index);
+            .resolve_id_at_with_total(content);
+        let total = shape.view_len(content_total);
+        if !shape.in_view(index, content_total) {
+            return Err(CoreError::CursorIndexOutOfRange { index, total });
+        }
         let Some(id) = id else {
             return Err(CoreError::CursorIndexOutOfRange { index, total });
         };
@@ -174,32 +187,59 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
-        self.clear_keyboard_range_session();
+        let shape = ViewShape {
+            has_parent: self.active_tab().file()?.has_parent(),
+        };
+        let on_parent = self.active_tab().file()?.on_parent();
         let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
-        let context = self
-            .active_tab()
-            .file()?
-            .session()
-            .resolve_range_context(index, cursor, cursor_epoch)
-            .map_err(|total| CoreError::CursorIndexOutOfRange { index, total })?;
+        let (view_ids, epoch) = self.active_tab().file()?.session().resolve_view_ids();
+        let content_total = view_ids.len() as u64;
+        let total = shape.view_len(content_total);
+        if index >= total {
+            return Err(CoreError::CursorIndexOutOfRange { index, total });
+        }
+        // The parent slot has no id. A span that includes it marks the
+        // content rows inside the span and never the parent itself.
+        let anchor_view = if on_parent && cursor_epoch == epoch {
+            0
+        } else if cursor_epoch == epoch {
+            cursor
+                .and_then(|id| view_ids.iter().position(|&visible| visible == id))
+                .map(|content| shape.to_view(content as u64))
+                .unwrap_or(index)
+        } else {
+            index
+        };
+        let start = anchor_view.min(index);
+        let end = anchor_view.max(index);
+        let range: std::collections::HashSet<_> = view_ids
+            .iter()
+            .enumerate()
+            .filter(|(content, _)| {
+                let view = shape.to_view(*content as u64);
+                view >= start && view <= end
+            })
+            .map(|(_, id)| *id)
+            .collect();
 
-        let target_id = context.view_ids[context.target];
-        let start = context.anchor.min(context.target);
-        let end = context.anchor.max(context.target);
-        let range: std::collections::HashSet<_> =
-            context.view_ids[start..=end].iter().copied().collect();
-
+        self.clear_keyboard_range_session();
         let side = self.active_side();
         let tab = self.column_mut(side).active_mut();
-        tab.file_mut()?.adopt_epoch_of(context.epoch);
+        tab.file_mut()?.adopt_epoch_of(epoch);
         if !additive {
-            let visible: std::collections::HashSet<_> = context.view_ids.iter().copied().collect();
+            let visible: std::collections::HashSet<_> = view_ids.iter().copied().collect();
             tab.file_mut()?
                 .selection_mut()
                 .retain(|id| !visible.contains(id) || range.contains(id));
         }
         tab.file_mut()?.selection_mut().extend(range);
-        tab.file_mut()?.set_cursor(Some(target_id));
+        if let Some(content) = shape.to_content(index) {
+            if let Some(&target_id) = view_ids.get(content as usize) {
+                tab.file_mut()?.set_cursor(Some(target_id));
+            }
+        } else {
+            tab.file_mut()?.set_parent_cursor();
+        }
 
         self.sync_quick_view();
         self.mark_session_dirty();
@@ -236,9 +276,55 @@ impl Workspace {
         if args.folder {
             return self.prepare_folder_context(args);
         }
+        let on_parent_slot = {
+            let file = self.active_tab().file()?;
+            let shape = ViewShape {
+                has_parent: file.has_parent(),
+            };
+            (file.on_parent() && args.index.is_none())
+                || args
+                    .index
+                    .is_some_and(|index| shape.to_content(index).is_none())
+        };
+        if on_parent_slot {
+            self.clear_keyboard_range_session();
+            let side = self.active_side();
+            let tab = self.column_mut(side).active_mut();
+            tab.file_mut()?.set_parent_cursor();
+            // The parent is never marked. Preparing it replaces the set
+            // with nothing, the same rule as an unmarked content row.
+            if !tab.file()?.selection().is_empty() {
+                tab.file_mut()?.selection_mut().clear();
+            }
+            let count = tab.file()?.selection().len() as u64;
+            let revision = tab.file()?.selection_revision();
+            let generation = tab.file()?.session().generation();
+            let source_id = tab.file()?.session().source_id();
+            let epoch = tab.file()?.enumeration_epoch();
+            let token = tab
+                .file_mut()?
+                .capture_context_scope(generation, source_id, epoch);
+            self.sync_quick_view();
+            self.mark_session_dirty();
+            return Ok(helm_api::ContextScope {
+                count,
+                name: "..".to_owned(),
+                token,
+                revision,
+                parent_only: true,
+                folder: None,
+            });
+        }
         let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
+        let shape = ViewShape {
+            has_parent: self.active_tab().file()?.has_parent(),
+        };
+        let index = match args.index {
+            Some(index) => shape.to_content(index),
+            None => None,
+        };
         let row = self.active_tab().file()?.session().resolve_context_row(
-            args.index,
+            index,
             cursor,
             cursor_epoch,
             args.generation,
@@ -246,7 +332,7 @@ impl Workspace {
             None,
         )?;
         self.clear_keyboard_range_session();
-        let parent = sel::is_synthetic_parent(&row.name, None);
+        let parent = false;
 
         let side = self.active_side();
         let tab = self.column_mut(side).active_mut();
@@ -353,6 +439,26 @@ impl Workspace {
         entry_token: &str,
     ) -> Result<helm_api::RenameTargetIdentity> {
         let tab = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
+        // Find hits have no parent entry. A directory window's index is a
+        // view index, and the parent slot is not a renameable row.
+        let index = if tab.find_view().is_some() {
+            Some(index)
+        } else {
+            ViewShape {
+                has_parent: tab.file()?.has_parent(),
+            }
+            .to_content(index)
+        };
+        let Some(index) = index else {
+            let session = tab.file()?.session();
+            return Ok(helm_api::RenameTargetIdentity {
+                same_object: false,
+                generation: session.generation(),
+                source_id: session.source_id(),
+                name: String::new(),
+                entry_token: String::new(),
+            });
+        };
         Ok(tab
             .file()?
             .session()
@@ -423,6 +529,10 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return Ok(());
         }
+        let shape = ViewShape {
+            has_parent: self.active_tab().file()?.has_parent(),
+        };
+        let on_parent = self.active_tab().file()?.on_parent();
         let existing = self.active_tab().file()?.keyboard_range().cloned();
         let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
         let view = self
@@ -430,11 +540,20 @@ impl Workspace {
             .file()?
             .session()
             .resolve_keyboard_range_view(cursor, cursor_epoch);
-        if view.view_ids.is_empty() {
+        let total = shape.view_len(view.view_ids.len() as u64);
+        if total == 0 {
             return Ok(());
         }
-        let total = view.view_ids.len() as u64;
-        let current = view.cursor.map(|index| index as u64);
+        // An unresolved cursor is not the parent slot. The old content index 0
+        // is the first content row.
+        let first_content = shape.to_view(0).min(total - 1);
+        // Content ids live one past the parent slot. The parent itself is
+        // a cursor position and never a markable id.
+        let current = if on_parent {
+            Some(0)
+        } else {
+            view.cursor.map(|content| shape.to_view(content as u64))
+        };
         let continuing = existing.filter(|session| {
             session.additive == additive
                 && session.epoch == view.epoch
@@ -442,7 +561,7 @@ impl Workspace {
         });
         let target_index = match target {
             KeyboardRangeTarget::Relative(delta) => match current {
-                None => 0,
+                None => first_content,
                 Some(current) => {
                     if delta >= 0 {
                         current.saturating_add(delta as u64).min(total - 1)
@@ -454,23 +573,31 @@ impl Workspace {
             KeyboardRangeTarget::First => 0,
             KeyboardRangeTarget::Last => total - 1,
         };
-        let anchor_index = match &continuing {
+        let anchor_view = match &continuing {
             Some(session) => view
                 .view_ids
                 .iter()
                 .position(|&id| id == session.anchor)
-                .unwrap_or(current.unwrap_or(0) as usize) as u64,
-            None => current.unwrap_or(0),
+                .map(|content| shape.to_view(content as u64))
+                .unwrap_or(current.unwrap_or(first_content)),
+            None => current.unwrap_or(first_content),
         };
-        let start = anchor_index.min(target_index) as usize;
-        let end = anchor_index.max(target_index) as usize;
-        let range: std::collections::HashSet<_> = view.view_ids[start..=end]
+        let start = anchor_view.min(target_index);
+        let end = anchor_view.max(target_index);
+        let range: std::collections::HashSet<_> = view
+            .view_ids
             .iter()
             .enumerate()
-            .filter(|(offset, _)| view.markable[start + *offset])
+            .filter(|(content, _)| {
+                let view_index = shape.to_view(*content as u64);
+                view_index >= start && view_index <= end && view.markable[*content]
+            })
             .map(|(_, id)| *id)
             .collect();
-        let target_id = view.view_ids[target_index as usize];
+        let anchor_id = shape
+            .to_content(anchor_view)
+            .and_then(|content| view.view_ids.get(content as usize).copied())
+            .or_else(|| range.iter().copied().next());
         let visible: std::collections::HashSet<_> = view.view_ids.iter().copied().collect();
 
         let side = self.active_side();
@@ -484,13 +611,15 @@ impl Workspace {
                 } else {
                     std::collections::HashSet::new()
                 };
-                tab.file_mut()?
-                    .set_keyboard_range(super::tab::KeyboardRangeSession {
-                        anchor: view.view_ids[anchor_index as usize],
-                        epoch: view.epoch,
-                        additive,
-                        baseline: captured.clone(),
-                    });
+                if let Some(anchor) = anchor_id {
+                    tab.file_mut()?
+                        .set_keyboard_range(super::tab::KeyboardRangeSession {
+                            anchor,
+                            epoch: view.epoch,
+                            additive,
+                            baseline: captured.clone(),
+                        });
+                }
                 captured
             }
         };
@@ -504,7 +633,13 @@ impl Workspace {
                 .retain(|id| !visible.contains(id) || range.contains(id));
         }
         tab.file_mut()?.selection_mut().extend(range);
-        tab.file_mut()?.set_cursor(Some(target_id));
+        if let Some(content) = shape.to_content(target_index) {
+            if let Some(&target_id) = view.view_ids.get(content as usize) {
+                tab.file_mut()?.set_cursor(Some(target_id));
+            }
+        } else {
+            tab.file_mut()?.set_parent_cursor();
+        }
 
         self.sync_quick_view();
         self.mark_session_dirty();
@@ -626,6 +761,10 @@ impl Workspace {
     pub fn toggle_selection_and_size(&mut self) -> Result<()> {
         if self.active_tab_in_find_mode() {
             return Ok(());
+        }
+        // The parent entry has no id and is not a directory to walk.
+        if self.active_tab().file()?.on_parent() {
+            return Err(CoreError::NothingChosen);
         }
         self.clear_keyboard_range_session();
         let tab_id = self.active_tab().id();
@@ -857,16 +996,18 @@ mod tests {
             cursor_to_name(&mut ws, name);
             ws.toggle_selection().expect("seed selection");
         }
-        let target = ws
-            .active_tab()
-            .file()
-            .expect("file fixture")
+        let file = ws.active_tab().file().expect("file fixture");
+        let content = file
             .session()
             .query_window(0, u32::MAX)
             .rows
             .iter()
             .position(|row| row.name == "bravo.txt")
             .expect("bravo.txt is visible") as u64;
+        let target = ViewShape {
+            has_parent: file.has_parent(),
+        }
+        .to_view(content);
 
         ws.toggle_selection_at(target).expect("toggle at target");
 
@@ -917,13 +1058,11 @@ mod tests {
             .expect("file fixture")
             .selection()
             .clone();
-        let total = ws
-            .active_tab()
-            .file()
-            .expect("file fixture")
-            .session()
-            .query_window(0, 0)
-            .total;
+        let file = ws.active_tab().file().expect("file fixture");
+        let total = ViewShape {
+            has_parent: file.has_parent(),
+        }
+        .view_len(file.session().query_window(0, 0).total);
 
         let error = ws
             .toggle_selection_at(total)
@@ -968,7 +1107,12 @@ mod tests {
         let clock = LocalTestClock::new();
         let vfs_for_hook = Arc::clone(&vfs);
         let mut ws = workspace_on_shared_vfs(vfs, "/a", "/", clock.clone());
-        let target = 0;
+        // View index 0 is the parent entry. The first content row is what
+        // sorts to `newdir` once the rescan commits inside resolution.
+        let target = ViewShape {
+            has_parent: ws.active_tab().file().expect("file fixture").has_parent(),
+        }
+        .to_view(0);
 
         let fired = Arc::new(AtomicBool::new(false));
         let fired_in_hook = Arc::clone(&fired);
@@ -1009,15 +1153,18 @@ mod tests {
     // --- select.range_to (pointer Shift/Ctrl+Shift) -------------------
 
     fn view_index_of(ws: &Workspace, name: &str) -> u64 {
-        ws.active_tab()
-            .file()
-            .expect("file fixture")
-            .session()
-            .query_window(0, u32::MAX)
-            .rows
-            .iter()
-            .position(|row| row.name == name)
-            .unwrap_or_else(|| panic!("no visible entry named {name:?}")) as u64
+        let file = ws.active_tab().file().expect("file fixture");
+        let content =
+            file.session()
+                .query_window(0, u32::MAX)
+                .rows
+                .iter()
+                .position(|row| row.name == name)
+                .unwrap_or_else(|| panic!("no visible entry named {name:?}")) as u64;
+        ViewShape {
+            has_parent: file.has_parent(),
+        }
+        .to_view(content)
     }
 
     #[test]
@@ -1210,13 +1357,11 @@ mod tests {
             .expect("file fixture")
             .selection()
             .clone();
-        let total = ws
-            .active_tab()
-            .file()
-            .expect("file fixture")
-            .session()
-            .query_window(0, 0)
-            .total;
+        let file = ws.active_tab().file().expect("file fixture");
+        let total = ViewShape {
+            has_parent: file.has_parent(),
+        }
+        .view_len(file.session().query_window(0, 0).total);
 
         let error = ws
             .select_range_to(total, false)
@@ -1281,10 +1426,14 @@ mod tests {
             .cursor()
             .expect("cursor seeded");
         let post_rescan_order = [added, old_names[0], old_names[1], old_names[2]];
-        let target = post_rescan_order
+        let content = post_rescan_order
             .iter()
             .position(|name| *name == added)
             .expect("added directory is in expected fixture order") as u64;
+        let target = ViewShape {
+            has_parent: ws.active_tab().file().expect("file fixture").has_parent(),
+        }
+        .to_view(content);
 
         let fired = Arc::new(AtomicBool::new(false));
         let fired_in_hook = Arc::clone(&fired);

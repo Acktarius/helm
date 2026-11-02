@@ -10,6 +10,32 @@ use helm_vfs::VPath;
 
 use crate::listing::EntryId;
 use crate::session::ListingSession;
+use crate::view_shape::ViewShape;
+
+/// Where the cursor rests in the view.
+///
+/// The parent entry has no [`EntryId`]. A magic id or a name match would
+/// alias a real row, so the tab stores the two cases as different variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabCursor {
+    Parent,
+    Entry(EntryId),
+}
+
+fn parent_row() -> Row {
+    Row {
+        name: "..".to_owned(),
+        size: 0,
+        is_dir: true,
+        is_symlink: false,
+        is_hidden: false,
+        mtime: None,
+        selected: false,
+        pending_cut: false,
+        is_parent: true,
+        entry_token: None,
+    }
+}
 
 use super::history::{History, HistoryMode};
 
@@ -51,7 +77,11 @@ pub struct FileTab {
     /// hotlist entries, and history.
     path: VPath,
     session: ListingSession,
-    cursor: Option<EntryId>,
+    /// True when [`super::navigation::parent_target_of`] says this directory
+    /// has a parent. The workspace stamps it whenever the path is installed.
+    /// The parent row is derived from this flag, never stored in the table.
+    has_parent: bool,
+    cursor: Option<TabCursor>,
     /// Basename of the entry [`Self::cursor`] names, captured when the
     /// cursor is placed. A watch `Rescan` reassigns every `EntryId`, so the
     /// id alone cannot survive it — the name is what the tab rebinds onto
@@ -373,6 +403,13 @@ impl Tab {
             *remote = identity;
         }
     }
+
+    /// Record whether this file tab's directory has a parent entry.
+    pub(super) fn set_has_parent(&mut self, has_parent: bool) {
+        if let Ok(file) = self.file_mut() {
+            file.set_has_parent(has_parent);
+        }
+    }
     pub(super) fn apply_navigation(
         &mut self,
         path: VPath,
@@ -642,6 +679,7 @@ impl FileTab {
             id,
             path,
             session,
+            has_parent: false,
             cursor: None,
             cursor_basename: None,
             selection: HashSet::new(),
@@ -733,7 +771,7 @@ impl FileTab {
         }
         if let Some((id, epoch)) = self.newest_file() {
             self.adopt_epoch_of(epoch);
-            self.record_cursor(id);
+            self.record_cursor(id.map(TabCursor::Entry));
         }
     }
 
@@ -777,13 +815,20 @@ impl FileTab {
             let settled =
                 !newest || self.session.enumeration_phase() == crate::EnumerationPhase::Complete;
             if settled && self.cursor.is_none() {
-                let landing = if newest { self.newest_file() } else { None };
-                let (id, epoch) = match landing {
-                    Some(landing) => landing,
-                    None => self.session.resolve_id_at(0),
-                };
-                self.adopt_epoch_of(epoch);
-                self.record_cursor(id);
+                if !newest && self.has_parent {
+                    // View index 0 is the parent entry. It has no id.
+                    let epoch = self.session.enumeration_epoch();
+                    self.adopt_epoch_of(epoch);
+                    self.record_cursor(Some(TabCursor::Parent));
+                } else {
+                    let landing = if newest { self.newest_file() } else { None };
+                    let (id, epoch) = match landing {
+                        Some(landing) => landing,
+                        None => self.session.resolve_id_at(0),
+                    };
+                    self.adopt_epoch_of(epoch);
+                    self.record_cursor(id.map(TabCursor::Entry));
+                }
             }
             if let Some(selected) = selected_names {
                 let (ids, epoch) = self.session.resolve_basenames(&selected);
@@ -816,7 +861,7 @@ impl FileTab {
 
         let mut ids = ids.into_iter();
         if cursor_name.is_some() {
-            self.record_cursor(ids.next().flatten());
+            self.record_cursor(ids.next().flatten().map(TabCursor::Entry));
         }
         if selected_names.is_some() {
             self.touch_selection();
@@ -911,7 +956,7 @@ impl FileTab {
         self.adopt_epoch_of(epoch);
         match ids.first().copied().flatten() {
             Some(id) => {
-                self.cursor = Some(id);
+                self.cursor = Some(TabCursor::Entry(id));
                 self.cursor_basename = Some(name.to_owned());
                 self.touch_context();
                 true
@@ -963,32 +1008,62 @@ impl FileTab {
         }
     }
 
-    /// The cursor's stable [`EntryId`], if one is set.
+    /// Whether this directory's view leads with the parent entry.
+    pub(crate) fn has_parent(&self) -> bool {
+        self.has_parent
+    }
+
+    pub(super) fn set_has_parent(&mut self, has_parent: bool) {
+        self.has_parent = has_parent;
+    }
+
+    /// True when the cursor rests on the parent entry.
+    pub(crate) fn on_parent(&self) -> bool {
+        matches!(self.cursor, Some(TabCursor::Parent))
+    }
+
+    /// The cursor's stable [`EntryId`], if it rests on a content entry.
+    ///
+    /// `None` both when the cursor is absent and when it rests on the parent
+    /// entry, which has no id.
     pub fn cursor(&self) -> Option<EntryId> {
-        self.cursor
+        match self.cursor {
+            Some(TabCursor::Entry(id)) => Some(id),
+            Some(TabCursor::Parent) | None => None,
+        }
     }
 
     /// Cursor plus the enumeration it was filed under. Range resolution
     /// passes this pair into the listing's one-lock context resolver so an id
     /// numerically reused by a racing rescan cannot become an anchor.
+    ///
+    /// The parent entry contributes no id.
     pub(super) fn cursor_with_epoch(&self) -> (Option<EntryId>, u64) {
-        (self.cursor, self.enumeration_epoch)
+        (self.cursor(), self.enumeration_epoch)
     }
 
-    /// Set (or clear, with `None`) the cursor. No validation against the
-    /// current view — an id naming an entry that's since been filtered out
-    /// or removed is a legal, "reported absent" cursor (Task 5.7), not a
-    /// rejected one.
+    /// Set (or clear, with `None`) the cursor on a content entry. No
+    /// validation against the current view — an id naming an entry that's
+    /// since been filtered out or removed is a legal, "reported absent"
+    /// cursor (Task 5.7), not a rejected one.
+    ///
+    /// This never places the cursor on the parent entry. That state is
+    /// [`Self::set_parent_cursor`].
     pub fn set_cursor(&mut self, id: Option<EntryId>) {
-        self.record_cursor(id);
+        self.record_cursor(id.map(TabCursor::Entry));
+    }
+
+    /// Rest the cursor on the parent entry.
+    pub(super) fn set_parent_cursor(&mut self) {
+        self.record_cursor(Some(TabCursor::Parent));
     }
 
     /// Write both halves of the cursor — the id and the basename a future
     /// rescan can rebind onto — so they can never drift apart. Every write
     /// of [`Self::cursor`] goes through here (or through
     /// [`Self::set_cursor_to_basename`], which already knows the name).
-    fn record_cursor(&mut self, id: Option<EntryId>) {
-        self.write_cursor(id);
+    fn record_cursor(&mut self, cursor: Option<TabCursor>) {
+        self.write_cursor(cursor);
         self.touch_context();
     }
 
@@ -1003,13 +1078,19 @@ impl FileTab {
     /// continuity — report itself superseded by a cursor move that was really
     /// its own sibling's.
     pub(super) fn set_reconciled_cursor(&mut self, id: Option<EntryId>) {
-        self.write_cursor(id);
+        self.write_cursor(id.map(TabCursor::Entry));
     }
 
     /// The id/basename pair itself, shared by both writers above.
-    fn write_cursor(&mut self, id: Option<EntryId>) {
-        self.cursor = id;
-        self.cursor_basename = id.and_then(|id| self.session.entry(id)).map(|row| row.name);
+    ///
+    /// A parent cursor has no basename: a rescan keeps it by the variant,
+    /// not by rebinding a name.
+    fn write_cursor(&mut self, cursor: Option<TabCursor>) {
+        self.cursor = cursor;
+        self.cursor_basename = match cursor {
+            Some(TabCursor::Entry(id)) => self.session.entry(id).map(|row| row.name),
+            Some(TabCursor::Parent) | None => None,
+        };
     }
 
     /// What an operation submitted from this tab must record about its
@@ -1023,7 +1104,9 @@ impl FileTab {
         &self,
         captured: &HashSet<EntryId>,
     ) -> Option<(EntryId, crate::session::CursorCapture)> {
-        let cursor = self.cursor?;
+        let TabCursor::Entry(cursor) = self.cursor? else {
+            return None;
+        };
         let capture =
             self.session
                 .cursor_capture_within_epoch(self.enumeration_epoch, cursor, captured)?;
@@ -1044,7 +1127,17 @@ impl FileTab {
         if self.enumeration_epoch != self.session.enumeration_epoch() {
             return None;
         }
-        self.cursor.and_then(|id| self.session.position_of(id))
+        let shape = ViewShape {
+            has_parent: self.has_parent,
+        };
+        match self.cursor {
+            Some(TabCursor::Parent) if self.has_parent => Some(0),
+            Some(TabCursor::Entry(id)) => {
+                let content = self.session.position_of(id)?;
+                Some(shape.to_view(content))
+            }
+            Some(TabCursor::Parent) | None => None,
+        }
     }
 
     /// The tab's selection set (storage only — see module docs; toggle/
@@ -1093,7 +1186,13 @@ impl FileTab {
         pending_cut: Option<(u64, &std::collections::HashMap<EntryId, u64>)>,
     ) -> (WindowResult, Vec<EntryId>) {
         let pending_cut = pending_cut.filter(|(epoch, _)| *epoch == self.enumeration_epoch);
-        let (mut window, ids) = self.session.query_window_with_ids(offset, len, pending_cut);
+        let shape = ViewShape {
+            has_parent: self.has_parent,
+        };
+        let (content_offset, content_len, lead) = shape.content_window(offset, len);
+        let (mut window, ids) =
+            self.session
+                .query_window_with_ids(content_offset, content_len, pending_cut);
         // Same rule as [`Self::cursor_view_index`]: between a rescan and the
         // tab's next reconciliation, stale ids must not alias onto whatever
         // entries now occupy their slots — decorate nothing. Marks and the
@@ -1104,6 +1203,12 @@ impl FileTab {
             row.selected = fresh && self.selection.contains(id);
             row.pending_cut &= fresh;
         }
+        if lead {
+            window.rows.insert(0, parent_row());
+        }
+        // Describes the view, not this slice: a page that starts at the
+        // first content row still reports the parent entry.
+        window.has_parent_entry = self.has_parent;
         window.cursor_index = self.cursor_view_index();
         (window, ids)
     }
@@ -1275,6 +1380,9 @@ impl FileTab {
         self.touch_context();
         self.enumeration_epoch = new_session.enumeration_epoch();
         self.session = new_session;
+        // The caller stamps the real answer from the mount table. Until
+        // then a stale flag would emit a parent row for a root.
+        self.has_parent = false;
         self.cursor = None;
         self.cursor_basename = None;
         self.touch_selection();
@@ -1324,10 +1432,21 @@ impl FileTab {
             // vanished from the listing falls back to an absent cursor (the
             // documented absent-cursor rules take over from there). A tab
             // with no cursor to restore gets the old clear-in-place.
+            let on_parent = self.on_parent();
             let saved = self.cursor_basename.take();
             match saved {
                 Some(name) => {
                     self.set_cursor_to_basename(&name);
+                }
+                None if on_parent && self.has_parent => {
+                    // The parent entry is not a stored row. A rescan
+                    // reassigns content ids and leaves this cursor where it
+                    // is: view index 0.
+                    self.touch_selection();
+                    self.selection.clear();
+                    self.keyboard_range = None;
+                    self.enumeration_epoch = current;
+                    self.cursor = Some(TabCursor::Parent);
                 }
                 None => {
                     self.cursor = None;
@@ -1414,7 +1533,9 @@ impl FileTab {
     /// [`Self::rows_within_epoch`] for that last one, which is the whole
     /// point).
     pub(super) fn cursor_row_within_epoch(&self) -> Option<Row> {
-        let id = self.cursor?;
+        let TabCursor::Entry(id) = self.cursor? else {
+            return None;
+        };
         self.rows_within_epoch(&[id])?.into_iter().next()
     }
 }

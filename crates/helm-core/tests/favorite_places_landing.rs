@@ -476,7 +476,11 @@ fn no_eligible_file_falls_back_to_the_first_row() {
         let window = list_window(&mut fx.ws, tab);
         assert!(window.total > 0, "{dir}");
         assert_eq!(newest_row(&window), None, "{dir}: nothing is eligible");
-        assert_eq!(window.cursor_index, Some(0), "{dir}");
+        assert_eq!(
+            window.cursor_index,
+            Some(u64::from(window.has_parent_entry)),
+            "{dir}"
+        );
     }
 }
 
@@ -592,6 +596,7 @@ fn reactivating_in_place_lands_on_the_current_listing_and_keeps_marks() {
     let mut fx = fixture("/dest", &[("/dest", STREAMED)]);
     fx.ws.set_active_side(PaneSide::Left);
     fx.ws.cursor_first().expect("cursor");
+    fx.ws.cursor_down().expect("first content row");
     fx.ws.toggle_selection().expect("mark the first file");
     let tab = fx.ws.column(PaneSide::Left).active().id();
     let before = list_window(&mut fx.ws, tab);

@@ -21,17 +21,23 @@ use super::history::HistoryMode;
 use super::tab::{PendingCursor, Tab};
 use super::{open_session, side_label, Workspace};
 
-/// Parent of `path`, or `None` if `path` is already the mount root (no
-/// segments) — the "parent at root" no-op case every caller of this checks
-/// for.
-fn parent_of(path: &VPath) -> Option<VPath> {
+/// Directory `nav.parent` opens from `path`, or `None` when that command
+/// would not move.
+///
+/// The mount table answers, not a string compare on the path. The candidate
+/// is `path` with one namespace segment dropped. It is a destination only
+/// when [`MountedProvider::resolve`] finds a provider location a tab can
+/// list. The namespace root has nothing to drop. A drive root (`/C` with
+/// nothing mounted at `/`) or a connection root whose namespace parent is
+/// uncovered is the same silent no-op.
+pub(crate) fn parent_target_of(mounts: &MountedProvider, path: &VPath) -> Option<VPath> {
     let segments = path.segments();
     if segments.is_empty() {
         return None;
     }
-    Some(VPath::from_segments(
-        segments[..segments.len() - 1].to_vec(),
-    ))
+    let target = VPath::from_segments(segments[..segments.len() - 1].to_vec());
+    mounts.resolve(&target).ok()?;
+    Some(target)
 }
 
 /// The directory `tab`'s cursor would navigate into, or `None` if there is
@@ -277,9 +283,11 @@ impl Workspace {
         // `tab_id` was already validated above, and nothing between then and
         // here could have removed the tab (no other borrow of `self` was
         // live), so this lookup cannot fail.
+        let has_parent = parent_target_of(&self.mounts, &target).is_some();
         if let Some(tab) = self.column_mut(side).tab_mut(index) {
             tab.apply_navigation(target, new_session, mode);
             tab.set_remote_identity(remote);
+            tab.set_has_parent(has_parent);
         }
         // Drop (and so cancel — see `SizeJobHandle`) any `select.toggle_size`
         // job outstanding for this tab: its `EntryId` and target path belong
@@ -549,6 +557,12 @@ impl Workspace {
         }
     }
 
+    /// Where [`Self::parent`] would navigate from `path`, or `None` when it
+    /// would not move. The parent entry exists exactly when this is `Some`.
+    pub fn parent_target(&self, path: &VPath) -> Option<VPath> {
+        parent_target_of(&self.mounts, path)
+    }
+
     /// `nav.parent`: navigate the active side's active tab to its parent
     /// directory. A no-op at the mount root (workspace-session spec:
     /// "parent at the mount root leaves the tab at root and raises no
@@ -557,11 +571,14 @@ impl Workspace {
     /// When leaving an exact mount root (archive enter), the mount is
     /// unmounted after a successful navigate if no tab cwd remains under
     /// that prefix (workspace-session: parent-out unmounts when unused).
+    ///
+    /// The destination is [`Self::parent_target`], so the command and the
+    /// parent entry cannot disagree.
     pub fn parent(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();
         let current = self.column(side).active().file()?.path().clone();
-        let Some(target) = parent_of(&current) else {
+        let Some(target) = self.parent_target(&current) else {
             return Ok(());
         };
         let leaving_exact_mount = is_exact_mount_point(&self.mounts, &current);
@@ -1316,14 +1333,14 @@ mod tests {
         }
         ws.apply_pending_session_rebinds();
 
-        // Dirs first, name-asc: alpha=0, beta=1, zebra.txt=2.
+        // Parent entry at 0, then dirs-first name-asc: alpha=1, beta=2, zebra.txt=3.
         assert_eq!(
             ws.column(PaneSide::Left)
                 .active()
                 .file()
                 .expect("file fixture")
                 .cursor_view_index(),
-            Some(1),
+            Some(2),
             "the cursor must land on `beta`, the directory just exited"
         );
     }

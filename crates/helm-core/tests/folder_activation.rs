@@ -241,6 +241,9 @@ fn blocked_completion_does_not_block_dispatched_copy_cached_search_or_other_pane
 
     let page = ws.folder_search(Default::default()).expect("cached search");
     assert!(page.rows.len() <= 50);
+    ws.cursor_down()
+        .expect("the source file, not the parent entry");
+    ws.toggle_selection().expect("mark the source file");
     helm_core::build_registry()
         .expect("registry")
         .dispatch(&mut ws, "file.copy", serde_json::Value::Null)

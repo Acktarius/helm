@@ -162,7 +162,8 @@ fn cursor_to_refuses_a_stale_in_range_generation_without_moving() {
         .expect("omitted generation keeps valid index behavior");
     assert_eq!(cursor_name(&workspace).as_deref(), Some(target_name));
 
-    let out_of_range = reordered.total;
+    let view_len = reordered.total + u64::from(reordered.has_parent_entry);
+    let out_of_range = view_len;
     let error = registry
         .dispatch(
             &mut workspace,
@@ -173,7 +174,7 @@ fn cursor_to_refuses_a_stale_in_range_generation_without_moving() {
     assert!(matches!(
         error,
         CoreError::CursorIndexOutOfRange { index, total }
-            if index == out_of_range && total == reordered.total
+            if index == out_of_range && total == view_len
     ));
     assert_eq!(cursor_name(&workspace).as_deref(), Some(target_name));
 }

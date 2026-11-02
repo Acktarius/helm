@@ -424,6 +424,7 @@ fn desktop_file_tools_native_export_refuses_virtual_provider_but_text_export_is_
         std::thread::yield_now();
     }
     h.exec("cursor.first", json!(null));
+    h.exec("cursor.down", json!(null));
     let q = h.export_query(false);
     let export = serde_json::to_value(h.ask(q)).unwrap();
     assert_eq!(
@@ -471,7 +472,7 @@ fn desktop_file_tools_drag_fallback_is_checked_and_selection_wins() {
     let Query::ExportFiles { fallback_index, .. } = &mut query else {
         panic!()
     };
-    *fallback_index = Some(2);
+    *fallback_index = Some(3);
     let export = serde_json::to_value(h.ask(query.clone())).unwrap();
     assert_eq!(export["FileExport"]["entries"][0]["name"], "cursor.log");
     h.exec("select.pattern", json!({"pattern":"*.txt"}));

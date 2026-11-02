@@ -9,6 +9,7 @@ use helm_vfs::{is_archive_extension, VPath, VfsError};
 
 use crate::command::FileActivateArgs;
 use crate::error::{CoreError, Result};
+use crate::view_shape::ViewShape;
 
 use super::Workspace;
 
@@ -84,15 +85,15 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return self.enter();
         }
+        if self.active_tab().file()?.on_parent() {
+            return self.parent();
+        }
         let row = self
             .column(self.active_side())
             .active()
             .file()?
             .cursor_row_within_epoch()
             .ok_or(CoreError::NothingChosen)?;
-        if crate::is_synthetic_parent(&row.name, None) {
-            return self.parent();
-        }
         if is_app_bundle_directory(&row) {
             let path = self.cursor_path()?;
             return self.activate_os_item(path);
@@ -120,9 +121,23 @@ impl Workspace {
         if self.active_tab_in_find_mode() {
             return self.place_find_activation_cursor(args);
         }
+        let file = self.active_tab().file()?;
+        let shape = ViewShape {
+            has_parent: file.has_parent(),
+        };
+        let on_parent = file.on_parent();
+        let index = match args.index {
+            Some(index) if shape.to_content(index).is_none() => {
+                self.land_activation_on_parent(args)?;
+                return Ok(());
+            }
+            Some(index) => shape.to_content(index),
+            None if on_parent => return Ok(()),
+            None => None,
+        };
         let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
         let row = self.active_tab().file()?.session().resolve_context_row(
-            args.index,
+            index,
             cursor,
             cursor_epoch,
             args.generation,
@@ -133,6 +148,31 @@ impl Workspace {
         let tab = self.column_mut(side).active_mut();
         tab.file_mut()?.adopt_epoch_of(row.epoch);
         tab.file_mut()?.set_cursor(Some(row.id));
+        self.sync_quick_view();
+        Ok(())
+    }
+
+    /// Place the cursor on the parent entry after the same generation and
+    /// source checks a content row would get. The parent has no id to resolve.
+    fn land_activation_on_parent(&mut self, args: FileActivateArgs) -> Result<()> {
+        let file = self.active_tab().file()?;
+        if let Some(expected) = args.generation {
+            let actual = file.session().generation();
+            if expected != actual {
+                return Err(CoreError::CursorGenerationMismatch { expected, actual });
+            }
+        }
+        if let Some(expected) = args.source_id {
+            let actual = file.session().source_id();
+            if expected == 0 || expected != actual {
+                return Err(CoreError::ContextScopeStale);
+            }
+        }
+        let epoch = file.session().enumeration_epoch();
+        let side = self.active_side();
+        let tab = self.column_mut(side).active_mut();
+        tab.file_mut()?.adopt_epoch_of(epoch);
+        tab.file_mut()?.set_parent_cursor();
         self.sync_quick_view();
         Ok(())
     }

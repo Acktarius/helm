@@ -6,11 +6,11 @@
 
 ## 2. Core: the view emits it
 
-- [ ] 2.1 Answer "does this directory have a parent" through the provider abstraction so archive, network and virtual roots each answer for themselves; add the provider-level tests before the view uses it.
-- [ ] 2.2 Emit the parent entry from the active view at index 0, ahead of the sort and outside the filter, holding no `EntryId` and surviving watch patching and `Rescan`.
-- [ ] 2.3 Keep `WindowResult::total` counting content only, and convert between view index and content index at one boundary rather than adjusting each caller. Test the conversion directly.
-- [ ] 2.4 Keep the entry selection-neutral in the table and out of the session layer's selection decoration; make select-all, range selection and operation-target resolution unable to address it.
-- [ ] 2.5 Keep it out of find results, which embed the same window shape.
+- [x] 2.1 Answer "does this directory have a parent" through the provider abstraction so archive, network and virtual roots each answer for themselves; add the provider-level tests before the view uses it.
+- [x] 2.2 Emit the parent entry from the active view at index 0, ahead of the sort and outside the filter, holding no `EntryId` and surviving watch patching and `Rescan`.
+- [x] 2.3 Keep `WindowResult::total` counting content only, and convert between view index and content index at one boundary rather than adjusting each caller. Test the conversion directly.
+- [x] 2.4 Keep the entry selection-neutral in the table and out of the session layer's selection decoration; make select-all, range selection and operation-target resolution unable to address it.
+- [x] 2.5 Keep it out of find results, which embed the same window shape.
 
 ## 3. Wire and pane
 

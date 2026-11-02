@@ -215,10 +215,18 @@ impl Panel {
     fn row(&mut self, pane: PaneSide, name: &str) -> Value {
         let window = self.window(pane);
         let index = self.index_of(pane, name);
-        let token = window.rows[index as usize]
-            .entry_token
-            .clone()
-            .expect("session windows carry entry tokens");
+        let row = &window.rows[index as usize];
+        // The parent entry has no listing id, so it carries no token. The
+        // drop still names that view slot, and resolution refuses it.
+        let token = if row.is_parent {
+            None
+        } else {
+            Some(
+                row.entry_token
+                    .clone()
+                    .expect("session windows carry entry tokens"),
+            )
+        };
         let mut destination = self.background(pane);
         destination["row"] = json!({
             "index": index,

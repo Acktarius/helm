@@ -134,9 +134,10 @@ fn recorded_selection_wins_fallback_and_survives_later_pane_changes() {
         .file()
         .expect("right")
         .query_window(0, 10);
-    let expected_bytes: u64 = window.rows.iter().map(|row| row.size).sum();
+    let content_rows: Vec<_> = window.rows.iter().filter(|row| !row.is_parent).collect();
+    let expected_bytes: u64 = content_rows.iter().map(|row| row.size).sum();
     let captured = draft(prepare(&mut ws, source, "/left/").expect("record selected files"));
-    assert_eq!(captured.count, window.rows.len() as u64);
+    assert_eq!(captured.count, content_rows.len() as u64);
     assert_eq!(captured.total_bytes, Some(expected_bytes));
     ws.set_active_side(PaneSide::Right);
     ws.clear_selection().expect("change marks after recording");

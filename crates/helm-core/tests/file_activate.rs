@@ -380,7 +380,7 @@ fn activate_enters_a_directory_once() {
             .iter()
             .map(|row| row.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["readme.txt"],
+        vec!["..", "readme.txt"],
         "entered directory listing comes from the docs fixture, not notes.txt"
     );
     assert!(opener.opened().is_empty());
@@ -429,7 +429,7 @@ fn activate_mounts_and_enters_a_supported_archive_once() {
             .iter()
             .map(|row| row.name.as_str())
             .collect::<Vec<_>>(),
-        vec![member_name],
+        vec!["..", member_name],
         "archive browse must list the zip member, not notes.txt"
     );
     assert!(opener.opened().is_empty());

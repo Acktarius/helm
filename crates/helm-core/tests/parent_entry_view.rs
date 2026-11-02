@@ -760,3 +760,35 @@ fn find_results_omit_the_parent_entry() {
         parent_gap(&directory)
     );
 }
+
+/// A fed find window is the find session's window. The search root here is
+/// not a namespace root, so the directory splice is live: if that splice ran
+/// for the fed pane, view index 0 would be the parent entry.
+#[test]
+fn fed_non_root_find_window_has_no_parent_entry() {
+    let mut panel = Panel::open(content_fixture(), DOCS);
+    let directory = panel.window();
+    assert!(
+        parent_gap(&directory).is_none(),
+        "search root {DOCS} is not a namespace root: {:?}",
+        parent_gap(&directory)
+    );
+    panel
+        .exec("find.start", json!({ "name": "*", "root": DOCS }))
+        .expect("find");
+    if let Some(session) = panel.ws.find_session() {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !session.is_complete() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+    }
+    panel
+        .exec("find.feed_to_listbox", json!(null))
+        .expect("feed");
+    let hits = panel.window();
+    assert!(
+        !hits.has_parent_entry && hits.rows.iter().all(|row| !row.is_parent) && hits.total > 0,
+        "fed window of a non-root search must stay content-only, got {:?}",
+        names(&hits)
+    );
+}

@@ -1237,7 +1237,8 @@ mod tests {
                 let initial = tab.file().expect("file fixture").query_window(0, u32::MAX);
                 let saved_name = initial
                     .rows
-                    .first()
+                    .iter()
+                    .find(|row| !row.is_parent)
                     .expect("fixture directory has one target")
                     .name
                     .clone();
@@ -1407,7 +1408,8 @@ mod tests {
             let initial = tab.file().expect("file fixture").query_window(0, u32::MAX);
             let saved_name = initial
                 .rows
-                .first()
+                .iter()
+                .find(|row| !row.is_parent)
                 .expect("fixture tab has one target")
                 .name
                 .clone();
@@ -2076,7 +2078,7 @@ mod tests {
                 .iter()
                 .map(|r| r.name.as_str())
                 .collect::<Vec<_>>(),
-            vec!["x.txt"],
+            vec!["..", "x.txt"],
             "the pane must show the entered directory afterwards"
         );
     }
@@ -2165,7 +2167,7 @@ mod tests {
                 .iter()
                 .map(|r| r.name.as_str())
                 .collect::<Vec<_>>(),
-            vec!["b"],
+            vec!["..", "b"],
             "the pane must show the parent directory's real listing"
         );
     }
@@ -2193,7 +2195,7 @@ mod tests {
                 .iter()
                 .map(|r| r.name.as_str())
                 .collect::<Vec<_>>(),
-            vec!["a.txt"],
+            vec!["..", "a.txt"],
             "with the session gone the pane must fall back to its directory"
         );
         assert!(
@@ -2314,7 +2316,7 @@ mod tests {
             .expect("find.cancel");
         assert_eq!(
             fed_window_names(&mut ws),
-            vec!["aaa.txt".to_owned(), "bbb.txt".to_owned()],
+            vec!["..".to_owned(), "aaa.txt".to_owned(), "bbb.txt".to_owned()],
             "the underlying listing must keep its own sort state"
         );
         assert!(
@@ -2343,6 +2345,9 @@ mod tests {
         let registry = build_registry().expect("registry");
 
         // Place the underlying listing cursor BEFORE feeding.
+        registry
+            .dispatch(&mut ws, "cursor.down", json!(null))
+            .expect("down");
         registry
             .dispatch(&mut ws, "cursor.down", json!(null))
             .expect("down");

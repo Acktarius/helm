@@ -40,6 +40,7 @@
 //!   that's simply false.
 
 use crate::error::{CoreError, Result};
+use crate::view_shape::ViewShape;
 
 use super::tab::Tab;
 use super::Workspace;
@@ -47,10 +48,19 @@ use super::Workspace;
 /// The active tab's cursor position in ITS OWN active view, or `None` if
 /// absent (unset, or its entry no longer matches the active filter).
 fn view_index(tab: &Tab) -> Option<u64> {
-    tab.file()
-        .ok()?
-        .cursor()
-        .and_then(|id| tab.file().ok()?.session().position_of(id))
+    tab.file().ok()?.cursor_view_index()
+}
+
+fn view_shape(tab: &Tab) -> Result<ViewShape> {
+    Ok(ViewShape {
+        has_parent: tab.file()?.has_parent(),
+    })
+}
+
+fn view_len(tab: &Tab) -> Result<u64> {
+    let file = tab.file()?;
+    let content = file.session().query_window(0, 0).total;
+    Ok(view_shape(tab)?.view_len(content))
 }
 
 impl Workspace {
@@ -123,8 +133,28 @@ impl Workspace {
         let Ok(file) = self.active_tab().file() else {
             return;
         };
-        let (id, epoch) = file.session().resolve_id_at(target);
+        let shape = ViewShape {
+            has_parent: file.has_parent(),
+        };
+        let Some(content) = shape.to_content(target) else {
+            let epoch = file.session().enumeration_epoch();
+            self.land_parent_cursor(epoch);
+            return;
+        };
+        let (id, epoch) = file.session().resolve_id_at(content);
         self.land_resolved_cursor(id, epoch);
+    }
+
+    /// Rest the cursor on the parent entry under the enumeration just observed.
+    fn land_parent_cursor(&mut self, epoch: u64) {
+        let tab = self.active_tab_mut();
+        let Ok(tab) = tab.file_mut() else {
+            return;
+        };
+        tab.adopt_epoch_of(epoch);
+        tab.set_parent_cursor();
+        self.sync_quick_view();
+        self.mark_session_dirty();
     }
 
     /// File one already-resolved id under the enumeration observed with it.
@@ -164,7 +194,7 @@ impl Workspace {
             self.land_find_cursor(target as usize);
             return Ok(());
         }
-        let total = self.active_tab().file()?.session().query_window(0, 0).total;
+        let total = view_len(self.active_tab())?;
         if total == 0 {
             return Ok(());
         }
@@ -213,7 +243,7 @@ impl Workspace {
             self.land_find_cursor(0);
             return Ok(());
         }
-        let total = self.active_tab().file()?.session().query_window(0, 0).total;
+        let total = view_len(self.active_tab())?;
         if total == 0 {
             return Ok(());
         }
@@ -233,7 +263,7 @@ impl Workspace {
             self.land_find_cursor(total as usize - 1);
             return Ok(());
         }
-        let total = self.active_tab().file()?.session().query_window(0, 0).total;
+        let total = view_len(self.active_tab())?;
         if total == 0 {
             return Ok(());
         }
@@ -282,11 +312,24 @@ impl Workspace {
             self.land_find_cursor(index as usize);
             return Ok(());
         }
-        let (id, total, epoch) = self
-            .active_tab()
-            .file()?
+        let file = self.active_tab().file()?;
+        let shape = ViewShape {
+            has_parent: file.has_parent(),
+        };
+        // Generation is checked under the table lock. A parent landing still
+        // goes through that check, then ignores the content id at slot 0.
+        let content = shape.to_content(index).unwrap_or(0);
+        let (id, content_total, epoch) = file
             .session()
-            .resolve_id_at_with_generation(index, expected_generation)?;
+            .resolve_id_at_with_generation(content, expected_generation)?;
+        let total = shape.view_len(content_total);
+        if !shape.in_view(index, content_total) {
+            return Err(CoreError::CursorIndexOutOfRange { index, total });
+        }
+        if shape.to_content(index).is_none() {
+            self.land_parent_cursor(epoch);
+            return Ok(());
+        }
         if id.is_none() {
             return Err(CoreError::CursorIndexOutOfRange { index, total });
         }
@@ -356,13 +399,16 @@ mod tests {
     }
 
     fn cursor_name(ws: &Workspace) -> Option<String> {
-        let tab = ws.column(PaneSide::Left).active();
-        let id = tab.file().expect("file fixture").cursor()?;
-        tab.file()
-            .expect("file fixture")
-            .session()
-            .entry(id)
-            .map(|r| r.name)
+        let file = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture");
+        if file.on_parent() {
+            return Some("..".to_owned());
+        }
+        let id = file.cursor()?;
+        file.session().entry(id).map(|r| r.name)
     }
 
     #[test]
@@ -384,7 +430,7 @@ mod tests {
         );
 
         ws.cursor_down().expect("cursor_down must succeed");
-        assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
+        assert_eq!(cursor_name(&ws).as_deref(), Some(".."));
     }
 
     /// The other half of the deliberately uniform absent-cursor rule:
@@ -401,7 +447,7 @@ mod tests {
         let mut ws = workspace(vfs, "/a", "/a");
 
         ws.cursor_up().expect("cursor_up must succeed");
-        assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
+        assert_eq!(cursor_name(&ws).as_deref(), Some(".."));
     }
 
     #[test]
@@ -415,11 +461,12 @@ mod tests {
         let mut ws = workspace(vfs, "/a", "/a");
         assert_eq!(view_names(&ws), vec!["aaa.txt", "bbb.txt", "ccc.txt"]);
 
-        ws.cursor_down().expect("first down"); // absent -> row 0 (aaa.txt)
-        ws.cursor_down().expect("second down"); // row 0 -> row 1 (bbb.txt)
+        ws.cursor_down().expect("first down"); // absent -> parent
+        ws.cursor_down().expect("second down"); // parent -> aaa.txt
+        ws.cursor_down().expect("third down"); // aaa.txt -> bbb.txt
         assert_eq!(cursor_name(&ws).as_deref(), Some("bbb.txt"));
 
-        ws.cursor_up().expect("up"); // row 1 -> row 0 (aaa.txt)
+        ws.cursor_up().expect("up"); // bbb.txt -> aaa.txt
         assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
     }
 
@@ -445,9 +492,10 @@ mod tests {
             "test assumption: name-desc reverses insertion order"
         );
 
-        ws.cursor_down().expect("first down"); // absent -> row 0 = ccc.txt
+        ws.cursor_down().expect("first down"); // absent -> parent
+        ws.cursor_down().expect("second down"); // parent -> row 0 = ccc.txt
         assert_eq!(cursor_name(&ws).as_deref(), Some("ccc.txt"));
-        ws.cursor_down().expect("second down"); // row 0 -> row 1 = bbb.txt
+        ws.cursor_down().expect("third down"); // ccc.txt -> bbb.txt
         assert_eq!(
             cursor_name(&ws).as_deref(),
             Some("bbb.txt"),
@@ -474,9 +522,10 @@ mod tests {
         ws.quick_filter("keep").expect("filter");
         assert_eq!(view_names(&ws), vec!["keep1.txt", "keep2.txt"]);
 
-        ws.cursor_down().expect("first down");
-        assert_eq!(cursor_name(&ws).as_deref(), Some("keep1.txt"));
+        ws.cursor_down().expect("first down"); // absent -> parent, which the filter keeps
         ws.cursor_down().expect("second down");
+        assert_eq!(cursor_name(&ws).as_deref(), Some("keep1.txt"));
+        ws.cursor_down().expect("third down");
         assert_eq!(
             cursor_name(&ws).as_deref(),
             Some("keep2.txt"),
@@ -512,12 +561,12 @@ mod tests {
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
         ws.cursor_first().expect("cursor_first");
-        assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
+        assert_eq!(cursor_name(&ws).as_deref(), Some(".."));
 
         ws.cursor_up().expect("up at the first row");
         assert_eq!(
             cursor_name(&ws).as_deref(),
-            Some("aaa.txt"),
+            Some(".."),
             "cursor.up at the first row must stop, not wrap to the last"
         );
     }
@@ -535,7 +584,7 @@ mod tests {
         ws.cursor_last().expect("cursor_last");
         assert_eq!(cursor_name(&ws).as_deref(), Some("ccc.txt"));
         ws.cursor_first().expect("cursor_first");
-        assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
+        assert_eq!(cursor_name(&ws).as_deref(), Some(".."));
     }
 
     #[test]
@@ -552,7 +601,7 @@ mod tests {
         ws.cursor_first().expect("start at the first row");
 
         ws.cursor_page_down(2).expect("page down by 2");
-        assert_eq!(cursor_name(&ws).as_deref(), Some("c.txt"));
+        assert_eq!(cursor_name(&ws).as_deref(), Some("b.txt"));
 
         ws.cursor_page_down(10)
             .expect("page down past the end clamps");
@@ -563,7 +612,7 @@ mod tests {
 
         ws.cursor_page_up(10)
             .expect("page up past the start clamps");
-        assert_eq!(cursor_name(&ws).as_deref(), Some("a.txt"));
+        assert_eq!(cursor_name(&ws).as_deref(), Some(".."));
     }
 
     #[test]
@@ -576,7 +625,8 @@ mod tests {
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
 
-        ws.cursor_to(2).expect("cursor_to 2");
+        // View index 0 is the parent entry, so the last file sits at 3.
+        ws.cursor_to(3).expect("cursor_to 3");
         assert_eq!(cursor_name(&ws).as_deref(), Some("ccc.txt"));
     }
 
@@ -595,25 +645,25 @@ mod tests {
 
         let err = ws
             .cursor_to(50)
-            .expect_err("index 50 is out of range for a 2-row view");
+            .expect_err("index 50 is out of range for a 3-row view");
         assert!(matches!(
             err,
             CoreError::CursorIndexOutOfRange {
                 index: 50,
-                total: 2
+                total: 3
             }
         ));
         assert_eq!(
             cursor_name(&ws).as_deref(),
-            Some("aaa.txt"),
+            Some(".."),
             "a rejected cursor.to must leave the cursor exactly where it was"
         );
     }
 
     #[test]
     fn all_relative_movement_is_a_no_op_on_an_empty_view() {
-        let vfs = FakeVfs::builder().dir("/a").build();
-        let mut ws = workspace(vfs, "/a", "/a");
+        let vfs = FakeVfs::builder().build();
+        let mut ws = workspace(vfs, "/", "/");
 
         ws.cursor_down().expect("down on empty");
         ws.cursor_up().expect("up on empty");
@@ -631,6 +681,14 @@ mod tests {
             None,
             "no relative movement on an empty view may ever set a cursor"
         );
+        assert!(
+            !ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .on_parent(),
+            "the namespace root has no parent entry to land on"
+        );
     }
 
     /// `cursor.to` does NOT get the same empty-view carve-out: index 0 on
@@ -638,8 +696,8 @@ mod tests {
     /// error rather than silently no-op.
     #[test]
     fn cursor_to_on_an_empty_view_errors_even_for_index_zero() {
-        let vfs = FakeVfs::builder().dir("/a").build();
-        let mut ws = workspace(vfs, "/a", "/a");
+        let vfs = FakeVfs::builder().build();
+        let mut ws = workspace(vfs, "/", "/");
 
         let err = ws
             .cursor_to(0)
@@ -749,7 +807,9 @@ mod tests {
             );
         });
 
-        ws.cursor_first().expect("cursor.first");
+        // The parent occupies view index 0. The first content row is where
+        // `newdir` sorts after the rescan, so the landing has to resolve it.
+        ws.cursor_to(1).expect("cursor.to the first content row");
 
         assert!(
             fired.load(Ordering::SeqCst),

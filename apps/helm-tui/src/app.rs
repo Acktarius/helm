@@ -17394,6 +17394,8 @@ id = "c{id:016x}"
         }
         app.execute_command("cursor.first", serde_json::Value::Null)
             .unwrap();
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .unwrap();
         app.execute_command("select.toggle", serde_json::Value::Null)
             .unwrap();
         app.handle_chord(Chord::from_str("Alt+F7").unwrap());
@@ -19650,7 +19652,9 @@ theme = \"dark\"
                 .iter()
                 .find(|tab| tab.tab == pane.active_tab)
                 .expect("active tab");
-            let len = u32::try_from(tab.total.expect("file snapshot"))
+            // `TabSnapshot.total` counts content. The parent entry occupies
+            // one more view slot, so a content-sized page hides the last file.
+            let len = u32::try_from(tab.total.expect("file snapshot").saturating_add(1))
                 .expect("test listing fits u32")
                 .max(1);
             let window = app
@@ -20904,7 +20908,13 @@ theme = \"dark\"
                 )
             })
             .expect("left window before");
-        assert!(left_before.rows[0].selected);
+        assert!(
+            left_before
+                .rows
+                .iter()
+                .any(|row| !row.is_parent && row.selected),
+            "the marked content row stays selected"
+        );
         assert_eq!(panes_before.left.tabs[0].filter.as_deref(), Some("alpha"));
 
         app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
@@ -21014,6 +21024,8 @@ theme = \"dark\"
         let mut app = open_app(root.path());
         render_buffer(&mut app, 40, 10);
         app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("cursor on parent");
+        app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("cursor on fixture");
         app.reset_query_counts();
         app.handle_chord(Chord::from_str("F3").expect("F3"));
@@ -21090,6 +21102,8 @@ theme = \"dark\"
         let terminal = Rect::new(0, 0, 100, 12);
         render_buffer(&mut app, terminal.width, terminal.height);
         app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("cursor on parent");
+        app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("cursor on file");
         let preview = calculate_viewer_layout(
             terminal,
@@ -21143,6 +21157,8 @@ theme = \"dark\"
             .expect("write quick-view fixture");
         let mut app = open_app(root.path());
         render_buffer(&mut app, 80, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on parent");
         app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("place cursor on file");
         app.reset_query_counts();
@@ -21198,8 +21214,12 @@ theme = \"dark\"
         let mut app = open_app(root.path());
         render_buffer(&mut app, 100, 12);
         app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place left cursor on parent");
+        app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("place left cursor on file");
         app.handle_chord(Chord::from_str("Tab").expect("Tab"));
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place right cursor on parent");
         app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("place right cursor on file");
         app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
@@ -21275,10 +21295,7 @@ theme = \"dark\"
         std::fs::create_dir(root.path().join("gamma-dir")).expect("create directory");
         let mut app = open_app(root.path());
         render_buffer(&mut app, 100, 12);
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("move past parent");
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("place cursor on alpha");
+        move_active_cursor_to_name(&mut app, "alpha.txt");
         app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
         assert!(buffer_text(&render_buffer(&mut app, 100, 12)).contains("preview-from-alpha"));
 
@@ -21334,6 +21351,8 @@ theme = \"dark\"
         std::fs::write(&original, contents).expect("write large preview fixture");
         let mut app = open_app(root.path());
         render_buffer(&mut app, 100, 12);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on parent");
         app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("place cursor on file");
         app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
@@ -21913,6 +21932,8 @@ theme = \"dark\"
 
         render_buffer(&mut app, 80, 10);
         app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on parent");
+        app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("place cursor on viewer fixture");
         assert_eq!(
             app.handle_chord(Chord::from_str("F3").expect("F3")),
@@ -22037,6 +22058,8 @@ theme = \"dark\"
 
         render_buffer(&mut app, terminal.width, terminal.height);
         app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on parent");
+        app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("place cursor");
         app.handle_chord(Chord::from_str("F3").expect("F3"));
         let first_page = buffer_text(&render_buffer(&mut app, terminal.width, terminal.height));
@@ -22067,6 +22090,8 @@ theme = \"dark\"
             .expect("write viewer fixture");
         let mut app = open_app(root.path());
         render_buffer(&mut app, 40, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on parent");
         app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("place cursor");
         app.handle_chord(Chord::from_str("F3").expect("F3"));
@@ -22104,6 +22129,8 @@ theme = \"dark\"
         std::fs::write(root.path().join("alpha.png"), png).expect("write png");
         let mut app = open_app(root.path());
         render_buffer(&mut app, 80, 10);
+        app.execute_command("cursor.down", serde_json::Value::Null)
+            .expect("place cursor on parent");
         app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("place cursor");
         app.handle_chord(Chord::from_str("F3").expect("F3"));
@@ -27005,7 +27032,7 @@ theme = \"dark\"
         let page = app.page_rows.get();
         assert!(page > 1, "a 24-row terminal must yield a real page size");
 
-        assert_eq!(move_active_cursor_to_name(&mut app, "file-00.txt"), 0);
+        assert_eq!(move_active_cursor_to_name(&mut app, "file-00.txt"), 1);
         let outcome = app.handle_chord(Chord::from_str("PgDn").expect("PgDn"));
         assert_eq!(
             outcome,
@@ -27015,7 +27042,7 @@ theme = \"dark\"
         );
         assert_eq!(
             app.shell.with_workspace(active_cursor).expect("cursor"),
-            u64::from(page),
+            u64::from(page) + 1,
             "PgDn must move by the rendered page size, not one row"
         );
     }
@@ -27046,7 +27073,7 @@ theme = \"dark\"
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let fixture = fixture();
         let mut app = open_app(fixture.path());
-        app.execute_command("cursor.to", serde_json::json!({"index": 0}))
+        app.execute_command("cursor.to", serde_json::json!({"index": 1}))
             .expect("cursor");
         app.handle_chord(Chord::from_str("Shift+F6").expect("rename"));
         for c in "..".chars() {
@@ -27454,7 +27481,7 @@ theme = \"dark\"
                 .expect("tab")
                 .file()
                 .expect("file")
-                .query_window(0, 2)
+                .query_window(0, 4)
         });
         let index = window
             .rows
@@ -27474,9 +27501,9 @@ theme = \"dark\"
             app.name_dialog.as_ref().expect("capture").args["original_argument"],
             "retain me"
         );
-        app.execute_command("cursor.to", serde_json::json!({"index": 0}))
+        app.execute_command("cursor.to", serde_json::json!({"index": 1}))
             .expect("cursor");
-        app.execute_command("select.toggle_at", serde_json::json!({"index": 0}))
+        app.execute_command("select.toggle_at", serde_json::json!({"index": 1}))
             .expect("mark");
         for c in "renamed.txt".chars() {
             app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
@@ -27719,7 +27746,7 @@ theme = \"dark\"
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let fixture = fixture();
         let mut app = open_app(fixture.path());
-        app.execute_command("cursor.to", serde_json::json!({"index": 0}))
+        app.execute_command("cursor.to", serde_json::json!({"index": 1}))
             .expect("cursor");
         app.handle_chord(Chord::from_str("Shift+F6").expect("rename"));
         for c in "..".chars() {
@@ -27947,7 +27974,7 @@ theme = \"dark\"
         assert!(app.shell.writes_available());
 
         // Left pane → dst (destination for the copy).
-        app.execute_command("cursor.to", serde_json::json!({ "index": 0 }))
+        app.execute_command("cursor.to", serde_json::json!({ "index": 1 }))
             .expect("cursor to dst");
         app.execute_command("nav.enter", serde_json::Value::Null)
             .expect("enter dst");
@@ -27955,7 +27982,7 @@ theme = \"dark\"
         // Right pane → src, select the file, F5 copies into the other pane (left/dst).
         app.execute_command("panel.switch", serde_json::Value::Null)
             .expect("switch to right");
-        app.execute_command("cursor.to", serde_json::json!({ "index": 1 }))
+        app.execute_command("cursor.to", serde_json::json!({ "index": 2 }))
             .expect("cursor to src");
         app.execute_command("nav.enter", serde_json::Value::Null)
             .expect("enter src");
@@ -29079,7 +29106,7 @@ theme = \"dark\"
         let fixture = fixture();
         let target = fixture.path().join("alpha.txt");
         let mut app = open_app(fixture.path());
-        app.execute_command("cursor.to", serde_json::json!({ "index": 0 }))
+        app.execute_command("cursor.to", serde_json::json!({ "index": 1 }))
             .expect("cursor to alpha.txt");
 
         let outcome = app.handle_chord(Chord::from_str("Shift+Delete").expect("Shift+Delete"));
@@ -29130,7 +29157,7 @@ theme = \"dark\"
         let fixture = fixture();
         let target = fixture.path().join("alpha.txt");
         let mut app = open_app(fixture.path());
-        app.execute_command("cursor.to", serde_json::json!({ "index": 0 }))
+        app.execute_command("cursor.to", serde_json::json!({ "index": 1 }))
             .expect("cursor to alpha.txt");
 
         app.handle_chord(Chord::from_str("Shift+Delete").expect("Shift+Delete"));
@@ -29156,7 +29183,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         render_buffer(&mut app, 80, 24);
-        app.execute_command("cursor.to", serde_json::json!({"index": 0}))
+        app.execute_command("cursor.to", serde_json::json!({"index": 1}))
             .expect("alpha");
         app.handle_chord(Chord::from_str("Shift+Delete").expect("delete"));
         let target = match app.mode() {
@@ -29175,7 +29202,7 @@ theme = \"dark\"
             !app.should_quit,
             "confirmation owns printable input before global quit"
         );
-        app.execute_command("cursor.to", serde_json::json!({"index": 1}))
+        app.execute_command("cursor.to", serde_json::json!({"index": 2}))
             .expect("beta");
         let outcome = app.handle_key(KeyEvent::from(KeyCode::Char('y')));
         assert!(matches!(outcome, FeedOutcome::Failed { .. }), "{outcome:?}");
@@ -29201,7 +29228,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         render_buffer(&mut app, 80, 24);
-        app.execute_command("cursor.to", serde_json::json!({"index":0}))
+        app.execute_command("cursor.to", serde_json::json!({"index": 1}))
             .expect("alpha");
         app.handle_chord(Chord::from_str("Shift+Delete").expect("delete"));
         if let UiMode::ConfirmDelete { target, reason, .. } = &mut app.mode {
@@ -29754,7 +29781,7 @@ theme = \"dark\"
         let fixture = fixture();
         let target = fixture.path().join("alpha.txt");
         let mut app = open_app(fixture.path());
-        app.execute_command("cursor.to", serde_json::json!({ "index": 0 }))
+        app.execute_command("cursor.to", serde_json::json!({ "index": 1 }))
             .expect("cursor to alpha.txt");
 
         let outcome = app.handle_chord(Chord::from_str("F8").expect("F8"));
@@ -29810,7 +29837,7 @@ theme = \"dark\"
         let fixture = fixture();
         let target = fixture.path().join("alpha.txt");
         let mut app = open_app(fixture.path());
-        app.execute_command("cursor.to", serde_json::json!({ "index": 0 }))
+        app.execute_command("cursor.to", serde_json::json!({ "index": 1 }))
             .expect("cursor to alpha.txt");
 
         app.handle_chord(Chord::from_str("F8").expect("F8"));

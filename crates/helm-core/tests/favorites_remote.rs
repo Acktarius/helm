@@ -355,7 +355,7 @@ fn saved_remote_open_runs_the_shared_coordinator_and_lands_exact_deep_contents()
             .iter()
             .map(|row| row.name.as_str())
             .collect::<Vec<_>>(),
-        ["exact-marker"]
+        ["..", "exact-marker"]
     );
     assert_eq!(
         ws.column(PaneSide::Left)

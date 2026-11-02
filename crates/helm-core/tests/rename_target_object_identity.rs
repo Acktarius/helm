@@ -499,7 +499,13 @@ fn a_stale_generation_refuses_to_validate() {
 #[test]
 fn a_missing_row_answers_not_the_same_object() {
     let mut panel = Panel::open();
-    let (token, generation, source_id) = panel.target_token(0);
+    let first_content = panel
+        .window(PaneSide::Left)
+        .rows
+        .iter()
+        .position(|row| !row.is_parent)
+        .expect("a content row") as u64;
+    let (token, generation, source_id) = panel.target_token(first_content);
 
     let beyond = 99;
     assert!(

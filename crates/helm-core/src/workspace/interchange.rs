@@ -110,6 +110,7 @@ mod pending_cut_identity_tests {
             .expect("window")
             .rows
             .iter()
+            .filter(|row| !row.is_parent)
             .all(|row| row.pending_cut));
         vfs.delete(&vp("/src/a"), DeleteMode::Single)
             .expect("remove source");
@@ -180,12 +181,20 @@ mod pending_cut_identity_tests {
                 strip(after.rows.clone()),
                 "identical row metadata cannot prove identity"
             );
+            let content_token = |rows: &[helm_api::Row]| {
+                rows.iter()
+                    .find(|row| !row.is_parent)
+                    .expect("content row")
+                    .entry_token
+                    .clone()
+            };
             assert!(
-                before.rows[0].entry_token.is_some() && after.rows[0].entry_token.is_some(),
-                "a session window must carry an object token for every row"
+                content_token(&before.rows).is_some() && content_token(&after.rows).is_some(),
+                "a content row must carry an object token"
             );
             assert_ne!(
-                before.rows[0].entry_token, after.rows[0].entry_token,
+                content_token(&before.rows),
+                content_token(&after.rows),
                 "the replacement object must not carry the captured object's token"
             );
         }
@@ -262,6 +271,7 @@ mod pending_cut_identity_tests {
             .expect("window")
             .rows
             .iter()
+            .filter(|row| !row.is_parent)
             .all(|row| row.pending_cut));
         crate::handle_command(&mut ws, &registry, lost(newer)).expect("current report dispatches");
         assert_eq!(ws.clipboard_offer(), None);
@@ -789,6 +799,10 @@ impl Workspace {
                 tab.file()?.selection().len()
             };
             capture_count(count)?;
+            let shape = crate::view_shape::ViewShape {
+                has_parent: tab.file()?.has_parent(),
+            };
+            let fallback_index = fallback_index.and_then(|index| shape.to_content(index));
             let ids: Vec<_> = if !tab.file()?.selection().is_empty() {
                 tab.file()?.selection().iter().copied().collect()
             } else if fallback_index.is_none() {
@@ -957,7 +971,7 @@ impl Workspace {
     /// background menus use. Then:
     /// - no row, or an ordinary file row: the pane folder;
     /// - a real directory row: that child directory;
-    /// - the synthetic parent row ([`crate::is_synthetic_parent`]): refused.
+    /// - the parent entry (view index 0): refused.
     ///
     /// A row is resolved by [`crate::session::ListingSession::resolve_context_row`]
     /// — generation, `source_id` and entry token under one lock hold — so a
@@ -985,17 +999,20 @@ impl Workspace {
                 "A destination row needs the source_id of the listing it was read from",
             ));
         };
+        let shape = crate::view_shape::ViewShape {
+            has_parent: tab.file()?.has_parent(),
+        };
+        let Some(index) = shape.to_content(row.index) else {
+            return Err(refused("The parent row is not a drop destination"));
+        };
         let resolved = session.resolve_context_row(
-            Some(row.index),
+            Some(index),
             None,
             0,
             Some(row.generation),
             Some(source_id),
             row.entry_token.as_deref(),
         )?;
-        if crate::is_synthetic_parent(&resolved.name, None) {
-            return Err(refused("The parent row is not a drop destination"));
-        }
         if !resolved.is_dir {
             return Ok(folder);
         }

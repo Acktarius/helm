@@ -757,7 +757,9 @@ impl Workspace {
             next_tab_id += 1;
             bus.spawn_pump(side, id, session.events());
             let identity = navigation::smb_identity_at(&path, &initial_locations);
+            let has_parent = navigation::parent_target_of(&mounts, &path).is_some();
             let mut tab = Tab::new(id, path, session);
+            tab.set_has_parent(has_parent);
             tab.set_remote_identity(identity);
             Ok(tab)
         };

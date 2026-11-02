@@ -123,6 +123,7 @@ use crate::command::{
 };
 use crate::connections::{ConnectionKind, SavedConnection};
 use crate::error::{ConfirmationSubject, CoreError, Result, LARGE_TRASH_TARGETS};
+use crate::view_shape::ViewShape;
 use crate::viewer::{ResolvedMode, SearchCriteria, ViewerMode};
 use crate::workspace::AutoReconnectOptions;
 use crate::workspace::{
@@ -1551,9 +1552,19 @@ impl Workspace {
             if self.active_tab_in_find_mode() {
                 return Err(CoreError::ContextScopeStale);
             }
+            let shape = ViewShape {
+                has_parent: self.active_tab().file()?.has_parent(),
+            };
+            let index = match args.index {
+                Some(index) if shape.to_content(index).is_none() => {
+                    return Err(CoreError::NothingChosen);
+                }
+                Some(index) => shape.to_content(index),
+                None => None,
+            };
             let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
             let row = self.active_tab().file()?.session().resolve_context_row(
-                args.index,
+                index,
                 cursor,
                 cursor_epoch,
                 args.generation,
@@ -1887,13 +1898,16 @@ mod tests {
     /// The left column's active tab's cursor, resolved to the entry name it
     /// names — `None` if absent.
     fn cursor_row_name(ws: &Workspace) -> Option<String> {
-        let tab = ws.column(PaneSide::Left).active();
-        let id = tab.file().expect("file fixture").cursor()?;
-        tab.file()
-            .expect("file fixture")
-            .session()
-            .entry(id)
-            .map(|r| r.name)
+        let file = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture");
+        if file.on_parent() {
+            return Some("..".to_owned());
+        }
+        let id = file.cursor()?;
+        file.session().entry(id).map(|r| r.name)
     }
 
     #[test]
@@ -2096,6 +2110,11 @@ mod tests {
         registry
             .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
             .expect("cursor.down dispatch must succeed");
+        assert_eq!(cursor_row_name(&ws), Some("..".to_owned()));
+
+        registry
+            .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
+            .expect("cursor.down dispatch must succeed");
         assert_eq!(cursor_row_name(&ws), Some("aaa.txt".to_owned()));
 
         registry
@@ -2111,14 +2130,14 @@ mod tests {
         registry
             .dispatch(&mut ws, "cursor.first", serde_json::Value::Null)
             .expect("cursor.first dispatch must succeed");
-        assert_eq!(cursor_row_name(&ws), Some("aaa.txt".to_owned()));
+        assert_eq!(cursor_row_name(&ws), Some("..".to_owned()));
 
         registry
             .dispatch(&mut ws, "cursor.up", serde_json::Value::Null)
             .expect("cursor.up at the first row must not error");
         assert_eq!(
             cursor_row_name(&ws),
-            Some("aaa.txt".to_owned()),
+            Some("..".to_owned()),
             "cursor.up at the first row must stop, not wrap"
         );
     }
@@ -2139,7 +2158,7 @@ mod tests {
         registry
             .dispatch(&mut ws, "cursor.page_down", json!({}))
             .expect("cursor.page_down with an empty object must succeed");
-        assert_eq!(cursor_row_name(&ws), Some("aaa.txt".to_owned()));
+        assert_eq!(cursor_row_name(&ws), Some("..".to_owned()));
 
         registry
             .dispatch(&mut ws, "cursor.page_down", json!({"rows": 5}))
@@ -2162,12 +2181,12 @@ mod tests {
 
         let err = registry
             .dispatch(&mut ws, "cursor.to", json!({"index": 99}))
-            .expect_err("index 99 is out of range for a 1-row view");
+            .expect_err("index 99 is out of range for a 2-row view");
         assert!(matches!(
             err,
             CoreError::CursorIndexOutOfRange {
                 index: 99,
-                total: 1
+                total: 2
             }
         ));
         assert_eq!(
@@ -2181,8 +2200,8 @@ mod tests {
         );
 
         registry
-            .dispatch(&mut ws, "cursor.to", json!({"index": 0}))
-            .expect("index 0 is in range");
+            .dispatch(&mut ws, "cursor.to", json!({"index": 1}))
+            .expect("index 1 is the only file");
         assert_eq!(cursor_row_name(&ws), Some("only.txt".to_owned()));
     }
 
@@ -2739,6 +2758,9 @@ mod tests {
             // Now the precondition holds: the cursor names an entry.
             registry
                 .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
+                .expect("step onto the parent entry");
+            registry
+                .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
                 .expect("position the cursor on the tab's first entry");
             assert!(
                 cursor_row_name(&ws).is_some(),
@@ -3031,6 +3053,9 @@ mod tests {
 
         registry
             .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
+            .expect("step onto the parent entry");
+        registry
+            .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
             .expect("position the cursor on aaa.txt first");
         assert_eq!(cursor_row_name(&ws), Some("aaa.txt".to_owned()));
 
@@ -3087,13 +3112,17 @@ mod tests {
             .expect("file fixture")
             .session()
             .query_window(0, u32::MAX);
+        let shape = ViewShape {
+            has_parent: ws.active_tab().file().expect("file fixture").has_parent(),
+        };
         let index_of = |name: &str| {
-            window
+            let content = window
                 .rows
                 .iter()
                 .position(|row| row.name == name)
                 .unwrap_or_else(|| panic!("fixture row {name:?} must be visible"))
-                as u64
+                as u64;
+            shape.to_view(content)
         };
         registry
             .dispatch(&mut ws, "cursor.to", json!({"index": index_of(names[1])}))
@@ -3157,8 +3186,8 @@ mod tests {
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
         registry
-            .dispatch(&mut ws, "cursor.to", json!({"index": 0}))
-            .expect("seed cursor");
+            .dispatch(&mut ws, "cursor.to", json!({"index": 1}))
+            .expect("seed cursor on the first file");
         registry
             .dispatch(&mut ws, "select.toggle", serde_json::Value::Null)
             .expect("seed selection");
@@ -3168,11 +3197,16 @@ mod tests {
             .expect("file fixture")
             .session()
             .query_window(0, u32::MAX);
-        let target = window
-            .rows
-            .iter()
-            .position(|row| row.name == "charlie.txt")
-            .expect("fixture target is visible") as u64;
+        let shape = ViewShape {
+            has_parent: ws.active_tab().file().expect("file fixture").has_parent(),
+        };
+        let target = shape.to_view(
+            window
+                .rows
+                .iter()
+                .position(|row| row.name == "charlie.txt")
+                .expect("fixture target is visible") as u64,
+        );
 
         registry
             .dispatch(&mut ws, "select.toggle_at", json!({"index": target}))
@@ -3206,7 +3240,7 @@ mod tests {
             .expect("file fixture")
             .selection()
             .clone();
-        let invalid = window.total;
+        let invalid = shape.view_len(window.total);
         let error = registry
             .dispatch(&mut ws, "select.toggle_at", json!({"index": invalid}))
             .expect_err("the first index outside the fixture view must be refused");
@@ -3214,7 +3248,7 @@ mod tests {
             error,
             CoreError::CursorIndexOutOfRange {
                 index: invalid,
-                total: window.total,
+                total: invalid,
             }
         );
         assert_eq!(
@@ -3274,6 +3308,9 @@ mod tests {
             .dir("/c")
             .build();
         let mut ws = workspace(vfs, "/a", "/c");
+        registry
+            .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
+            .expect("step onto the parent entry");
         registry
             .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
             .expect("position the cursor on one.txt");
@@ -3782,11 +3819,20 @@ mod tests {
                     .expect("file")
                     .session()
                     .query_window(0, 3);
-                let index = window
+                let content = window
                     .rows
                     .iter()
                     .position(|row| row.name == raw_name.display() && row.size == raw_size)
                     .expect("raw row") as u64;
+                let index = ViewShape {
+                    has_parent: ws
+                        .column(PaneSide::Left)
+                        .active()
+                        .file()
+                        .expect("file")
+                        .has_parent(),
+                }
+                .to_view(content);
                 registry
                     .dispatch(&mut ws, "cursor.to", json!({"index":index}))
                     .expect("raw cursor");
@@ -4178,15 +4224,24 @@ mod tests {
             .expect("file")
             .session();
         let before = session.query_window_with_ids(0, 2, None).0;
-        let index = before
+        let content = before
             .rows
             .iter()
             .position(|row| row.name == "a.txt")
             .expect("a.txt") as u64;
-        let token = before.rows[index as usize]
+        let token = before.rows[content as usize]
             .entry_token
             .clone()
             .expect("token");
+        let index = ViewShape {
+            has_parent: ws
+                .find_tab(tab)
+                .expect("tab")
+                .file()
+                .expect("file")
+                .has_parent(),
+        }
+        .to_view(content);
         let (old_ids, epoch) = session.resolve_basenames(&["a.txt"]);
         let validation = crate::handle_query(
             Some(&mut ws),
@@ -4243,7 +4298,7 @@ mod tests {
         });
         let args = json!({"name": "renamed.txt", "pane": "left", "tab": tab, "index": index,
             "generation": before.generation, "source_id": before.source_id,
-            "entry_token": before.rows[index as usize].entry_token});
+            "entry_token": before.rows[content as usize].entry_token});
         let error = crate::handle_command(
             &mut ws,
             &registry,
@@ -4674,7 +4729,11 @@ mod tests {
                     == Some(name)
             })
             .unwrap_or_else(|| panic!("`{name}` must be in the view"));
-        ws.cursor_to(index).expect("cursor.to must succeed");
+        let view = ViewShape {
+            has_parent: tab.file().expect("file fixture").has_parent(),
+        }
+        .to_view(index);
+        ws.cursor_to(view).expect("cursor.to must succeed");
     }
 
     /// Set the cursor onto the entry called `name` directly (no
