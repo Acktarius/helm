@@ -36,6 +36,22 @@ cargo run --release -p helm-cli -- ls .
 
 Omit the path to open the working directory.
 
+## Build
+
+```bash
+# release binaries land in ./target/release/
+cargo build --release -p helm-cli    # or -p helm-tui / -p helm-desktop
+```
+
+`helm-desktop` needs the frontend built first (the `npm` step above).
+
+- Full build and run guide for every frontend, plus troubleshooting:
+  [`docs/running-helm.md`](docs/running-helm.md) (§1 Build, §6 desktop, §7 terminal UI).
+- Desktop installers (deb/AppImage, MSI, macOS app/dmg) and signing:
+  [`docs/packaging.md`](docs/packaging.md).
+- Tests, lint, and day-to-day workspace commands:
+  [`docs/monorepo.md`](docs/monorepo.md).
+
 ## Documentation
 
 - [`docs/user-guide.md`](docs/user-guide.md) — using the desktop app
