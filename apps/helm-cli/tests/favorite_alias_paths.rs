@@ -600,6 +600,130 @@ fn literal_escape_and_pair_or_unknown_refusals_preserve_workspace() {
 }
 
 #[test]
+fn alias_resolution_from_virtual_route_needs_no_filesystem_base() {
+    let fixture = Fixture::new();
+    let mut cli = LiveCli::start(fixture.command());
+    cli.send("command {\"NavigateRoute\":{\"pane\":\"left\",\"route\":{\"kind\":\"network\",\"view\":\"saved_connected\",\"filter\":\"\",\"cursor\":null}}}");
+    let before = cli.workspace();
+    assert_eq!(before["left"]["tabs"][0]["route"]["kind"], "network");
+    let context = cli.context();
+    let attempts = cli.query(json!({"ConnectionAttempts":{"query":{}}}));
+    let journal = fixture.journal();
+    let resolution = cli.preview("@proj/src", &context);
+    assert_eq!(
+        resolution["target"],
+        serde_json::to_value(local(&fixture.base.join("src"))).unwrap()
+    );
+    cli.refuse(
+        "folders.resolve",
+        json!({"path":"./x","context":context}),
+        "This route has no current folder",
+    );
+    assert_eq!(cli.workspace(), before);
+    assert_eq!(
+        cli.query(json!({"ConnectionAttempts":{"query":{}}})),
+        attempts
+    );
+    assert_eq!(fixture.journal(), journal);
+    println!("virtual Network route: @proj/src resolved exact typed folder; ./x refused; workspace/connection attempts/journal unchanged");
+    cli.finish();
+}
+
+#[test]
+fn literal_listing_row_named_at_types_opens_its_actual_directory() {
+    let fixture = Fixture::new();
+    let mut decoy = FavoriteRecord::folder("types", "Alias decoy", local(&fixture.changed));
+    decoy.alias = Some("types".into());
+    fixture.add(decoy);
+    let mut cli = LiveCli::start(fixture.command());
+    let before = cli.observations();
+    let source_tab = &before["workspace"]["left"]["active_tab"];
+    let index = before["left"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["name"] == "@types")
+        .unwrap();
+    cli.send(&format!("exec cursor.to {}", json!({"index":index})));
+    cli.send("exec nav.enter");
+    cli.send("wait");
+    let after = cli.workspace();
+    assert_eq!(after["left"]["active_tab"], *source_tab);
+    assert_eq!(
+        after["left"]["tabs"][0]["path"],
+        canonical(&fixture.source.join("@types"))
+    );
+    assert_eq!(after["right"], before["workspace"]["right"]);
+    assert_listing(&mut cli, source_tab, &fixture.source.join("@types"));
+    println!(
+        "literal listing activation: nav.enter row @types -> {} (alias decoy {})",
+        canonical(&fixture.source.join("@types")),
+        canonical(&fixture.changed)
+    );
+    cli.finish();
+}
+
+#[test]
+fn literal_name_rename_at_draft_and_mkdir_at_eadir_keep_exact_names() {
+    let fixture = Fixture::new();
+    let mut decoy = FavoriteRecord::folder("eaDir", "Alias decoy", local(&fixture.changed));
+    decoy.alias = Some("eaDir".into());
+    fixture.add(decoy);
+    let bytes = fs::read(fixture.source.join("marked.txt")).unwrap();
+    let mut cli = LiveCli::start(fixture.command());
+    let before = cli.observations();
+    let source_tab = &before["workspace"]["left"]["active_tab"];
+    let index = before["left"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["name"] == "marked.txt")
+        .unwrap();
+    cli.send(&format!("exec cursor.to {}", json!({"index":index})));
+    cli.send("exec file.rename {\"name\":\"@draft.txt\"}");
+    cli.send("exec file.mkdir {\"name\":\"@eaDir\"}");
+    cli.send("wait");
+    cli.send("exec nav.refresh");
+    cli.send("wait");
+    let after = cli.workspace();
+    for side in ["left", "right"] {
+        assert_eq!(
+            after[side]["active_tab"],
+            before["workspace"][side]["active_tab"]
+        );
+        assert_eq!(after[side]["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(after[side]["tabs"][0]["path"], canonical(&fixture.source));
+    }
+    assert_eq!(fs::read(fixture.source.join("@draft.txt")).unwrap(), bytes);
+    assert!(!fixture.source.join("marked.txt").exists());
+    assert!(fixture.source.join("@eaDir").is_dir());
+    assert_eq!(
+        fs::read_dir(fixture.source.join("@eaDir")).unwrap().count(),
+        0
+    );
+    assert!(!fixture.changed.join("@draft.txt").exists());
+    assert!(!fixture.changed.join("@eaDir").exists());
+    let window = cli.window(source_tab);
+    let mut names: Vec<_> = window["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    let mut expected: Vec<_> = fs::read_dir(&fixture.source)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    expected.sort();
+    assert_eq!(names, expected);
+    let jobs = cli.query(json!("Jobs"));
+    assert_eq!(jobs["Jobs"].as_array().unwrap().len(), 2);
+    println!("literal name effects: file.rename marked.txt -> @draft.txt ({} exact bytes); file.mkdir @eaDir; jobs={jobs}", bytes.len());
+    cli.finish();
+}
+
+#[test]
 fn switch_alias_selects_the_exact_inactive_tab_without_replacing_source_marks() {
     let fixture = Fixture::new();
     let mut cli = LiveCli::start(fixture.command());
