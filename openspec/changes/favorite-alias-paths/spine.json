@@ -9,7 +9,7 @@
       "writes": "Typed displayed destinations, completion windows, explicit folder navigation",
       "reads": "In-memory favorite and saved-connection snapshots; raw entry text",
       "uiConsumer": "HotlistOverlay/FolderPickerController and TUI App.handle_favorites_key/FavoritesPicker",
-      "evidence": "helm-core favorite_alias_paths/favorite_alias_commit and alias_query tests; helm-cli favorite_alias_paths all five open modes; desktop native16 matrix; TUI favorite_alias_tui_tests and tui-native/runs/accepted-literal-shadow"
+      "evidence": "scenario-map.json maps49 scenarios and runtime-audit.md maps18 requirements; helm-core favorite_alias_paths/favorite_alias_commit and alias_query tests; helm-cli favorite_alias_paths all five modes; final-current-native-audit.json desktop16/Linux and six Windows fields plus Switch; TUI favorite_alias_tui_tests and tui-native/runs/final-current-accepted with final-current-audit.json"
     },
     {
       "capability": "Alias store token validation with tolerant legacy loading",

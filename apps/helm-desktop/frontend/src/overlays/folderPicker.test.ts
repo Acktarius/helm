@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { FolderOpenContext, FolderSearchRow, FolderSearchWindow } from "../generated/api";
+import type { FolderOpenContext, FolderSearchRow, FolderSearchWindow, ResolvedAliasPath } from "../generated/api";
+import { CoreError } from "../coreError";
 const read = vi.fn();
 const open = vi.fn();
 vi.mock("../api", () => ({ query: (...args: unknown[]) => read(...args) }));
@@ -20,6 +21,46 @@ function page(rows: FolderSearchRow[], revision = "r1"): { FolderSearch: FolderS
 }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 beforeEach(() => { read.mockReset(); open.mockReset(); });
+
+it.each([false, true])("a pending alias child refusal survives refresh but cannot replace a new query (changed=%s)", async changed => {
+  const alias: ResolvedAliasPath = { text: "@proj/src/", alias: "proj", favorite_id: "proj", label: "Project", rest: "src", target: { kind: "local", segments: [{ kind: "native", encoding: "unix_bytes", hex: "61ff" }] }, display: "/a/src", bare: false, directory_intent: true, store_revision: "a" };
+  const current = { ...alias, target: { kind: "local" as const, segments: [{ kind: "native" as const, encoding: "unix_bytes" as const, hex: "62ff" }] }, display: "/b/src", store_revision: "b" };
+  let reject!: (error: unknown) => void;
+  open.mockReturnValueOnce(new Promise((_, refused) => { reject = refused; }));
+  read.mockImplementation(async q => ({ FolderSearch: { ...page([]).FolderSearch, text: q.FolderSearch.query.text } }));
+  const controller = new FolderPickerController(context, () => {});
+  await controller.search("@proj/", "all");
+  const pending = controller.activate("current", { target: alias.target }, undefined, alias);
+  if (changed) await controller.search("new query", "all"); else await controller.refresh();
+  reject(new CoreError({ kind: { AliasPath: { error: { kind: "stale_resolution", text: alias.text, expected_revision: "a", current: { kind: "resolved", resolution: current } } } }, reason: "Changed", action: null, target: null }));
+  await pending;
+  expect(controller.snapshot().text).toBe(changed ? "new query" : alias.text);
+  if (changed) expect(controller.snapshot().page?.entry).toBeUndefined();
+  else expect(controller.snapshot().page?.entry).toEqual({ kind: "alias", outcome: { kind: "resolved", resolution: current } });
+});
+
+it("a late parent refresh cannot replace the stale child or its retry identity", async () => {
+  const alias: ResolvedAliasPath = { text: "@proj/src/", alias: "proj", favorite_id: "proj", label: "Project", rest: "src", target: { kind: "local", segments: [{ kind: "native", encoding: "unix_bytes", hex: "61ff" }] }, display: "/a/src", bare: false, directory_intent: true, store_revision: "a" };
+  const current = { ...alias, target: { kind: "local" as const, segments: [{ kind: "native" as const, encoding: "unix_bytes" as const, hex: "62ff" }] }, display: "/b/src", store_revision: "b" };
+  const refreshReply = deferred<ReturnType<typeof page>>();
+  let reject!: (error: unknown) => void;
+  open.mockReturnValueOnce(new Promise((_, refused) => { reject = refused; })).mockResolvedValueOnce({ intent: "retry", status: "opened" });
+  const parentPage = { FolderSearch: { ...page([]).FolderSearch, text: "@proj/" } };
+  read.mockResolvedValueOnce(parentPage).mockReturnValueOnce(refreshReply.promise);
+  const controller = new FolderPickerController(context, () => {});
+  await controller.search("@proj/", "all");
+  const pending = controller.activate("current", { target: alias.target }, undefined, alias);
+  const refresh = controller.refresh();
+  reject(new CoreError({ kind: { AliasPath: { error: { kind: "stale_resolution", text: alias.text, expected_revision: "a", current: { kind: "resolved", resolution: current } } } }, reason: "Changed", action: null, target: null }));
+  await pending;
+  expect(controller.snapshot().loading).toBe(false);
+  refreshReply.resolve(parentPage); await refresh;
+  expect(controller.snapshot().text).toBe(alias.text);
+  expect(controller.snapshot().page?.text).toBe(alias.text);
+  expect(controller.snapshot().page?.entry).toEqual({ kind: "alias", outcome: { kind: "resolved", resolution: current } });
+  await controller.retry();
+  expect(open.mock.calls[1]?.[0]).toMatchObject({ destination: { target: current.target }, alias_expectation: { target: current.target, text: current.text, store_revision: current.store_revision } });
+});
 
 it("ignores an old search reply after a new query and never copies a full collection", async () => {
   const old = deferred<ReturnType<typeof page>>();

@@ -263,3 +263,45 @@ it.each(["Enter", "Retry opening"])("a stale native child preview replaces the r
   expect(opens[1]!.alias_expectation).toEqual(expectation(current));
   expect(opens[1]!.destination.target).toEqual(current.target);
 });
+
+it.each([
+  ["keyboard", "Enter"], ["keyboard", "Retry opening"],
+  ["click", "Enter"], ["click", "Retry opening"],
+])("a directly selected native child redisplays its current identity after %s activation before %s", async (selection, retry) => {
+  const parent = resolution("@Proj/"), native = { ...parent, text: "@Proj/native�/", target: { kind: "local" as const, segments: [{ kind: "native" as const, encoding: "unix_bytes" as const, hex: "61ff" }] }, display: "/old/native�", directory_intent: true };
+  const current = { ...native, target: { kind: "local" as const, segments: [{ kind: "native" as const, encoding: "unix_bytes" as const, hex: "62ff" }] }, display: "/changed/native�", store_revision: "saved-8" };
+  complete = args => ({ FolderCompletion: { ...args, status: "complete", rows: [{ name: "native�", destination: { path: native.display, target: native.target, alias: native, source: "all" } }], scanned: 1, incomplete: false } });
+  opening = args => { if (opens.length === 1) throw new CoreError({ kind: { AliasPath: { error: { kind: "stale_resolution", text: native.text, expected_revision: native.store_revision, current: { kind: "resolved", resolution: current } } } }, reason: "Alias changed", action: null, target: null }); return { FolderOpen: { intent: args.intent, status: "opened" } }; };
+  const { input, confirmed } = await picker(); await type(input, parent.text);
+  expect(input.value).toBe(parent.text);
+  if (selection === "keyboard") { press(input, "ArrowDown"); press(input, "Enter"); }
+  else document.querySelector<HTMLElement>('[role="option"][aria-label*="folder completion"]')!.click();
+  await settle();
+  expect(opens).toHaveLength(1); expect(confirmed).not.toHaveBeenCalled();
+  expect(opens[0]).toMatchObject({ destination: { target: native.target }, alias_expectation: expectation(native) });
+  expect(input.value).toBe(native.text);
+  expect(document.querySelector('[role="option"]')?.textContent).toContain(current.display);
+  if (retry === "Enter") press(input, "Enter"); else button("Retry opening").click();
+  await settle();
+  expect(opens).toHaveLength(2);
+  expect(opens[1]).toMatchObject({ destination: { target: current.target }, alias_expectation: expectation(current) });
+  expect(confirmed).toHaveBeenCalledTimes(1);
+});
+
+it.each([["keyboard", true], ["keyboard", false], ["click", true], ["click", false]])("a directly selected stale child uses only current Switch matches after %s (B tab=%s)", async (selection, hasCurrentTab) => {
+  const oldTab = { pane: "right" as const, tab: 31, route_generation: 4 }, currentTab = { pane: "right" as const, tab: 32, route_generation: 5 };
+  const parent = resolution("@Proj/"), native = { ...parent, text: "@Proj/native�/", target: { kind: "local" as const, segments: [{ kind: "native" as const, encoding: "unix_bytes" as const, hex: "61ff" }] }, display: "/old/native�", directory_intent: true, existing_tabs: [oldTab] };
+  const current = { ...native, target: { kind: "local" as const, segments: [{ kind: "native" as const, encoding: "unix_bytes" as const, hex: "62ff" }] }, display: "/changed/native�", store_revision: "saved-8", existing_tabs: hasCurrentTab ? [currentTab] : [] };
+  complete = args => ({ FolderCompletion: { ...args, status: "complete", rows: [{ name: "native�", destination: { path: native.display, target: native.target, alias: native, source: "all" } }], scanned: 1, incomplete: false } });
+  opening = args => { if (opens.length === 1) throw new CoreError({ kind: { AliasPath: { error: { kind: "stale_resolution", text: native.text, expected_revision: native.store_revision, current: { kind: "resolved", resolution: current } } } }, reason: "Alias changed", action: null, target: null }); return { FolderOpen: { intent: args.intent, status: "opened" } }; };
+  const { input } = await picker(); await type(input, parent.text);
+  if (selection === "keyboard") { press(input, "ArrowDown"); press(input, "Enter"); }
+  else document.querySelector<HTMLElement>('[role="option"][aria-label*="folder completion"]')!.click();
+  await settle(); expect(opens).toHaveLength(1);
+  document.querySelector<HTMLButtonElement>('[aria-label="More folder actions"]')!.click(); await settle();
+  const switchButton = button("Switch to existing tab");
+  if (!hasCurrentTab) { expect(switchButton).toBeUndefined(); expect(opens).toHaveLength(1); return; }
+  switchButton.click(); await settle();
+  expect(opens).toHaveLength(2);
+  expect(opens[1]).toMatchObject({ mode: "switch_tab", existing_tab: currentTab, destination: { target: current.target }, alias_expectation: expectation(current) });
+});

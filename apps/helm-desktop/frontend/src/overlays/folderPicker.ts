@@ -141,6 +141,7 @@ export class FolderPickerController {
     const switchTab = existingTab ?? (alias ? alias.existing_tabs?.[0] : row?.switch_tab ?? row?.existing_tabs[0]);
     if ((mode ?? defaultMode) === "switch_tab" && alias && !switchTab) return null;
     const abort = new AbortController();
+    const text = this.#state.text;
     this.#opening = abort;
     this.#retry = { mode: mode ?? defaultMode, destination: target, existingTab: switchTab, alias };
     this.#change({ opening: true, error: null, refusal: null, progress: null });
@@ -155,9 +156,10 @@ export class FolderPickerController {
       return this.#alive && !abort.signal.aborted ? receipt : null;
     } catch (error) {
       const stale = aliasError(error);
-      if (stale?.kind === "stale_resolution" && this.#state.page && this.#state.text === stale.text) {
+      if (stale?.kind === "stale_resolution" && this.#state.page && this.#state.text === text) {
         const current = stale.current;
-        this.#change({ aliasChanged: true, page: { ...this.#state.page, entry: { kind: "alias", outcome: current } } });
+        this.#read += 1;
+        this.#change({ text: stale.text, loading: false, aliasChanged: true, page: { ...this.#state.page, text: stale.text, entry: { kind: "alias", outcome: current } } });
         // A retry is another deliberate activation of the freshly displayed identity.
         this.#retry = current.kind === "resolved" ? { mode: mode ?? defaultMode,
           destination: destination?.target ? { target: current.resolution.target } : { path: current.resolution.text }, alias: current.resolution } : null;

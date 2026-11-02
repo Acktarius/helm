@@ -229,13 +229,16 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     if (completionIssued) { completionIssued = false; void execute("folders.cancel", { intent: completionIntent }).catch(() => {}); }
     if (controller) await controller.search(value, state().source);
   }
-  createEffect(on(() => state().page, page => { if (page && page.text === text()) void previewEntry(page); }));
+  createEffect(on(() => state().page, page => {
+    if (page && state().aliasChanged) setText(page.text);
+    if (page && page.text === text()) void previewEntry(page);
+  }));
   async function previewEntry(page: FolderSearchWindow) {
     const value = page.text, observation = page.entry, read = ++pathRead, captured = context();
     setPath(null); setPathError(null); setCompletion(null); setPathIndex(-1);
     if (!captured || !controller) return;
     if (observation?.kind === "alias") {
-      if (state().aliasChanged && acceptedChild) {
+      if (state().aliasChanged) {
         const outcome = observation.outcome;
         acceptedChild = outcome.kind === "resolved" ? { alias: outcome.resolution, target: outcome.resolution.target, path: outcome.resolution.display, source: page.source } : null;
       }
