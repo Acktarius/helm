@@ -34,8 +34,8 @@
 
 ## 6. TUI consumer
 
-- [ ] 6.1 In the order-9 terminal picker and search form root, submit text to core and render the alias Open path result, completions with Tab, typed errors with hints and the stale-resolution redisplay, without any TUI alias parser, index or store. Accept Ctrl+Alt `Char` events as text in these fields. Verify: TestBackend cell snapshots for completion, error and resolved states, and a key-event test showing `@` inserted with Ctrl+Alt.
-- [ ] 6.2 Extend the packaged-binary pseudo-terminal acceptance for `@proj/src` Enter and Open in other pane, `./@types` taken literally, and an unknown alias. Verify: the loop asserts exact fixture listings and unchanged source selection.
+- [x] 6.1 In the order-9 terminal picker and search form root, submit text to core and render the alias Open path result, completions with Tab, typed errors with hints and the stale-resolution redisplay, without any TUI alias parser, index or store. Accept Ctrl+Alt `Char` events as text in these fields. Verify: TestBackend cell snapshots for completion, error and resolved states, and a key-event test showing `@` inserted with Ctrl+Alt.
+- [x] 6.2 Extend the packaged-binary pseudo-terminal acceptance for `@proj/src` Enter and Open in other pane, `./@types` taken literally, and an unknown alias. Verify: the loop asserts exact fixture listings and unchanged source selection.
 
 ## 7. Docs, examples and snapshots
 

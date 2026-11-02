@@ -89,6 +89,7 @@ pub(crate) struct FindControls {
     pub skipped_offset: u64,
     pub detail_rows: u32,
     pub observed_status: Option<helm_api::FindStatus>,
+    pub alias_roots: Vec<helm_api::FolderSearchWindow>,
 }
 
 impl Default for FindControls {
@@ -148,6 +149,7 @@ impl Default for FindControls {
             skipped_offset: 0,
             detail_rows: 0,
             observed_status: None,
+            alias_roots: Vec::new(),
         }
     }
 }
@@ -362,7 +364,10 @@ impl FindControls {
                 format!(
                     "Root {}: {}  remote={:?}  {:?}",
                     i + 1,
-                    root.path,
+                    self.alias_roots
+                        .get(i)
+                        .and_then(|w| super::app::alias_observation_text(w.entry.as_ref()))
+                        .unwrap_or_else(|| root.path.clone()),
                     root.remote,
                     self.root_states.get(i)
                 )

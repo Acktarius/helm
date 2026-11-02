@@ -133,6 +133,9 @@ pub(crate) struct GroupAsk {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Selected {
+    Path,
+    AliasCompletion(usize),
+    Child(usize),
     Row(String),
     Pair(String),
     Group(String),
@@ -142,6 +145,9 @@ enum Selected {
 impl Selected {
     fn id(&self) -> &str {
         match self {
+            Self::Path => "path",
+            Self::AliasCompletion(_) => "alias-completion",
+            Self::Child(_) => "child",
             Self::Row(id) | Self::Pair(id) | Self::Group(id) => id,
         }
     }
@@ -210,6 +216,8 @@ pub(crate) fn source_label(source: FolderSearchSource) -> &'static str {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FolderActivation {
+    pub(crate) path: Option<String>,
+    pub(crate) alias: Option<helm_api::ResolvedAliasPath>,
     pub(crate) mode: FolderOpenMode,
     pub(crate) favorite_id: Option<String>,
     pub(crate) target: Option<FavoriteTarget>,
@@ -240,6 +248,7 @@ pub(crate) struct FavoritesPicker {
     /// (visible, total) detail rows that bound it.
     detail_scroll: usize,
     detail_view: std::cell::Cell<(usize, usize)>,
+    accepted_child: Option<helm_api::ResolvedFolderDestination>,
 }
 
 impl FavoritesPicker {
@@ -262,6 +271,7 @@ impl FavoritesPicker {
             feedback: None,
             detail_scroll: 0,
             detail_view: std::cell::Cell::new((0, 0)),
+            accepted_child: None,
         }
     }
 
@@ -283,6 +293,35 @@ impl FavoritesPicker {
 
     pub(crate) fn destination_args(&self) -> Option<helm_api::FolderDestinationArgs> {
         let window = self.window.as_ref()?;
+        if let Some(alias) = self.displayed_alias() {
+            return Some(helm_api::FolderDestinationArgs {
+                input: helm_api::FolderDestinationInput::Target {
+                    target: alias.target.clone(),
+                    source: self.source,
+                },
+                context: Some(self.context.clone()),
+                generation: 0,
+            });
+        }
+        if let Some(child) = self.selected_destination() {
+            return Some(helm_api::FolderDestinationArgs {
+                input: helm_api::FolderDestinationInput::Target {
+                    target: child.target.clone(),
+                    source: self.source,
+                },
+                context: Some(self.context.clone()),
+                generation: 0,
+            });
+        }
+        if matches!(self.selected, Some(Selected::Path)) {
+            return Some(helm_api::FolderDestinationArgs {
+                input: helm_api::FolderDestinationInput::Path {
+                    text: self.query.clone(),
+                },
+                context: Some(self.context.clone()),
+                generation: 0,
+            });
+        }
         Some(helm_api::FolderDestinationArgs {
             input: helm_api::FolderDestinationInput::SearchResult {
                 id: self.selected_id()?.to_string(),
@@ -358,6 +397,23 @@ impl FavoritesPicker {
         query: &str,
         source: FolderSearchSource,
     ) -> Vec<Selected> {
+        if let Some(helm_api::FolderEntryObservation::Alias {
+            outcome,
+            completions,
+        }) = &window.entry
+        {
+            let mut entries = Vec::new();
+            if matches!(**outcome, helm_api::AliasPathOutcome::Resolved { .. }) {
+                entries.push(Selected::Path);
+            }
+            if let Some(completions) = completions {
+                entries.extend((0..completions.rows.len()).map(Selected::AliasCompletion));
+            }
+            return entries;
+        }
+        if matches!(window.entry, Some(helm_api::FolderEntryObservation::Path)) {
+            return vec![Selected::Path];
+        }
         window
             .rows
             .iter()
@@ -377,10 +433,15 @@ impl FavoritesPicker {
     }
 
     fn entries(&self) -> Vec<Selected> {
-        self.window
+        let mut entries = self
+            .window
             .as_ref()
             .map(|window| Self::entries_for(window, &self.query, self.source))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(completion) = &self.completion {
+            entries.extend((0..completion.rows.len()).map(Selected::Child));
+        }
+        entries
     }
 
     pub(crate) fn set_feedback(&mut self, feedback: Option<PlaceFeedback>) {
@@ -431,7 +492,22 @@ impl FavoritesPicker {
     }
 
     pub(crate) fn apply_search(&mut self, window: FolderSearchWindow) {
-        let entries = Self::entries_for(&window, &self.query, self.source);
+        if window.text != self.query || window.generation != self.search_args().generation {
+            return;
+        }
+        if matches!(self.selected, Some(Selected::AliasCompletion(_)))
+            && matches!(&window.entry, Some(helm_api::FolderEntryObservation::Alias { outcome, .. }) if matches!(**outcome, helm_api::AliasPathOutcome::Resolved { .. }))
+            && self
+                .window
+                .as_ref()
+                .is_none_or(|old| old.text != window.text)
+        {
+            self.selected = Some(Selected::Path);
+        }
+        let mut entries = Self::entries_for(&window, &self.query, self.source);
+        if let Some(completion) = &self.completion {
+            entries.extend((0..completion.rows.len()).map(Selected::Child));
+        }
         let kept = self
             .selected
             .as_ref()
@@ -444,7 +520,106 @@ impl FavoritesPicker {
     }
 
     pub(crate) fn apply_completion(&mut self, window: FolderCompletionWindow) {
+        if window.text != self.query || window.generation != self.completion_generation {
+            return;
+        }
         self.completion = Some(window);
+    }
+
+    pub(crate) fn displayed_alias(&self) -> Option<&helm_api::ResolvedAliasPath> {
+        if let Some(Selected::Child(index)) = self.selected {
+            return self
+                .completion
+                .as_ref()?
+                .rows
+                .get(index)?
+                .destination
+                .alias
+                .as_ref();
+        }
+        if let Some(child) = &self.accepted_child {
+            return child.alias.as_ref();
+        }
+        match self.window.as_ref()?.entry.as_ref()? {
+            helm_api::FolderEntryObservation::Alias { outcome, .. } => match &**outcome {
+                helm_api::AliasPathOutcome::Resolved { resolution } => Some(resolution),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn selected_destination(&self) -> Option<&helm_api::ResolvedFolderDestination> {
+        match self.selected {
+            Some(Selected::Child(index)) => self
+                .completion
+                .as_ref()?
+                .rows
+                .get(index)
+                .map(|row| &row.destination),
+            Some(Selected::Path) => self.accepted_child.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn redisplay_alias(&mut self, outcome: helm_api::AliasPathOutcome) {
+        let child_source = self.selected_destination().map(|child| child.source);
+        self.accepted_child = match (&outcome, child_source) {
+            (helm_api::AliasPathOutcome::Resolved { resolution }, Some(source)) => {
+                Some(helm_api::ResolvedFolderDestination {
+                    target: resolution.target.clone(),
+                    path: resolution.display.clone().into(),
+                    source,
+                    alias: Some(resolution.clone()),
+                })
+            }
+            _ => None,
+        };
+        self.completion = None;
+        self.completion_text = None;
+        if let Some(window) = &mut self.window {
+            window.entry = Some(helm_api::FolderEntryObservation::Alias {
+                outcome: Box::new(outcome),
+                completions: None,
+            });
+            self.selected = Some(Selected::Path);
+        }
+    }
+
+    pub(crate) fn accept_completion(&mut self) -> bool {
+        let child = match self.selected {
+            Some(Selected::Child(i)) => self.completion.as_ref().and_then(|c| c.rows.get(i)),
+            _ => self.completion.as_ref().and_then(|c| c.rows.first()),
+        }
+        .map(|row| row.destination.clone());
+        if let Some(child) = child {
+            self.query = child.alias.as_ref().map_or_else(
+                || child.path.as_str().to_string(),
+                |alias| alias.text.clone(),
+            );
+            self.accepted_child = Some(child);
+            self.completion = None;
+            self.selected = Some(Selected::Path);
+            return true;
+        }
+        let index = match self.selected {
+            Some(Selected::AliasCompletion(i)) => i,
+            _ => 0,
+        };
+        let insert = self.window.as_ref().and_then(|w| match &w.entry {
+            Some(helm_api::FolderEntryObservation::Alias {
+                completions: Some(c),
+                ..
+            }) => c.rows.get(index).map(|r| r.insert_text.clone()),
+            _ => None,
+        });
+        if let Some(insert) = insert {
+            self.query = insert;
+            self.accepted_child = None;
+            self.selected = Some(Selected::Path);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn clear_plain_completion(&mut self) {
@@ -459,8 +634,15 @@ impl FavoritesPicker {
         self.completion_text = None;
     }
 
-    pub(crate) fn completion_request(&self) -> Option<(u64, String)> {
-        if !self.want_completion {
+    pub(crate) fn completion_request(&self) -> Option<String> {
+        // Keep the completed native target's provenance until the entry changes.
+        if self.accepted_child.is_some() {
+            return None;
+        }
+        let alias_child = self
+            .displayed_alias()
+            .is_some_and(|a| a.directory_intent || !a.bare);
+        if !self.want_completion && !alias_child {
             return None;
         }
         let text = self.query.clone();
@@ -470,7 +652,7 @@ impl FavoritesPicker {
         if self.completion_text.as_deref() == Some(text.as_str()) {
             return None;
         }
-        Some((self.completion_generation.saturating_add(1), text))
+        Some(text)
     }
 
     pub(crate) fn note_completion_request(&mut self, generation: u64, text: String) {
@@ -491,11 +673,15 @@ impl FavoritesPicker {
             return;
         }
         self.query.push(ch);
+        self.accepted_child = None;
+        self.completion = None;
         self.feedback = None;
     }
 
     pub(crate) fn pop_char(&mut self) {
         self.query.pop();
+        self.accepted_child = None;
+        self.completion = None;
         self.feedback = None;
     }
 
@@ -542,6 +728,39 @@ impl FavoritesPicker {
     }
 
     pub(crate) fn selected_activation(&self, mode: FolderOpenMode) -> Option<FolderActivation> {
+        if matches!(self.selected, Some(Selected::AliasCompletion(_))) {
+            return None;
+        }
+        if let Some(alias) = self.displayed_alias() {
+            let existing_tab = (mode == FolderOpenMode::SwitchTab)
+                .then(|| alias.existing_tabs.first().cloned())
+                .flatten();
+            if mode == FolderOpenMode::SwitchTab && existing_tab.is_none() {
+                return None;
+            }
+            let native =
+                self.accepted_child.is_some() || matches!(self.selected, Some(Selected::Child(_)));
+            let mut activation = self.activation(
+                mode,
+                None,
+                native.then(|| alias.target.clone()),
+                existing_tab,
+            );
+            activation.path = (!native).then(|| self.query.clone());
+            activation.alias = Some(alias.clone());
+            return Some(activation);
+        }
+        if let Some(child) = self.selected_destination() {
+            if mode == FolderOpenMode::SwitchTab {
+                return None;
+            }
+            return Some(self.activation(mode, None, Some(child.target.clone()), None));
+        }
+        if matches!(self.selected, Some(Selected::Path)) {
+            let mut activation = self.activation(mode, None, None, None);
+            activation.path = Some(self.query.clone());
+            return Some(activation);
+        }
         let row = self.selected_row()?;
         let existing_tab = if mode == FolderOpenMode::SwitchTab {
             row.switch_tab
@@ -575,6 +794,8 @@ impl FavoritesPicker {
     ) -> FolderActivation {
         let target = if favorite_id.is_some() { None } else { target };
         FolderActivation {
+            path: None,
+            alias: None,
             mode,
             favorite_id,
             target,
@@ -586,7 +807,13 @@ impl FavoritesPicker {
     fn selected_row(&self) -> Option<&FolderSearchRow> {
         let window = self.window.as_ref()?;
         match &self.selected {
-            Some(Selected::Pair(_) | Selected::Group(_)) => None,
+            Some(
+                Selected::Pair(_)
+                | Selected::Group(_)
+                | Selected::Path
+                | Selected::AliasCompletion(_)
+                | Selected::Child(_),
+            ) => None,
             Some(Selected::Row(id)) => window
                 .rows
                 .iter()
@@ -600,7 +827,7 @@ impl FavoritesPicker {
         FolderResolveArgs {
             favorite_id: activation.favorite_id.clone(),
             target: activation.target.clone(),
-            path: None,
+            path: activation.path.clone(),
             source: activation.source,
             context: None,
             side: None,
@@ -671,6 +898,8 @@ impl FavoritesPicker {
             format!("{}+1 Quick", keys.quick_key_modifier),
             format!("{} Open", keys.open),
             "Ctrl+E Tab".into(),
+            "Ctrl+Alt+Enter Other new".into(),
+            "Tab Accept completion".into(),
             "Ctrl+I Complete".into(),
             "F2 Source".into(),
             "Esc".into(),
@@ -692,6 +921,121 @@ impl FavoritesPicker {
             return Vec::new();
         };
         let mut blocks = Vec::new();
+        if let Some(entry) = &window.entry {
+            match entry {
+                helm_api::FolderEntryObservation::Alias {
+                    outcome,
+                    completions,
+                } => {
+                    match &**outcome {
+                        helm_api::AliasPathOutcome::Resolved { resolution } => {
+                            let alias = self
+                                .accepted_child
+                                .as_ref()
+                                .and_then(|c| c.alias.as_ref())
+                                .unwrap_or(resolution);
+                            let mut block = Block::single(
+                                matches!(self.selected, Some(Selected::Path)),
+                                styled(
+                                    "Open path",
+                                    if matches!(self.selected, Some(Selected::Path)) {
+                                        LineKind::Selected
+                                    } else {
+                                        LineKind::Plain
+                                    },
+                                ),
+                            );
+                            block.detail.extend(detail_lines(
+                                &alias_summary(alias),
+                                cells,
+                                LineKind::Plain,
+                            ));
+                            blocks.push(block);
+                        }
+                        helm_api::AliasPathOutcome::Error { error } => {
+                            let mut block = Block::single(
+                                !matches!(self.selected, Some(Selected::AliasCompletion(_))),
+                                styled("Alias error", LineKind::Failure),
+                            );
+                            block.detail.extend(detail_lines(
+                                &alias_error(error),
+                                cells,
+                                LineKind::Warning,
+                            ));
+                            blocks.push(block);
+                        }
+                    }
+                    if let Some(c) = completions {
+                        for (i, row) in c.rows.iter().enumerate() {
+                            let selected = self.selected == Some(Selected::AliasCompletion(i));
+                            let mut block = Block::single(
+                                selected,
+                                styled(
+                                    format!("{}  {}", row.insert_text, row.label),
+                                    if selected {
+                                        LineKind::Selected
+                                    } else {
+                                        LineKind::Plain
+                                    },
+                                ),
+                            );
+                            if selected {
+                                block.detail.extend(detail_lines(
+                                    &format!("{}: {}", row.label, row.display),
+                                    cells,
+                                    LineKind::Plain,
+                                ));
+                            }
+                            blocks.push(block);
+                        }
+                        if c.more {
+                            blocks.push(Block::single(
+                                false,
+                                styled("More alias matches; refine entry", LineKind::Muted),
+                            ));
+                        }
+                    }
+                }
+                helm_api::FolderEntryObservation::Path => blocks.push(Block::single(
+                    matches!(self.selected, Some(Selected::Path)),
+                    styled(
+                        format!("Open path: {}", self.query),
+                        if matches!(self.selected, Some(Selected::Path)) {
+                            LineKind::Selected
+                        } else {
+                            LineKind::Plain
+                        },
+                    ),
+                )),
+                helm_api::FolderEntryObservation::Search => {}
+            }
+        }
+        if let Some(completion) = &self.completion {
+            for (i, row) in completion.rows.iter().enumerate() {
+                let selected = self.selected == Some(Selected::Child(i));
+                let mut block = Block::single(
+                    selected,
+                    styled(
+                        format!("Complete:{}", row.name),
+                        if selected {
+                            LineKind::Selected
+                        } else {
+                            LineKind::Plain
+                        },
+                    ),
+                );
+                if selected {
+                    if let Some(alias) = &row.destination.alias {
+                        block.detail.extend(detail_lines(
+                            &alias_summary(alias),
+                            cells,
+                            LineKind::Plain,
+                        ));
+                    }
+                }
+                blocks.push(block);
+            }
+        }
         for row in &window.rows {
             let selected = self.selected == Some(Selected::Row(row.id.clone()));
             let path = if selected {
@@ -828,14 +1172,6 @@ impl FavoritesPicker {
             .flat_map(|block| block.header.into_iter().chain(block.detail))
             .collect();
         body.truncate(budget);
-        if let Some(completion) = &self.completion {
-            for row in &completion.rows {
-                if body.len() >= budget {
-                    break;
-                }
-                body.push(styled(format!("Complete:{}", row.name), LineKind::Plain));
-            }
-        }
         body
     }
 
@@ -895,6 +1231,83 @@ impl FavoritesPicker {
         lines.extend(footer);
         lines.truncate(height);
         lines
+    }
+}
+
+pub(crate) fn alias_expectation(
+    alias: &helm_api::ResolvedAliasPath,
+) -> helm_api::AliasPathExpectation {
+    helm_api::AliasPathExpectation {
+        text: alias.text.clone(),
+        store_revision: alias.store_revision.clone(),
+        target: alias.target.clone(),
+        directory_intent: alias.directory_intent,
+        bare: alias.bare,
+    }
+}
+
+pub(crate) fn alias_summary(alias: &helm_api::ResolvedAliasPath) -> String {
+    format!(
+        "{}: {} → {}{}",
+        alias.label,
+        alias.text,
+        alias.display,
+        alias
+            .connection_label
+            .as_ref()
+            .map(|c| format!(" ({c})"))
+            .unwrap_or_default()
+    )
+}
+
+pub(crate) fn alias_error(error: &helm_api::AliasPathError) -> String {
+    match error {
+        helm_api::AliasPathError::UnknownAlias {
+            entered_name,
+            suggestions,
+            literal_hint,
+            ..
+        } => format!(
+            "Unknown alias {entered_name}. {} Literal: {literal_hint}",
+            suggestions
+                .iter()
+                .map(|s| format!(
+                    "{} ({}) [{}]",
+                    s.alias.as_deref().unwrap_or(&s.label),
+                    s.label,
+                    s.favorite_id
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        helm_api::AliasPathError::AliasUnavailable {
+            cause, diagnostic, ..
+        } => format!(
+            "Aliases unavailable ({cause:?}). {}",
+            diagnostic
+                .as_deref()
+                .unwrap_or("Open Favorites and refresh the store.")
+        ),
+        helm_api::AliasPathError::InvalidAliasPath { reason, .. } => format!(
+            "Invalid alias path ({reason:?}). Use an exact saved alias and stay within its folder."
+        ),
+        helm_api::AliasPathError::TargetNeedsRepair {
+            favorite_id, cause, ..
+        } => format!("Favorite {favorite_id} needs repair: {cause}"),
+        helm_api::AliasPathError::NotAFolderDestination { favorite_id, .. } => {
+            format!("Favorite {favorite_id} is not one folder destination.")
+        }
+        helm_api::AliasPathError::StaleResolution { .. } => {
+            "Alias changed. Review the current destination and activate again.".into()
+        }
+        helm_api::AliasPathError::LocalOnly {
+            alias,
+            connection_label,
+            ..
+        } => format!("@{alias} uses {connection_label}. Open it with helm-cli workspace."),
+        helm_api::AliasPathError::NotConnected {
+            connection_label, ..
+        } => format!("{connection_label} is not connected. Open this favorite first."),
     }
 }
 

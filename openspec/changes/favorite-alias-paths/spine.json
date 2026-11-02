@@ -8,8 +8,8 @@
       "runtimeOwner": "Workspace.folder_search/resolve_folder_destination/folder_complete and folders.open dispatch",
       "writes": "Typed displayed destinations, completion windows, explicit folder navigation",
       "reads": "In-memory favorite and saved-connection snapshots; raw entry text",
-      "uiConsumer": "HotlistOverlay/FolderPickerController; terminal picker wiring remains registered under task6.1",
-      "evidence": "helm-core favorite_alias_paths/favorite_alias_commit and alias_query tests; helm-cli favorite_alias_paths all five open modes; desktop native matrix linux-ui/20261101T221055415752Z"
+      "uiConsumer": "HotlistOverlay/FolderPickerController and TUI App.handle_favorites_key/FavoritesPicker",
+      "evidence": "helm-core favorite_alias_paths/favorite_alias_commit and alias_query tests; helm-cli favorite_alias_paths all five open modes; desktop native16 matrix; TUI favorite_alias_tui_tests and tui-native/runs/accepted-literal-shadow"
     },
     {
       "capability": "Alias store token validation with tolerant legacy loading",
@@ -35,8 +35,8 @@
       "runtimeOwner": "find.start and Find root preview",
       "writes": "Search rooted at displayed alias destination or typed refusal preserving previous results",
       "reads": "Alias resolution and mounted connection cache",
-      "uiConsumer": "FindOverlay/controller; terminal Find alias preview remains task6.1",
-      "evidence": "helm-core favorite_alias_commit find_* including provider-ownership refusals; desktop FindOverlay.alias DOM tests; current native Find hit/session preservation matrix"
+      "uiConsumer": "FindOverlay/controller and TUI App.refresh_find_alias_roots/FindControls.alias_roots",
+      "evidence": "helm-core favorite_alias_commit find_* including provider-ownership refusals; desktop FindOverlay.alias DOM tests/current native matrix; TUI favorite_alias_tui_tests multi-root/stale/prior-session/Save guards"
     },
     {
       "capability": "Alias transfer destination preview and confirmation",
@@ -44,17 +44,17 @@
       "runtimeOwner": "ResolveTransferDestination/ValidateTransfer/ConfirmTransfer, desktop TransferRequests and TUI transfer_request",
       "writes": "Exactly one queued operation to the confirmed typed destination, with file effects",
       "reads": "Transfer selection, entered destination and displayed alias resolution",
-      "uiConsumer": "TransferRequestDialog and TUI transfer destination field; TUI alias picker prefill remains task6.1",
-      "evidence": "helm-core favorite_alias_transfer; CLI alias_transfer_same_capture_refusal_then_fresh_confirm_writes_once; native F5 stale keyboard refusal/one B job/exact bytes matrix"
+      "uiConsumer": "TransferRequestDialog and TUI transfer field plus FavoritesPicker.destination_args/App.open_favorite_transfer typed alias prefill",
+      "evidence": "helm-core favorite_alias_transfer; CLI alias_transfer_same_capture_refusal_then_fresh_confirm_writes_once; native F5 stale keyboard exact B bytes; TUI native-child/stale-B/Unicode-decoy real copy tests"
     },
     {
       "capability": "AltGr, composition and real frontend alias input",
-      "library": "Desktop keys/textInput.ts/chord/keyboardRoute and overlay composition handlers; terminal implementation remains task6.1",
-      "runtimeOwner": "Desktop picker/transfer/Find editable key routes; terminal text routing registered task6.1",
+      "library": "Desktop keys/textInput.ts/chord/keyboardRoute and overlay composition handlers; TUI picker/Find/transfer printable Ctrl+Alt key handlers",
+      "runtimeOwner": "Desktop and TUI picker/transfer/Find editable key routes before chord dispatch",
       "writes": "Entered text and explicit shared-core actions",
       "reads": "Native keyboard/composition events and core observations",
       "uiConsumer": "Desktop and TUI entry fields",
-      "evidence": "Desktop aliasTextInput/chord/keyboardRoute DOM tests; Windows Slovenian V/German Q in all3fields windows-ui/2026-11-01T21-45-53-777Z; current Linux keyboard focus/cancellation matrix; terminal event/PTY proof pending tasks6.1/6.2"
+      "evidence": "Desktop aliasTextInput/chord/keyboardRoute DOM tests; Windows Slovenian V/German Q in all3fields; Linux focus/cancellation matrix; TUI Ctrl+Alt event guards in all3fields plus ASCII PTY5cases/31checks (not native layout/IME proof)"
     }
   ]
 }

@@ -37,6 +37,7 @@ impl TransferDialog {
         self.error = Some(format_api_error(&error));
         self.confirming = false;
         if let helm_api::ApiErrorKind::AliasPath { error } = error.kind {
+            self.error = Some(crate::favorites::alias_error(&error));
             self.validation = None;
             self.preview_alias = None;
             if let helm_api::AliasPathError::StaleResolution { current, .. } = *error {
@@ -94,11 +95,13 @@ impl App {
         if self.transfer_dialog.is_some() {
             return FeedOutcome::Ignored;
         }
-        let Some((args, context)) = self
-            .favorites
-            .as_ref()
-            .and_then(|picker| Some((picker.destination_args()?, picker.context().clone())))
-        else {
+        let Some((args, context, displayed_alias)) = self.favorites.as_ref().and_then(|picker| {
+            Some((
+                picker.destination_args()?,
+                picker.context().clone(),
+                picker.displayed_alias().cloned(),
+            ))
+        }) else {
             return FeedOutcome::Ignored;
         };
         let result = self.shell.with_workspace(|ws, reg, km| {
@@ -141,7 +144,10 @@ impl App {
             else {
                 return Err(api_internal("expected destination".into()));
             };
-            let destination = destination_text(&resolved.destination).map_err(api_internal)?;
+            let destination = match &displayed_alias {
+                Some(alias) => alias.text.clone(),
+                None => destination_text(&resolved.destination).map_err(api_internal)?,
+            };
             ws.prepare_recorded_transfer(
                 operation,
                 helm_api::RecordedTransferSource::Pane { source },
@@ -162,7 +168,7 @@ impl App {
                     draft,
                     revision: 0,
                     validation: None,
-                    preview_alias: None,
+                    preview_alias: displayed_alias,
                     error: None,
                     dirty: true,
                     confirming: false,
@@ -558,9 +564,12 @@ impl App {
                             }
                             KeyCode::Char(c)
                                 if !c.is_control()
-                                    && !event
+                                    && (!event
                                         .modifiers
-                                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                                        || event.modifiers.contains(
+                                            KeyModifiers::CONTROL | KeyModifiers::ALT,
+                                        )) =>
                             {
                                 dialog.destination.insert(dialog.cursor, c);
                                 dialog.cursor += c.len_utf8();
@@ -648,17 +657,16 @@ impl App {
             helm_api::TransferSourceOrigin::Dropped => "Dropped items",
         };
         let mut text = format!(
-            "{origin} | {count} {} | Total: {total}\nDestination: {field}\n{}\n{}\n{}",
+            "{origin} | {count} {} | Total: {total}\nDestination: {field}\n{}",
             if count == 1 { "item" } else { "items" },
             meaning,
-            refusal,
-            dialog
-                .error
-                .as_deref()
-                .map(presentation::escape)
-                .unwrap_or_default()
         );
-        if let Some(alias) = dialog.validation.as_ref().and_then(|v| v.alias.as_ref()) {
+        if let Some(alias) = dialog
+            .validation
+            .as_ref()
+            .and_then(|v| v.alias.as_ref())
+            .or(dialog.preview_alias.as_ref())
+        {
             text.push_str(&format!(
                 "\n{} | {} → {}{}",
                 presentation::escape(&alias.label),
@@ -671,6 +679,14 @@ impl App {
                     .unwrap_or_default()
             ));
         }
+        text.push_str(&format!(
+            "\n{refusal}\n{}",
+            dialog
+                .error
+                .as_deref()
+                .map(presentation::escape)
+                .unwrap_or_default()
+        ));
         if let Some(window) = &dialog.suggestions {
             text.push_str(if alias_completions(window).is_some() {
                 "\nAlias names (Tab fills):"

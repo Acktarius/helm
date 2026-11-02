@@ -4,7 +4,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::str::FromStr;
 
 #[test]
-#[ignore = "F4 red baseline; task 6.1 owns AltGr text routing and must remove this ignore"]
 fn favorite_alias_baseline_altgr_at_reaches_picker_field() {
     let root = tempfile::tempdir().expect("root");
     let mut app = crate::test_support::open_isolated_app(root.path());

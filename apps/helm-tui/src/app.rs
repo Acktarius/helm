@@ -55,6 +55,10 @@ mod connection_dialogs;
 #[cfg(test)]
 #[path = "favorite_alias_paths_baseline_tests.rs"]
 mod favorite_alias_paths_baseline_tests;
+
+#[cfg(test)]
+#[path = "favorite_alias_tui_tests.rs"]
+mod favorite_alias_tui_tests;
 #[cfg(test)]
 #[path = "favorite_places_tui_tests.rs"]
 mod favorite_places_tui_tests;
@@ -1381,7 +1385,7 @@ impl App {
     }
 
     fn refresh_favorites_completion_request(&mut self) -> Result<(), ApiError> {
-        let Some((generation, text)) = self
+        let Some(text) = self
             .favorites
             .as_ref()
             .and_then(FavoritesPicker::completion_request)
@@ -1401,6 +1405,8 @@ impl App {
             .map(FavoritesPicker::requested_len)
             .unwrap_or(1)
             .clamp(1, 200);
+        self.folder_intent = self.folder_intent.saturating_add(1);
+        let generation = self.folder_intent;
         if let Some(picker) = self.favorites.as_mut() {
             picker.note_completion_request(generation, text.clone());
         }
@@ -1485,6 +1491,38 @@ impl App {
             self.favorites = None;
             self.mode = UiMode::Normal;
             return FeedOutcome::Ignored;
+        }
+        if let KeyCode::Char(ch) = event.code {
+            if !ch.is_control()
+                && (((event.modifiers == KeyModifiers::NONE
+                    || event.modifiers == KeyModifiers::SHIFT)
+                    && self
+                        .favorites
+                        .as_ref()
+                        .is_none_or(|picker| picker.pending_chords.is_empty()))
+                    || event
+                        .modifiers
+                        .contains(KeyModifiers::CONTROL | KeyModifiers::ALT))
+            {
+                if let Some(picker) = self.favorites.as_mut() {
+                    picker.pending_chords.clear();
+                }
+                return self.retarget_favorites(|picker| picker.push_char(ch));
+            }
+        }
+        if event.code == KeyCode::Tab {
+            return self.retarget_favorites(|picker| {
+                if !picker.accept_completion() {
+                    picker.request_completion();
+                }
+            });
+        }
+        if event.code == KeyCode::Enter
+            && event
+                .modifiers
+                .contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return self.activate_favorite_selection(FolderOpenMode::OtherNewTab);
         }
         if let Some(chord) = crate::chord::chord_from_key(event) {
             let action = self.favorites.as_mut().and_then(|picker| {
@@ -1670,7 +1708,10 @@ impl App {
         self.folder_intent = self.folder_intent.saturating_add(1);
         let intent = format!("tui-open-{}", self.folder_intent);
         let args = helm_api::FolderOpenArgs {
-            alias_expectation: None,
+            alias_expectation: activation
+                .alias
+                .as_ref()
+                .map(crate::favorites::alias_expectation),
             destination,
             context,
             mode: activation.mode,
@@ -1686,6 +1727,7 @@ impl App {
             }
         };
         if let Err(err) = self.dispatch_execute("folders.open", value) {
+            self.redisplay_picker_alias_error(&err);
             return self.record_outcome(FeedOutcome::Failed {
                 message: format_folder_error(&err),
             });
@@ -1698,9 +1740,22 @@ impl App {
                     id: "folders.open".into(),
                 })
             }
-            Err(err) => self.record_outcome(FeedOutcome::Failed {
-                message: format_api_error(&err),
-            }),
+            Err(err) => {
+                self.redisplay_picker_alias_error(&err);
+                self.record_outcome(FeedOutcome::Failed {
+                    message: format_api_error(&err),
+                })
+            }
+        }
+    }
+
+    fn redisplay_picker_alias_error(&mut self, err: &ApiError) {
+        if let helm_api::ApiErrorKind::AliasPath { error } = &err.kind {
+            if let helm_api::AliasPathError::StaleResolution { current, .. } = &**error {
+                if let Some(picker) = &mut self.favorites {
+                    picker.redisplay_alias((**current).clone());
+                }
+            }
         }
     }
 
@@ -2787,7 +2842,10 @@ impl App {
         if matches!(self.mode, UiMode::FolderQuickMenu) {
             return self.handle_quick_menu_key(event);
         }
-        if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
+        if event.code == KeyCode::Char('c')
+            && event.modifiers.contains(KeyModifiers::CONTROL)
+            && !(matches!(self.mode, UiMode::Search) && event.modifiers.contains(KeyModifiers::ALT))
+        {
             self.clear_pending_connect();
             self.should_quit = true;
             return FeedOutcome::Quit;
@@ -3699,6 +3757,31 @@ impl App {
     fn handle_search_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
+        if event.kind != crossterm::event::KeyEventKind::Press {
+            return FeedOutcome::Ignored;
+        }
+        // Printable Ctrl+Alt events are terminal-reported text (including AltGr).
+        let event = if matches!(event.code, KeyCode::Char(c) if !c.is_control())
+            && event
+                .modifiers
+                .contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            crossterm::event::KeyEvent {
+                modifiers: KeyModifiers::NONE,
+                ..event
+            }
+        } else {
+            event
+        };
+
+        if event.code == KeyCode::Tab
+            && event.modifiers.is_empty()
+            && self.accept_find_alias_completion()
+        {
+            self.refresh_find_alias_roots();
+            return FeedOutcome::Ignored;
+        }
+
         if matches!(event.code, KeyCode::F(_))
             || event
                 .modifiers
@@ -3839,6 +3922,7 @@ impl App {
         }
 
         if let Some(outcome) = self.handle_find_page_key(event) {
+            self.refresh_find_alias_roots();
             return outcome;
         }
         let Some(search) = self.search.as_mut() else {
@@ -3931,6 +4015,7 @@ impl App {
                     search.controls.criteria.scope = helm_api::FindScope::Custom;
                 }
                 search.drafts.backspace(search.focus);
+                self.refresh_find_alias_roots();
                 return FeedOutcome::Ignored;
             }
             KeyCode::Char(character)
@@ -3940,6 +4025,7 @@ impl App {
                     search.controls.criteria.scope = helm_api::FindScope::Custom;
                 }
                 search.drafts.push(search.focus, character);
+                self.refresh_find_alias_roots();
                 return FeedOutcome::Ignored;
             }
             KeyCode::Enter
@@ -3954,10 +4040,38 @@ impl App {
                 return self.search_refused(error);
             }
         };
+        let alias_expectations = search
+            .controls
+            .alias_roots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, window)| {
+                let root = criteria.roots.get(index)?;
+                if root.path != window.text {
+                    return None;
+                }
+                match &window.entry {
+                    Some(helm_api::FolderEntryObservation::Alias { outcome, .. }) => {
+                        match &**outcome {
+                            helm_api::AliasPathOutcome::Resolved { resolution } => {
+                                Some(helm_api::FindAliasExpectation {
+                                    root_index: index as u32,
+                                    expectation: crate::favorites::alias_expectation(resolution),
+                                })
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>();
         let args = match serde_json::to_value(criteria) {
             Ok(args) => args,
             Err(error) => return self.search_refused(api_internal(error.to_string())),
         };
+        let mut args = args;
+        args["alias_expectations"] = serde_json::json!(alias_expectations);
         let started = self.shell.with_workspace_mut(|ws, registry| {
             handle_command(
                 ws,
@@ -4012,6 +4126,8 @@ impl App {
                 })
             }
             Err(err) => {
+                // Redisplay current cached roots; retry is a separate key action.
+                self.refresh_find_alias_roots();
                 if let Some(search) = self.search.as_mut() {
                     reveal_find_error(search, err.clone());
                     search.stale_error = Some(err.clone());
@@ -4020,6 +4136,102 @@ impl App {
                     message: format_typed_api_error(&err),
                 })
             }
+        }
+    }
+
+    fn refresh_find_alias_roots(&mut self) {
+        let Some(search) = &self.search else {
+            return;
+        };
+        let mut roots = search.controls.criteria.roots.clone();
+        if roots.is_empty() {
+            roots.push(helm_api::FindRoot {
+                path: search.drafts.root.clone(),
+                remote: None,
+            });
+        } else {
+            roots[0].path.clone_from(&search.drafts.root);
+        }
+        let windows: Result<Vec<_>, _> = roots
+            .into_iter()
+            .map(|root| {
+                self.query_folder_search(helm_api::FolderSearchArgs {
+                    text: root.path,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        if let Some(search) = &mut self.search {
+            match windows {
+                Ok(windows) => search.controls.alias_roots = windows,
+                Err(error) => {
+                    search.controls.alias_roots.clear();
+                    search.controls.error = Some(error);
+                }
+            }
+        }
+    }
+
+    fn accept_find_alias_completion(&mut self) -> bool {
+        let Some(search) = &mut self.search else {
+            return false;
+        };
+        let index = if search.controls.page == FindPage::Advanced {
+            match search.controls.selected_field() {
+                CriteriaField::Root(i) => i,
+                _ => return false,
+            }
+        } else if search.focus == SearchFocus::Root {
+            0
+        } else {
+            return false;
+        };
+        let insert = search
+            .controls
+            .alias_roots
+            .get(index)
+            .and_then(|w| match &w.entry {
+                Some(helm_api::FolderEntryObservation::Alias {
+                    completions: Some(c),
+                    ..
+                }) => c.rows.first().map(|r| r.insert_text.clone()),
+                _ => None,
+            });
+        let Some(insert) = insert else {
+            return false;
+        };
+        if index == 0 {
+            search.drafts.root = insert.clone();
+        }
+        if let Some(root) = search.controls.criteria.roots.get_mut(index) {
+            root.path = insert;
+        }
+        true
+    }
+
+    fn refresh_find_alias_roots_if_changed(&mut self) {
+        let Some(search) = &self.search else {
+            return;
+        };
+        let mut texts = search
+            .controls
+            .criteria
+            .roots
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect::<Vec<_>>();
+        if texts.is_empty() {
+            texts.push(&search.drafts.root);
+        } else {
+            texts[0] = &search.drafts.root;
+        }
+        if texts.len() != search.controls.alias_roots.len()
+            || texts
+                .iter()
+                .zip(&search.controls.alias_roots)
+                .any(|(text, w)| *text != w.text)
+        {
+            self.refresh_find_alias_roots();
         }
     }
 
@@ -4356,6 +4568,16 @@ impl App {
                     Ok(criteria) => criteria,
                     Err(error) => return self.find_control_refused(error),
                 };
+                if controls.alias_roots.iter().any(|w| {
+                    matches!(
+                        w.entry,
+                        Some(helm_api::FolderEntryObservation::Alias { .. })
+                    )
+                }) {
+                    return self.find_control_refused(api_internal(
+                        "Replace alias drafts with concrete roots before saving.".into(),
+                    ));
+                }
                 (
                     "find.saved.save",
                     serde_json::json!({"name":name,"criteria":criteria,"overwrite":event.code == KeyCode::Char('o')}),
@@ -6695,6 +6917,9 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
+        if matches!(self.mode, UiMode::Search) {
+            self.refresh_find_alias_roots_if_changed();
+        }
         self.poll_transfer();
         self.rendered_issues = None;
         let area = frame.area();
@@ -7603,7 +7828,12 @@ impl App {
 
     fn draw_search_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
         let layout = calculate_search_layout(area);
-        let crate::layout::SearchContent::Workspace { form, results, .. } = layout.content else {
+        let crate::layout::SearchContent::Workspace {
+            mut form,
+            mut results,
+            ..
+        } = layout.content
+        else {
             self.draw_search_minimum_size(frame, area, theme);
             return;
         };
@@ -7615,6 +7845,20 @@ impl App {
             self.draw_find_controls(frame, area, theme);
             return;
         }
+
+        let alias_lines = search
+            .controls
+            .alias_roots
+            .first()
+            .and_then(|w| alias_observation_text(w.entry.as_ref()))
+            .map(|text| presentation::wrap(&text, usize::from(form.width)))
+            .unwrap_or_default();
+        let preview_rows = alias_lines
+            .len()
+            .min(usize::from(results.height.saturating_sub(4)));
+        form.height += preview_rows as u16;
+        results.y += preview_rows as u16;
+        results.height -= preview_rows as u16;
 
         let form_line = |focus, label: &str, value: &str| {
             let focused = search.focus == focus;
@@ -7635,7 +7879,7 @@ impl App {
                 },
             )
         };
-        let form_lines = vec![
+        let mut form_lines = vec![
             form_line(SearchFocus::Name, "Name", &search.drafts.name),
             form_line(SearchFocus::Content, "Content", &search.drafts.content),
             form_line(
@@ -7649,6 +7893,12 @@ impl App {
                 ),
             ),
         ];
+        form_lines.extend(
+            alias_lines
+                .into_iter()
+                .take(preview_rows)
+                .map(|text| Line::styled(text, theme.muted)),
+        );
         frame.render_widget(Paragraph::new(form_lines), form);
 
         // Core's sort of the refined view, and the Filter field (its own
@@ -11300,6 +11550,36 @@ fn query_list_window(
 
 fn format_api_error(err: &ApiError) -> String {
     err.reason.clone()
+}
+
+pub(crate) fn alias_observation_text(
+    entry: Option<&helm_api::FolderEntryObservation>,
+) -> Option<String> {
+    let helm_api::FolderEntryObservation::Alias {
+        outcome,
+        completions,
+    } = entry?
+    else {
+        return None;
+    };
+    let mut text = match &**outcome {
+        helm_api::AliasPathOutcome::Resolved { resolution } => {
+            crate::favorites::alias_summary(resolution)
+        }
+        helm_api::AliasPathOutcome::Error { error } => crate::favorites::alias_error(error),
+    };
+    if let Some(c) = completions {
+        text.push_str(&format!(
+            "  Tab: {}{}",
+            c.rows
+                .iter()
+                .map(|r| r.insert_text.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            if c.more { " (more)" } else { "" }
+        ));
+    }
+    Some(text)
 }
 
 /// One row per line, styled by kind; the picker and manager share it.
