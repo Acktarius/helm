@@ -1766,7 +1766,8 @@ enum ScanVerdict {
 ///
 /// Open/read failures are SKIPS, never errors: real trees contain
 /// unreadable candidates as a matter of course — /tmp holds unix sockets
-/// (open => ENXIO "no such device or address"), other users' files deny
+/// (open => ENXIO "no such device or address") and FIFOs (the local provider
+/// refuses them rather than block in open), other users' files deny
 /// permission — and one such entry must not taint the session's error slot,
 /// let alone the whole walk. They are counted
 /// ([`FindCoverage::skipped_unreadable`]), as are invalid UTF-8, binary and
