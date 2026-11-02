@@ -13,6 +13,13 @@
 # Bounds: name and group name 1-256 UTF-8 bytes; alias 1-64 UTF-8 bytes; ids 128
 # ASCII letters, digits, hyphen or underscore; quick_key 1-9; at most 10,000
 # favorites and 256 groups; file 16 MiB.
+# New/edited aliases: no whitespace, control characters, / or \\; no leading @;
+# neither "." nor "..". Lookup uses an exact Unicode lowercase key, not the label.
+# Older invalid aliases still load/search, flagged unusable with @ until edited.
+# Enter @proj or @proj/src in folder-entry fields; ./@name escapes a literal @.
+# Child paths cannot climb above the favorite with "..". Targets stay concrete:
+# never put @alias in target data. Alias navigation does not apply view presets;
+# pair aliases (such as imp in the separate v3 example) cannot pick one folder.
 version = 2
 revision = 0
 

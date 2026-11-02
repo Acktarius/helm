@@ -463,7 +463,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           <button type="button" class="favorites-picker__close" aria-label="Close Favorites" onClick={close}><Glyph path={phosphorPaths.close} /></button></div>
         <input ref={search} type="search" class="shell-overlay__filter favorites-picker__search" data-testid="favorites-search"
           role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="favorites-results" aria-activedescendant={selectedOption()}
-          aria-label="Search favorites or enter a folder path" placeholder="Search favorites or enter a folder path" value={text()} disabled={!context()} readOnly={state().opening}
+          aria-label="Search favorites or enter a folder path" placeholder="Search favorites, enter a path or @alias/sub" value={text()} disabled={!context()} readOnly={state().opening}
           onInput={event => { if (!state().opening) void input(event.currentTarget.value); }} onCompositionStart={() => { composing = true; }} onCompositionEnd={() => { composing = false; }} />
         <div class="favorites-picker__sources" aria-label="Folder sources"><For each={FOLDER_SOURCES}>{source =>
           <button type="button" aria-pressed={state().source === source.id} disabled={busy()}

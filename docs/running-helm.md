@@ -126,6 +126,43 @@ migrate. One-shots accept local aliases; remote aliases refuse locally and
 direct you to `helm-cli workspace`. Workspace still attaches its normal
 writable favorites store independently, including when its root is plain.
 
+**Breaking path syntax:** a relative file or folder formerly passed as `@name`
+must now be passed as `./@name`. Only the first character triggers alias lookup;
+ordinary absolute paths and `folder/@name` keep their meaning. Lookup is an
+exact Unicode lowercase alias match, never a label or prefix match. `@proj/src`
+joins literal children below the alias base; `..` cannot escape that base.
+No alias text is stored as a target, session path or saved-search root.
+
+For example, from a fixture directory with `hotlist.toml`, a local `proj` alias
+whose folder contains `src/notes.txt` and an existing `out` folder, plus a
+literal `./@types` directory, these PowerShell commands use the real targets:
+
+```powershell
+$env:HELM_HOTLIST_FILE = (Resolve-Path ./hotlist.toml).Path
+New-Item -ItemType Directory -Force ./queue, ./workspace-queue | Out-Null
+helm-cli ls '@proj/src'
+helm-cli view '@proj/src/notes.txt'
+helm-cli find --root '@proj/src' --name notes.txt
+helm-cli copy '@proj/src/notes.txt' '@proj/out/' --queue ./queue --wait
+helm-cli ls './@types'
+'wait', 'query path left', 'query window left' | helm-cli workspace --root '@proj/src' --queue ./workspace-queue --session-store ./session.toml --settings-store ./settings.toml --connections-store ./connections.toml
+```
+
+The copy writes `out/notes.txt` with the source bytes. Workspace uses
+`HELM_HOTLIST_FILE` too when `--hotlist-store` is omitted; the explicit flag
+takes precedence. Its text-entry directives such as `folders.resolve` and
+`folders.open` accept aliases, while `navigate <JSON VPathRepr>` remains a
+typed concrete path. Pick-only resolution of a remote alias never connects;
+explicit folder Open uses normal connection admission. Workspace Find and
+transfers require an already mounted/connected saved connection. See
+[alias paths](user-guide.md#alias-paths) for previews, stale confirmation,
+completion and contexts that keep `@` literal.
+
+Aliases preserve typed native local components through resolution and picker
+completion. Existing one-shot copy/view String-wire limits still apply to
+unrepresentable native names exactly as with concrete arguments; alias support
+does not add a separate native copy/view capability.
+
 | Command | What it does |
 | --- | --- |
 | `helm-cli ls [PATH]` | List a bounded window of rows. Defaults to `.` |
@@ -1097,8 +1134,14 @@ row is highlighted initially. Down then Enter, or a desktop pointer choice,
 fills the exact directory text without submitting; a separate confirmation is
 required. Literal Enter leaves input unchanged and uses the absolute-only
 parser: bare `archive` and `report-v2.docx` are refused. Escape closes suggestions
-first. Unavailable remotes carry a reason and never auto-connect. `@alias`
-syntax in this field is future F4 work, not supported here.
+first. Unavailable remotes carry a reason and never auto-connect.
+
+An explicit `@alias` offers alias-name completion instead and shows the label,
+resolved path and transfer interpretation. A bare alias always means Directory;
+an alias sub-path follows ordinary Directory/Exact path rules. This field does
+not complete child folders. Remote aliases require an already connected saved
+connection. A changed alias refuses confirmation with no job, then requires
+another deliberate confirmation of the new preview.
 
 The Favorites picker also offers Copy selection here / Move selection here,
 using the invoking pane even when inactive. Shared core metadata supplies the
@@ -1294,7 +1337,7 @@ unsupported restoration; typed routes already round-trip through the actual stor
 Session route identity contains no passwords, tokens, or credential payloads.
 
 Optional `--hotlist-store <PATH>` injects the durable hotlist TOML path
-(default: `data_dir()/hotlist.toml`). A missing file starts empty. `hotlist.add`
+(otherwise `HELM_HOTLIST_FILE`, then `data_dir()/hotlist.toml`). A missing file starts empty. `hotlist.add`
 writes immediately; malformed, unsupported, unreadable, or unwritable stores
 make the workspace command exit non-zero with an actionable error. The hotlist
 is independent of session restore, so the same favorites are available across
@@ -1803,6 +1846,17 @@ the fixtures on `--opener` / `--credential`, so the `.env.example` files are
 unchanged.
 
 ### Find files (Phase 6 slice 6a — CLI/core)
+
+Find root text accepts alias paths such as `@proj/src`. Desktop and TUI preview
+the resolved folder before Start; CLI one-shot roots use the read-only local
+alias policy above. Workspace Find can use a saved remote alias only while its
+connection is mounted, and never connects it. Alias failures preserve the prior
+session and results. A changed preview is refused until another deliberate Start.
+Saved-search criteria remain concrete: saving a draft with an alias asks you to
+replace it with the resolved folder and leaves saved bytes/results unchanged.
+Ordinary unstarted saves remain supported. Opted-in recent history uses accepted
+canonical roots; unrepresentable native roots report the existing recording
+diagnostic rather than recording a lossy spelling.
 
 Recursive **name** (+ optional **UTF-8 content**) search under any VFS root,
 streaming hits into a workspace `FindSession` that exposes the same bounded
@@ -3301,6 +3355,14 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 **Directory hotlist:** `data_dir()/hotlist.toml` by default, or set
 `HELM_HOTLIST_FILE` to a full file path. `Ctrl+D` opens the Favorites picker.
 The manager is a separate screen.
+
+Alias entry follows [the shared path rules](user-guide.md#alias-paths).
+The picker defaults are Enter/current, Ctrl+Enter/new tab, Alt+Enter/other pane
+and Ctrl+Alt+Enter/new tab in the other pane when reported as distinct terminal
+key events. Tab accepts the typed completion; Ctrl+I retains completion.
+These are scoped dialog actions, not new global bindings. Terminals may encode
+physical Tab/Ctrl+I or modified Enter chords identically; the ASCII PTY evidence
+does not prove every keyboard layout, dead key or IME.
 
 **Saved find searches:** `data_dir()/saved-searches.json` by default, or set
 `HELM_SAVED_SEARCHES_FILE` to a full file path. The TUI attaches the store for

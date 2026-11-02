@@ -161,6 +161,64 @@ Missing folders and stale captured tabs show a refusal and retain your query.
 **Escape**, Close or an outside click dismisses the picker; an outside click
 does not activate a file behind it.
 
+#### Alias paths
+
+Give a single-folder favorite a personal **Alias** in Manage favorites, then type
+`@proj` or `@proj/src` in Favorites & folders. The picker shows **Open path**
+with the favorite label and resolved destination before you open it. Alias lookup
+uses an exact Unicode lowercase comparison: `@PROJ` matches `proj`, but `@pro`
+and a matching saved label do not select it. Unknown aliases show suggestions
+and keep your text. Ordinary paths and searches keep their existing meaning;
+there is no new editable breadcrumb path bar.
+
+An alias is 1–64 UTF-8 bytes, with no whitespace, control characters, `/` or
+`\`; it cannot start with `@` or equal `.` or `..`. Older invalid aliases still
+load and appear in search, flagged as unusable with `@` until edited. An alias
+is separate from the saved label, Quick key slot and workspace Keyboard shortcut.
+An alias for a pair cannot choose one folder. Explicit alias navigation does
+not activate a favorite's view preset or open a pair.
+
+`/` separates child folders everywhere; Windows also accepts `\`. Child names
+keep their case and are literal: no wildcards, environment variables or `~`
+expansion. Empty and `.` parts are ignored; `..` can return toward the alias
+base but cannot climb above it. A trailing separator requests a directory.
+Use `./@types` (`.\@types` on Windows) for a literal relative name beginning
+with `@`. Opening a listing row named `@types` needs no escape.
+
+Type `@` or an alias prefix for bounded alias suggestions; **Tab** accepts a
+highlighted suggestion. After a separator, the picker can complete local child
+folders while retaining the alias prefix and exact native filename identity.
+It does not offer live remote child completion. Typing an alias never connects
+or navigates; explicit Open can connect a saved remote through the usual flow.
+All picker destination modes, including Switch to an existing matching tab,
+are available. If the alias changes before Open, Helm shows the current target
+and waits for another deliberate action. An unrelated store edit does not block
+an unchanged destination.
+
+The terminal picker uses the same alias results and typed child identity.
+Its scoped defaults are **Enter** (current), **Ctrl+Enter** (new tab),
+**Alt+Enter** (other pane) and **Ctrl+Alt+Enter** (new tab in the other pane),
+when the terminal reports those distinct key events. **Tab** accepts completion;
+**Ctrl+I** retains completion too. Terminal protocols do not all distinguish
+these physical chords. Printable Ctrl+Alt characters reported as text are
+accepted without running workspace chords.
+
+Aliases are special only in folder-entry fields, Find roots, transfer destinations
+and supported CLI content-path arguments. Rename/new-file/new-folder names,
+filters and Find patterns, viewer search, Commands/Help/Settings searches,
+connection/config/store paths and dropped or pasted file lists stay literal.
+Favorite target fields require concrete targets: aliases cannot be saved as
+targets or chained through other aliases.
+
+Native acceptance covers Linux desktop navigation, completion, stale retry,
+Find and transfer effects, Windows existing-tab switching and actual Slovenian
+and German AltGr entry in picker/transfer/Find fields. The packaged Linux PTY
+loop covers terminal alias navigation, literal names and errors; Find and
+transfer have App/core tests with a terminal test backend. This does not establish
+macOS runtime, every physical terminal chord, or terminal layout/IME support.
+See [desktop coverage](../design/workspace-refresh/evidence/favorite-alias-paths/native-coverage.md)
+and [terminal coverage](../design/workspace-refresh/evidence/favorite-alias-paths/tui-native/).
+
 Favorites survive restart and may share a label: two folders named `src` are
 separate shortcuts. Saving the same target again says **Already saved**.
 **Saved** appears after persistence, with **Edit** and **Undo**. **Manage
@@ -438,7 +496,17 @@ Pressing Enter without a highlighted suggestion preserves the literal input
 and uses ordinary validation. Bare `archive` and `report-v2.docx` are therefore
 refused by the absolute-only parser; they are not silently expanded into a
 favorite or a new name. Use a full absolute path to rename one item at the
-destination. `@alias` syntax is future F4 work and is not supported in this field.
+destination.
+
+You can also enter `@archive` or `@archive/2026/report-v2.docx`. The preview
+shows the favorite label, resolved destination and Directory/Exact path meaning.
+A bare alias always means **Directory**, even without a trailing separator;
+it never renames a single item. A sub-path uses the ordinary interpretation
+rule. Alias-name completion replaces plain favorite suggestions while typing
+an alias; this field does not complete child folders. Remote aliases require
+an already connected saved connection and never connect automatically. A
+changed alias refuses confirmation, displays its current target and requires
+another deliberate confirmation before any job is created.
 
 An ordinary pane F5/F6 request captures the chosen files when it opens. A changed selection,
 source listing or mount can make that capture stale; cancel and reopen to
@@ -748,7 +816,18 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
     entered at all. Nothing is excluded unless you ask, and exclusions never
     count as a gap in coverage.
 
-  **Saved** stores criteria under a name. Saving and loading only fill in the
+  **Alias roots.** Search folders accept `@proj/src` and show the resolved folder
+  before Start, on desktop and terminal. A remote alias requires its saved
+  connection to be mounted already; Find never connects it. Invalid or changed
+  aliases leave the prior search and results intact; a changed preview needs
+  another deliberate Start. Successful searches use concrete canonical roots.
+  Recent searches record those accepted roots; an unrepresentable native root
+  reports a history-recording diagnostic rather than storing a lossy path.
+
+  **Saved** stores concrete criteria under a name. A draft still containing an
+  alias cannot be saved: replace it with the resolved folder, as the message
+  requests. Refusal changes neither saved bytes nor existing results. Ordinary
+  unstarted drafts remain saveable. Saving and loading only fill in the
   Search and Advanced pages: nothing runs and the results you have stay.
   Saving under a name that exists offers **Overwrite** instead of replacing it
   silently; rename and delete are on each entry (delete asks first). **Reset criteria** puts every

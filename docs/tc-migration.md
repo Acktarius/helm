@@ -55,7 +55,10 @@ the exact directory. No result is highlighted initially, and filling never
 starts a job; confirm again to submit. Bare Enter keeps the literal text and
 ordinary absolute-path validation, so `archive` or `report-v2.docx` alone is
 refused. Explicit paths and the unchanged initial destination do not open
-suggestions. `@alias` in this field is future F4 work.
+suggestions. `@archive` explicitly chooses an alias and always means a
+directory; `@archive/sub/new-name` uses the ordinary destination interpretation.
+The preview shows the resolved destination. A changed alias requires another
+confirmation; a remote alias requires an already connected saved connection.
 
 Inside Favorites & folders, **Copy selection here** / **Move selection here**
 (default F5/F6) use the pane that opened the picker, even when inactive, and
@@ -66,6 +69,15 @@ the picker, the ordinary F5/F6 bindings still apply. Unavailable remote
 destinations show why and do not connect automatically.
 
 ## Directory hotlist quick access
+
+TC has no equivalent of Helm's personal alias paths. Directory Opus users can
+map the idea of `/alias` to Helm's `@alias` or `@alias/sub`. Assign the alias
+in Manage favorites; only the exact alias (Unicode lowercase comparison)
+resolves, never a label or unique prefix. It is separate from quick-key slots
+and workspace hotkeys. Type `./@name` for a literal relative folder beginning
+with `@`. Alias navigation opens one folder without applying a favorite's view
+preset; a pair alias is not a single-folder destination. See
+[alias paths](user-guide.md#alias-paths) for completion, Find and literal contexts.
 
 TC's **Ctrl+D** directory-hotlist menu maps most closely to Helm's compact
 **Favorites menu**, opened by the toolbar chevron or **Favorites quick menu**

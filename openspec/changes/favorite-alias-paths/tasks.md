@@ -39,8 +39,8 @@
 
 ## 7. Docs, examples and snapshots
 
-- [ ] 7.1 Update `docs/user-guide.md` (alias paths, the escape, where `@` is literal, completion) and `docs/running-helm.md`: CLI alias arguments, the BREAKING note, the store policy including `HELM_HOTLIST_FILE` for `workspace`, PowerShell quoting of `'@name'`, and no argfile support. Also update `docs/tc-migration.md` (TC has no aliases; Directory Opus `/alias` maps to `@alias`). Verify: docs review against the specs, and every CLI example runs in the evidence transcript.
-- [ ] 7.2 Document the alias token rule and an `@alias/sub` usage note in `crates/helm-core/hotlist.toml.example`, update insta and CLI output snapshots deliberately, and add alias-path wording to the picker placeholder and Keyboard Help text without new bindings. Verify: `cargo test -p helm-core -p helm-cli` passes with the reviewed snapshot diffs, and the example parses in the store test.
+- [x] 7.1 Update `docs/user-guide.md` (alias paths, the escape, where `@` is literal, completion) and `docs/running-helm.md`: CLI alias arguments, the BREAKING note, the store policy including `HELM_HOTLIST_FILE` for `workspace`, PowerShell quoting of `'@name'`, and no argfile support. Also update `docs/tc-migration.md` (TC has no aliases; Directory Opus `/alias` maps to `@alias`). Verify: docs review against the specs, and every CLI example runs in the evidence transcript.
+- [x] 7.2 Document the alias token rule and an `@alias/sub` usage note in `crates/helm-core/hotlist.toml.example`, update insta and CLI output snapshots deliberately, and add alias-path wording to the picker placeholder and Keyboard Help text without new bindings. Verify: `cargo test -p helm-core -p helm-cli` passes with the reviewed snapshot diffs, and the example parses in the store test.
 
 ## 8. Verify, measure and finish
 

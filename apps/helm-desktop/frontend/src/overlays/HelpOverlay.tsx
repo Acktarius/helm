@@ -481,6 +481,7 @@ export function HelpOverlay(props: HelpOverlayProps) {
               <section data-testid="help-picker-shortcuts" aria-label="Favorites and folders picker shortcuts">
                 <h3 class="help-overlay__results-title">Favorites &amp; folders picker</h3>
                 <p class="help-overlay__state-detail">While the picker owns keyboard input.</p>
+                <p class="help-overlay__state-detail">Enter @alias or @alias/sub to preview a saved folder. Tab accepts completion; ./@name opens a literal relative name. Review a changed destination before opening again.</p>
                 <For each={pickerRows()}>{row => <p class="help-overlay__detail-line">
                   <span class="help-overlay__command-title">{row.title}</span><Keycaps row={row} />
                 </p>}</For>
