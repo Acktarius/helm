@@ -73,3 +73,7 @@ Raised by the user on 2026-09-08 while reviewing the shipped shell against
 panes. Split out of `workspace-shell-redesign` deliberately: that change is
 shell chrome and its specs say nothing about listing content, and this needs
 core work rather than presentation.
+
+## Decision record
+
+This change is recorded as ADR-0129 (docs/adr/0129-core-view-emits-the-parent-entry-as-a-flagged-row.md).
