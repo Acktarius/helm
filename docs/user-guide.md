@@ -40,6 +40,11 @@ unsupported runnables refuse with a typed error instead of guessing a shell
 command. **Backspace** / **Ctrl+PgUp** go to the parent; **Ctrl+\\** jumps to
 the pane root.
 
+Every folder you can go up from shows a `..` row at the top. Enter or
+double-click on it goes up; the cursor starts on it when you enter a folder;
+it can't be selected and file operations ignore it; it doesn't appear at a
+drive root. The TUI shows it as `↑ ..`.
+
 **Runnable types.** Linux (natively tested here): a regular file with execute
 permission and a supported shebang or binary is launched with that exact path as
 argv0 and the containing directory as cwd. macOS application bundles (`.app`)

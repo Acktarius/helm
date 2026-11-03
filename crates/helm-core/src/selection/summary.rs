@@ -5,8 +5,7 @@ use helm_api::SelectionSummary;
 
 /// One selected identity's facts for [`summarize_selection_entries`].
 ///
-/// Production listing walks set this via [`crate::is_synthetic_parent`]
-/// (`None` until `pane-parent-entry` puts the flag on `Row`). Tests may
+/// The session sets `is_parent` from the view's parent-entry flag. Tests may
 /// inject a flagged identity directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectionEntryInput {

@@ -191,6 +191,7 @@ does not add a separate native copy/view capability.
 | `helm-cli bench --newest-file [--entries N] [--iterations N]` | Measure the favorite-places `newest-file` landing pass (min / median / p95) against its 30 ms target; a measurement, not a gate, and not part of `--check` |
 
 Windowing options on `ls`/`sort`/`filter`: `--offset` (default `0`) and `--len` (default `50`).
+These commands never print the parent entry, and their offsets count content.
 **Nothing ever returns a whole directory** — that is an architectural rule (ADR-0002), not a
 convenience default.
 
@@ -839,7 +840,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `exec-refused <command-id> [<json>]` | Run a command the script expects core to refuse: prints `refused: {"id":…,"error":…}` (the error names the typed kind) and continues, so a later query can prove the refusal changed nothing; an accepted command fails the script |
 | `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
 | `wait` | Wait for all open-tab listings to complete |
-| `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result |
+| `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result. On a directory with a parent, the first line is the parent entry `..\t0\tparent` (third field `parent`). `total` counts content only; `row_count` counts the printed rows including that line. Window indices (`cursor.to`, `select.toggle_at`, …) are view indices where 0 is the parent entry |
 | `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter, typed breadcrumbs and `saved_folder` (saved, unavailable or null; no rows or total) |
 | `query favorites-quick-menu <left|right>` | Capture the named pane/tab once and print its bounded cached `folder-quick-menu: <json>` without changing the active pane |
 | `query selection-summary <pane>` | Print one `selection-summary: <json>` object of bounded whole-selection counts (`selected_count`, `hidden_selected_count`, `known_bytes`, `unknown_size_count`, `revision`) — never names or ids |

@@ -46,6 +46,8 @@ helm-cli keymap list
 | Ctrl+H | (often custom) | Toggle hidden files |
 | Alt+F5 | Pack | Pack to other pane |
 
+The `..` row behaves as in Total Commander: Enter on it goes up, and the cursor lands on `..` when you enter a folder.
+
 ## Favorites as Copy/Move destinations
 
 TC users can keep treating **Ctrl+D** as the directory hotlist. Helm also offers

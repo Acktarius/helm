@@ -23,7 +23,7 @@
 
 ## 4. Acceptance
 
-- [ ] 4.1 Run the affected native suites and the frontend suite; run the desktop e2e paths that touch listing windows, selection and find on the current instrumented binary.
+- [x] 4.1 Run the affected native suites and the frontend suite; run the desktop e2e paths that touch listing windows, selection and find on the current instrumented binary.
 - [x] 4.2 Exercise the real product: navigate up by cursor and Enter, by double-click, and by `nav.parent`, in a local directory, an archive, and a network location; confirm the entry is absent at each provider's root.
 - [x] 4.3 Attempt every excluded operation against the parent entry in the real product — select-all, range selection, drag, and each file operation with the cursor on it — and confirm none of them addresses the parent directory.
 - [x] 4.4 Compare the pane region against `design/workspace-refresh/daylight-workspace.png` and `night-workspace.png`, which draw this row in both panes, and record the result in the change's evidence.
