@@ -282,6 +282,8 @@ impl Workspace {
             folder_work: super::folder_navigation::FolderWork::default(),
             place_receipt: None,
             hotlist_store: None,
+            suggestions: super::suggestions::empty_suggestions_state(),
+            visit_origin_override: std::sync::Mutex::new(None),
             saved_search_store: None,
             recent_record_error: None,
             mounts,
@@ -801,6 +803,10 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         self.abandon_bounded_operations();
         self.stop_continuous_discovery();
+        // Suggestions are soft data. A failed final write must not panic
+        // while the workspace is going away. No store attached: this is a
+        // no-op and session recents stay as they were.
+        self.flush_suggestions_on_drop();
         self.flush_session_on_drop();
     }
 }

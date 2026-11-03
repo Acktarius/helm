@@ -91,6 +91,7 @@ mod saved_searches;
 mod selection;
 mod selection_summary;
 mod session_persist;
+mod suggestions;
 mod tab;
 mod terminal;
 mod transfer;
@@ -317,6 +318,13 @@ pub struct Workspace {
     /// focused workspaces, but `hotlist.add` refuses rather than claiming an
     /// in-memory-only favorite was saved.
     hotlist_store: Option<crate::HotlistStore>,
+    /// Durable folder-suggestions store, shared with the `helm-suggestions`
+    /// thread. An empty store leaves session recents on their own path:
+    /// visits are not learned and drop does not promote them.
+    suggestions: std::sync::Arc<suggestions::SuggestionsState>,
+    /// Child and parent navigation set this so the queued visit is `adjacent`.
+    /// History mode supplies `history` when it is empty.
+    visit_origin_override: std::sync::Mutex<Option<crate::suggestions::VisitOrigin>>,
     /// Durable saved-search store (`saved-searches.json`). `None` refuses
     /// every saved-search operation with a typed I/O error rather than
     /// keeping searches in memory only.
@@ -787,6 +795,8 @@ impl Workspace {
                     .is_none_or(|settings| settings.navigation.record_recent_folders),
             ),
             hotlist_store: None,
+            suggestions: suggestions::empty_suggestions_state(),
+            visit_origin_override: std::sync::Mutex::new(None),
             saved_search_store: None,
             recent_record_error: None,
             mounts,

@@ -42,6 +42,7 @@ struct PendingVisit {
     tab: TabId,
     generation: u64,
     target: FavoriteTarget,
+    origin: crate::suggestions::VisitOrigin,
 }
 
 impl Default for FolderState {
@@ -293,36 +294,59 @@ impl Workspace {
     /// Callers also observe before replacing/closing a route so a completed
     /// generation cannot be lost when its tab moves on.
     pub fn record_successful_folder_visits(&self) {
-        let mut visits = self.folder_state.visits();
-        let tabs: Vec<_> = [PaneSide::Left, PaneSide::Right]
-            .into_iter()
-            .flat_map(|side| self.column(side).tabs())
-            .collect();
-        for pending in std::mem::take(&mut visits.pending) {
-            let Some(tab) = tabs.iter().find(|tab| {
-                tab.id() == pending.tab && tab.route_generation() == pending.generation
-            }) else {
-                continue;
-            };
-            let Ok(file) = tab.file() else {
-                continue;
-            };
-            match file.session().enumeration_phase() {
-                crate::EnumerationPhase::Complete if visits.enabled => {
-                    visits.recent.retain(|saved| saved != &pending.target);
-                    visits.recent.push_front(pending.target);
-                    visits.recent.truncate(MAX_RECENT_FOLDERS);
-                    visits.revision = visits.revision.wrapping_add(1);
+        let learn = self.suggestions_attached();
+        let mut learned = Vec::new();
+        {
+            let mut visits = self.folder_state.visits();
+            let tabs: Vec<_> = [PaneSide::Left, PaneSide::Right]
+                .into_iter()
+                .flat_map(|side| self.column(side).tabs())
+                .collect();
+            for pending in std::mem::take(&mut visits.pending) {
+                let Some(tab) = tabs.iter().find(|tab| {
+                    tab.id() == pending.tab && tab.route_generation() == pending.generation
+                }) else {
+                    continue;
+                };
+                let Ok(file) = tab.file() else {
+                    continue;
+                };
+                match file.session().enumeration_phase() {
+                    crate::EnumerationPhase::Complete if visits.enabled => {
+                        visits.recent.retain(|saved| saved != &pending.target);
+                        if learn {
+                            learned.push((
+                                pending.target.clone(),
+                                pending.origin,
+                                pending.tab.get(),
+                            ));
+                        }
+                        visits.recent.push_front(pending.target);
+                        visits.recent.truncate(MAX_RECENT_FOLDERS);
+                        visits.revision = visits.revision.wrapping_add(1);
+                    }
+                    crate::EnumerationPhase::Streaming
+                    | crate::EnumerationPhase::Slow
+                    | crate::EnumerationPhase::Stalled => visits.pending.push(pending),
+                    _ => {}
                 }
-                crate::EnumerationPhase::Streaming
-                | crate::EnumerationPhase::Slow
-                | crate::EnumerationPhase::Stalled => visits.pending.push(pending),
-                _ => {}
             }
+        }
+        for (target, origin, tab) in learned {
+            self.learn_successful_folder_visit(&target, origin, tab);
         }
     }
 
     pub(super) fn note_folder_navigation(&self, side: PaneSide, index: usize) {
+        self.note_folder_navigation_with_origin(side, index, crate::suggestions::VisitOrigin::Jump);
+    }
+
+    pub(super) fn note_folder_navigation_with_origin(
+        &self,
+        side: PaneSide,
+        index: usize,
+        origin: crate::suggestions::VisitOrigin,
+    ) {
         let Some(tab) = self.column(side).tab(index) else {
             return;
         };
@@ -336,6 +360,7 @@ impl Workspace {
                 tab: tab.id(),
                 generation: tab.route_generation(),
                 target,
+                origin,
             });
         }
     }

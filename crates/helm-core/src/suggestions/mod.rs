@@ -1,13 +1,19 @@
-//! Folder suggestions: file contract, decay, and locked writes.
+//! Folder suggestions: file contract, decay, locked writes, and visit eligibility.
 //!
 //! Constants and the v1 file shape live here. The process lock is the shared
-//! helper in [`crate::store_lock`]. Eligibility and workspace wiring are later tasks.
+//! helper in [`crate::store_lock`]. The workspace attaches a writer and learns
+//! a visit only after a folder listing completes.
 
 mod day;
+mod eligibility;
+mod exclude;
 mod gate;
+mod options;
 mod rank;
+mod roots;
 mod schedule;
 mod store;
+mod trace;
 mod writer;
 
 use std::time::Duration;
@@ -15,16 +21,23 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use day::{FixedUtcDay, SystemUtcDaySource, UtcDaySource};
+pub(crate) use eligibility::classify_visit;
+pub use exclude::{compile_exclusions, compile_exclusions_with_case, ExclusionMatcher};
 pub use gate::{parse_gate, recorded_gate, GateError, GateRecord, GateVerdict};
+pub use options::{production_suggestions_probe, FixedSuggestionsProbe, SuggestionsAttachOptions};
 pub use rank::{
     admit_visit, cmp_rank, prune_expired, record_visit, round_visits, score, AdmitOutcome,
     UpdatedVisit, VisitRecord,
 };
-pub use schedule::WriteSchedule;
+pub(crate) use roots::CompiledRoots;
+pub use roots::{exclusion_case_folds, SuggestionRoots};
+pub use schedule::{SuggestionTimings, WriteSchedule};
 pub use store::{
     encoded_path_len, new_instance_id, open_store, read_store, write_store, CorruptReason,
     OpenedStore, ReadStore, StoreSnapshot, StoreStatus, StoreWriteError,
 };
+pub(crate) use trace::{format_trace_day, TraceLog, VisitOrigin};
+pub use trace::{trace_path_from_env, trace_path_from_value, TraceLimits, TraceSink};
 pub use writer::{
     exclusion_pattern, normalize_exclusion_separators, ForgetReport, PollAction, PollReport,
     SuggestionSettingsProbe, SuggestionStoreError, SuggestionWriter, TransitionReport, WriteReport,
@@ -50,6 +63,12 @@ pub const MAX_ENCODED_PATH_BYTES: usize = 4_096;
 pub const MAX_EXCLUSION_PATTERNS: usize = 64;
 /// Most UTF-8 bytes in one exclusion pattern.
 pub const MAX_PATTERN_BYTES: usize = 512;
+/// Tick frontends pass as [`SuggestionsAttachOptions::background_tick`].
+///
+/// CLI task 8.1, desktop task 9.1, and TUI task 10.1. One second is inside
+/// the 5 s debounce and the 30 s force and re-check deadlines. The thread
+/// sleeps until the writer’s next wake, and never longer than this.
+pub const SUGGESTIONS_BACKGROUND_TICK: Duration = Duration::from_secs(1);
 /// A write waits this long after the last unwritten change.
 pub const WRITE_DEBOUNCE: Duration = Duration::from_secs(5);
 /// A write is forced this long after the first unwritten change.

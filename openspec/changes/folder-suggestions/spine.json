@@ -5,20 +5,20 @@
     {
       "capability": "folder-suggestions: durable decayed store (schema v1, limits, prune floor/cap, recovery to one backup, newer-version inactive, locked debounced atomic writes, incarnation merge)",
       "library": "crates/helm-core/src/suggestions/ (store, decay, recovery, writer)",
-      "runtimeOwner": "Workspace with an attached suggestions store (desktop/TUI startup resolution, helm-cli workspace --suggestions-store); flush on debounce, close and explicit flush",
+      "runtimeOwner": "Workspace::attach_suggestions_store (frontends call it: CLI 8.1, desktop 9.1, TUI 10.1); Workspace::poll_suggestions from poll_folder_work / query_list_window; Workspace::flush_suggestions and Workspace Drop",
       "writes": "folder-suggestions.toml, folder-suggestions.corrupt.toml, temp siblings, folder-suggestions.toml.lock",
       "reads": "folder-suggestions.toml, settings.toml [navigation]",
       "uiConsumer": "Query::FolderSuggestions, folder query Suggested source",
-      "evidence": "pending — tasks 3.1-3.5, 8.2 product loops"
+      "evidence": "crates/helm-core/tests/folder_suggestions_store.rs, folder_suggestions_writes.rs (tasks 3.1-3.5), folder_suggestions_visits.rs (task 4.1); group-03 approved; pending — 8.2 product loops"
     },
     {
       "capability": "folder-suggestions: eligible visit recording (8b Complete-promotion branch; temp/trash/data roots, drive snapshot kind/media, include toggles, exclusion patterns; zero I/O)",
-      "library": "crates/helm-core/src/suggestions/ eligibility + Workspace::record_successful_folder_visits hook",
-      "runtimeOwner": "Workspace::record_successful_folder_visits (navigation, lifecycle, folder search, flush paths)",
+      "library": "crates/helm-core/src/suggestions/ (SuggestionRoots, eligibility, exclude.rs ExclusionMatcher); crates/helm-core/src/workspace/folders.rs learn_successful_folder_visit",
+      "runtimeOwner": "Workspace::record_successful_folder_visits Complete branch -> Workspace::learn_successful_folder_visit (folders.rs:336); production_suggestions_probe",
       "writes": "in-memory suggestion records and pending deltas",
-      "reads": "cached DriveSnapshot (kind, media), settings exclusions",
+      "reads": "DriveCache::read_cached snapshot (kind, media), SuggestionRoots computed at attach, compiled ExclusionMatcher",
       "uiConsumer": "N/A (feeds the store)",
-      "evidence": "pending — tasks 4.1, 4.2, 8.2"
+      "evidence": "crates/helm-core/tests/folder_suggestions_visits.rs (tasks 4.1, 4.2: exclusion classes, zero-I/O counting probes); pending — 8.2"
     },
     {
       "capability": "platform-drives: removable-media classification cached on drive entries",
@@ -54,7 +54,7 @@
       "writes": "folder-suggestions-gate.toml (recorded metrics, verdict pending), trace JSONL (opt-in, never committed)",
       "reads": "seeded corpus, trace file",
       "uiConsumer": "helm-cli suggestions evaluate output (aggregates only)",
-      "evidence": "crates/helm-core/tests/folder_suggestions_gate.rs (task 1.4); pending — tasks 4.3, 7.1-7.4"
+      "evidence": "crates/helm-core/tests/folder_suggestions_gate.rs (1.4); trace writer folder_suggestions_visits.rs trace_ tests (4.3); pending — 7.1-7.4"
     }
   ]
 }

@@ -19,7 +19,7 @@ use crate::clock::Clock;
 use crate::store_lock::{acquire_store_lock, StoreLockError};
 
 use super::rank::{prune_expired, round_visits, score};
-use super::schedule::WriteSchedule;
+use super::schedule::{SuggestionTimings, WriteSchedule};
 use super::store::{
     encoded_path_len, new_instance_id, open_store, read_store, OpenedStore, ReadStore,
     StoreSnapshot, StoreStatus,
@@ -35,6 +35,32 @@ use super::{
 /// their own answer.
 pub trait SuggestionSettingsProbe: Send + Sync {
     fn suggestions_effective(&self) -> bool;
+
+    /// Network volumes are skipped unless this is true. The production
+    /// value stays false until settings grow the field (task 6.1).
+    fn include_network(&self) -> bool {
+        false
+    }
+
+    /// Removable volumes are skipped unless this is true. The production
+    /// value stays false until settings grow the field (task 6.1).
+    fn include_removable(&self) -> bool {
+        false
+    }
+}
+
+impl SuggestionSettingsProbe for Box<dyn SuggestionSettingsProbe> {
+    fn suggestions_effective(&self) -> bool {
+        (**self).suggestions_effective()
+    }
+
+    fn include_network(&self) -> bool {
+        (**self).include_network()
+    }
+
+    fn include_removable(&self) -> bool {
+        (**self).include_removable()
+    }
 }
 
 /// Clock, calendar day, and the pause used while waiting for the lock.
@@ -229,6 +255,14 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         Ok(writer)
     }
 
+    /// Use `timings` for debounce, force-after, and re-check.
+    ///
+    /// Attach calls this before any visit, so nothing is pending and the
+    /// next re-check is one interval from now.
+    pub(crate) fn set_timings(&mut self, timings: SuggestionTimings) {
+        self.schedule = WriteSchedule::starting_with(self.clock.now(), timings);
+    }
+
     /// Records currently shown. This does not read the file.
     pub fn records(&self) -> &[VisitRecord] {
         &self.live
@@ -247,6 +281,26 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
     /// False after the setting is observed off, or when the file is inactive.
     pub fn is_recording(&self) -> bool {
         self.recording && self.active
+    }
+
+    /// Live answer from the probe, including a flip since open.
+    pub fn suggestions_effective(&self) -> bool {
+        self.probe.suggestions_effective()
+    }
+
+    /// Whether a network volume may be learned. Read on each visit.
+    pub fn include_network(&self) -> bool {
+        self.probe.include_network()
+    }
+
+    /// Whether a removable volume may be learned. Read on each visit.
+    pub fn include_removable(&self) -> bool {
+        self.probe.include_removable()
+    }
+
+    /// A debounced write is due. This does not touch the file.
+    pub fn write_due(&self) -> bool {
+        self.schedule.write_due(self.clock.now())
     }
 
     /// Instance id of the file this process last loaded or wrote.
@@ -370,8 +424,9 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
 
     /// Delete on effective off, purge new exclusions, or start empty on re-enable.
     ///
-    /// `matches` decides which records a newly added exclusion removes. The
-    /// compiled glob matcher arrives in task 4.2.
+    /// `matches` decides which records a newly added exclusion removes.
+    /// [`super::ExclusionMatcher::matches_suggestion`] is that predicate.
+    /// The settings caller that supplies the old and new lists stays in task 6.1.
     pub fn apply_settings_transition<M>(
         &mut self,
         old_effective: bool,

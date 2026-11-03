@@ -40,9 +40,9 @@
 
 ## 4. Record eligible visits
 
-- [ ] 4.1 Subscribe to 8b's successful-visit event and implement the eligibility pipeline: route kind, path bound, temp/trash/data roots computed at open, longest-prefix match against the cached drive snapshot, the network and removable settings, and the unknown-volume skip. Verify with FakeVfs and drive-fixture tests for each exclusion class. Counting probes must show zero filesystem, drive or network calls per visit.
-- [ ] 4.2 Implement exclusion pattern parsing, validation and linear-time matching (`~`, `*`, `?`, `**`, ancestor rule, platform case folding) by extending the shared glob matcher. Verify with unit tests for globstar, ancestor, case, invalid input, and adversarial patterns under an evaluation-count bound.
-- [ ] 4.3 Implement the opt-in `HELM_SUGGESTIONS_TRACE` writer: eligible visits only, jump/adjacent/history origin from the originating intent, and the 200,000-line / 64 MiB bound with a final marker. Verify that nothing is written when the variable is unset, that origins and the favorite flag are correct for scripted navigation, and that the bound stops recording.
+- [x] 4.1 Subscribe to 8b's successful-visit event and implement the eligibility pipeline: route kind, path bound, temp/trash/data roots computed at open, longest-prefix match against the cached drive snapshot, the network and removable settings, and the unknown-volume skip. Verify with FakeVfs and drive-fixture tests for each exclusion class. Counting probes must show zero filesystem, drive or network calls per visit.
+- [x] 4.2 Implement exclusion pattern parsing, validation and linear-time matching (`~`, `*`, `?`, `**`, ancestor rule, platform case folding) by extending the shared glob matcher. Verify with unit tests for globstar, ancestor, case, invalid input, and adversarial patterns under an evaluation-count bound.
+- [x] 4.3 Implement the opt-in `HELM_SUGGESTIONS_TRACE` writer: eligible visits only, jump/adjacent/history origin from the originating intent, and the 200,000-line / 64 MiB bound with a final marker. Verify that nothing is written when the variable is unset, that origins and the favorite flag are correct for scripted navigation, and that the bound stops recording.
 
 ## 5. Integrate Suggested into the folder query
 

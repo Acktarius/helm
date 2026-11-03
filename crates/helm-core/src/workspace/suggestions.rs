@@ -1,0 +1,622 @@
+//! Folder-suggestions store attached to a workspace.
+//!
+//! Session recents stay in [`super::folders`]. This module learns a visit
+//! only after that promotion, and only when a store is attached. Disk work
+//! waits for [`Self::flush_suggestions`], drop, or the `helm-suggestions`
+//! thread. That thread sleeps until the writer’s next wake, and never longer
+//! than the attach tick (1 s in production), so the 5 s debounce and the 30 s
+//! force and re-check are met without a busy loop.
+//!
+//! Classification inputs (compiled roots, exclusion matcher, settings probe,
+//! calendar) sit on an `Arc` the learn path reads without the writer mutex.
+//! The visit is classified first. If the writer mutex is busy — the thread
+//! can hold it while `poll` waits on the cross-process file lock — the
+//! classified visit goes on a side queue and the trace line is appended when
+//! that queue is drained.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak};
+use std::time::{Duration, Instant};
+
+use helm_api::FavoriteTarget;
+use helm_vfs::ProviderKind;
+
+use super::Workspace;
+use crate::suggestions::{
+    classify_visit, compile_exclusions, format_trace_day, CompiledRoots, ExclusionMatcher,
+    PollAction, SuggestionPath, SuggestionSettingsProbe, SuggestionStoreError, SuggestionWriter,
+    SuggestionsAttachOptions, TraceLog, UtcDaySource, VisitOrigin, WriterParts, RECORD_CAP,
+};
+
+struct SharedProbe(Arc<dyn SuggestionSettingsProbe>);
+
+impl SuggestionSettingsProbe for SharedProbe {
+    fn suggestions_effective(&self) -> bool {
+        self.0.suggestions_effective()
+    }
+
+    fn include_network(&self) -> bool {
+        self.0.include_network()
+    }
+
+    fn include_removable(&self) -> bool {
+        self.0.include_removable()
+    }
+}
+
+/// Roots, exclusions, and the settings probe. Learn reads these without the
+/// writer mutex. The probe is shared with the writer, so a settings flip is
+/// visible on the next visit.
+struct ClassInputs {
+    roots: CompiledRoots,
+    exclusions: Mutex<ExclusionMatcher>,
+    probe: Arc<dyn SuggestionSettingsProbe>,
+    day: Arc<dyn UtcDaySource>,
+}
+
+struct SuggestionsInner {
+    writer: SuggestionWriter<SharedProbe>,
+    trace: Option<TraceLog>,
+    /// Bumped when a newer attach replaces this store, and again on drop so
+    /// the thread that captured the old value exits without another poll.
+    generation: u64,
+}
+
+/// A visit that already passed eligibility. `day` and `display` are captured
+/// at classification so the trace line does not change while the visit waits.
+struct QueuedVisit {
+    path: SuggestionPath,
+    origin: VisitOrigin,
+    favorite: bool,
+    day: i64,
+    tab: u64,
+    display: String,
+}
+
+pub(crate) struct SuggestionsState {
+    inner: Mutex<Option<SuggestionsInner>>,
+    class: RwLock<Option<Arc<ClassInputs>>>,
+    queue: Mutex<VecDeque<QueuedVisit>>,
+    generation: AtomicU64,
+    attached: AtomicBool,
+    queued_learns: AtomicU64,
+    skipped_polls: AtomicU64,
+    timer_alive: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+pub(crate) fn empty_suggestions_state() -> Arc<SuggestionsState> {
+    Arc::new(SuggestionsState {
+        inner: Mutex::new(None),
+        class: RwLock::new(None),
+        queue: Mutex::new(VecDeque::new()),
+        generation: AtomicU64::new(0),
+        attached: AtomicBool::new(false),
+        queued_learns: AtomicU64::new(0),
+        skipped_polls: AtomicU64::new(0),
+        timer_alive: Mutex::new(None),
+    })
+}
+
+struct TimerDone(Arc<AtomicBool>);
+
+impl Drop for TimerDone {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl Workspace {
+    /// Attach the suggestions file. Session recents are unchanged when this
+    /// is never called.
+    ///
+    /// The probe, calendar, clock, and exclusion roots are fixed here.
+    /// Network and removable answers are read from the probe on each visit.
+    /// `background_tick: Some(_)` starts one `helm-suggestions` thread.
+    pub fn attach_suggestions_store<P>(
+        &mut self,
+        path: PathBuf,
+        options: SuggestionsAttachOptions<P>,
+    ) -> Result<(), SuggestionStoreError>
+    where
+        P: SuggestionSettingsProbe + 'static,
+    {
+        let (generation, tick) = install_store(self, path, options)?;
+        self.suggestions.attached.store(true, Ordering::SeqCst);
+        if let Some(tick) = tick {
+            spawn_suggestions_timer(&self.suggestions, generation, tick)?;
+        }
+        Ok(())
+    }
+
+    /// Replace the in-memory exclusion matcher. A bad list leaves the previous
+    /// one in place. This does not write settings or purge the file; that
+    /// transition stays with task 6.1.
+    pub fn set_suggestion_exclusions(
+        &mut self,
+        patterns: &[String],
+    ) -> Result<(), SuggestionStoreError> {
+        let class = class_inputs(&self.suggestions).ok_or(SuggestionStoreError::Inactive)?;
+        let home = class.roots.home().to_owned();
+        let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
+        let matcher = compile_exclusions(&refs, &home)?;
+        *lock_mutex(&class.exclusions) = matcher;
+        let _guard = lock_and_drain(&self.suggestions);
+        Ok(())
+    }
+
+    /// Promote a completed visit, then write it. A missing store does nothing.
+    pub fn flush_suggestions(&mut self) -> Result<(), SuggestionStoreError> {
+        if !self.suggestions_attached() {
+            return Ok(());
+        }
+        self.record_successful_folder_visits();
+        let mut guard = lock_and_drain(&self.suggestions);
+        let Some(inner) = guard.as_mut() else {
+            return Ok(());
+        };
+        inner.writer.flush()?;
+        persist_trace(inner)
+    }
+
+    /// Promote, drain, write, and stop the timer under one hold of the mutex.
+    ///
+    /// The thread only polls under that mutex, so it cannot write the same
+    /// pending visits again. The generation bump makes the thread exit on its
+    /// next wake even if the `Arc` is still alive for this call. No store
+    /// attached: this is a no-op and session recents stay as they were.
+    pub(super) fn flush_suggestions_on_drop(&mut self) {
+        if !self.suggestions_attached() {
+            return;
+        }
+        self.record_successful_folder_visits();
+        let mut guard = lock_and_drain(&self.suggestions);
+        if let Some(inner) = guard.as_mut() {
+            inner.generation = inner.generation.wrapping_add(1);
+            let _ = inner.writer.flush();
+            let _ = persist_trace(inner);
+        }
+        self.suggestions.attached.store(false, Ordering::SeqCst);
+    }
+
+    /// Drive one debounce check from [`super::Workspace::poll_folder_work`].
+    ///
+    /// The `helm-suggestions` thread is the idle driver. It cannot call
+    /// [`Self::record_successful_folder_visits`] because that needs
+    /// `&Workspace`, so a visit stays pending until navigation, folder search,
+    /// flush, or close promotes it. The thread writes and re-checks visits
+    /// that are already learned.
+    ///
+    /// This runs on the caller's (UI) thread, so it never waits for the writer
+    /// mutex: when the timer holds it (possibly waiting on the cross-process
+    /// file lock), the poll is skipped and the timer does the work.
+    pub(super) fn poll_suggestions(&mut self) {
+        let due = match try_lock_and_drain(&self.suggestions) {
+            Some(guard) => guard.as_ref().is_some_and(|inner| inner.writer.write_due()),
+            None => {
+                self.suggestions
+                    .skipped_polls
+                    .fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+        };
+        if due {
+            self.record_successful_folder_visits();
+        }
+        let Some(mut guard) = try_lock_and_drain(&self.suggestions) else {
+            self.suggestions
+                .skipped_polls
+                .fetch_add(1, Ordering::SeqCst);
+            return;
+        };
+        if let Some(inner) = guard.as_mut() {
+            let report = inner.writer.poll();
+            if matches!(report.action, PollAction::Wrote(_)) {
+                let _ = persist_trace(inner);
+            }
+        }
+    }
+
+    pub(super) fn suggestions_attached(&self) -> bool {
+        self.suggestions.attached.load(Ordering::SeqCst)
+    }
+
+    /// Learn one folder the session-recent promotion already accepted.
+    ///
+    /// Uses the cached drive snapshot only. A cold cache skips the visit.
+    /// The writer mutex is `try_lock`: when the timer holds it, the visit is
+    /// queued and learned the next time that mutex is taken.
+    pub(super) fn arm_adjacent_visit(&self) {
+        *self.origin_lock() = Some(VisitOrigin::Adjacent);
+    }
+
+    pub(super) fn disarm_visit_origin(&self) {
+        self.origin_lock().take();
+    }
+
+    /// The armed child/parent origin, otherwise history or jump from the mode.
+    pub(super) fn consume_visit_origin(&self, history: bool) -> VisitOrigin {
+        self.origin_lock().take().unwrap_or(if history {
+            VisitOrigin::History
+        } else {
+            VisitOrigin::Jump
+        })
+    }
+
+    pub(super) fn learn_successful_folder_visit(
+        &self,
+        target: &FavoriteTarget,
+        origin: VisitOrigin,
+        tab: u64,
+    ) {
+        let Some(visit) = self.classify_learned_visit(target, origin, tab) else {
+            return;
+        };
+        accept_learned_visit(&self.suggestions, visit);
+    }
+
+    /// `true` while the suggestions thread has not exited.
+    #[doc(hidden)]
+    pub fn suggestions_timer_alive_for_test(&self) -> Option<Arc<AtomicBool>> {
+        lock_mutex(&self.suggestions.timer_alive).clone()
+    }
+
+    /// `true` when the writer mutex is held, which is how the timer looks
+    /// while it waits on the cross-process file lock.
+    #[doc(hidden)]
+    pub fn suggestions_lock_busy_for_test(&self) -> bool {
+        match self.suggestions.inner.try_lock() {
+            Ok(mut guard) => {
+                drain_queue(&self.suggestions.queue, &mut guard);
+                false
+            }
+            Err(TryLockError::Poisoned(poisoned)) => {
+                let mut guard = poisoned.into_inner();
+                drain_queue(&self.suggestions.queue, &mut guard);
+                false
+            }
+            Err(TryLockError::WouldBlock) => true,
+        }
+    }
+
+    /// How many learns took the side queue because `try_lock` failed.
+    #[doc(hidden)]
+    pub fn suggestions_queued_learn_count_for_test(&self) -> u64 {
+        self.suggestions.queued_learns.load(Ordering::SeqCst)
+    }
+
+    /// How many `poll_folder_work` polls skipped the store because the timer
+    /// held it.
+    #[doc(hidden)]
+    pub fn suggestions_skipped_poll_count_for_test(&self) -> u64 {
+        self.suggestions.skipped_polls.load(Ordering::SeqCst)
+    }
+
+    /// Display paths waiting to be learned, oldest first.
+    #[doc(hidden)]
+    pub fn suggestions_queued_displays_for_test(&self) -> Vec<String> {
+        lock_mutex(&self.suggestions.queue)
+            .iter()
+            .map(|visit| visit.display.clone())
+            .collect()
+    }
+
+    /// Display paths in the in-memory store. This does not read the file.
+    #[doc(hidden)]
+    pub fn suggestions_live_displays_for_test(&self) -> Vec<String> {
+        let guard = lock_and_drain(&self.suggestions);
+        guard.as_ref().map(live_displays).unwrap_or_default()
+    }
+
+    fn classify_learned_visit(
+        &self,
+        target: &FavoriteTarget,
+        origin: VisitOrigin,
+        tab: u64,
+    ) -> Option<QueuedVisit> {
+        let FavoriteTarget::Local { .. } = target else {
+            return None;
+        };
+        let vpath = crate::favorite_local_path(target).ok()?;
+        let kind = self.mounts.provider_kind_at(&vpath).ok()?;
+        if kind != ProviderKind::Local {
+            return None;
+        }
+        let favorite = self.folder_is_favorite(target);
+        let snapshot = self.drives.read_cached();
+        let class = class_inputs(&self.suggestions)?;
+        let classified = classify_visit(target, kind, &class.roots, snapshot.as_ref())?;
+        if classified.network && !class.probe.include_network() {
+            return None;
+        }
+        if classified.removable && !class.probe.include_removable() {
+            return None;
+        }
+        if lock_mutex(&class.exclusions).matches_suggestion(&classified.path) {
+            return None;
+        }
+        Some(QueuedVisit {
+            path: classified.path,
+            origin,
+            favorite,
+            day: class.day.utc_day(),
+            tab,
+            display: crate::favorite_target_display(target),
+        })
+    }
+
+    fn folder_is_favorite(&self, target: &FavoriteTarget) -> bool {
+        self.hotlist
+            .entries()
+            .iter()
+            .any(|record| record.place.targets().any(|place| &place.target == target))
+    }
+
+    fn origin_lock(&self) -> MutexGuard<'_, Option<VisitOrigin>> {
+        self.visit_origin_override
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn install_store<P>(
+    ws: &mut Workspace,
+    path: PathBuf,
+    options: SuggestionsAttachOptions<P>,
+) -> Result<(u64, Option<Duration>), SuggestionStoreError>
+where
+    P: SuggestionSettingsProbe + 'static,
+{
+    let SuggestionsAttachOptions {
+        probe,
+        day,
+        clock,
+        trace,
+        roots,
+        background_tick,
+        timings,
+    } = options;
+    // Hide the store while the new writer replaces the old one so a visit
+    // cannot land on a half-swapped pair. A failed open puts the flag back.
+    let was_attached = ws.suggestions.attached.swap(false, Ordering::SeqCst);
+    let shared: Arc<dyn SuggestionSettingsProbe> = Arc::new(probe);
+    let class = Arc::new(ClassInputs {
+        roots: CompiledRoots::compile(&roots),
+        exclusions: Mutex::new(ExclusionMatcher::none()),
+        probe: Arc::clone(&shared),
+        day: Arc::clone(&day),
+    });
+    let park: Arc<dyn Fn(Duration) + Send + Sync> = Arc::new(std::thread::sleep);
+    let mut writer = match SuggestionWriter::open(
+        path,
+        SharedProbe(Arc::clone(&shared)),
+        WriterParts { clock, day, park },
+    ) {
+        Ok(writer) => writer,
+        Err(error) => {
+            ws.suggestions
+                .attached
+                .store(was_attached, Ordering::SeqCst);
+            return Err(error);
+        }
+    };
+    writer.set_timings(timings);
+    let generation = ws.suggestions.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    {
+        let mut slot = ws
+            .suggestions
+            .class
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *slot = Some(class);
+    }
+    let mut guard = lock_mutex(&ws.suggestions.inner);
+    *guard = Some(SuggestionsInner {
+        writer,
+        trace: trace.map(crate::suggestions::TraceSink::into_log),
+        generation,
+    });
+    drain_queue(&ws.suggestions.queue, &mut guard);
+    Ok((generation, background_tick))
+}
+
+fn spawn_suggestions_timer(
+    state: &Arc<SuggestionsState>,
+    generation: u64,
+    tick: Duration,
+) -> Result<(), SuggestionStoreError> {
+    let alive = Arc::new(AtomicBool::new(true));
+    *lock_mutex(&state.timer_alive) = Some(Arc::clone(&alive));
+    let weak = Arc::downgrade(state);
+    std::thread::Builder::new()
+        .name("helm-suggestions".into())
+        .spawn(move || {
+            let _done = TimerDone(alive);
+            suggestions_timer_loop(weak, generation, tick);
+        })
+        .map_err(|error| SuggestionStoreError::Io {
+            path: "helm-suggestions".into(),
+            message: error.to_string(),
+        })?;
+    Ok(())
+}
+
+/// One thread per attach. It exits when the workspace is gone, the store is
+/// cleared, or `generation` no longer matches (a newer attach, or drop).
+fn suggestions_timer_loop(weak: Weak<SuggestionsState>, generation: u64, tick: Duration) {
+    let tick = nonzero_tick(tick);
+    loop {
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        let Some(sleep_for) = timer_tick(&state, generation, tick) else {
+            return;
+        };
+        drop(state);
+        std::thread::sleep(sleep_for);
+    }
+}
+
+fn timer_tick(state: &SuggestionsState, generation: u64, tick: Duration) -> Option<Duration> {
+    let mut guard = lock_mutex(&state.inner);
+    if guard.as_ref()?.generation != generation {
+        return None;
+    }
+    drain_queue(&state.queue, &mut guard);
+    let wake_at = {
+        let inner = guard.as_mut()?;
+        if inner.generation != generation {
+            return None;
+        }
+        let report = inner.writer.poll();
+        if matches!(report.action, PollAction::Wrote(_)) {
+            let _ = persist_trace(inner);
+        }
+        report.wake_at
+    };
+    drain_queue(&state.queue, &mut guard);
+    Some(tick_sleep(wake_at, tick))
+}
+
+/// Sleep until the writer’s next wake, capped at `tick`. A deadline that has
+/// already passed still sleeps `tick`, so a clock that stays due cannot spin.
+fn tick_sleep(wake_at: Instant, tick: Duration) -> Duration {
+    let until = wake_at.saturating_duration_since(Instant::now());
+    let slice = if until.is_zero() {
+        tick
+    } else {
+        until.min(tick)
+    };
+    if slice.is_zero() {
+        Duration::from_millis(1)
+    } else {
+        slice
+    }
+}
+
+fn nonzero_tick(tick: Duration) -> Duration {
+    if tick.is_zero() {
+        Duration::from_millis(1)
+    } else {
+        tick
+    }
+}
+
+fn accept_learned_visit(state: &SuggestionsState, visit: QueuedVisit) {
+    match state.inner.try_lock() {
+        Ok(mut guard) => accept_locked(&state.queue, &mut guard, visit),
+        Err(TryLockError::Poisoned(poisoned)) => {
+            let mut guard = poisoned.into_inner();
+            accept_locked(&state.queue, &mut guard, visit);
+        }
+        Err(TryLockError::WouldBlock) => enqueue_visit(state, visit),
+    }
+}
+
+fn accept_locked(
+    queue: &Mutex<VecDeque<QueuedVisit>>,
+    guard: &mut MutexGuard<'_, Option<SuggestionsInner>>,
+    visit: QueuedVisit,
+) {
+    drain_queue(queue, guard);
+    if let Some(inner) = guard.as_mut() {
+        apply_learned(inner, &visit);
+    }
+}
+
+fn enqueue_visit(state: &SuggestionsState, visit: QueuedVisit) {
+    let mut queue = lock_mutex(&state.queue);
+    while queue.len() >= RECORD_CAP {
+        queue.pop_front();
+    }
+    queue.push_back(visit);
+    state.queued_learns.fetch_add(1, Ordering::SeqCst);
+}
+
+fn drain_queue(
+    queue: &Mutex<VecDeque<QueuedVisit>>,
+    guard: &mut MutexGuard<'_, Option<SuggestionsInner>>,
+) {
+    let mut queue = lock_mutex(queue);
+    let Some(inner) = guard.as_mut() else {
+        queue.clear();
+        return;
+    };
+    while let Some(visit) = queue.pop_front() {
+        apply_learned(inner, &visit);
+    }
+}
+
+fn apply_learned(inner: &mut SuggestionsInner, visit: &QueuedVisit) {
+    if let Some(trace) = inner.trace.as_mut() {
+        let day = format_trace_day(visit.day);
+        trace.push(
+            &day,
+            visit.tab,
+            visit.origin,
+            visit.favorite,
+            &visit.display,
+        );
+    }
+    if inner.writer.is_recording() {
+        let _ = inner.writer.record_visit(visit.path.clone());
+    }
+}
+
+fn class_inputs(state: &SuggestionsState) -> Option<Arc<ClassInputs>> {
+    let slot = state.class.read().unwrap_or_else(PoisonError::into_inner);
+    slot.as_ref().map(Arc::clone)
+}
+
+fn lock_and_drain(state: &SuggestionsState) -> MutexGuard<'_, Option<SuggestionsInner>> {
+    let mut guard = lock_mutex(&state.inner);
+    drain_queue(&state.queue, &mut guard);
+    guard
+}
+
+/// [`lock_and_drain`] without waiting: `None` while another holder (the
+/// timer) has the writer mutex.
+fn try_lock_and_drain(
+    state: &SuggestionsState,
+) -> Option<MutexGuard<'_, Option<SuggestionsInner>>> {
+    let mut guard = match state.inner.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    drain_queue(&state.queue, &mut guard);
+    Some(guard)
+}
+
+fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn live_displays(inner: &SuggestionsInner) -> Vec<String> {
+    inner
+        .writer
+        .records()
+        .iter()
+        .map(|record| path_display(&record.path))
+        .collect()
+}
+
+fn path_display(path: &SuggestionPath) -> String {
+    let SuggestionPath::Local { segments } = path;
+    crate::favorite_target_display(&FavoriteTarget::Local {
+        segments: segments.clone(),
+    })
+}
+
+fn persist_trace(inner: &mut SuggestionsInner) -> Result<(), SuggestionStoreError> {
+    let Some(trace) = inner.trace.as_ref() else {
+        return Ok(());
+    };
+    trace
+        .write_file()
+        .map_err(|error| SuggestionStoreError::Io {
+            path: trace.path().display().to_string(),
+            message: error.to_string(),
+        })
+}

@@ -1742,6 +1742,7 @@ impl Workspace {
         }
         self.settle_place_listings();
         self.feed_queued_folder_opens();
+        self.poll_suggestions();
     }
 
     /// Settle each installed place arrival whose initial listing has an
