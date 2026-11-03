@@ -74,7 +74,14 @@ fn pane_names(ws: &mut Workspace, pane: PaneSide) -> Vec<String> {
     else {
         panic!("window")
     };
-    window.rows.into_iter().map(|r| r.name).collect()
+    // pane-parent-entry (ADR-0129): the window leads with the flagged parent
+    // row in a non-root folder; these assertions are about the contents.
+    window
+        .rows
+        .into_iter()
+        .filter(|r| !r.is_parent)
+        .map(|r| r.name)
+        .collect()
 }
 fn send(ws: &mut Workspace, id: &str, args: serde_json::Value) {
     helm_cli::execute_workspace_command(
@@ -322,7 +329,8 @@ fn share_controls_browse_disconnect_and_keep_sibling_contents() {
         json!({"id":storage_id,"pane":"left"}),
     );
     assert_eq!(pane_names(&mut ws, PaneSide::Left), vec!["storage-marker"]);
-    send(&mut ws, "cursor.first", serde_json::Value::Null);
+    // The parent row leads the view (ADR-0129); the last row is `marker`.
+    send(&mut ws, "cursor.last", serde_json::Value::Null);
     send(&mut ws, "view.quick_toggle", serde_json::Value::Null);
     send(
         &mut ws,
@@ -627,7 +635,8 @@ fn native_refusal_retains_exact_destination(error: SmbNetworkError) {
     );
     assert_eq!(pane_names(&mut fixture.ws, PaneSide::Left), vec!["marker"]);
     assert_eq!(pane_names(&mut fixture.ws, PaneSide::Right), vec!["marker"]);
-    send(&mut fixture.ws, "cursor.first", serde_json::Value::Null);
+    // The parent row leads the view (ADR-0129); the last row is `marker`.
+    send(&mut fixture.ws, "cursor.last", serde_json::Value::Null);
     send(
         &mut fixture.ws,
         "view.quick_toggle",
@@ -884,7 +893,8 @@ fn confirmed_disconnect_commits_exact_routes_and_rearmed_readers() {
         json!({"id":storage,"pane":"left"}),
     );
     assert_eq!(pane_names(&mut fixture.ws, PaneSide::Left), vec!["marker"]);
-    send(&mut fixture.ws, "cursor.first", serde_json::Value::Null);
+    // The parent row leads the view (ADR-0129); the last row is `marker`.
+    send(&mut fixture.ws, "cursor.last", serde_json::Value::Null);
     send(
         &mut fixture.ws,
         "view.quick_toggle",
