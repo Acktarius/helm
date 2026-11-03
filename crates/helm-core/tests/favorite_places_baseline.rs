@@ -2,9 +2,10 @@
 //! contracts that do not exist yet.
 //!
 //! Characterization tests pin today's behavior and run in the default suite:
-//! navigation gives the listing engine's defaults, configured `[panel]` defaults
-//! apply only to tabs being created, and restore reapplies the saved sort and
-//! hidden visibility but never the filter.
+//! workspace construction, `navigate_file_tab` and `tab.new` start from the
+//! configured `[panel]` defaults (F82; with no settings store that is the
+//! listing engine's Name/Asc, hidden off), and restore reapplies the saved
+//! sort and hidden visibility but never the filter.
 //!
 //! The contract tests started red (`#[ignore]`d) and each names the task that
 //! turned it green; all now run in the default suite. They use only the public
@@ -243,12 +244,13 @@ fn navigation_resets_sort_filter_and_hidden_to_engine_defaults() {
     assert_eq!(row_names(&ws, PaneSide::Left), engine_default_names(source));
 }
 
-/// Configured `[panel]` defaults reach a tab when it is created (workspace
-/// construction, `tab.new`, a new-tab folder open). Navigating an existing tab, by
-/// path or by a current-tab folder open, gives engine defaults, not the configured
-/// ones. A preset must override the configured defaults only for created tabs.
+/// F82: configured `[panel]` defaults apply on workspace construction, on path
+/// navigation (`navigate_file_tab`), on `tab.new`, and on a folder open whether
+/// it creates a tab or reuses the current one. A restored tab keeps its saved
+/// view; this test does not cover restore
+/// (`restore_reapplies_saved_sort_and_hidden_but_not_the_filter` does).
 #[test]
-fn configured_panel_defaults_apply_only_when_a_tab_is_created() {
+fn configured_panel_defaults_apply_on_construction_navigation_and_tab_new() {
     let files: &[Spec] = &[
         ("a-small.txt", 1, false),
         ("b-large.txt", 300, false),
@@ -280,18 +282,25 @@ fn configured_panel_defaults_apply_only_when_a_tab_is_created() {
         (session.sort(), session.show_hidden())
     };
     let configured = ((SortKey::Size, SortDirection::Desc), true);
-    let engine = ((SortKey::Name, SortDirection::Asc), false);
 
     assert_eq!(view(&ws), configured, "construction applies the defaults");
 
     ws.navigate(PaneSide::Left, path("/c")).expect("navigate");
-    assert_eq!(view(&ws), engine, "navigating an existing tab does not");
+    assert_eq!(
+        view(&ws),
+        configured,
+        "navigating an existing tab applies them"
+    );
 
     ws.new_tab(PaneSide::Left).expect("new tab");
     assert_eq!(view(&ws), configured, "tab.new applies them");
 
     open_folder(&mut ws, "current", FolderOpenMode::Current, "/d");
-    assert_eq!(view(&ws), engine, "a current-tab folder open does not");
+    assert_eq!(
+        view(&ws),
+        configured,
+        "a current-tab folder open starts from the configured defaults"
+    );
 
     open_folder(&mut ws, "new-tab", FolderOpenMode::NewTab, "/b");
     assert_eq!(view(&ws), configured, "a new-tab folder open applies them");

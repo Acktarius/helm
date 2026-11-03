@@ -323,6 +323,23 @@ fn configured_panel() -> PanelSettings {
     }
 }
 
+/// `configured_panel` as the session reports it. A navigation with no preset,
+/// and any preset field left unset, lands here (F82).
+fn configured_sort() -> (helm_core::SortKey, helm_core::SortDirection) {
+    let panel = configured_panel();
+    let key = match panel.sort_key {
+        helm_api::SortKey::Name => helm_core::SortKey::Name,
+        helm_api::SortKey::Ext => helm_core::SortKey::Ext,
+        helm_api::SortKey::Size => helm_core::SortKey::Size,
+        helm_api::SortKey::Mtime => helm_core::SortKey::Mtime,
+    };
+    let direction = match panel.sort_direction {
+        helm_api::SortDirection::Asc => helm_core::SortDirection::Asc,
+        helm_api::SortDirection::Desc => helm_core::SortDirection::Desc,
+    };
+    (key, direction)
+}
+
 /// The tree, a saved SMB connection to `HOST`/`SHARE`, the drives already
 /// mounted at `mounted`, and an OS mount helper that mounts the share at
 /// `mounts_at` (or nothing), held until released when `held`.
@@ -666,7 +683,7 @@ fn smb_recovery_reopens_the_deep_folder_under_the_connected_mount() {
     expected.push(helm_vfs::VfsName::from("deep"));
     assert_eq!(
         listing(&fx.ws, right_tab),
-        (expected, deep_rows(None, false)),
+        (expected, deep_rows(None, configured_panel().show_hidden)),
         "the deep folder under the connected mount, never the stand-in's decoy"
     );
 }
@@ -913,10 +930,12 @@ fn repeating_a_group_while_its_entries_connect_reuses_their_tabs_and_intents() {
 
 // ---------------------------------------------------------------- finding 4
 
-/// Review finding 4 (task 3.3): a remote side arriving in current-tabs mode
-/// gets exactly the view an ordinary current-tab navigation to that folder
-/// gets, with only the preset's present field (the filter) overriding it;
-/// the configured `[panel]` defaults of created tabs do not apply.
+/// Review finding 4 (task 3.3), F82: a remote side arriving in current-tabs
+/// mode gets the ordinary navigation view — the configured `[panel]`
+/// defaults — plus the preset's set fields. Unset sort and hidden stay those
+/// defaults. This fixture's configured defaults differ from the listing
+/// engine's (Name/Asc, hidden off), and the preset sets only the filter, so
+/// each source is visible in the arrival.
 #[test]
 fn remote_current_tab_arrival_gets_the_ordinary_navigation_view_plus_its_preset() {
     let (mut fx, _opener) = fixture(&[MOUNT], None, false);
@@ -959,13 +978,18 @@ fn remote_current_tab_arrival_gets_the_ordinary_navigation_view_plus_its_preset(
     };
     let (ordinary_path, ordinary_sort, ordinary_hidden, ordinary_filter) = view(ordinary);
     assert_eq!(ordinary_filter, None);
+    assert_eq!(
+        (ordinary_sort, ordinary_hidden),
+        (configured_sort(), configured_panel().show_hidden),
+        "ordinary navigation is the configured panel defaults"
+    );
     assert_ne!(
         (ordinary_sort, ordinary_hidden),
         (
-            (helm_core::SortKey::Name, helm_core::SortDirection::Desc),
-            configured_panel().show_hidden
+            (helm_core::SortKey::Name, helm_core::SortDirection::Asc),
+            false,
         ),
-        "the fixture's configured defaults differ from ordinary navigation"
+        "the fixture's configured defaults differ from the listing engine's defaults"
     );
     assert_eq!(
         view(right_tab),
@@ -973,8 +997,9 @@ fn remote_current_tab_arrival_gets_the_ordinary_navigation_view_plus_its_preset(
             ordinary_path,
             ordinary_sort,
             ordinary_hidden,
-            Some("log".to_owned())
-        )
+            Some("log".to_owned()),
+        ),
+        "the preset's filter overrides; unset sort and hidden stay the configured defaults"
     );
     assert_eq!(
         listing(&fx.ws, right_tab).1,
@@ -1223,15 +1248,20 @@ fn connection_lost_after_install_fails_with_its_tab_and_retry_applies_the_preset
         .navigate_captured_open(captured, &mount)
         .expect("retry"));
     complete(&fx.ws, right_tab);
+    let session = tab(&fx.ws, right_tab).file().expect("file").session();
     assert_eq!(
-        tab(&fx.ws, right_tab)
-            .file()
-            .expect("file")
-            .session()
-            .filter(),
-        Some("log".to_owned())
+        (session.sort(), session.filter(), session.show_hidden()),
+        (
+            configured_sort(),
+            Some("log".to_owned()),
+            configured_panel().show_hidden
+        ),
+        "unset sort and hidden come from the configured defaults; the filter is the preset"
     );
-    assert_eq!(listing(&fx.ws, right_tab).1, deep_rows(Some("log"), false));
+    assert_eq!(
+        listing(&fx.ws, right_tab).1,
+        deep_rows(Some("log"), configured_panel().show_hidden)
+    );
 }
 
 /// Coordinator follow-up A (task 3.3): Undo open right after that automatic
@@ -1826,15 +1856,20 @@ fn provider_lost_after_rows_polled_first_fails_and_retry_applies_the_preset() {
         .navigate_captured_open(captured, &mount)
         .expect("retry"));
     complete(&fx.ws, right_tab);
+    let session = tab(&fx.ws, right_tab).file().expect("file").session();
     assert_eq!(
-        tab(&fx.ws, right_tab)
-            .file()
-            .expect("file")
-            .session()
-            .filter(),
-        Some("log".to_owned())
+        (session.sort(), session.filter(), session.show_hidden()),
+        (
+            configured_sort(),
+            Some("log".to_owned()),
+            configured_panel().show_hidden
+        ),
+        "unset sort and hidden come from the configured defaults; the filter is the preset"
     );
-    assert_eq!(listing(&fx.ws, right_tab).1, deep_rows(Some("log"), false));
+    assert_eq!(
+        listing(&fx.ws, right_tab).1,
+        deep_rows(Some("log"), configured_panel().show_hidden)
+    );
 }
 
 /// Review finding 9 (task 3.3): Undo open after that closes the untouched tab.
@@ -2218,7 +2253,8 @@ fn first_view() -> (
     )
 }
 
-/// The view of an arrival without a preset.
+/// The view of an arrival with no preset: the configured `[panel]` defaults
+/// (F82). A dropped preset returns here, not to the listing engine's defaults.
 fn plain_view() -> (
     VPath,
     (helm_core::SortKey, helm_core::SortDirection),
@@ -2227,9 +2263,9 @@ fn plain_view() -> (
 ) {
     (
         deep(),
-        (helm_core::SortKey::Name, helm_core::SortDirection::Asc),
+        configured_sort(),
         None,
-        false,
+        configured_panel().show_hidden,
     )
 }
 
@@ -2327,7 +2363,8 @@ fn a_cancelled_retry_drops_the_preset() {
 }
 
 /// The recovery-arrival table: navigating away during a retry abandons it;
-/// coming Back opens an ordinary listing whose later recovery has no preset.
+/// coming Back opens a listing at the configured defaults, and the later
+/// recovery has no preset.
 #[test]
 fn navigating_away_from_a_retry_drops_the_preset() {
     let (mut fx, _opener) = fixture(&[MOUNT], None, false);
@@ -2350,7 +2387,8 @@ fn navigating_away_from_a_retry_drops_the_preset() {
 /// user cancelled stays Cancelled when its provider then reports the
 /// connection lost, in either polling order. The tab may enter the shared
 /// recovery state for the lost endpoint, but without the cancelled preset:
-/// the retry reaches the deep folder with the ordinary view and no landing.
+/// the retry reaches the deep folder at the configured `[panel]` defaults
+/// and with no landing.
 #[test]
 fn a_cancelled_initial_arrival_stays_cancelled_when_its_provider_is_lost() {
     for intent_first in [true, false] {
