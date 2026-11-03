@@ -1,16 +1,35 @@
-//! Frozen folder-suggestion contracts.
+//! Folder suggestions: file contract, decay, and locked writes.
 //!
-//! Constants, the v1 file shape, and the pre-registered measurement gate live
-//! here. Ranking, decay, load, save and eligibility are later tasks. The gate
-//! record is compiled in; this module does not read or write a suggestions file.
+//! Constants and the v1 file shape live here. The process lock is the shared
+//! helper in [`crate::store_lock`]. Eligibility and workspace wiring are later tasks.
 
+mod day;
 mod gate;
+mod rank;
+mod schedule;
+mod store;
+mod writer;
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use day::{FixedUtcDay, SystemUtcDaySource, UtcDaySource};
 pub use gate::{parse_gate, recorded_gate, GateError, GateRecord, GateVerdict};
+pub use rank::{
+    admit_visit, cmp_rank, prune_expired, record_visit, round_visits, score, AdmitOutcome,
+    UpdatedVisit, VisitRecord,
+};
+pub use schedule::WriteSchedule;
+pub use store::{
+    encoded_path_len, new_instance_id, open_store, read_store, write_store, CorruptReason,
+    OpenedStore, ReadStore, StoreSnapshot, StoreStatus, StoreWriteError,
+};
+pub use writer::{
+    exclusion_pattern, normalize_exclusion_separators, ForgetReport, PollAction, PollReport,
+    SuggestionSettingsProbe, SuggestionStoreError, SuggestionWriter, TransitionReport, WriteReport,
+    WriterParts,
+};
 
 /// Compiled default of `navigation.folder_suggestions`.
 ///

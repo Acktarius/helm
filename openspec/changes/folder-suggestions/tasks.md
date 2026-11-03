@@ -25,10 +25,10 @@
 
 ## 3. Build the suggestions store in helm-core
 
-- [ ] 3.1 Implement the injectable UTC day source, civil date conversion, the decay and visit update, rank order, prune floor and 500 cap with deterministic eviction. Verify with unit and property tests of the exponential-sum identity, rounding, clock skew, the one-off expiry at 61 days, a saturated store and total tie order.
-- [ ] 3.2 Implement v1 load and save with strict validation and limits, the missing file as empty, `instance`/`epoch`, and ignoring stale temp siblings. Ship `folder-suggestions.toml.example`. Verify with round-trip, limit and example-parses tests; the example must load through the production parser.
-- [ ] 3.3 Implement recovery: corrupt input goes to the single `.corrupt.toml` backup and the store starts empty; a failed backup makes the store inactive; a newer version is left untouched and inactive. Emit typed diagnostics. Verify with fixtures for garbage, oversize, a duplicate path, a bad date or number, `version = 2` (bytes unchanged) and a denied rename, and that none of them panic.
-- [ ] 3.4 Implement debounced background writes with 8b's lock:
+- [x] 3.1 Implement the injectable UTC day source, civil date conversion, the decay and visit update, rank order, prune floor and 500 cap with deterministic eviction. Verify with unit and property tests of the exponential-sum identity, rounding, clock skew, the one-off expiry at 61 days, a saturated store and total tie order.
+- [x] 3.2 Implement v1 load and save with strict validation and limits, the missing file as empty, `instance`/`epoch`, and ignoring stale temp siblings. Ship `folder-suggestions.toml.example`. Verify with round-trip, limit and example-parses tests; the example must load through the production parser.
+- [x] 3.3 Implement recovery: corrupt input goes to the single `.corrupt.toml` backup and the store starts empty; a failed backup makes the store inactive; a newer version is left untouched and inactive. Emit typed diagnostics. Verify with fixtures for garbage, oversize, a duplicate path, a bad date or number, `version = 2` (bytes unchanged) and a denied rename, and that none of them panic.
+- [x] 3.4 Implement debounced background writes with 8b's lock:
   - re-read the setting;
   - reload;
   - merge only into the same incarnation, otherwise discard pending visits;
@@ -36,7 +36,7 @@
   - write through a unique temp file and atomic rename.
 
   Implement the 30 s background re-check. Verify with two-handle interleaving tests (both visits kept, Clear not resurrected), and with busy-lock and write-failure retry tests using stepped clocks, not wall time.
-- [ ] 3.5 Implement Forget (with exclude), Clear all, and the settings transition routine: delete on effective off, including the temp siblings and backup; delete leftovers at open when off; retry after a failed delete; start fresh on re-enable; purge on new exclusions with a pending-purge outcome. Verify with store tests for each outcome and that favorites and tab history are untouched.
+- [x] 3.5 Implement Forget (with exclude), Clear all, and the settings transition routine: delete on effective off, including the temp siblings and backup; delete leftovers at open when off; retry after a failed delete; start fresh on re-enable; purge on new exclusions with a pending-purge outcome. Verify with store tests for each outcome and that favorites and tab history are untouched.
 
 ## 4. Record eligible visits
 
