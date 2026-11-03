@@ -54,6 +54,26 @@ export interface RenameTarget {
    * name/source comparison it can honestly make.
    */
   entry_token?: string;
+  /**
+   * The pinned parent entry (`pane-parent-entry`), copied from `Row.is_parent`.
+   * It is navigation, never an entry, so it can never be renamed.
+   */
+  is_parent?: boolean;
+}
+
+/**
+ * Why `target` cannot be renamed, or `null` when it can.
+ *
+ * The parent entry has no object to rename. Rather than open an editor that
+ * core would then refuse (and the shell would park as "changed underneath
+ * it"), the gateway says what core's `NothingChosen` says for every other
+ * file operation on that row — the same message and hint (`helm-core`
+ * `error.rs`).
+ */
+export function parentRenameRefusal(target: RenameTarget): string | null {
+  return target.is_parent === true
+    ? "nothing is selected and no entry is under the cursor — select an entry, or move the cursor onto one"
+    : null;
 }
 
 /** A caret or selection over `text`, in UTF-16 code-unit offsets. */

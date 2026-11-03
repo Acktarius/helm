@@ -200,7 +200,7 @@ import {
 import { restoreSummaryText, summarizeRestore } from "./overlays/restoreSummary";
 import { MountChoiceOverlay } from "./overlays/MountChoiceOverlay";
 import { ambiguousMountCandidates } from "./overlays/mountChoice";
-import { inlineRenameTestId, isRenameRow, type RenameTarget } from "./panel/inlineRename";
+import { inlineRenameTestId, isRenameRow, parentRenameRefusal, type RenameTarget } from "./panel/inlineRename";
 import {
   applyPaneRenameKey,
   beginPaneRename,
@@ -2678,6 +2678,13 @@ function App(props: AppProps) {
    */
   function openInlineRename(target: RenameTarget | null) {
     if (target == null) return;
+    // The `..` row is navigation, not an entry: say so instead of opening an
+    // editor core would refuse (`pane-parent-entry`).
+    const refusal = parentRenameRefusal(target);
+    if (refusal != null) {
+      setMessage(refusal);
+      return;
+    }
     const opened = beginPaneRename(renameDraft(), target);
     if (opened.decision !== null) {
       // Never refuse silently: that read as "rename stopped working". The same

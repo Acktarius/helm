@@ -595,6 +595,8 @@ export function FilePanel(props: FilePanelProps) {
     // Core's object token travels with the row it was read for; the shell
     // captures it when the editor opens and hands it back for validation.
     entry_token: row.entry_token ?? undefined,
+    // The parent entry is never renamable; the shell's one gateway refuses it.
+    ...(row.is_parent === true ? { is_parent: true } : {}),
   });
   /**
    * Whether this row renders the editor.

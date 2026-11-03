@@ -183,6 +183,9 @@ try {
       const open = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], .row__rename-input')];
       return open.map((node) => (node.getAttribute("aria-label") ?? node.textContent ?? "").slice(0, 120));
     });
+    const bodyText = await page.evaluate(() => document.body.innerText);
+    check(`exclusion: ${label} tells the user nothing is chosen`, /nothing is selected/i.test(bodyText), bodyText.split("\n").filter((line) => /nothing|rename/i.test(line)).slice(0, 4));
+    check(`exclusion: ${label} leaves no parked rename draft`, !/Resume rename/i.test(bodyText) && !/Rename of \.\./.test(bodyText));
     await page.screenshot({ path: join(out, `exclusion-${key.replace(/\W+/g, "-")}.png`) });
     await page.keyboard.press("Escape");
     await page.waitForTimeout(300);
