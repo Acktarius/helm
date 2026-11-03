@@ -110,6 +110,7 @@ fn share_controls_browse_disconnect_and_keep_sibling_contents() {
                 root: root.clone(),
                 label: "Atheneum".into(),
                 kind: VolumeKind::Network,
+                media: helm_platform::drives::MediaKind::Unknown,
                 access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,
@@ -122,6 +123,7 @@ fn share_controls_browse_disconnect_and_keep_sibling_contents() {
         root: dir.path().to_path_buf(),
         label: "Safe local root".into(),
         kind: VolumeKind::System,
+        media: helm_platform::drives::MediaKind::Unknown,
         access: DriveAccess::Reachable,
         total_bytes: None,
         available_bytes: None,
@@ -541,6 +543,7 @@ impl NetworkFixture {
                 } else {
                     VolumeKind::System
                 },
+                media: helm_platform::drives::MediaKind::Unknown,
                 access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,

@@ -60,6 +60,7 @@ fn network_entry(root: &Path) -> DriveEntry {
         root: root.to_path_buf(),
         label: format!("{SHARE} on {HOST}"),
         kind: VolumeKind::Network,
+        media: helm_platform::drives::MediaKind::Unknown,
         access: DriveAccess::Reachable,
         total_bytes: None,
         available_bytes: None,

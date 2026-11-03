@@ -1300,6 +1300,7 @@ mod destination_tests {
                 root: root.into(),
                 label: "Team".into(),
                 kind: VolumeKind::Network,
+                media: helm_platform::drives::MediaKind::Unknown,
                 access,
                 total_bytes: None,
                 available_bytes: None,

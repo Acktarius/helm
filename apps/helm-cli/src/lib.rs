@@ -2924,7 +2924,8 @@ impl DriveProbe for FixtureDriveProbe {
 /// Load a JSON drives fixture into a [`DriveCache`].
 ///
 /// Expected shape: a JSON array of objects with `root` (string path),
-/// `label` (string), `kind` (`system` | `local` | `network`), optional typed
+/// `label` (string), `kind` (`system` | `local` | `network`), optional
+/// `media` (`fixed` | `removable` | `unknown`, default `unknown`), optional typed
 /// `access` (`reachable` | `unavailable` | `unknown`, default `unknown`), and
 /// optional unsigned `total_bytes` / `available_bytes`, and optional
 /// `smb_identity: { "host": "nas.local", "share": "Public" }`. `unavailable`
@@ -3154,10 +3155,29 @@ fn load_drives_fixture(path: &Path) -> Result<DriveCache, CliError> {
                 })
             })
             .transpose()?;
+        let media = match obj.get("media") {
+            None => helm_platform::drives::MediaKind::Unknown,
+            Some(value) => {
+                let raw = value.as_str().ok_or_else(|| {
+                    CliError::Msg(format!(
+                        "drives fixture {}: entry {i} `media` must be a string",
+                        path.display()
+                    ))
+                })?;
+                helm_platform::drives::MediaKind::parse(raw).ok_or_else(|| {
+                    CliError::Msg(format!(
+                        "drives fixture {}: entry {i} unknown media `{raw}` \
+                         (expected fixed|removable|unknown)",
+                        path.display()
+                    ))
+                })?
+            }
+        };
         entries.push(DriveEntry {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
+            media,
             access,
             total_bytes,
             available_bytes,
@@ -8077,6 +8097,8 @@ pub fn run_drives(
         out.push_str(&entry.root.display().to_string());
         out.push('\t');
         out.push_str(&drive_space_text(entry));
+        out.push('\t');
+        out.push_str(entry.media.as_str());
         out.push('\n');
     }
     for err in &snapshot.errors {

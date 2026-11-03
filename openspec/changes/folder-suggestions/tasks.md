@@ -20,8 +20,8 @@
 
 ## 2. Classify removable media in helm-platform
 
-- [ ] 2.1 Add `media` (fixed, removable or unknown) to drive entries, and pure fixture classifiers for the Windows drive type plus bus type, Linux sysfs removable flag, USB bus and `/media` paths, and macOS non-boot `/Volumes`. Verify with `cargo test -p helm-platform` fixtures on every OS, including classification failure keeping the entry.
-- [ ] 2.2 Wire native probing inside the existing cached probe: Windows storage property query FFI with no new dependency, and Linux sysfs reads. Print media in `helm-cli drives`, and extend `--drives-fixture` JSON with `media`. Verify with a counting-probe test (no extra probes on read), `tests/drives_kind.rs`, and a fixture round trip.
+- [x] 2.1 Add `media` (fixed, removable or unknown) to drive entries, and pure fixture classifiers for the Windows drive type plus bus type, Linux sysfs removable flag, USB bus and `/media` paths, and macOS non-boot `/Volumes`. Verify with `cargo test -p helm-platform` fixtures on every OS, including classification failure keeping the entry.
+- [x] 2.2 Wire native probing inside the existing cached probe: Windows storage property query FFI with no new dependency, and Linux sysfs reads. Print media in `helm-cli drives`, and extend `--drives-fixture` JSON with `media`. Verify with a counting-probe test (no extra probes on read), `tests/drives_kind.rs`, and a fixture round trip.
 
 ## 3. Build the suggestions store in helm-core
 

@@ -22,12 +22,12 @@
     },
     {
       "capability": "platform-drives: removable-media classification cached on drive entries",
-      "library": "crates/helm-platform/src/drives (media classifiers + native probe)",
-      "runtimeOwner": "existing cached drive probe; helm-cli drives; --drives-fixture",
+      "library": "crates/helm-platform/src/drive_media.rs (classify_windows_media, classify_linux_media, classify_macos_media); crates/helm-platform/src/drives.rs (windows_storage_bus_type IOCTL_STORAGE_QUERY_PROPERTY, read_linux_block_media)",
+      "runtimeOwner": "DriveCache probe (WindowsDriveProbe / Linux / macOS DriveProbe::probe) behind DriveCache::read/refresh; helm-cli drives; --drives-fixture",
       "writes": "DriveEntry.media",
       "reads": "Windows drive type + bus type, Linux sysfs, macOS /Volumes",
       "uiConsumer": "helm-cli drives output; suggestion eligibility",
-      "evidence": "pending — tasks 2.1, 2.2"
+      "evidence": "crates/helm-platform/tests/drive_media.rs, drives.rs drive_media_windows_bus_query_reads_the_system_drive_bus + counting-probe test, apps/helm-cli/tests/drives_media.rs (tasks 2.1/2.2 tdd-runs.jsonl); group-02 review APPROVED round 2"
     },
     {
       "capability": "folder-navigation: Suggested source — empty-All section (<=5, between favorites and recents), Suggested filter paging, non-favorite search tie-break, bounded window",

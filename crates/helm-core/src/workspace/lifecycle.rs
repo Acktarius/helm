@@ -374,6 +374,7 @@ mod tests {
                 root: PathBuf::from("/mnt/nas"),
                 label: "nas".to_owned(),
                 kind: VolumeKind::Network,
+                media: helm_platform::drives::MediaKind::Unknown,
                 access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,

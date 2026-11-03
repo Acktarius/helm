@@ -270,6 +270,7 @@ fn remote_copy_path_roundtrip_open_tabs_retains_the_usable_saved_address() {
                     root: "/mnt/team".into(),
                     label: "Team".into(),
                     kind: VolumeKind::Network,
+                    media: helm_platform::drives::MediaKind::Unknown,
                     access: DriveAccess::Reachable,
                     total_bytes: None,
                     available_bytes: None,

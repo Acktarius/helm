@@ -10,6 +10,18 @@ use std::sync::{Arc, Mutex};
 
 use crate::PlatformError;
 
+#[path = "drive_media.rs"]
+mod drive_media;
+pub use drive_media::{
+    bus_type_from_storage_descriptor, classify_linux_media, classify_macos_media,
+    classify_windows_media, linux_drive_from_fixture, read_linux_block_media,
+    windows_drive_from_fixture, windows_volume_device_path, LinuxBlockMedia, LinuxDriveFixture,
+    LinuxMediaInput, MacosMediaInput, MediaKind, WindowsDriveFixture, WindowsMediaInput,
+    IOCTL_STORAGE_QUERY_PROPERTY, WINDOWS_DRIVE_CDROM, WINDOWS_DRIVE_FIXED,
+    WINDOWS_DRIVE_NO_ROOT_DIR, WINDOWS_DRIVE_REMOTE, WINDOWS_DRIVE_REMOVABLE,
+    WINDOWS_DRIVE_UNKNOWN,
+};
+
 /// Coarse classification of an enumerated volume.
 ///
 /// Distinguishes the OS system volume, ordinary local mounts/drives, and
@@ -131,6 +143,8 @@ pub struct DriveEntry {
     pub label: String,
     /// Coarse classification of the volume.
     pub kind: VolumeKind,
+    /// Cached removable-media class. Reading it performs no device I/O.
+    pub media: MediaKind,
     /// Cached access inspection result; reading it performs no filesystem I/O.
     pub access: DriveAccess,
     /// Total filesystem capacity in bytes, when the native query succeeded.
@@ -362,6 +376,7 @@ fn inspect_candidate(root: PathBuf, label: String, kind: VolumeKind) -> Candidat
         root,
         label,
         kind,
+        media: MediaKind::Unknown,
         access: DriveAccess::Unknown,
         total_bytes: None,
         available_bytes: None,
@@ -553,6 +568,7 @@ fn gvfs_smb_share_entries(gvfs_root: &Path) -> Vec<DriveEntry> {
             root: root.clone(),
             label: gvfs_smb_share_label(name).unwrap_or_else(|| name.to_owned()),
             kind: VolumeKind::Network,
+            media: MediaKind::Unknown,
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
@@ -637,8 +653,21 @@ fn classify_linux_mount(mount_point: &str, fs_type: &str) -> VolumeKind {
 /// Skips malformed lines and pseudo/ephemeral filesystems. Surviving mounts
 /// become [`DriveEntry`] values (root = mount point, label = display path,
 /// kind from [`classify_linux_mount`]). Duplicate mount points keep the first.
+/// Sysfs facts are blank here; the Linux probe passes [`read_linux_block_media`].
 #[cfg(any(target_os = "linux", test))]
 fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
+    linux_drives_from_proc_mounts_with(contents, |_| LinuxBlockMedia {
+        device_removable: None,
+        parent_removable: None,
+        on_usb: false,
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_drives_from_proc_mounts_with(
+    contents: &str,
+    mut block_media: impl FnMut(&str) -> LinuxBlockMedia,
+) -> Vec<DriveEntry> {
     let mut entries = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
@@ -669,6 +698,17 @@ fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
         }
 
         let kind = classify_linux_mount(&mount_point, fs_type);
+        let facts = block_media(device);
+        let media = drive_media::media_for_volume(
+            kind,
+            classify_linux_media(LinuxMediaInput {
+                mount_point: &mount_point,
+                fs_type,
+                device_removable: facts.device_removable,
+                parent_removable: facts.parent_removable,
+                on_usb: facts.on_usb,
+            }),
+        );
         let label = mount_point.clone();
         entries.push(DriveEntry {
             smb_identity: if fs_type == "cifs" || fs_type.starts_with("smb") {
@@ -679,6 +719,7 @@ fn linux_drives_from_proc_mounts(contents: &str) -> Vec<DriveEntry> {
             root: PathBuf::from(mount_point),
             label,
             kind,
+            media,
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
@@ -763,11 +804,20 @@ fn macos_drives_from_mount_output(contents: &str) -> Vec<DriveEntry> {
             continue;
         }
         let kind = classify_macos_mount(&mount_point, &fs_type);
+        let media = drive_media::media_for_volume(
+            kind,
+            classify_macos_media(MacosMediaInput {
+                mount_point: &mount_point,
+                boot_volume: mount_point == "/",
+                network: kind == VolumeKind::Network,
+            }),
+        );
         let label = mount_point.clone();
         entries.push(DriveEntry {
             root: PathBuf::from(mount_point),
             label,
             kind,
+            media,
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
@@ -793,9 +843,18 @@ fn macos_drives_from_mount_output(contents: &str) -> Vec<DriveEntry> {
 #[cfg(unix)]
 fn probe_unix_root_only() -> DriveSnapshot {
     let mut snapshot = DriveSnapshot::default();
-    let inspection = inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System);
-    push_inspection_with_capacity(&mut snapshot, inspection, unix_capacity);
+    push_inspection_with_capacity(&mut snapshot, unix_boot_root_inspection(), unix_capacity);
     snapshot
+}
+
+/// `/` synthesized when the mount table is missing. It is the boot volume.
+#[cfg(unix)]
+fn unix_boot_root_inspection() -> CandidateInspection {
+    let mut inspection = inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System);
+    if let Some(entry) = inspection.entry.as_mut() {
+        entry.media = MediaKind::Fixed;
+    }
+    inspection
 }
 
 /// Ensure `/` is present in a Unix multi-mount snapshot when the path exists.
@@ -810,8 +869,7 @@ fn ensure_unix_system_root(snapshot: &mut DriveSnapshot) {
         return;
     }
     let old_len = snapshot.entries.len();
-    let inspection = inspect_candidate(PathBuf::from("/"), "/".to_string(), VolumeKind::System);
-    push_inspection_with_capacity(snapshot, inspection, unix_capacity);
+    push_inspection_with_capacity(snapshot, unix_boot_root_inspection(), unix_capacity);
     if snapshot.entries.len() > old_len {
         if let Some(entry) = snapshot.entries.pop() {
             snapshot.entries.insert(0, entry);
@@ -850,7 +908,9 @@ impl DriveProbe for UnixDriveProbe {
         {
             match std::fs::read_to_string("/proc/mounts") {
                 Ok(contents) => {
-                    let mut entries = linux_drives_from_proc_mounts(&contents);
+                    let mut entries = linux_drives_from_proc_mounts_with(&contents, |device| {
+                        read_linux_block_media(std::path::Path::new("/sys/class/block"), device)
+                    });
                     for gvfs_root in linux_gvfs_fuse_roots_from_proc_mounts(&contents) {
                         entries.extend(gvfs_smb_share_entries(&gvfs_root));
                     }
@@ -875,16 +935,6 @@ impl DriveProbe for UnixDriveProbe {
         }
     }
 }
-
-/// Win32 `GetDriveType` constants (stable ABI values).
-#[cfg(test)]
-const WINDOWS_DRIVE_UNKNOWN: u32 = 0;
-#[cfg(any(windows, test))]
-const WINDOWS_DRIVE_NO_ROOT_DIR: u32 = 1;
-#[cfg(test)]
-const WINDOWS_DRIVE_FIXED: u32 = 3;
-#[cfg(any(windows, test))]
-const WINDOWS_DRIVE_REMOTE: u32 = 4;
 
 /// Raw outputs from `GetDiskFreeSpaceExW`, kept separate so their mapping is
 /// fixture-testable on non-Windows hosts.
@@ -911,7 +961,6 @@ struct WindowsProbeRow<'a> {
 }
 
 /// True when `root` looks like a UNC path (`\\server\share` or `//server/share`).
-#[cfg(any(windows, test))]
 fn is_windows_unc_root(root: &str) -> bool {
     let bytes = root.as_bytes();
     if bytes.len() < 4 {
@@ -934,7 +983,6 @@ fn is_windows_unc_root(root: &str) -> bool {
 /// Returns `None` for unassigned letters (`DRIVE_NO_ROOT_DIR`). UNC roots and
 /// `DRIVE_REMOTE` map to [`VolumeKind::Network`]; `%SystemDrive%` to
 /// [`VolumeKind::System`]; everything else present to [`VolumeKind::Local`].
-#[cfg(any(windows, test))]
 fn classify_windows_volume(
     root: &str,
     system_drive: Option<&str>,
@@ -968,10 +1016,18 @@ fn windows_drives_from_probe_rows(
         let Some(kind) = classify_windows_volume(row.root, system_drive, row.drive_type) else {
             continue;
         };
+        let media = drive_media::media_for_volume(
+            kind,
+            classify_windows_media(WindowsMediaInput {
+                drive_type: row.drive_type,
+                bus_type: None,
+            }),
+        );
         entries.push(DriveEntry {
             root: PathBuf::from(row.root),
             label: row.label.to_string(),
             kind,
+            media,
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
@@ -991,6 +1047,26 @@ extern "system" {
         lp_total_number_of_bytes: *mut u64,
         lp_total_number_of_free_bytes: *mut u64,
     ) -> i32;
+    fn CreateFileW(
+        lp_file_name: *const u16,
+        dw_desired_access: u32,
+        dw_share_mode: u32,
+        lp_security_attributes: *mut std::ffi::c_void,
+        dw_creation_disposition: u32,
+        dw_flags_and_attributes: u32,
+        h_template_file: *mut std::ffi::c_void,
+    ) -> *mut std::ffi::c_void;
+    fn DeviceIoControl(
+        h_device: *mut std::ffi::c_void,
+        dw_io_control_code: u32,
+        lp_in_buffer: *const std::ffi::c_void,
+        n_in_buffer_size: u32,
+        lp_out_buffer: *mut std::ffi::c_void,
+        n_out_buffer_size: u32,
+        lp_bytes_returned: *mut u32,
+        lp_overlapped: *mut std::ffi::c_void,
+    ) -> i32;
+    fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
 }
 
 #[cfg(windows)]
@@ -1064,6 +1140,110 @@ fn windows_capacity(root: &std::path::Path) -> std::result::Result<(u64, u64), S
     Ok(windows_capacity_from_values(values))
 }
 
+#[cfg(windows)]
+const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+#[cfg(windows)]
+const OPEN_EXISTING: u32 = 3;
+
+#[cfg(windows)]
+struct CloseOnDrop(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        let invalid = usize::MAX as *mut std::ffi::c_void;
+        if !self.0.is_null() && self.0 != invalid {
+            // SAFETY: the pointer is a live kernel handle this guard owns.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Bus type for a fixed drive, or `None` when the storage query cannot run.
+///
+/// Opens `\\.\X:` with zero access rights, reads `STORAGE_DEVICE_DESCRIPTOR.BusType`,
+/// and closes the handle on every path. A failure leaves the drive `fixed`.
+#[cfg(windows)]
+fn windows_storage_bus_type(root: &str) -> Option<u32> {
+    let path = windows_volume_device_path(root)?;
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is NUL-terminated. Zero access and shared read/write match
+    // a query-only open; the returned handle is owned by `CloseOnDrop`.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ_WRITE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    let invalid = usize::MAX as *mut std::ffi::c_void;
+    if handle.is_null() || handle == invalid {
+        return None;
+    }
+    let _close = CloseOnDrop(handle);
+    // `STORAGE_PROPERTY_QUERY` (ntddstor.h): PropertyId = StorageDeviceProperty
+    // (0), QueryType = PropertyStandardQuery (0), AdditionalParameters[1]. Its
+    // size is 12 bytes with padding; an 8-byte input fails with
+    // ERROR_BAD_LENGTH, so the struct is passed whole.
+    #[repr(C)]
+    struct StoragePropertyQuery {
+        property_id: u32,
+        query_type: u32,
+        additional_parameters: [u8; 4],
+    }
+    let query = StoragePropertyQuery {
+        property_id: 0,
+        query_type: 0,
+        additional_parameters: [0; 4],
+    };
+    // A descriptor larger than this is not a real device; refuse rather
+    // than allocate whatever a driver claims.
+    const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024;
+    let query_into = |output: &mut [u8]| -> Option<usize> {
+        let mut returned = 0u32;
+        // SAFETY: `handle` is open, `query` is a live `STORAGE_PROPERTY_QUERY`
+        // whose full size is passed, and `output` is writable for the length
+        // passed. Overlapped is null, so the call returns only after the
+        // driver finishes or fails; it leaves no pending write into `output`.
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                std::ptr::from_ref(&query).cast(),
+                std::mem::size_of::<StoragePropertyQuery>() as u32,
+                output.as_mut_ptr().cast(),
+                u32::try_from(output.len()).ok()?,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let len = usize::try_from(returned).ok()?;
+        (len <= output.len()).then_some(len)
+    };
+    // First read the `STORAGE_DESCRIPTOR_HEADER` (Version, Size) to learn the
+    // descriptor's full size, then query again with a buffer that holds it.
+    let mut header = [0u8; 8];
+    let header_len = query_into(&mut header)?;
+    if header_len < header.len() {
+        return None;
+    }
+    let size = usize::try_from(u32::from_le_bytes([
+        header[4], header[5], header[6], header[7],
+    ]))
+    .ok()?
+    .clamp(header.len(), MAX_DESCRIPTOR_BYTES);
+    let mut output = vec![0u8; size];
+    let len = query_into(&mut output)?;
+    bus_type_from_storage_descriptor(&output[..len])
+}
+
 /// Default [`DriveProbe`] on Windows: probes drive roots `A:` through `Z:`
 /// once per [`DriveCache::read`] / [`DriveCache::refresh`] call (never per
 /// read the cache serves). `%SystemDrive%` is [`VolumeKind::System`];
@@ -1096,9 +1276,22 @@ impl DriveProbe for WindowsDriveProbe {
             else {
                 continue;
             };
+            let bus_type = if drive_type == WINDOWS_DRIVE_FIXED {
+                windows_storage_bus_type(&drive_root)
+            } else {
+                None
+            };
+            let media = drive_media::media_for_volume(
+                kind,
+                classify_windows_media(WindowsMediaInput {
+                    drive_type,
+                    bus_type,
+                }),
+            );
             let mut inspection = inspect_candidate(PathBuf::from(&drive_root), label, kind);
-            if kind == VolumeKind::Network {
-                if let Some(entry) = inspection.entry.as_mut() {
+            if let Some(entry) = inspection.entry.as_mut() {
+                entry.media = media;
+                if kind == VolumeKind::Network {
                     entry.smb_identity = windows_smb_identity(&drive_root);
                 }
             }
@@ -1120,6 +1313,7 @@ mod tests {
             root: PathBuf::from(root),
             label: root.to_string(),
             kind,
+            media: MediaKind::Unknown,
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
@@ -1320,6 +1514,7 @@ mod tests {
                 root: PathBuf::from("/mnt/archive"),
                 label: "archive".to_string(),
                 kind: VolumeKind::Network,
+                media: MediaKind::Unknown,
                 access: DriveAccess::Reachable,
                 total_bytes: Some(32 * 1024),
                 available_bytes: Some(11 * 1024),
@@ -1397,6 +1592,7 @@ mod tests {
             root: PathBuf::from("/mnt/data"),
             label: "data".to_string(),
             kind: VolumeKind::Local,
+            media: MediaKind::Unknown,
             access: DriveAccess::Reachable,
             total_bytes: Some(8 * 1024),
             available_bytes: Some(3 * 1024),
@@ -1409,6 +1605,7 @@ mod tests {
             root: PathBuf::from("/mnt/unknown"),
             label: "unknown".to_string(),
             kind: VolumeKind::Network,
+            media: MediaKind::Unknown,
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,
@@ -1476,6 +1673,23 @@ mod tests {
                 reason: "stale file handle".to_string(),
             }]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_media_windows_bus_query_reads_the_system_drive_bus() {
+        // Group-2 review: an 8-byte query failed every call and this test
+        // still passed. The system drive is a real fixed disk, so the query
+        // must answer with a bus type (any STORAGE_BUS_TYPE value).
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+        let root = format!("{system}\\");
+        let first = windows_storage_bus_type(&root);
+        assert!(
+            first.is_some(),
+            "IOCTL_STORAGE_QUERY_PROPERTY must report a bus for {root}"
+        );
+        assert_eq!(first, windows_storage_bus_type(&root));
+        assert!(first.is_some_and(|bus| bus < 0x80));
     }
 
     #[test]
@@ -1859,6 +2073,35 @@ nas.example:/export /mnt/nas nfs rw,relatime 0 0
         assert_eq!(entries[0].root, Path::new("/"));
     }
 
+    #[test]
+    fn drive_media_linux_proc_path_keeps_unreadable_and_marks_media_path() {
+        let fixture = "\
+/dev/sda1 /home ext4 rw 0 0
+/dev/sdb1 /run/media/user/STICK vfat rw 0 0
+server:/export /mnt/nas nfs rw 0 0
+";
+        let entries = linux_drives_from_proc_mounts(fixture);
+        assert_eq!(entries.len(), 3);
+        let home = entries
+            .iter()
+            .find(|entry| entry.root == Path::new("/home"))
+            .expect("home mount");
+        assert_eq!(home.kind, VolumeKind::Local);
+        assert_eq!(home.media, MediaKind::Unknown);
+        let stick = entries
+            .iter()
+            .find(|entry| entry.root == Path::new("/run/media/user/STICK"))
+            .expect("stick mount");
+        assert_eq!(stick.media, MediaKind::Removable);
+        let nas = entries
+            .iter()
+            .find(|entry| entry.root == Path::new("/mnt/nas"))
+            .expect("nfs mount");
+        assert_eq!(nas.kind, VolumeKind::Network);
+        assert_eq!(nas.media, MediaKind::Unknown);
+        assert_ne!(home.media, stick.media);
+    }
+
     /// nfs / cifs / smb* → Network; ordinary local FS → Local.
     #[test]
     fn linux_proc_mounts_classifies_network_fs_types() {
@@ -2144,6 +2387,27 @@ broken on
         assert_eq!(entries[0].kind, VolumeKind::System);
         assert_eq!(entries[1].root, Path::new("/Volumes/share"));
         assert_eq!(entries[1].kind, VolumeKind::Network);
+    }
+
+    #[test]
+    fn drive_media_macos_mount_table_classifies_volumes() {
+        let fixture = "\
+/dev/disk1s1 on / (apfs, local)
+/dev/disk2s1 on /Volumes/Stick (apfs, local)
+//nas/share on /Volumes/share (smbfs, nodev)
+";
+        let entries = macos_drives_from_mount_output(fixture);
+        let media_of = |root: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.root == Path::new(root))
+                .unwrap_or_else(|| panic!("missing {root}"))
+                .media
+        };
+        assert_eq!(media_of("/"), MediaKind::Fixed);
+        assert_eq!(media_of("/Volumes/Stick"), MediaKind::Removable);
+        assert_eq!(media_of("/Volumes/share"), MediaKind::Unknown);
+        assert_ne!(media_of("/"), media_of("/Volumes/Stick"));
     }
 
     /// Spec scenario / task 1.4: mapped (DRIVE_REMOTE) and UNC roots are Network.

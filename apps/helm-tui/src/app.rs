@@ -13567,6 +13567,7 @@ mod tests {
             root: root.to_path_buf(),
             label: label.to_owned(),
             kind: helm_platform::drives::VolumeKind::Network,
+            media: helm_platform::drives::MediaKind::Unknown,
             access: helm_platform::drives::DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,

@@ -42,6 +42,7 @@ fn mount(root: &str, label: &str, host: &str, share: &str) -> DriveEntry {
         root: PathBuf::from(root),
         label: label.to_owned(),
         kind: VolumeKind::Network,
+        media: helm_platform::drives::MediaKind::Unknown,
         access: DriveAccess::Reachable,
         total_bytes: None,
         available_bytes: None,

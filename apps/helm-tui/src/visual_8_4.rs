@@ -505,6 +505,7 @@ fn network_frames(frames: &mut Vec<Value>) {
         root: mount,
         label: "Storage".into(),
         kind: VolumeKind::Network,
+        media: helm_platform::drives::MediaKind::Unknown,
         access: DriveAccess::Reachable,
         total_bytes: None,
         available_bytes: None,

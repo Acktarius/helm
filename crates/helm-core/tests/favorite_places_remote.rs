@@ -82,6 +82,7 @@ fn share_entry(root: &str) -> DriveEntry {
         root: root.into(),
         label: format!("{SHARE} on {HOST}"),
         kind: VolumeKind::Network,
+        media: helm_platform::drives::MediaKind::Unknown,
         access: DriveAccess::Reachable,
         total_bytes: None,
         available_bytes: None,
