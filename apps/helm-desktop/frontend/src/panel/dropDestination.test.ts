@@ -21,7 +21,7 @@ function row(name: string, is_dir: boolean, entry_token?: string): Row {
 
 /** A window rendered from listing index 10: parent, child dir, file, dir without a token. */
 function listing(overrides: Partial<RenderedListing> = {}): RenderedListing {
-  const rows = [row("..", true, "t-parent"), row("child", true, "t-child"), row("note.txt", false, "t-note"), row("bare", true)];
+  const rows = [{ ...row("..", true), is_parent: true }, row("child", true, "t-child"), row("note.txt", false, "t-note"), row("bare", true)];
   return {
     source_id: 7,
     generation: 33,

@@ -83,6 +83,18 @@ fn rows(files: &[Served]) -> Vec<String> {
         .collect()
 }
 
+/// `query window` prints the parent entry as `..\t0\tparent` ahead of content.
+fn with_query_parent(content: Vec<String>) -> Vec<String> {
+    std::iter::once("..\t0\tparent".to_owned())
+        .chain(content)
+        .collect()
+}
+
+/// `tab_rows` prints `name\tsize` only, so the parent line is `..\t0`.
+fn with_tab_parent(content: Vec<String>) -> Vec<String> {
+    std::iter::once("..\t0".to_owned()).chain(content).collect()
+}
+
 /// The VFS path the CLI reports for a local `path`.
 fn canonical(path: &Path) -> String {
     helm_vfs::VPath::from_os_path(&fs::canonicalize(path).expect("fixture path canonicalizes"))
@@ -510,7 +522,7 @@ fn remote_side_failing_after_acceptance_keeps_local_side_and_retry_reaches_deep_
     assert_eq!(left_tabs.len(), 2);
     assert_eq!(left_active, left_tab);
     assert_eq!(left_tabs[1]["path"], canonical(&env.local_dir()).as_str());
-    assert_eq!(session.rows("left"), rows(&LOCAL));
+    assert_eq!(session.rows("left"), with_query_parent(rows(&LOCAL)));
     // Right: the new tab sits after the prior one, in recovery at the deep
     // folder, and lists nothing.
     let (right_tabs, right_active) = session.strip("right");
@@ -536,10 +548,10 @@ fn remote_side_failing_after_acceptance_keeps_local_side_and_retry_reaches_deep_
     assert_eq!(reached["route"]["kind"], "file");
     assert_eq!(reached["path"], env.remote_path("deep").as_str());
     assert_eq!(reached["total"], DEEP.len());
-    assert_eq!(session.rows("right"), rows(&DEEP));
+    assert_eq!(session.rows("right"), with_query_parent(rows(&DEEP)));
     assert_eq!(session.recovery()["total"], 0);
     assert_eq!(session.strip("left"), left_state, "left untouched by retry");
-    assert_eq!(session.rows("left"), rows(&LOCAL));
+    assert_eq!(session.rows("left"), with_query_parent(rows(&LOCAL)));
     session.finish();
 }
 
@@ -573,7 +585,7 @@ fn remote_side_refused_by_a_stopped_fixture_stays_in_recovery_through_retry() {
     let connection = &attempts["terminal"][0]["terminal"]["connection"];
     assert_eq!(connection["outcome"], "failed", "{attempts}");
     assert_ne!(connection["failure"], "credentials_required");
-    assert_eq!(session.rows("left"), rows(&LOCAL));
+    assert_eq!(session.rows("left"), with_query_parent(rows(&LOCAL)));
     assert_recovering(&mut session, &env, right_tab, "deep");
     let before = (session.strip("left"), session.strip("right"));
 
@@ -674,9 +686,9 @@ fn group_entries_on_one_connection_make_one_attempt() {
     assert_eq!(tabs[1]["path"], env.remote_path("deep-a").as_str());
     assert_eq!(tabs[2]["path"], canonical(&env.local_dir()).as_str());
     assert_eq!(tabs[3]["path"], env.remote_path("deep-b").as_str());
-    assert_eq!(session.tab_rows(tab_a), rows(&DEEP_A));
-    assert_eq!(session.tab_rows(tab_local), rows(&LOCAL));
-    assert_eq!(session.tab_rows(tab_b), rows(&DEEP_B));
+    assert_eq!(session.tab_rows(tab_a), with_tab_parent(rows(&DEEP_A)));
+    assert_eq!(session.tab_rows(tab_local), with_tab_parent(rows(&LOCAL)));
+    assert_eq!(session.tab_rows(tab_b), with_tab_parent(rows(&DEEP_B)));
     assert_eq!(session.recovery()["total"], 0);
     session.finish();
 }

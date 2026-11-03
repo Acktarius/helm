@@ -219,9 +219,12 @@ fn a_navigation_command_moves_only_the_active_pane() {
     };
     let other_before = active_path(&before, other);
 
-    // Move the cursor onto a directory and enter it. `cursor.down` from the
-    // top lands on the first entry; dirs sort first, so it is a directory.
+    // Move the cursor onto a directory and enter it. The first `cursor.down`
+    // from the top lands on the pinned parent entry (pane-parent-entry); the
+    // second on the first content entry; dirs sort first, so it is a
+    // directory.
     wait_for_listing(&state);
+    execute(&state, "cursor.down");
     execute(&state, "cursor.down");
     execute(&state, "nav.enter");
 
@@ -258,6 +261,8 @@ fn switching_panes_retargets_the_next_command() {
     let second_side = switched.active_side;
     let untouched_before = active_path(&switched, first_side);
     wait_for_listing(&state);
+    // Past the pinned parent entry onto the first content directory.
+    execute(&state, "cursor.down");
     execute(&state, "cursor.down");
     execute(&state, "nav.enter");
 
@@ -285,12 +290,18 @@ fn modifier_selection_round_trips_through_fresh_listing_queries() {
     let ws = snapshot(&state);
     let tab = active_pane(&ws).active_tab;
     let initial = list_window(&state, tab);
-    let mut visible = initial.rows.iter().enumerate().map(|(index, row)| {
-        (
-            u64::try_from(index).expect("a bounded window index fits u64"),
-            row.name.clone(),
-        )
-    });
+    // The pinned parent entry is not markable; target content rows only.
+    let mut visible = initial
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !row.is_parent)
+        .map(|(index, row)| {
+            (
+                u64::try_from(index).expect("a bounded window index fits u64"),
+                row.name.clone(),
+            )
+        });
     let toggle_target = visible.next().expect("fixture has a first visible row");
     let range_target = visible.next().expect("fixture has a second visible row");
 

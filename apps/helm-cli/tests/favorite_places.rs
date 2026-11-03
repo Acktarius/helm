@@ -504,7 +504,10 @@ fn assert_pane(
     session.run("wait");
     let active = session.active(pane);
     assert_eq!(view_of(&active), view, "{pane} tab strip");
-    assert_eq!(strs(&session.rows(pane)), rows, "{pane} window rows");
+    let mut listed = Vec::with_capacity(rows.len() + 1);
+    listed.push("..");
+    listed.extend_from_slice(rows);
+    assert_eq!(strs(&session.rows(pane)), listed, "{pane} window rows");
     assert_eq!(session.cursor(pane), cursor, "{pane} cursor");
 }
 
@@ -829,7 +832,7 @@ fn group_open_oversized_and_undo_loop() {
     let rows = session.rows("left");
     assert_eq!(
         strs(&rows),
-        ["file.txt"],
+        ["..", "file.txt"],
         "the active group tab lists its folder"
     );
 

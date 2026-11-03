@@ -18,10 +18,10 @@ fn helm_cli() -> Command {
 
 /// Point the two panes at the two directories: left at `outbox`, right at
 /// `inbox`, with the RIGHT pane active — same seam as `workspace_file_ops.rs`.
-const PANES_APART: &str = "exec cursor.to {\"index\":1}\n\
+const PANES_APART: &str = "exec cursor.to {\"index\":2}\n\
                            exec nav.enter\n\
                            exec panel.switch\n\
-                           exec cursor.to {\"index\":0}\n\
+                           exec cursor.to {\"index\":1}\n\
                            exec nav.enter\n";
 
 fn run_workspace_script(root: &Path, script: &str) -> Output {
@@ -237,7 +237,7 @@ fn range_down_marks_the_inclusive_visible_pair() {
         &format!(
             "{PANES_APART}\
              query window right\n\
-             exec cursor.to {{\"index\":1}}\n\
+             exec cursor.to {{\"index\":2}}\n\
              exec select.range_down\n\
              query selection right\n\
              query window right\n"
@@ -249,11 +249,11 @@ fn range_down_marks_the_inclusive_visible_pair() {
         order.len() >= 3,
         "fixture listing must expose at least three rows, got {order:?}"
     );
-    let expected: BTreeSet<String> = order[1..=2].iter().cloned().collect();
+    let expected: BTreeSet<String> = order[2..=3].iter().cloned().collect();
     assert_eq!(
         parse_selection(&stdout),
         expected,
-        "one Shift+Down step from index 1 must mark that row and the next"
+        "one Shift+Down step from index 2 must mark that row and the next"
     );
 }
 
@@ -268,8 +268,8 @@ fn marked_prepare_copy_lands_exactly_the_retained_batch() {
     ];
     let dir = two_panes_with_files(files);
     let order = ["alpha.txt", "bravo.txt", "charlie.log", "echo.txt"];
-    let alpha = order.iter().position(|n| *n == "alpha.txt").unwrap();
-    let charlie = order.iter().position(|n| *n == "charlie.log").unwrap();
+    let alpha = order.iter().position(|n| *n == "alpha.txt").unwrap() + 1;
+    let charlie = order.iter().position(|n| *n == "charlie.log").unwrap() + 1;
     let retained = ["alpha.txt", "charlie.log"];
 
     run_ok(
@@ -317,9 +317,9 @@ fn unmarked_prepare_copy_drops_hidden_marks() {
     let dir = two_panes_with_files(files);
     let full_order = ["alpha.txt", "bravo.txt", "charlie.log", "echo.txt"];
     let filtered = ["alpha.txt", "bravo.txt", "echo.txt"];
-    let alpha = full_order.iter().position(|n| *n == "alpha.txt").unwrap();
-    let charlie = full_order.iter().position(|n| *n == "charlie.log").unwrap();
-    let echo = filtered.iter().position(|n| *n == "echo.txt").unwrap();
+    let alpha = full_order.iter().position(|n| *n == "alpha.txt").unwrap() + 1;
+    let charlie = full_order.iter().position(|n| *n == "charlie.log").unwrap() + 1;
+    let echo = filtered.iter().position(|n| *n == "echo.txt").unwrap() + 1;
 
     run_ok(
         dir.path(),

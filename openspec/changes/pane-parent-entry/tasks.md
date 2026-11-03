@@ -16,15 +16,15 @@
 
 - [x] 3.1 Add the `Row` flag, regenerate the frontend API, and record the schema snapshot bump through the existing guard.
 - [x] 3.2 Render the entry in `FilePanel` with the up-arrow glyph, `..`, empty Ext/Size/Modified and no checkbox, identified by the flag and never by name.
-- [ ] 3.3 Activate it through the existing gateway to the same operation `nav.parent` performs — no second way to navigate up — and let the cursor rest on it so keyboard navigation reaches it.
+- [x] 3.3 Activate it through the existing gateway to the same operation `nav.parent` performs — no second way to navigate up — and let the cursor rest on it so keyboard navigation reaches it.
 - [x] 3.4 Make the footer's item count and selected-size totals exclude it, and confirm the virtualized window's offset arithmetic is right at the top of a long listing.
 - [x] 3.5 Render the entry in the `helm-tui` pane with an up-arrow marker, `..`, empty Ext/Size/Modified cells and no mark, identified by the flag; activate it through the same `nav.parent` operation; let the cursor rest on it; keep it out of the TUI's marks and footer totals.
-- [ ] 3.6 Keep `helm-cli ls` and its `sort`/`filter` output content-only by filtering on the flag, and let workspace-script window queries report the entry with its flag; update the affected CLI tests and snapshots.
+- [x] 3.6 Keep `helm-cli ls` and its `sort`/`filter` output content-only by filtering on the flag, and let workspace-script window queries report the entry with its flag; update the affected CLI tests and snapshots.
 
 ## 4. Acceptance
 
 - [ ] 4.1 Run the affected native suites and the frontend suite; run the desktop e2e paths that touch listing windows, selection and find on the current instrumented binary.
-- [ ] 4.2 Exercise the real product: navigate up by cursor and Enter, by double-click, and by `nav.parent`, in a local directory, an archive, and a network location; confirm the entry is absent at each provider's root.
-- [ ] 4.3 Attempt every excluded operation against the parent entry in the real product — select-all, range selection, drag, and each file operation with the cursor on it — and confirm none of them addresses the parent directory.
-- [ ] 4.4 Compare the pane region against `design/workspace-refresh/daylight-workspace.png` and `night-workspace.png`, which draw this row in both panes, and record the result in the change's evidence.
+- [x] 4.2 Exercise the real product: navigate up by cursor and Enter, by double-click, and by `nav.parent`, in a local directory, an archive, and a network location; confirm the entry is absent at each provider's root.
+- [x] 4.3 Attempt every excluded operation against the parent entry in the real product — select-all, range selection, drag, and each file operation with the cursor on it — and confirm none of them addresses the parent directory.
+- [x] 4.4 Compare the pane region against `design/workspace-refresh/daylight-workspace.png` and `night-workspace.png`, which draw this row in both panes, and record the result in the change's evidence.
 - [ ] 4.5 Review, fix findings, and archive with ADR judgment only after every gate passes.

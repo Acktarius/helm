@@ -90,6 +90,7 @@ import {
   windowFor,
 } from "./window";
 import { formatModified, formatSize } from "./format";
+import { contentTotal, isParentRow, parentEntryCells, viewLength } from "./parentEntry";
 
 /**
  * The `--row-height` token in CSS pixels — the one definition of row
@@ -167,6 +168,19 @@ function EntryIcon(props: { row: Row; path?: string; src?: string }) {
         />
       )}
     </Show>
+  );
+}
+
+/**
+ * The parent row's glyph: the reference's up-arrow in the icon column
+ * (`pane-parent-entry`). Navigation, not a folder, so it never takes a themed
+ * folder image; colour follows the row through `currentColor`.
+ */
+function ParentEntryIcon() {
+  return (
+    <svg class="row__icon row__icon--parent" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+      <path d={phosphorPaths.arrowUp} />
+    </svg>
   );
 }
 
@@ -839,8 +853,11 @@ export function FilePanel(props: FilePanelProps) {
   ));
   onCleanup(() => fileIcons.dispose());
   // Workspace total is only a bootstrap size. The first bounded response
-  // replaces it for every rendered and requested listing decision.
-  const listingTotal = () => window_()?.total ?? props.total;
+  // replaces it for every rendered and requested listing decision. This is
+  // the VIEW length: content plus the pinned parent row core emits for a
+  // directory `nav.parent` can leave (`pane-parent-entry`). Indices the pane
+  // sends back are view indices; the footer counts content only.
+  const listingTotal = () => viewLength(window_(), props.total);
   // Optimistic cursor preview (ADR-0079): while relative cursor steps are in
   // flight, this holds the chain of promised landings so held keys glide one
   // row per press instead of repainting in round-trip bursts. Render sugar
@@ -873,7 +890,7 @@ export function FilePanel(props: FilePanelProps) {
   }));
   const selectionSummary = createMemo(() =>
     paneSelectionSummary({
-      listingTotal: listingTotal(),
+      listingTotal: contentTotal(window_(), props.total),
       // A fed pane shows hits; the folder's marks wait underneath it.
       summary: fedPane() ? null : coreSelectionSummary(),
     }),
@@ -1442,6 +1459,8 @@ export function FilePanel(props: FilePanelProps) {
                         id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}
                         aria-label={entry().row.name}
                         title={entry().row.name}
+                        /* The parent row's name is `..`; say what it is. */
+                        aria-description={isParentRow(entry().row) ? "Parent folder" : undefined}
                         data-rename-row={
                           renamingThisRow(entry().index, entry().row)
                             ? String(entry().index)
@@ -1469,6 +1488,7 @@ export function FilePanel(props: FilePanelProps) {
                            paint vanished exactly there. */
                         classList={{
                           [roleClass(entry().row)]: true,
+                          "row--parent": isParentRow(entry().row),
                           "row--selected": entry().row.selected,
                           "row--pending-cut": entry().row.pending_cut,
                           "row--cursor": displayedCursorIndex() === entry().index,
@@ -1481,6 +1501,8 @@ export function FilePanel(props: FilePanelProps) {
                           openRightPointerContextMenu(event, entry().index);
                           const rendered = window_();
                           if (event.button !== 0 || rendered == null || rendered.source_id == null || rendered.source_id === 0) return;
+                          // The parent row is navigation, never a drag source.
+                          if (isParentRow(entry().row)) return;
                           props.onPointerDragDown({source_id: rendered.source_id, pane: props.side, tab: props.tab,
                             generation: rendered.generation, fallback_index: entry().index},
                           chrome()?.provider_kind ?? "Unknown", event.clientX, event.clientY);
@@ -1509,6 +1531,13 @@ export function FilePanel(props: FilePanelProps) {
                         onContextMenu={(event) => openNativeContextMenu(event, entry().index)}
                       >
                         <span class="row__name-cell">
+                          {/* The parent row is never selectable: no checkbox,
+                              only a same-width slot so its glyph lines up
+                              with every other row's icon. */}
+                          <Show
+                            when={!isParentRow(entry().row)}
+                            fallback={<span class="row__check-slot" aria-hidden="true" />}
+                          >
                           <input
                             type="checkbox"
                             class="row__check"
@@ -1530,11 +1559,17 @@ export function FilePanel(props: FilePanelProps) {
                               event.stopPropagation();
                             }}
                           />
+                          </Show>
+                          <Show
+                            when={!isParentRow(entry().row)}
+                            fallback={<ParentEntryIcon />}
+                          >
                           <EntryIcon
                             row={entry().row}
                             path={bundledArt(iconPaths().get(fileTypeKey(entry().row)))}
                             src={themedArt(iconPaths().get(fileTypeKey(entry().row)))}
                           />
+                          </Show>
                           {/* The inline editor replaces the name TEXT of the
                               captured row only. {@link isRenameRow} compares
                               the captured listing identity, so a recycled
@@ -1647,10 +1682,16 @@ export function FilePanel(props: FilePanelProps) {
                                 props.renaming?.text ?? entry().row.name,
                                 entry().row.is_dir,
                               )
-                            : fileNameParts(entry().row).extension}
+                            : isParentRow(entry().row)
+                              ? parentEntryCells(entry().row).extension
+                              : fileNameParts(entry().row).extension}
                         </span>
-                        <span class="row__size">{formatSize(entry().row)}</span>
-                        <span class="row__modified">{formatModified(entry().row.mtime)}</span>
+                        <span class="row__size">
+                          {isParentRow(entry().row) ? parentEntryCells(entry().row).size : formatSize(entry().row)}
+                        </span>
+                        <span class="row__modified">
+                          {isParentRow(entry().row) ? parentEntryCells(entry().row).modified : formatModified(entry().row.mtime)}
+                        </span>
                       </div>
                     )}
                   </Index>

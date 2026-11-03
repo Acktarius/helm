@@ -1,0 +1,30 @@
+{
+  "change": "pane-parent-entry",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Core: workspace emits, pins and excludes the parent entry (FakeVfs + archive fixture, domain side effects on the tree and queue)",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c 'CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0 cargo test -p helm-core --test parent_entry_view --test parent_entry_exclusions --test parent_entry_predicate --test parent_entry_review_fixes'",
+      "expect": "test result: ok",
+      "timeoutMs": 1200000
+    },
+    {
+      "name": "CLI product loop: real helm-cli binary; ls/sort/filter stay content-only with content offsets; workspace query window reports the parent line off-root and none at the namespace root",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c 'CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0 cargo test -p helm-cli --test parent_entry_output'",
+      "expect": "test result: ok",
+      "timeoutMs": 1200000
+    },
+    {
+      "name": "TUI: real App::draw renders the parent entry, Enter goes up, marks/footer exclude it, End shows the last file",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c 'CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0 cargo test -p helm-tui --lib parent_entry_tui_tests'",
+      "expect": "test result: ok. 4 passed",
+      "timeoutMs": 1200000
+    },
+    {
+      "name": "Desktop native (Windows WebView2 over CDP): real release binary, real keys/pointer, filesystem + OS clipboard side effects",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c 'node openspec/changes/pane-parent-entry/acceptance/parent-entry-native.mjs --bin target/release/helm-desktop.exe --out design/workspace-refresh/evidence/pane-parent-entry/native-e2e'",
+      "expect": "\\n(\\d+)/\\1 passed",
+      "timeoutMs": 900000
+    }
+  ]
+}

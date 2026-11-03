@@ -57,12 +57,12 @@ fn cursor_to_only_entry(state: &ShellState) {
                 reg,
                 Command::Execute {
                     binding_chord: None,
-                    id: "cursor.down".to_string(),
+                    id: "cursor.last".to_string(),
                     args: serde_json::Value::Null,
                 },
             )
         })
-        .expect("cursor.down onto the fixture's only entry");
+        .expect("cursor.last onto the fixture's only entry");
 }
 
 fn dispatch_delete_permanent(state: &ShellState) -> Result<(), helm_api::ApiError> {

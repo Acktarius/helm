@@ -353,8 +353,8 @@ fn workspace_quick_toggle_and_query_quick_view_surfaces_text() {
     let dir = tempfile::tempdir().expect("tempdir");
     let unique = "qv-preview-unique-line\nsecond\n";
     fs::write(dir.path().join("solo.txt"), unique.as_bytes()).expect("solo.txt");
-    // Single file → cursor index 0 is solo.txt (no sibling to confuse selection).
-    let script = "exec cursor.to {\"index\":0}\n\
+    // Single file → the parent entry is index 0, so solo.txt is index 1.
+    let script = "exec cursor.to {\"index\":1}\n\
                   exec view.quick_toggle\n\
                   query quick-view\n";
     let output = run_workspace(dir.path(), script);
@@ -380,9 +380,9 @@ fn workspace_quick_view_live_sync_then_restore_listings() {
     let marker_b = "qv-live-sync-file-B-body";
     fs::write(dir.path().join("a.txt"), format!("{marker_a}\n").as_bytes()).expect("a.txt");
     fs::write(dir.path().join("b.txt"), format!("{marker_b}\n").as_bytes()).expect("b.txt");
-    // Name-ascending view order → index 0 = a.txt, cursor.down → b.txt.
+    // Name-ascending view order → parent at 0, index 1 = a.txt, cursor.down → b.txt.
 
-    let script = "exec cursor.to {\"index\":0}\n\
+    let script = "exec cursor.to {\"index\":1}\n\
                   exec view.quick_toggle\n\
                   query quick-view\n\
                   exec cursor.down\n\
@@ -535,7 +535,7 @@ fn viewer_search_cli_quick_view_reports_no_match_and_targeted_goto() {
     fs::write(dir.path().join("solo.txt"), content.as_bytes()).expect("quick fixture");
     let target_line = content.lines().count();
     let script = format!(
-        "exec cursor.to {{\"index\":0}}\n\
+        "exec cursor.to {{\"index\":1}}\n\
          exec view.quick_toggle\n\
          exec view.search {{\"target\":\"quick-view\",\"needle\":\"quick\"}}\n\
          exec view.search_next {{\"target\":\"quick-view\"}}\n\
@@ -693,7 +693,7 @@ fn viewer_search_review_cli_quick_view_requests_and_reports_real_wrap() {
     let first_match = content.find("quick").expect("first fixture match");
     let last_match = content.rfind("quick").expect("last fixture match");
     assert_ne!(first_match, last_match, "fixture needs a boundary to cross");
-    let script = "exec cursor.to {\"index\":0}\n\
+    let script = "exec cursor.to {\"index\":1}\n\
                   exec view.quick_toggle\n\
                   exec view.search {\"target\":\"quick-view\",\"needle\":\"quick\"}\n\
                   exec view.search_previous {\"target\":\"quick-view\",\"wrap\":true}\n\

@@ -30,10 +30,11 @@ fn helm_cli() -> Command {
 
 /// Two directories under the root and three files in one of them.
 ///
-/// `inbox` and `outbox` sort first (directories before files) and
-/// alphabetically, so `cursor.to {"index": 0}` is `inbox` and `{"index": 1}` is
-/// `outbox` — the one ordering assumption in this file, and it is the listing
-/// order every other `workspace` test already relies on.
+/// `inbox` and `outbox` sort first among content (directories before files)
+/// and alphabetically. The parent entry is view index 0, so
+/// `cursor.to {"index": 1}` is `inbox` and `{"index": 2}` is `outbox` — the
+/// one ordering assumption in this file, and it is the listing order every
+/// other `workspace` test already relies on.
 fn two_directories() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::create_dir(dir.path().join("inbox")).expect("create inbox");
@@ -108,10 +109,10 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 /// makes the destination assertion mean something: the active pane is the right
 /// one, so "the other pane" is the left one, and a handler that reached for the
 /// active pane or hardcoded a side would be visible.
-const PANES_APART: &str = "exec cursor.to {\"index\":1}\n\
+const PANES_APART: &str = "exec cursor.to {\"index\":2}\n\
                            exec nav.enter\n\
                            exec panel.switch\n\
-                           exec cursor.to {\"index\":0}\n\
+                           exec cursor.to {\"index\":1}\n\
                            exec nav.enter\n";
 
 /// `F5`: the selection, into the directory the other pane is standing in.
@@ -151,7 +152,7 @@ fn f5_copies_the_selection_into_the_other_panes_directory() {
             .filter(|line| line.contains('\t'))
             .map(|line| line.split('\t').next().unwrap_or(line))
             .collect::<Vec<_>>(),
-        vec!["alpha.txt", "beta.txt"],
+        vec!["..", "alpha.txt", "beta.txt"],
         "the destination pane shows the copy without the script sleeping for it"
     );
 }
@@ -164,7 +165,7 @@ fn f6_moves_the_cursor_entry_out_of_the_active_pane() {
         dir.path(),
         &format!(
             "{PANES_APART}\
-             exec cursor.to {{\"index\":2}}\n\
+             exec cursor.to {{\"index\":3}}\n\
              exec file.move\n"
         ),
     );
@@ -172,7 +173,7 @@ fn f6_moves_the_cursor_entry_out_of_the_active_pane() {
     assert_eq!(
         names(&dir.path().join("inbox")),
         set(&["alpha.txt", "beta.txt"]),
-        "index 2 of inbox is gamma.log (two .txt files sort before it); \
+        "index 3 of inbox is gamma.log (the parent entry, then two .txt files, sort before it); \
          a move takes it away"
     );
     assert_eq!(names(&dir.path().join("outbox")), set(&["gamma.log"]));
@@ -195,7 +196,7 @@ fn shift_f6_renames_the_cursor_entry_inside_the_active_pane() {
         &format!(
             "{PANES_APART}\
              exec select.pattern {{\"pattern\":\"*.txt\"}}\n\
-             exec cursor.to {{\"index\":2}}\n\
+             exec cursor.to {{\"index\":3}}\n\
              exec file.rename {{\"name\":\"gamma.renamed\"}}\n"
         ),
     );
@@ -435,6 +436,7 @@ fn a_script_with_no_file_operation_is_unchanged() {
             .collect::<Vec<_>>(),
         vec![
             "selection: inbox outbox".to_owned(),
+            "..".to_owned(),
             "inbox".to_owned(),
             "outbox".to_owned()
         ],

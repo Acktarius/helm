@@ -449,14 +449,14 @@ fn an_out_of_range_index_refuses_and_writes_nothing() {
     let before = on_disk(dir.path());
 
     let (window, _tab) = window_json(dir.path(), "left");
-    let total = window["total"].as_u64().expect("total");
+    let row_count = window["rows"].as_array().expect("window rows").len() as u64;
     let source_id = window["source_id"].as_u64().expect("source_id");
     let generation = window["generation"].as_u64().expect("generation");
 
     let output = run_raw(
         dir.path(),
         &format!(
-            "exec file.rename {{\"name\":\"past-the-end.txt\",\"index\":{total},\"generation\":{generation},\"source_id\":{source_id}}}\n"
+            "exec file.rename {{\"name\":\"past-the-end.txt\",\"index\":{row_count},\"generation\":{generation},\"source_id\":{source_id}}}\n"
         ),
     );
     let stderr = refused(&output);

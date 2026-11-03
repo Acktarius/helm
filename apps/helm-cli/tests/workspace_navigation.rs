@@ -196,14 +196,14 @@ fn navigate_into_subdirectory_lists_exactly_its_entries() {
     let dir = sample_dir();
     let names = window_lines(
         dir.path(),
-        "exec cursor.first\nexec nav.enter\nquery window left\n",
+        "exec cursor.to {\"index\":1}\nexec nav.enter\nquery window left\n",
     );
     assert_eq!(
         names,
-        vec!["inner.txt".to_owned()],
-        "cursor.first lands on the only directory (`sub`, dirs sort first); \
-         nav.enter must descend into it, and the window must be EXACTLY its \
-         one file, not the root's contents"
+        vec!["..".to_owned(), "inner.txt".to_owned()],
+        "index 1 is the only directory (`sub`; the parent entry is index 0, \
+         then dirs sort first); nav.enter must descend into it, and the window \
+         must be the parent entry plus exactly its one file, not the root's contents"
     );
 }
 
@@ -215,12 +215,12 @@ fn navigate_into_subdirectory_lists_exactly_its_entries() {
 #[test]
 fn two_tabs_on_different_paths_list_independently() {
     let dir = sample_dir();
-    let prefix = "exec tab.new\nexec cursor.first\nexec nav.enter\n";
+    let prefix = "exec tab.new\nexec cursor.to {\"index\":1}\nexec nav.enter\n";
 
     let tab2_window = window_lines(dir.path(), &format!("{prefix}query window left\n"));
     assert_eq!(
         tab2_window,
-        vec!["inner.txt".to_owned()],
+        vec!["..".to_owned(), "inner.txt".to_owned()],
         "the new (now active) tab must show `sub`'s own entry"
     );
 
@@ -231,16 +231,25 @@ fn two_tabs_on_different_paths_list_independently() {
     assert_eq!(
         tab1_window,
         vec![
+            "..".to_owned(),
             "sub".to_owned(),
             "alpha.txt".to_owned(),
             "beta.txt".to_owned(),
             "gamma.log".to_owned(),
         ],
         "tab.prev must switch back to the ORIGINAL tab, still at the root, \
-         with all four of its own entries — not tab 2's directory"
+         with the parent entry and all four of its own entries — not tab 2's directory"
     );
     assert!(
-        tab1_window.iter().all(|name| !tab2_window.contains(name)),
+        tab1_window
+            .iter()
+            .filter(|name| name.as_str() != "..")
+            .all(|name| {
+                !tab2_window
+                    .iter()
+                    .filter(|other| other.as_str() != "..")
+                    .any(|other| other == name)
+            }),
         "the two tabs' windows must share no entries: tab1={tab1_window:?}, tab2={tab2_window:?}"
     );
 }
@@ -254,11 +263,12 @@ fn history_back_returns_to_the_previous_directorys_exact_contents() {
     let dir = sample_dir();
     let names = window_lines(
         dir.path(),
-        "exec cursor.first\nexec nav.enter\nexec nav.history_back\nquery window left\n",
+        "exec cursor.to {\"index\":1}\nexec nav.enter\nexec nav.history_back\nquery window left\n",
     );
     assert_eq!(
         names,
         vec![
+            "..".to_owned(),
             "sub".to_owned(),
             "alpha.txt".to_owned(),
             "beta.txt".to_owned(),
@@ -289,7 +299,7 @@ fn tab_history_query_reports_back_stack_after_enter() {
 
     let output = run_workspace_script(
         dir.path(),
-        "exec cursor.first\nexec nav.enter\nquery tab-history\n",
+        "exec cursor.to {\"index\":1}\nexec nav.enter\nquery tab-history\n",
     );
     assert!(
         output.status.success(),
@@ -314,7 +324,7 @@ fn cursor_to_a_valid_index_moves_the_cursor_to_that_entry() {
     let dir = sample_dir();
     let output = run_workspace_script(
         dir.path(),
-        "exec cursor.to {\"index\":1}\nquery cursor left\n",
+        "exec cursor.to {\"index\":2}\nquery cursor left\n",
     );
     assert!(
         output.status.success(),
@@ -322,7 +332,8 @@ fn cursor_to_a_valid_index_moves_the_cursor_to_that_entry() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // View order is dirs-first then name-ascending: index 0 = sub, index 1 = alpha.txt.
+    // View order is the parent entry, then dirs-first, then name-ascending:
+    // index 2 = alpha.txt.
     assert_eq!(stdout.trim_end(), "cursor: alpha.txt");
 }
 
@@ -348,11 +359,11 @@ fn tab_activate_by_opaque_startup_id_preserves_sibling_and_tab_state() {
     let startup_right_tab_id = 1_u64;
     let script = format!(
         concat!(
-            "exec cursor.to {{\"index\":1}}\n",
-            "exec select.toggle_at {{\"index\":1}}\n",
+            "exec cursor.to {{\"index\":2}}\n",
+            "exec select.toggle_at {{\"index\":2}}\n",
             "exec tab.new\n",
             "exec panel.switch\n",
-            "exec cursor.first\n",
+            "exec cursor.to {{\"index\":1}}\n",
             "exec nav.enter\n",
             "exec tab.new\n",
             "exec panel.switch\n",
@@ -425,5 +436,8 @@ fn quick_filter_ui_entry_is_a_no_op_but_functional_command_changes_rows() {
          query window left\n",
     );
 
-    assert_eq!(rows, ["beta.txt", "beta.txt", "alpha.txt"]);
+    assert_eq!(
+        rows,
+        ["..", "beta.txt", "..", "beta.txt", "..", "alpha.txt",]
+    );
 }

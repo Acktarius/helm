@@ -5,7 +5,7 @@ const source = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8")
 
 describe("FilePanel reviewed exact-window and virtual-list wiring", () => {
   it("replaces the bootstrap total with current WindowResult total everywhere geometry is decided", () => {
-    expect(source).toContain("const listingTotal = () => window_()?.total ?? props.total;");
+    expect(source).toContain("const listingTotal = () => viewLength(window_(), props.total);");
     expect(source).toContain("needsRefetch(viewport, listingTotal(), held())");
     expect(source).toContain("windowFor(viewport, listingTotal())");
     expect(source).toContain(

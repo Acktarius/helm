@@ -1,4 +1,5 @@
 import type { FileDestination, PaneSide, Row } from "../generated/api";
+import { isParentRow } from "./parentEntry";
 
 /** The pane folder a drop is over, as the workspace snapshot names it. */
 export interface DropFolder {
@@ -46,7 +47,7 @@ export function hoveredRowAt(element: Element | null, side: PaneSide): HoveredRo
  *
  * Background, or an ordinary file row (symlink rows included), is the pane
  * folder. A real directory row is that child, with its identity from the
- * currently rendered window. The synthetic parent row, a node whose index is
+ * currently rendered window. The parent row (by its `is_parent` flag), a node whose index is
  * not rendered, or a recycled node that shows another name than the window
  * holds there, is no target at all (`null`) — never the pane folder.
  */
@@ -60,7 +61,7 @@ export function dropDestination(
   if (hovered == null) return paneFolder;
   if (listing == null || !sourceId || hovered.index < 0) return null;
   const row = listing.rowAt(hovered.index);
-  if (row == null || row.name !== hovered.name || isSyntheticParent(row)) return null;
+  if (row == null || isParentRow(row) || row.name !== hovered.name) return null;
   if (!row.is_dir) return paneFolder;
   return {
     ...paneFolder,
@@ -70,9 +71,4 @@ export function dropDestination(
       ...(row.entry_token ? { entry_token: row.entry_token } : {}),
     },
   };
-}
-
-/** Mirrors core's `is_synthetic_parent` name rule; core stays authoritative. */
-function isSyntheticParent(row: Row): boolean {
-  return row.name === "..";
 }

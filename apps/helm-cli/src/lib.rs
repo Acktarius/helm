@@ -3605,13 +3605,13 @@ fn describe_api_error(err: &ApiError) -> String {
 /// stay compiling — the entire dispatch surface had zero production callers
 /// as a result. This function is what closes that gap: every caller now
 /// goes through the real wire API, `Workspace` and all.
-fn query_window_output(
+fn query_list_window(
     ws: &mut Workspace,
     ctx: &DispatchContext,
     tab: TabId,
     offset: u64,
     len: u32,
-) -> Result<String, CliError> {
+) -> Result<WindowResult, CliError> {
     let result = handle_query(
         Some(ws),
         &ctx.registry,
@@ -3620,11 +3620,30 @@ fn query_window_output(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     match result {
-        QueryResult::Window(window) => Ok(format_window(&window)),
+        QueryResult::Window(window) => Ok(window),
         other => {
             unreachable!("Query::ListWindow always answers with QueryResult::Window, got {other:?}")
         }
     }
+}
+
+fn query_window_output(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    tab: TabId,
+    offset: u64,
+    len: u32,
+) -> Result<String, CliError> {
+    let window = query_list_window(ws, ctx, tab, offset, len)?;
+    // Callers pass a content offset. The wire offset is a view index, so
+    // the same content slice starts one row later when the view leads with
+    // the parent entry. This is the only conversion.
+    let window = if window.has_parent_entry {
+        query_list_window(ws, ctx, tab, offset + 1, len)?
+    } else {
+        window
+    };
+    Ok(format_window(&window))
 }
 
 /// List a real local directory: open a [`Workspace`] on it
@@ -6016,9 +6035,11 @@ fn format_location_line(loc: &helm_core::Location) -> String {
 ///   [`Command::Navigate`] and wait for its listing to complete.
 /// - `wait` — block until every open tab's listing is `complete` and any F3
 ///   or quick-view background search has settled.
-/// - `query window <pane>` — one `name\tsize` line per entry (`Row.size`;
-///   directories stay `0` until `select.toggle_size` lands a recursive total),
-///   followed by `window: <json>` containing exact `total`, `offset`,
+/// - `query window <pane>` — one `name\tsize` line per content entry
+///   (`Row.size`; directories stay `0` until `select.toggle_size` lands a
+///   recursive total). The parent entry, when present, is `name\tsize\tparent`
+///   (the real row is `..\t0\tparent`). Followed by `window: <json>`
+///   containing exact `total`, `offset`,
 ///   `row_count`, and `complete` facts from that same fresh [`WindowResult`].
 ///   One-shot `ls` still prints names only.
 /// - `query pane-chrome <pane>` — one `pane-chrome: <json>` record containing
@@ -8700,20 +8721,26 @@ fn find_outcome_name(outcome: helm_api::FindOutcome) -> &'static str {
 fn format_window(window: &WindowResult) -> String {
     let mut out = String::new();
     for row in &window.rows {
+        if row.is_parent {
+            continue;
+        }
         out.push_str(&row.name);
         out.push('\n');
     }
     out
 }
 
-/// Workspace `query window` rows: `name\tsize` so a scripted product loop can
-/// observe `select.toggle_size` without a separate size query.
+/// Workspace `query window` rows. Content rows stay `name\tsize` so existing
+/// scripts keep parsing. The parent entry adds a third field, `parent`.
 fn format_window_with_sizes(window: &WindowResult) -> String {
     let mut out = String::new();
     for row in &window.rows {
         out.push_str(&row.name);
         out.push('\t');
         out.push_str(&row.size.to_string());
+        if row.is_parent {
+            out.push_str("\tparent");
+        }
         out.push('\n');
     }
     out
@@ -13482,6 +13509,48 @@ mod tests {
         let cancelled = format_listing_status(&window(EnumerationPhase::Cancelled, None));
         assert!(!cancelled.contains("Failed"));
         assert!(cancelled.contains("listing_error: (none)"));
+    }
+
+    fn sample_row(name: &str, size: u64, is_parent: bool) -> helm_api::Row {
+        helm_api::Row {
+            name: name.to_owned(),
+            size,
+            is_dir: is_parent,
+            is_symlink: false,
+            is_hidden: false,
+            mtime: None,
+            selected: false,
+            pending_cut: false,
+            is_parent,
+            entry_token: None,
+        }
+    }
+
+    /// Parent row and a stored content row share the name `..` and differ in
+    /// size, so dropping by name would delete the content row and keeping
+    /// every row would print the parent.
+    #[test]
+    fn format_window_filters_the_parent_flag_not_the_name() {
+        let window = WindowResult {
+            source_id: 0,
+            rows: vec![
+                sample_row("..", 0, true),
+                sample_row("..", 7, false),
+                sample_row("keep.txt", 3, false),
+            ],
+            total: 2,
+            generation: 1,
+            cursor_index: None,
+            complete: true,
+            enumeration_phase: EnumerationPhase::Complete,
+            has_parent_entry: true,
+            listing_error: None,
+        };
+        assert_eq!(format_window(&window), "..\nkeep.txt\n");
+        assert_eq!(
+            format_window_with_sizes(&window),
+            "..\t0\tparent\n..\t7\nkeep.txt\t3\n"
+        );
     }
 
     fn sample_observation(waiting: Option<helm_api::ProviderRecoveryRef>) -> Observation {

@@ -640,7 +640,7 @@ fn copy_from_a_network_route_is_refused_and_queues_no_job() {
     let queue = fx.dir.path().join("queue");
     std::fs::create_dir(&queue).expect("queue directory");
     let mut session = Session::with_queue(&fx, Some(&queue));
-    session.send("exec cursor.first");
+    session.send("exec cursor.to {\"index\":1}");
     session.send("exec select.toggle");
     session.send("exec locations.browse_network {\"pane\":\"left\"}");
     session.send("query-api \"Jobs\"");
@@ -680,7 +680,7 @@ fn copy_from_a_network_route_is_refused_and_queues_no_job() {
         serde_json::to_string(&vfs(&control_fx.dest())).expect("path json")
     ));
     control.send("exec panel.switch");
-    control.send("exec cursor.first");
+    control.send("exec cursor.to {\"index\":1}");
     control.send("exec select.toggle");
     control.send("exec file.copy {}");
     control.send("query-api \"Jobs\"");

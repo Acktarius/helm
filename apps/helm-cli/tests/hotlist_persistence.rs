@@ -512,13 +512,19 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
             &environment.join("session.toml"),
         ));
         let context: helm_api::FolderOpenContext = serde_json::from_value(cli.request(
-            "exec cursor.first\nexec select.toggle\nquery folder-context left",
+            "exec cursor.to {\"index\":1}\nexec select.toggle\nquery folder-context left",
             "folder-context",
         ))
         .expect("capture");
         let before = cli.snapshot();
         let source_before = cli.window(context.source.tab);
-        assert!(source_before.rows[0].selected);
+        assert!(
+            source_before
+                .rows
+                .iter()
+                .any(|row| row.name == "marked.txt" && row.selected),
+            "marked.txt must be the selected row"
+        );
         let resolve = FolderResolveArgs {
             favorite_id: None,
             target: None,
@@ -607,7 +613,7 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
                 .iter()
                 .map(|row| row.name.as_str())
                 .collect::<Vec<_>>(),
-            ["exact.txt"]
+            ["..", "exact.txt"]
         );
         assert_eq!(after.active_side, helm_api::PaneSide::Left);
         if mode != FolderOpenMode::Current {
@@ -715,12 +721,18 @@ fn cli_remote_copy_path_roundtrip_preserves_typed_identity_and_workspace_state()
         .expect("saved connection");
     let mut cli = InteractiveWorkspace::start(command);
     cli.request(
-        "exec cursor.first\nexec select.toggle\nquery folder-context left",
+        "exec cursor.to {\"index\":1}\nexec select.toggle\nquery folder-context left",
         "folder-context",
     );
     let before = cli.snapshot();
     let marked = cli.window(before.left.active_tab);
-    assert!(marked.rows[0].selected);
+    assert!(
+        marked
+            .rows
+            .iter()
+            .any(|row| row.name == "marked.txt" && row.selected),
+        "marked.txt must be the selected row"
+    );
     let attempts = || helm_api::Query::ConnectionAttempts {
         query: Default::default(),
     };
@@ -1160,7 +1172,7 @@ fn saved_remote_favorite_reopens_deep_contents_in_a_fresh_cli_under_a_changed_mo
                 .iter()
                 .map(|row| row.name.as_str())
                 .collect::<Vec<_>>(),
-            ["exact-marker"]
+            ["..", "exact-marker"]
         );
         assert_eq!(after.left, source.left);
         assert_eq!(after.active_side, helm_api::PaneSide::Left);

@@ -82,17 +82,24 @@ fn run_workspace_script(root: &Path, script: &str) -> Output {
         .expect("helm-cli workspace must run to completion")
 }
 
-/// Parse `query window` lines as `(name, size)` — tab-separated `name\tsize`.
+/// Parse `query window` lines as `(name, size)`. Size is the field before the
+/// next tab, so the parent row `..\t0\tparent` parses and content rows stay
+/// `name\tsize`.
 fn window_entries(stdout: &str) -> Vec<(String, u64)> {
     stdout
         .lines()
         .filter(|line| line.contains('\t'))
         .map(|line| {
-            let (name, size) = line
-                .split_once('\t')
-                .expect("query window line must be name\\tsize");
+            let mut fields = line.split('\t');
+            let name = fields
+                .next()
+                .expect("query window line must start with a name")
+                .to_owned();
+            let size = fields
+                .next()
+                .unwrap_or_else(|| panic!("query window line must carry a size field: {line:?}"));
             (
-                name.to_owned(),
+                name,
                 size.parse::<u64>()
                     .unwrap_or_else(|_| panic!("size must be u64 in line {line:?}")),
             )
@@ -106,8 +113,9 @@ fn toggle_size_lands_computed_size_in_query_window() {
     let fix = size_fixture();
     let output = run_workspace_script(
         fix.dir.path(),
-        // Dirs sort first → cursor.first lands on `nested`.
-        "exec cursor.first\n\
+        // Parent entry is view index 0; dirs sort first among content, so
+        // `nested` is index 1.
+        "exec cursor.to {\"index\":1}\n\
          exec select.toggle_size\n\
          query window left\n",
     );

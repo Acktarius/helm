@@ -68,6 +68,9 @@ mod favorites_manager_tests;
 #[cfg(test)]
 #[path = "favorites_picker_tests.rs"]
 mod favorites_picker_tests;
+#[cfg(test)]
+#[path = "parent_entry_tui_tests.rs"]
+mod parent_entry_tui_tests;
 #[path = "place_actions.rs"]
 mod place_actions;
 #[cfg(test)]
@@ -638,8 +641,14 @@ struct PaneRender {
 }
 
 impl PaneRender {
+    /// Content entries only — the footer's item count and filter matches.
     fn total(&self) -> u64 {
         self.window.as_ref().map_or(0, |window| window.total)
+    }
+    /// Rows in the active view: content plus the pinned parent entry
+    /// (`pane-parent-entry`). Scroll arithmetic and cursor indices use this.
+    fn view_len(&self) -> u64 {
+        self.window.as_ref().map_or(0, view_len)
     }
     fn cursor(&self) -> Option<u64> {
         self.window.as_ref().and_then(|window| window.cursor_index)
@@ -6589,7 +6598,7 @@ impl App {
                     visible_rows,
                     scroll_top,
                 },
-                tab_snapshot.total.ok_or_else(not_file_route)?,
+                view_len_hint(tab_snapshot.total.ok_or_else(not_file_route)?),
             );
             let _fresh_window = query_list_window(ws, reg, km, tab, &request)?;
             Ok(tab_snapshot.filter.clone().unwrap_or_default())
@@ -7192,9 +7201,9 @@ impl App {
         self.draw_activity(frame, layout.progress, &theme);
         self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
-        self.left_scroll.total = left.total();
+        self.left_scroll.total = left.view_len();
         self.left_scroll.cursor = left.cursor();
-        self.right_scroll.total = right.total();
+        self.right_scroll.total = right.view_len();
         self.right_scroll.cursor = right.cursor();
         if active == PaneSide::Left {
             self.left_scroll.top = left.scroll_top;
@@ -9134,12 +9143,12 @@ impl App {
             match active {
                 PaneSide::Left => {
                     self.left_scroll.top = pane.scroll_top;
-                    self.left_scroll.total = pane.total();
+                    self.left_scroll.total = pane.view_len();
                     self.left_scroll.cursor = pane.cursor();
                 }
                 PaneSide::Right => {
                     self.right_scroll.top = pane.scroll_top;
-                    self.right_scroll.total = pane.total();
+                    self.right_scroll.total = pane.view_len();
                     self.right_scroll.cursor = pane.cursor();
                 }
             }
@@ -9447,7 +9456,7 @@ impl App {
                 visible_rows,
                 scroll_top,
             },
-            tab.total.ok_or_else(not_file_route)?,
+            view_len_hint(tab.total.ok_or_else(not_file_route)?),
         );
         #[cfg(test)]
         self.bump_query_count(|counts| {
@@ -9479,13 +9488,16 @@ impl App {
                 scroll.cursor,
                 tab.total.ok_or_else(not_file_route)?,
             );
+            // The landed window knows whether the view leads with the
+            // parent entry, so reveal against the exact view length.
+            let length = view_len(&window);
             let adjusted = scroll_to_show_cursor(
                 cursor,
                 Viewport {
                     visible_rows,
                     scroll_top,
                 },
-                tab.total.ok_or_else(not_file_route)?,
+                length,
                 travel,
             );
             if adjusted != scroll_top {
@@ -9495,7 +9507,7 @@ impl App {
                         visible_rows,
                         scroll_top,
                     },
-                    tab.total.ok_or_else(not_file_route)?,
+                    length,
                 );
                 #[cfg(test)]
                 self.bump_query_count(|counts| {
@@ -12160,6 +12172,29 @@ fn format_row_at_width(
     let cut = Span::styled(if row.pending_cut { "~" } else { " " }, theme.warning);
     let name_style = row_style(row, theme);
     let columns = Columns::new(width);
+    if row.is_parent {
+        // The parent entry is navigation, identified by the wire flag: an
+        // up-arrow and `..`, no mark, and empty Ext/Size/Modified cells.
+        let mut spans = vec![
+            cursor,
+            Span::raw(" "),
+            Span::raw(" "),
+            Span::styled(
+                presentation::padded("↑ ..", columns.name, false),
+                theme.directory,
+            ),
+        ];
+        if columns.extended {
+            spans.push(Span::raw(format!(
+                " {}",
+                presentation::padded("", 7, false)
+            )));
+        }
+        if columns.size {
+            spans.push(Span::raw(format!(" {}", presentation::padded("", 9, true))));
+        }
+        return Line::from(spans);
+    }
     let extension = if row.is_dir {
         ""
     } else {
@@ -12226,6 +12261,22 @@ fn row_style(row: &Row, theme: &TuiTheme) -> Style {
         style = style.add_modifier(Modifier::DIM);
     }
     style
+}
+
+/// Rows in a window's view: content plus the pinned parent entry.
+fn view_len(window: &WindowResult) -> u64 {
+    window
+        .total
+        .saturating_add(u64::from(window.has_parent_entry))
+}
+
+/// The view length to fetch for before a window has landed. A snapshot's
+/// `total` counts content only and cannot say whether the view leads with the
+/// parent entry; one extra row is harmless (the window simply returns fewer
+/// rows), while one too few would leave the last row unfetched at the end of
+/// the listing.
+fn view_len_hint(content_total: u64) -> u64 {
+    content_total.saturating_add(1)
 }
 
 fn format_size(row: &Row) -> String {
@@ -20704,6 +20755,7 @@ theme = \"dark\"
     /// Directory-entry numbers ("file-NN.txt") rendered within the first
     /// `x_max` columns of the buffer, top to bottom — lets tests assert
     /// which listing rows are actually on screen, and in what order.
+    /// The `N` of every rendered `file-N` row, in screen order.
     fn file_row_numbers(buffer: &ratatui::buffer::Buffer, x_max: u16) -> Vec<u64> {
         let mut nums = Vec::new();
         for y in 0..buffer.area.height {
@@ -20718,6 +20770,33 @@ theme = \"dark\"
                     .collect();
                 if let Ok(num) = digits.parse::<u64>() {
                     nums.push(num);
+                }
+            }
+        }
+        nums
+    }
+
+    /// The VIEW indices of the rendered rows of a real temp-directory
+    /// listing: the pinned parent entry (`↑ ..`) is view index 0 and `file-N`
+    /// is view index N+1 (`pane-parent-entry`). Cursor indices and
+    /// `scroll_top` are view indices too, so assertions compare like with
+    /// like.
+    fn view_row_indices(buffer: &ratatui::buffer::Buffer, x_max: u16) -> Vec<u64> {
+        let mut nums = Vec::new();
+        for y in 0..buffer.area.height {
+            let mut line = String::new();
+            for x in 0..x_max.min(buffer.area.width) {
+                line.push_str(buffer[(x, y)].symbol());
+            }
+            if line.contains("↑ ..") {
+                nums.push(0);
+            } else if let Some(start) = line.find("file-") {
+                let digits: String = line[start + 5..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                if let Ok(num) = digits.parse::<u64>() {
+                    nums.push(num + 1);
                 }
             }
         }
@@ -26643,7 +26722,7 @@ theme = \"dark\"
             .with_workspace(active_cursor)
             .expect("cursor index");
         let top = app.left_scroll.top;
-        let nums = file_row_numbers(&buffer, buffer.area.width / 2);
+        let nums = view_row_indices(&buffer, buffer.area.width / 2);
         assert_eq!(
             nums.last(),
             Some(&(cursor + 1)),
@@ -26728,8 +26807,8 @@ theme = \"dark\"
         // Stability: two consecutive renders with no command in between must
         // show the same rows — a pure redraw may not move the active row.
         render_buffer(&mut app, size.0, size.1);
-        let first = file_row_numbers(&render_buffer(&mut app, size.0, size.1), 50);
-        let second = file_row_numbers(&render_buffer(&mut app, size.0, size.1), 50);
+        let first = view_row_indices(&render_buffer(&mut app, size.0, size.1), 50);
+        let second = view_row_indices(&render_buffer(&mut app, size.0, size.1), 50);
         assert_eq!(first, second, "redraw without input must not move rows");
 
         // Walk down one row at a time; every intermediate frame must render
@@ -26744,7 +26823,7 @@ theme = \"dark\"
                 .with_workspace(active_cursor)
                 .expect("cursor index");
             let top = app.left_scroll.top;
-            let nums = file_row_numbers(&buffer, 50);
+            let nums = view_row_indices(&buffer, 50);
             assert_eq!(
                 nums.iter().filter(|&&n| n == cursor).count(),
                 1,
@@ -26771,7 +26850,7 @@ theme = \"dark\"
                 .with_workspace(active_cursor)
                 .expect("cursor index");
             let top = app.left_scroll.top;
-            let nums = file_row_numbers(&buffer, 50);
+            let nums = view_row_indices(&buffer, 50);
             assert_eq!(
                 nums.iter().filter(|&&n| n == cursor).count(),
                 1,
@@ -26786,7 +26865,7 @@ theme = \"dark\"
 
         // Symmetry: after returning to the top the pane must look like it
         // did before the round trip.
-        let final_nums = file_row_numbers(&render_buffer(&mut app, size.0, size.1), 50);
+        let final_nums = view_row_indices(&render_buffer(&mut app, size.0, size.1), 50);
         assert_eq!(final_nums, second, "up-walk must restore the original view");
     }
 
@@ -26802,16 +26881,17 @@ theme = \"dark\"
             .expect("cursor.last");
         let buffer = render_buffer(&mut app, 100, 40);
         let top = app.left_scroll.top;
-        let nums = file_row_numbers(&buffer, buffer.area.width / 2);
+        let nums = view_row_indices(&buffer, buffer.area.width / 2);
         assert!(top > 0, "End must scroll down; scroll_top stayed {top}");
         assert_eq!(
             nums.first(),
             Some(&top),
             "first rendered row after End must be the scroll position {top}; got {nums:?}"
         );
+        // 60 files behind the parent entry: file-59 is view index 60.
         assert_eq!(
             nums.last(),
-            Some(&59),
+            Some(&60),
             "last row must be on screen after End; got {nums:?}"
         );
         assert!(
@@ -26823,7 +26903,7 @@ theme = \"dark\"
             .expect("cursor.first");
         let buffer = render_buffer(&mut app, 100, 40);
         let top = app.left_scroll.top;
-        let nums = file_row_numbers(&buffer, buffer.area.width / 2);
+        let nums = view_row_indices(&buffer, buffer.area.width / 2);
         assert_eq!(top, 0, "Home must scroll back to the top; got {top}");
         assert_eq!(
             nums.first(),
@@ -26903,7 +26983,7 @@ theme = \"dark\"
             let pane_chrome = if height == 6 { 2 } else { 4 };
             let body_rows = height - 2 - pane_chrome;
             assert_eq!(
-                file_row_numbers(&buffer, if width >= 80 { width / 2 } else { width }).len(),
+                view_row_indices(&buffer, if width >= 80 { width / 2 } else { width }).len(),
                 usize::from(body_rows)
             );
             assert_eq!(app.page_rows.get(), u32::from(body_rows));
@@ -26942,7 +27022,7 @@ theme = \"dark\"
         app.reset_query_counts();
         let filtered = render_buffer(&mut app, 80, 24);
         let idle_body = 24 - 2 - 4;
-        assert_eq!(file_row_numbers(&filtered, 40).len(), idle_body - 1);
+        assert_eq!(view_row_indices(&filtered, 40).len(), idle_body - 1);
         let right: String = (0..24)
             .flat_map(|y| (41..80).map(move |x| (x, y)))
             .map(|pos| filtered[pos].symbol())

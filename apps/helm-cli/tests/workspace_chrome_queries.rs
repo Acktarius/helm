@@ -333,7 +333,7 @@ fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
     let expected_full = serde_json::json!({
         "total": 3,
         "offset": 0,
-        "row_count": 3,
+        "row_count": 4,
         "complete": true
     });
     assert_eq!(windows[0], expected_full);
@@ -343,14 +343,24 @@ fn sort_ui_entry_and_functional_filter_are_freshly_observable() {
     );
     assert_eq!(
         windows[2],
-        serde_json::json!({"total": 1, "offset": 0, "row_count": 1, "complete": true})
+        serde_json::json!({"total": 1, "offset": 0, "row_count": 2, "complete": true})
     );
     assert_eq!(
         window_row_groups(&out),
         vec![
-            vec!["large.bin\t9", "middle.log\t4", "small.txt\t1"],
-            vec!["large.bin\t9", "middle.log\t4", "small.txt\t1"],
-            vec!["large.bin\t9"],
+            vec![
+                "..\t0\tparent",
+                "large.bin\t9",
+                "middle.log\t4",
+                "small.txt\t1"
+            ],
+            vec![
+                "..\t0\tparent",
+                "large.bin\t9",
+                "middle.log\t4",
+                "small.txt\t1"
+            ],
+            vec!["..\t0\tparent", "large.bin\t9"],
         ]
     );
 }
@@ -494,7 +504,7 @@ fn persistent_binary_session_navigates_with_exact_typed_breadcrumb_target() {
         &root,
         stores.path(),
         environment.path(),
-        "exec cursor.first\nexec nav.enter\nquery pane-chrome left\n",
+        "exec cursor.to {\"index\":1}\nexec nav.enter\nquery pane-chrome left\n",
         |_, _| {},
     );
     assert!(
@@ -529,7 +539,7 @@ fn persistent_binary_session_navigates_with_exact_typed_breadcrumb_target() {
     assert_eq!(json_records(&out, "pane-chrome: ")[0]["path"], target);
     let window = &json_records(&out, "window: ")[0];
     assert_eq!(window["total"], 2);
-    assert_eq!(window["row_count"], 2);
+    assert_eq!(window["row_count"], 3);
     assert_eq!(window["offset"], 0);
     assert_eq!(window["complete"], true);
     assert!(out.lines().any(|line| line == "domain row.txt\t6"), "{out}");

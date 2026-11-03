@@ -2104,6 +2104,14 @@ img.row__icon {
   color: var(--selection-bg);
 }
 
+/* The parent row has no checkbox; this empty slot keeps its glyph in the same
+   column as every other row's icon (`pane-parent-entry`). */
+.row__check-slot {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: 0 0 auto;
+}
+
 .row__check svg {
   width: 0.75rem;
   height: 0.75rem;
@@ -2272,6 +2280,9 @@ img.row__icon {
    which is why its contrast pair moved to the 3:1 indicator floor. */
 .row--dir .row__name { color: var(--text-primary); }
 .row--dir .row__icon { color: var(--entry-dir); }
+/* The parent row is navigation, not a folder: the reference draws a plain
+   up-arrow in the secondary ink, never the folder colour. */
+.row--parent .row__icon { color: var(--text-secondary); }
 .row--file .row__name { color: var(--entry-file); }
 .row--symlink .row__name { color: var(--entry-symlink); }
 .row--symlink .row__icon { color: var(--entry-symlink); }
