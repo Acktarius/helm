@@ -5867,6 +5867,11 @@ impl App {
                     .rows
                     .first()
                     .ok_or_else(|| ApiError::from(helm_core::CoreError::NothingChosen))?;
+                // The parent entry is navigation, not an entry: nothing to
+                // rename (`pane-parent-entry`), rather than a stale scope.
+                if row.is_parent {
+                    return Err(ApiError::from(helm_core::CoreError::NothingChosen));
+                }
                 let token = row
                     .entry_token
                     .as_ref()

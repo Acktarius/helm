@@ -41,6 +41,20 @@ fn parent_line(buffer: &Buffer) -> Option<String> {
         .find(|line| line.contains("↑ .."))
 }
 
+/// Render until `ready` holds for the left pane, polling bounded settled
+/// state (listings land asynchronously); fails loudly if it never does.
+fn render_until(app: &mut App, what: &str, ready: impl Fn(&[String]) -> bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    for _ in 0..500 {
+        lines = left_lines(&render(app));
+        if ready(&lines) {
+            return lines;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{what} never appeared: {lines:#?}");
+}
+
 fn run(app: &mut App, id: &str) {
     app.execute_command(id, serde_json::Value::Null)
         .unwrap_or_else(|error| panic!("{id}: {error:?}"));
@@ -108,6 +122,9 @@ fn up_from_the_first_file_reaches_the_parent_and_enter_goes_up() {
     std::fs::create_dir(&child).expect("mkdir");
     std::fs::write(child.join("inner.txt"), b"x").expect("write");
     let mut app = open(&child);
+    render_until(&mut app, "the nested listing", |lines| {
+        lines.iter().any(|line| line.contains("inner.txt"))
+    });
     run(&mut app, "cursor.last");
     run(&mut app, "cursor.up");
     let buffer = render(&mut app);
@@ -118,8 +135,11 @@ fn up_from_the_first_file_reaches_the_parent_and_enter_goes_up() {
     );
 
     run(&mut app, "file.activate");
-    let buffer = render(&mut app);
-    let screen = left_lines(&buffer).join("\n");
+    let lines = render_until(&mut app, "the parent folder listing", |lines| {
+        lines.iter().any(|line| line.contains("file-00"))
+            && lines.iter().any(|line| line.contains("nested"))
+    });
+    let screen = lines.join("\n");
     assert!(
         screen.contains("file-00") && screen.contains("nested"),
         "Enter on the parent entry shows the parent folder: {screen}"
@@ -151,6 +171,29 @@ fn marking_everything_leaves_the_parent_unmarked_and_out_of_the_totals() {
         !screen.contains("5 selected") && !screen.contains("5 items"),
         "{screen}"
     );
+}
+
+#[test]
+fn rename_on_the_parent_entry_says_nothing_is_chosen() {
+    // Final review (pane-parent-entry): Shift+F6 / file.rename with the cursor
+    // on `..` must tell the user nothing is chosen, not report a stale scope.
+    let dir = fixture(2);
+    let mut app = open(dir.path());
+    run(&mut app, "cursor.first");
+    let outcome = app.route_resolved_command("file.rename".into(), serde_json::json!({}));
+    match outcome {
+        super::FeedOutcome::Failed { message } => assert!(
+            message.contains("nothing is selected"),
+            "rename on the parent entry reports nothing chosen: {message}"
+        ),
+        other => panic!("rename on the parent entry must refuse, got {other:?}"),
+    }
+    assert!(
+        app.name_dialog.is_none(),
+        "no rename prompt opens for the parent entry"
+    );
+    let entries = std::fs::read_dir(dir.path()).expect("read fixture").count();
+    assert_eq!(entries, 2, "nothing on disk changed");
 }
 
 #[test]

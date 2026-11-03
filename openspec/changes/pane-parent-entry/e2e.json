@@ -15,9 +15,9 @@
       "timeoutMs": 1200000
     },
     {
-      "name": "TUI: real App::draw renders the parent entry, Enter goes up, marks/footer exclude it, End shows the last file",
+      "name": "TUI: real App::draw renders the parent entry, Enter goes up, rename on it says nothing is chosen, marks/footer exclude it, End shows the last file",
       "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c 'CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0 cargo test -p helm-tui --lib parent_entry_tui_tests'",
-      "expect": "test result: ok. 4 passed",
+      "expect": "test result: ok. 5 passed",
       "timeoutMs": 1200000
     },
     {
