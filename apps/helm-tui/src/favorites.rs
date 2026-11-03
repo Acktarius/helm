@@ -211,6 +211,8 @@ pub(crate) fn source_label(source: FolderSearchSource) -> &'static str {
         FolderSearchSource::Favorites => "Favorites",
         FolderSearchSource::Recent => "Recent",
         FolderSearchSource::OpenTabs => "Open",
+        // No suggestion styling. A Suggested row is an ordinary folder.
+        FolderSearchSource::Suggested => "Folder",
     }
 }
 
@@ -714,6 +716,9 @@ impl FavoritesPicker {
             FolderSearchSource::Favorites => FolderSearchSource::Recent,
             FolderSearchSource::Recent => FolderSearchSource::OpenTabs,
             FolderSearchSource::OpenTabs => FolderSearchSource::All,
+            // Not a chip. If a row arrives with this source, the next cycle
+            // returns to All rather than opening a Suggested filter.
+            FolderSearchSource::Suggested => FolderSearchSource::All,
         };
     }
 

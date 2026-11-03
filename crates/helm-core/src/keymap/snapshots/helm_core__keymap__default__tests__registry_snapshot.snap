@@ -1,5 +1,6 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
+assertion_line: 357
 expression: rendered
 ---
 [
@@ -4014,6 +4015,18 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "folders.clear_suggestions",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "description": "`folders.clear_suggestions` takes an empty object, not null.",
+      "title": "ClearSuggestionsArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "folders.complete",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -4109,6 +4122,154 @@ expression: rendered
         "text"
       ],
       "title": "FolderCompletionArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "folders.forget_suggestion",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "description": "`folders.forget_suggestion` arguments. `path` is the local folder identity.",
+      "properties": {
+        "exclude": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "path": {
+          "$ref": "#/definitions/FavoriteTarget"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "ForgetSuggestionArgs",
       "type": "object"
     },
     "binding_args_schema": null,
@@ -4409,7 +4570,8 @@ expression: rendered
             "all",
             "favorites",
             "recent",
-            "open_tabs"
+            "open_tabs",
+            "suggested"
           ],
           "type": "string"
         },
@@ -4675,7 +4837,8 @@ expression: rendered
             "all",
             "favorites",
             "recent",
-            "open_tabs"
+            "open_tabs",
+            "suggested"
           ],
           "type": "string"
         },

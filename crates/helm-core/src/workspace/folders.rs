@@ -649,6 +649,9 @@ impl Workspace {
             candidates.retain(|candidate| match query.source {
                 FolderSearchSource::Favorites => candidate.row.favorite_id.is_some(),
                 FolderSearchSource::Recent => candidate.row.recent,
+                // Suggested is not produced yet. The filter stays empty
+                // instead of listing every folder as if it were All.
+                FolderSearchSource::Suggested => false,
                 FolderSearchSource::All if query.text.trim().is_empty() => {
                     if candidate.row.favorite_id.is_some() {
                         true

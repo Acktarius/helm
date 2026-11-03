@@ -1,0 +1,91 @@
+<!-- forge-brief-specs-hash:ce896d4d4bc40672 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>folder-suggestions — operator brief</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #1d1f23; line-height: 1.55; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  code { background: #f2f3f5; padding: 0 .25rem; border-radius: 3px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border: 1px solid #ddd; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+  .muted { color: #666; }
+</style>
+</head>
+<body>
+<h1>Suggested folders that Helm learns from your use</h1>
+<p class="muted">Operator brief · change <code>folder-suggestions</code> (favorites follow-on F5) · 2026-11-03</p>
+
+<h2>TL;DR</h2>
+<p>Today the "Recent" folders in Favorites &amp; folders disappear every time Helm restarts, so folders you return to week after week must be saved by hand or typed again. After this change Helm remembers, on your own machine, which local folders you visit often and recently, and offers them as a <strong>Suggested</strong> section and filter in the picker. It keeps only a path, a fading visit count and a date per folder, never a visit log. It turns on by default only if a recorded measurement shows it beats plain "most recent first".</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>A <strong>Suggested</strong> section in the empty Favorites &amp; folders picker: up to 5 folders, after your favorites and before Recent. Your favorites are never reordered or duplicated.</li>
+  <li>A <strong>Suggested</strong> filter that lists every learned folder, and better ordering when you type: among non-favorites that match equally well, the folders you use more often come first.</li>
+  <li>Suggestions survive restarts and fade over time: a folder used several times in the last two weeks beats one used heavily two months ago. A folder visited once is forgotten after about two months.</li>
+  <li>Per-folder <strong>Forget</strong>, <strong>Never suggest this folder</strong> and <strong>Add to favorites</strong> from the row's menu. <strong>Clear all</strong>, with a count, in Settings.</li>
+  <li>Privacy by default: temp folders, the recycle bin/trash, Helm's own data folder, archives, remote connections and folders on unknown drives are never recorded. Network and removable (USB/SD) drives are skipped unless you turn them on. You can add your own exclusion patterns.</li>
+  <li>Turning suggestions off (or turning off recent folders altogether) deletes the file and its backups, so "off" means nothing is kept.</li>
+  <li>The same feature in the desktop app, the terminal app (<code>helm-tui</code>) and <code>helm-cli suggestions list|forget|clear|evaluate</code>.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Every successful visit to an eligible local folder updates an in-memory score: <em>previous score faded by age, plus one</em>, with a 14-day half-life. This is exactly the same as summing every past visit faded by its age, so two numbers per folder are enough and no visit history is stored. The store keeps at most 500 folders in its own <code>folder-suggestions.toml</code>, separate from favorites. Writes are batched a few seconds after a visit, locked so two Helm windows cannot lose or resurrect each other's data, and atomic. A damaged file is moved aside to one backup and Helm starts fresh without crashing. Checking a visit and answering a picker query never touch the disk or the network.</p>
+<pre class="mermaid">
+flowchart LR
+  V[Successful folder visit] --> E{Eligible?\nlocal, not temp/trash,\nknown drive, not excluded}
+  E -- no --> X[Ignored]
+  E -- yes --> M[In-memory score\nfade + 1]
+  M --> W[Batched, locked, atomic write\nfolder-suggestions.toml]
+  M --> Q[Picker: Favorites → Suggested → Recent]
+</pre>
+<p><strong>The measurement gate.</strong> A replay tool feeds simulated usage (7 pre-registered scenario families, fixed random seed) and at least one real usage trace through the real ranking code. It counts keystrokes to reach the intended folder, with the new ranking against plain recency. The shipped default is tied to the recorded verdict by a test: <code>pending</code> or <code>fail</code> means off by default; only <code>pass</code> turns it on.</p>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>New picker section, filter and row menu (desktop and terminal).</li>
+  <li>New Settings controls under the existing "Remember recent folders" switch: suggestions on/off, include network drives, include removable drives, exclusion patterns, Clear all.</li>
+  <li><code>helm-cli drives</code> shows whether each drive is fixed, removable or unknown.</li>
+  <li><strong>Your part in the gate:</strong> the real-use evidence requires at least 14 days and 300 folder jumps of your own Helm use, recorded with the opt-in <code>HELM_SUGGESTIONS_TRACE</code> setting. The trace stays on your machine and is never committed; only totals are recorded.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><strong>Calendar time — decided.</strong> Everything except the real-trace gate is built and verified now. The trace needs two weeks of real use, so (your choice, 2026-11-03) this change ships with suggestions <em>off by default</em> and the gate <code>pending</code>. A small follow-up change, <code>folder-suggestions-default-on</code>, evaluates your trace afterwards and turns the default on only on a pass.</li>
+  <li>The gate may fail. Then suggestions ship off by default (opt-in), and you decide with the recorded numbers. Nothing flips silently.</li>
+  <li>Folders you pass through on the way somewhere (parents) also count as visits and could crowd the list. The simulated scenarios model this, so the gate shows it if it matters.</li>
+  <li>Removable detection is a best effort: some USB hard disks on Windows or secondary internal disks on macOS may be classified wrongly. A wrong classification only ever excludes more.</li>
+  <li>The 14-day half-life is chosen on the simulated data (7, 14 or 30 days); if another value wins, the specs are amended in this change.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Suggestions for remote or archive folders, or for files.</li>
+  <li>Following renamed or moved folders (F7), syncing or exporting suggestions (F9).</li>
+  <li>Reordering favorites by use, any telemetry, or changing how session Recent works.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Tasks</th></tr>
+  <tr><td>1</td><td>Reconcile foundations, freeze contracts and the gate, land failing regression tests</td><td>4</td></tr>
+  <tr><td>2</td><td>Classify drives as fixed/removable in the platform layer</td><td>2</td></tr>
+  <tr><td>3</td><td>The suggestions store: scoring, file format, recovery, locked writes, Forget/Clear/off</td><td>5</td></tr>
+  <tr><td>4</td><td>Record eligible visits, exclusion patterns, opt-in trace</td><td>3</td></tr>
+  <tr><td>5</td><td>Suggested in the folder picker query and search ranking</td><td>2</td></tr>
+  <tr><td>6</td><td>Settings, API and commands</td><td>2</td></tr>
+  <tr><td>7</td><td>The measurement gate: corpus, evaluator, half-life sweep, real trace</td><td>4</td></tr>
+  <tr><td>8</td><td><code>helm-cli</code> commands and product-loop tests</td><td>2</td></tr>
+  <tr><td>9</td><td>Desktop: picker section, row menu, Settings, visual acceptance</td><td>5</td></tr>
+  <tr><td>10</td><td>Terminal app</td><td>1</td></tr>
+  <tr><td>11</td><td>Docs, examples and help</td><td>1</td></tr>
+  <tr><td>12</td><td>Verify, measure performance, record evidence, archive</td><td>4</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

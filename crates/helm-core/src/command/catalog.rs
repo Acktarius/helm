@@ -316,6 +316,24 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.refresh"), "Refresh Favorites", Category::Hotlist, None),
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.manage_open"), "Manage Favorites", Category::Hotlist, None),
         CommandMeta::new::<NoArgs>(CommandId::new("folders.recent_clear"), "Clear Recent Folders", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::ForgetSuggestionArgs>(
+            CommandId::new("folders.forget_suggestion"),
+            "Forget Suggested Folder",
+            Category::Hotlist,
+            None,
+        )
+        .with_description("Forget a suggested folder kept from frequent recent history.")
+        .with_unavailable_reason(crate::suggestions::STORE_INACTIVE_REASON),
+        CommandMeta::new::<helm_api::ClearSuggestionsArgs>(
+            CommandId::new("folders.clear_suggestions"),
+            "Clear Folder Suggestions",
+            Category::Hotlist,
+            None,
+        )
+        .with_description(
+            "Clear suggested folders from frequent recent history, the forget-all for suggestions.",
+        )
+        .with_unavailable_reason(crate::suggestions::STORE_INACTIVE_REASON),
         CommandMeta::new::<helm_api::FolderResolveArgs>(CommandId::new("folders.resolve"), "Pick Folder Destination", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FolderOpenArgs>(CommandId::new("folders.open"), "Open Folder Destination", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FolderCompletionArgs>(CommandId::new("folders.complete"), "Complete Local Folder Path", Category::Hotlist, None),

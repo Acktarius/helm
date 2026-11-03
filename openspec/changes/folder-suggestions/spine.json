@@ -1,0 +1,60 @@
+{
+  "change": "folder-suggestions",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "folder-suggestions: durable decayed store (schema v1, limits, prune floor/cap, recovery to one backup, newer-version inactive, locked debounced atomic writes, incarnation merge)",
+      "library": "crates/helm-core/src/suggestions/ (store, decay, recovery, writer)",
+      "runtimeOwner": "Workspace with an attached suggestions store (desktop/TUI startup resolution, helm-cli workspace --suggestions-store); flush on debounce, close and explicit flush",
+      "writes": "folder-suggestions.toml, folder-suggestions.corrupt.toml, temp siblings, folder-suggestions.toml.lock",
+      "reads": "folder-suggestions.toml, settings.toml [navigation]",
+      "uiConsumer": "Query::FolderSuggestions, folder query Suggested source",
+      "evidence": "pending — tasks 3.1-3.5, 8.2 product loops"
+    },
+    {
+      "capability": "folder-suggestions: eligible visit recording (8b Complete-promotion branch; temp/trash/data roots, drive snapshot kind/media, include toggles, exclusion patterns; zero I/O)",
+      "library": "crates/helm-core/src/suggestions/ eligibility + Workspace::record_successful_folder_visits hook",
+      "runtimeOwner": "Workspace::record_successful_folder_visits (navigation, lifecycle, folder search, flush paths)",
+      "writes": "in-memory suggestion records and pending deltas",
+      "reads": "cached DriveSnapshot (kind, media), settings exclusions",
+      "uiConsumer": "N/A (feeds the store)",
+      "evidence": "pending — tasks 4.1, 4.2, 8.2"
+    },
+    {
+      "capability": "platform-drives: removable-media classification cached on drive entries",
+      "library": "crates/helm-platform/src/drives (media classifiers + native probe)",
+      "runtimeOwner": "existing cached drive probe; helm-cli drives; --drives-fixture",
+      "writes": "DriveEntry.media",
+      "reads": "Windows drive type + bus type, Linux sysfs, macOS /Volumes",
+      "uiConsumer": "helm-cli drives output; suggestion eligibility",
+      "evidence": "pending — tasks 2.1, 2.2"
+    },
+    {
+      "capability": "folder-navigation: Suggested source — empty-All section (<=5, between favorites and recents), Suggested filter paging, non-favorite search tie-break, bounded window",
+      "library": "crates/helm-core/src/workspace/folders.rs folder query",
+      "runtimeOwner": "Workspace::folder_search behind the folder query; Query::FolderSuggestions",
+      "writes": "folder query results with source Suggested and badge",
+      "reads": "in-memory suggestion records",
+      "uiConsumer": "Desktop Favorites & folders picker, TUI FavoritesPicker, helm-cli workspace query",
+      "evidence": "pending — tasks 5.1, 5.2, 9.2, 10.1"
+    },
+    {
+      "capability": "folder-suggestions: Forget / Never suggest / Clear all / settings transition (delete on off, purge on new exclusions)",
+      "library": "crates/helm-core/src/suggestions/ mutations + settings transition routine",
+      "runtimeOwner": "folders.forget_suggestion, folders.clear_suggestions commands; settings update dispatch; helm-cli suggestions forget|clear and settings set --suggestions-store",
+      "writes": "folder-suggestions.toml (epoch++), deletion of file/backup/temp siblings, settings.toml suggestion_exclusions",
+      "reads": "folder-suggestions.toml, settings.toml",
+      "uiConsumer": "Desktop picker row menu and Settings, TUI row actions and Settings, helm-cli",
+      "evidence": "pending — tasks 3.5, 6.1, 6.2, 8.2, 9.3, 9.4, 10.1"
+    },
+    {
+      "capability": "folder-suggestions: measurement gate (pre-registered record, scripted corpus, replay evaluator, default tie) and opt-in trace",
+      "library": "crates/helm-core/src/suggestions/gate.rs + evaluator; crates/helm-testkit corpus generator; trace writer",
+      "runtimeOwner": "helm-cli suggestions evaluate; HELM_SUGGESTIONS_TRACE at process start; DEFAULT_FOLDER_SUGGESTIONS bound to the gate record",
+      "writes": "folder-suggestions-gate.toml (recorded metrics, verdict pending), trace JSONL (opt-in, never committed)",
+      "reads": "seeded corpus, trace file",
+      "uiConsumer": "helm-cli suggestions evaluate output (aggregates only)",
+      "evidence": "crates/helm-core/tests/folder_suggestions_gate.rs (task 1.4); pending — tasks 4.3, 7.1-7.4"
+    }
+  ]
+}

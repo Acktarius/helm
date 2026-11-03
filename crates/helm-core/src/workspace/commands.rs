@@ -525,6 +525,15 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             Ok(())
         },
     )?;
+    // No store yet (tasks 3.5 / 6.2). Fail closed: never a success outcome.
+    registry.attach_handler::<helm_api::ForgetSuggestionArgs, _>(
+        CommandId::new("folders.forget_suggestion"),
+        |_ws, _args| Err(CoreError::SuggestionsStoreInactive),
+    )?;
+    registry.attach_handler::<helm_api::ClearSuggestionsArgs, _>(
+        CommandId::new("folders.clear_suggestions"),
+        |_ws, _args| Err(CoreError::SuggestionsStoreInactive),
+    )?;
     registry.attach_handler::<helm_api::FolderResolveArgs, _>(
         CommandId::new("folders.resolve"),
         |ws, args| ws.resolve_folder_destination(args).map(|_| ()),

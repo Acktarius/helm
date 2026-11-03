@@ -438,12 +438,27 @@
 //!   a later root. The field defaults to empty, so an older core's chrome
 //!   still parses; a newer frontend then falls back to `[root]`. An older
 //!   frontend ignores the field.
+//!
+//! # Folder suggestions (additive v2)
+//!
+//! [`Query::FolderSuggestions`], the `Suggested` folder source, the
+//! suggestion command arguments and outcomes, and the suggestion error kinds
+//! extend API v2 / crate 0.2.0. There is no protocol version constant.
+//! Until a suggestions store is attached, the observation reports an inactive
+//! status and the suggestion commands fail closed.
 
 mod bindings;
+mod suggestions;
 pub use bindings::{
     BindingHostWarning, BindingPreview, BindingPreviewComposition, BindingPreviewHost,
     BindingPreviewMap, BindingQuickKeyOverlap, CommandBindingDetail, DisplacedCommandBinding,
     FavoriteBindingTarget,
+};
+pub use suggestions::{
+    ClearSuggestionsArgs, ClearSuggestionsOutcome, ExclusionPurgeOutcome,
+    FolderSuggestionContracts, FolderSuggestionRecord, FolderSuggestionsStatus,
+    FolderSuggestionsWindow, ForgetSuggestionArgs, ForgetSuggestionOutcome, SuggestionDecimal,
+    SuggestionSettingsTransition,
 };
 mod catalogue;
 mod favorites;
@@ -1379,6 +1394,12 @@ pub enum Query {
     FolderSearch {
         query: FolderSearchArgs,
     },
+    /// One page of folder suggestions. Default window 50, maximum 200.
+    /// Requires a live workspace. `len` above 200 is [`ApiErrorKind::WindowLenExceeded`].
+    FolderSuggestions {
+        offset: u64,
+        len: u32,
+    },
     /// Cached quick menu for the exact captured pane/tab route.
     FolderQuickMenu {
         context: FolderOpenContext,
@@ -2047,6 +2068,8 @@ pub enum QueryResult {
     UndoOpen(UndoOpenResult),
     FolderCompletion(FolderCompletionWindow),
     FolderSearch(FolderSearchWindow),
+    /// Answers [`Query::FolderSuggestions`].
+    FolderSuggestions(FolderSuggestionsWindow),
     FolderQuickMenu(FolderQuickMenu),
     FolderContext(FolderOpenContext),
     /// Answers [`Query::PlaceAvailability`].
@@ -4697,6 +4720,10 @@ pub struct CommandInfo {
     /// Binding-safe non-null argument schema; absent means null-only bindings.
     #[serde(default)]
     pub binding_args_schema: Option<serde_json::Value>,
+    /// Why this command cannot run. Absent means the catalog does not mark it
+    /// unavailable. Suggestion commands carry this until a store is attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
 }
 
 /// One named hotlist shortcut — answers part of [`Query::Hotlist`].
@@ -6480,6 +6507,24 @@ pub enum ApiErrorKind {
         /// The unknown attempt id.
         attempt: u64,
     },
+    /// A suggestion path is not a local folder identity. Nothing was written.
+    SuggestionsInvalidPath,
+    /// An exclusion pattern was refused. `entry` names the pattern.
+    SuggestionsInvalidPattern {
+        /// The refused pattern, or its position in the list.
+        entry: String,
+    },
+    /// The exclusion list is longer than the pattern cap. Nothing was written.
+    SuggestionsExclusionLimit {
+        /// Most patterns a list may hold.
+        max: u32,
+    },
+    /// The suggestions store lock was not acquired within its wait.
+    SuggestionsLockBusy,
+    /// The suggestions store is not active, so nothing was read or written.
+    SuggestionsStoreInactive,
+    /// Reading or writing the suggestions file failed. The previous file is unchanged.
+    SuggestionsIo,
     /// The operating system refused the connection-attempt worker thread.
     ///
     /// Separate from the attempt's own typed connect outcomes: nothing about
@@ -6603,6 +6648,9 @@ pub struct PublicApiSurface {
     pub view_target_args: ViewTargetArgs,
     pub view_search_navigate_args: ViewSearchNavigateArgs,
     pub view_goto_line_args: ViewGotoLineArgs,
+    /// Suggestion command arguments and outcomes, so the schema lists them
+    /// before any command returns one.
+    pub suggestion_contracts: FolderSuggestionContracts,
 }
 
 /// Cached network controls. Reading this never enumerates SMB shares.
@@ -7235,6 +7283,7 @@ mod tests {
                 "required": ["name"],
                 "properties": {"name": {"type": "string"}}
             }),
+            unavailable_reason: None,
         };
         let value = serde_json::to_value(&info).expect("CommandInfo should serialize");
         let round_tripped: CommandInfo =
@@ -7305,6 +7354,7 @@ mod tests {
                 binding_details: Vec::new(),
                 binding_args_schema: None,
                 args_schema: json!({"type": "null"}),
+                unavailable_reason: None,
             },
             // An unbound command: empty, not a one-element list holding an
             // empty string.
@@ -7321,6 +7371,7 @@ mod tests {
                     "required": ["name"],
                     "properties": {"name": {"type": "string"}}
                 }),
+                unavailable_reason: None,
             },
         ];
         let result = QueryResult::Commands(commands.clone());
@@ -7943,6 +7994,24 @@ mod tests {
                 target: ViewTarget::QuickView,
                 line: 9,
             },
+            suggestion_contracts: FolderSuggestionContracts {
+                forget_args: ForgetSuggestionArgs {
+                    path: favorite_entry("projects", "/home/me/projects").target,
+                    exclude: None,
+                },
+                clear_args: ClearSuggestionsArgs {},
+                forget_outcome: ForgetSuggestionOutcome::Forgotten,
+                clear_outcome: ClearSuggestionsOutcome { removed: 137 },
+                settings_transition: SuggestionSettingsTransition::Deleted {},
+                exclusion_purge: ExclusionPurgeOutcome::Completed,
+                observation: FolderSuggestionsWindow {
+                    records: Vec::new(),
+                    total: 0,
+                    more: false,
+                    epoch: 0,
+                    status: FolderSuggestionsStatus::InactiveBackupFailed {},
+                },
+            },
             query: Query::ListWindow {
                 tab: TabId::new(7),
                 offset: 0,
@@ -8079,6 +8148,7 @@ mod tests {
                 ),
                 args_schema: serde_json::to_value(schemars::schema_for!(HotlistGoCommandArgs))
                     .expect("execution schema"),
+                unavailable_reason: None,
             }]),
             query_result_hotlist: QueryResult::Hotlist(favorites_window(vec![{
                 let mut entry = favorite_entry("projects", "/home/me/projects");

@@ -1,0 +1,129 @@
+# Pre-registered folder-suggestions measurement gate (Decision 12).
+# No evaluator has run. Task 7.x fills the result tables.
+# The real trace and the default flip happen in the follow-up change
+# `folder-suggestions-default-on` (user decision 2026-11-03).
+
+verdict = "pending"
+# No evaluator exists yet (tasks 7.1–7.4). A string, so a missing evaluator
+# is not mistaken for an evaluator version that already ran.
+evaluator_version = "unimplemented"
+
+[constants]
+half_life_days = 14
+floor = 0.05
+cap = 500
+section_size = 5
+
+[corpus]
+seed = 20260929
+days_per_family = 60
+# Decision 12 says "about 30", not an exact daily quota.
+jump_tasks_per_day = 30
+jump_tasks_per_day_is_approximate = true
+favorites = 4
+adjacent_walk_percent = 30
+corpus_hash = "pending"
+
+[corpus.families.steady-working-set]
+projects = 8
+zipf = 1.1
+one_off_noise_percent = 20
+
+[corpus.families.context-switch]
+set_a_day_start = 1
+set_a_day_end = 30
+set_b_day_start = 31
+set_b_day_end = 60
+disjoint = true
+# Coordinator ruling 2026-11-03 (design.md "Gate parameters settled before ranking code").
+# Each set has steady-working-set's popularity (Zipf 1.1) and one-off noise (20%).
+set_a_size = 8
+set_b_size = 8
+zipf = 1.1
+one_off_noise_percent = 20
+
+[corpus.families.periodic]
+daily_folders = 5
+weekly_visits = 3
+weekly_period_days = 7
+# The monthly folder is visited on day 15 of each 30-day block (days 15 and 45).
+monthly_day = 15
+monthly_period_days = 30
+monthly_visits = 3
+
+[corpus.families.exploration-bursts]
+steady_folders = 6
+one_offs_per_burst_day = 40
+burst_day_count = 4
+burst_days = [12, 27, 41, 55]
+
+[corpus.families.duplicate-names]
+projects = 6
+children = ["src", "docs", "build"]
+name_targeted = true
+
+[corpus.families.favorites-overlap]
+favorite_popularity_percent = 50
+favorite_count = 4
+
+[corpus.families.many-sessions]
+sessions_per_day = 10
+
+[task]
+description = "A jump-origin visit to a destination seen before in the trace, which is not a favorite and not the tab's previous folder."
+origin = "jump"
+destination = "previously_seen"
+not_a_favorite = true
+not_tab_previous_folder = true
+
+[task.cost]
+description = "The minimum of the empty All-view row index, the cheapest last-segment prefix inside the first page, and the full display path length plus one."
+empty_view = "i"
+prefix_from = 1
+prefix_through = 16
+prefix_of = "last_segment"
+prefix_formula = "k + (r - 1) + 1"
+k = "typed prefix length"
+r = "destination rank for that prefix within the first page"
+prefix_page_size = 50
+fallback = "full_display_path_length + 1"
+
+[thresholds]
+half_life_sweep = [7, 14, 30]
+half_life_chosen_on = "scripted"
+
+[thresholds.scripted]
+# F <= 0.90 * R overall, and no family's F > 1.05 * R.
+overall_f_over_r_max = 0.90
+family_f_over_r_max = 1.05
+
+[thresholds.trace]
+# F <= 0.95 * R, on at least 14 distinct days and 300 tasks.
+f_over_r_max = 0.95
+min_days = 14
+min_tasks = 300
+
+[thresholds.trace.bootstrap]
+confidence = 0.95
+resamples = 2000
+statistic = "mean(F - R)"
+# The 95% upper bound of that mean must be below 0.
+upper_bound_below = 0
+
+[trace]
+format_version = 1
+env = "HELM_SUGGESTIONS_TRACE"
+max_lines = 200000
+# 64 MiB.
+max_bytes = 67108864
+fields = ["v", "seq", "day", "session", "tab", "origin", "favorite", "path"]
+origins = ["jump", "adjacent", "history"]
+stops_with_final_marker = true
+# Decision 13 requires a final marker line; its exact text (coordinator ruling 2026-11-03).
+final_marker_line = '{"v":1,"end":"limit"}'
+
+[scripted]
+status = "pending"
+
+[real_trace]
+status = "pending"

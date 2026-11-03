@@ -1021,6 +1021,27 @@ fn handle_query_core(
             }
             Ok(QueryResult::FolderSearch(window))
         }
+        Query::FolderSuggestions { offset: _, len } => {
+            let _workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            if len > crate::suggestions::MAX_OBSERVATION_WINDOW {
+                return Err(CoreError::WindowLenExceeded {
+                    requested: len,
+                    max: crate::suggestions::MAX_OBSERVATION_WINDOW,
+                });
+            }
+            // No store is attached (tasks 3.x / 6.2). Enabled would claim
+            // suggestions are on, DisabledBySetting would claim the setting
+            // is off, and InactiveBackupFailed would claim a backup failed.
+            Ok(QueryResult::FolderSuggestions(
+                helm_api::FolderSuggestionsWindow {
+                    records: Vec::new(),
+                    total: 0,
+                    more: false,
+                    epoch: 0,
+                    status: helm_api::FolderSuggestionsStatus::NotAttached {},
+                },
+            ))
+        }
         Query::FolderQuickMenu { context } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .folder_quick_menu(context, keymap)
@@ -2123,6 +2144,7 @@ pub fn commands_snapshot<C>(
                 .binding_args_schema
                 .as_ref()
                 .map(|schema| serde_json::to_value(schema).unwrap_or(serde_json::Value::Null)),
+            unavailable_reason: meta.unavailable_reason.map(str::to_owned),
         })
         .collect()
 }

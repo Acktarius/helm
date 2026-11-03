@@ -1,7 +1,7 @@
 ## 1. Reconcile foundations, freeze contracts and add failing regressions
 
-- [ ] 1.1 Confirm that 8b (`workspace-favorites-navigation`) and order 9 (`workspace-tui-redesign`) are completed and synced. Reconcile the final successful-visit event (including the session-restore and passive rules), the lossless local-path encoding, the cooperating-process lock primitive, the `[navigation]` settings section, stable result IDs, pick-only resolution and the API version policy. Verify by recording the reconciled contract names in the evidence README, and by noting any design delta before coding.
-- [ ] 1.2 Add failing regressions in `helm-core` and `helm-cli`:
+- [x] 1.1 Confirm that 8b (`workspace-favorites-navigation`) and order 9 (`workspace-tui-redesign`) are completed and synced. Reconcile the final successful-visit event (including the session-restore and passive rules), the lossless local-path encoding, the cooperating-process lock primitive, the `[navigation]` settings section, stable result IDs, pick-only resolution and the API version policy. Verify by recording the reconciled contract names in the evidence README, and by noting any design delta before coding.
+- [x] 1.2 Add failing regressions in `helm-core` and `helm-cli`:
   - visits survive a fresh workspace;
   - Suggested appears after favorites without reordering them;
   - temp, network and removable folders are never written;
@@ -9,8 +9,8 @@
   - turning off deletes the file.
 
   Verify that they fail against the synced 8b baseline for the stated reasons.
-- [ ] 1.3 Freeze the store schema and constants (H = 14, floor 0.05, cap 500, 4 MiB, 4,096-byte path, 64 × 512-byte patterns, 5 s/30 s writes, 30 s re-check). Freeze the command IDs and schemas, using 8b's recent-command prefix and category, and the `Query::FolderSuggestions` shape and status/outcome enums. Verify with catalog and schema snapshot tests that are reviewed before wiring.
-- [ ] 1.4 Pre-register the gate before any ranking code:
+- [x] 1.3 Freeze the store schema and constants (H = 14, floor 0.05, cap 500, 4 MiB, 4,096-byte path, 64 × 512-byte patterns, 5 s/30 s writes, 30 s re-check). Freeze the command IDs and schemas, using 8b's recent-command prefix and category, and the `Query::FolderSuggestions` shape and status/outcome enums. Verify with catalog and schema snapshot tests that are reviewed before wiring.
+- [x] 1.4 Pre-register the gate before any ranking code:
   - the seven corpus families with their parameters and seed `20260929`;
   - the task definition and cost model;
   - the thresholds and the H sweep {7, 14, 30};
@@ -59,7 +59,7 @@
 - [ ] 7.1 Implement the seeded corpus generator in `helm-testkit`, and the replay evaluator in `helm-core`, which uses the production eligibility, ranking, sections and matcher for policies F and R (reporting 8b session-only recency for context). Verify with determinism tests (same seed gives identical metrics) and a test showing that a production ranking change alters the evaluated cost.
 - [ ] 7.2 Add `helm-cli suggestions evaluate` (builtin or directory corpus, `--trace`, `--half-life`, `--json`) with aggregate-only output. Add the CLI test that re-runs the scripted corpus against the recorded metrics within 1e-3. Verify that no trace path appears in the output and that exit codes are correct for pass and fail.
 - [ ] 7.3 Run the H sweep on the scripted corpus only and record the choice. If it differs from 14, amend the constants, specs and scenarios in this change. Verify that the evidence records the per-family F/R costs and that the reproducibility test passes.
-- [ ] 7.4 Collect at least one opt-in real trace (at least 14 days, at least 300 tasks, from the maintainer's own use) and evaluate it once with the chosen H. Record the aggregates, bootstrap interval, evaluator version and verdict in `folder-suggestions-gate.toml` and `design/workspace-refresh/evidence/folder-suggestions/`, never committing the trace. On a pass, flip the compiled default in the same commit. On a fail, keep the default false and report to the user. Verify that the default-tie test passes against the recorded verdict.
+- [ ] 7.4 Make the real-trace step runnable and hand it off (user decision 2026-11-03: ship off by default now, flip later). Document in the evidence README how to record a trace (`HELM_SUGGESTIONS_TRACE`) and evaluate it with the chosen H through `helm-cli suggestions evaluate --trace`, and verify the evaluator accepts a trace end to end with a synthetic trace fixture built in the test (never a real trace). Leave the verdict `pending` and the compiled default false, and verify that the default-tie test passes against it. Collecting at least one real trace (at least 14 days, at least 300 tasks, from the maintainer's own use), recording its aggregates, bootstrap interval and verdict, and flipping the default on a pass move to the follow-up change `folder-suggestions-default-on`, which this change creates as a proposal before archive.
 
 ## 8. Prove it through helm-cli
 
@@ -93,4 +93,4 @@
 - [ ] 12.1 Run the scoped tests and checks: `cargo test -p helm-core -p helm-platform -p helm-api -p helm-testkit -p helm-tui`, `cargo test -p helm-cli --lib` and the affected non-soak CLI targets, `cargo clippy -p <each> --all-targets -- -D warnings`, `cargo fmt --check`, and the desktop frontend type, unit and lint checks. Account for pre-existing failures separately.
 - [ ] 12.2 Measure picker open and warm search p95 with 1,000 favorites, 500 suggestions and 200 recents on recorded reference hardware, against 8b's 100 ms and 50 ms goals, plus visit-recording cost. Prove zero provider calls for warm queries and visits. Record the results in the evidence README without changing the P1 gates.
 - [ ] 12.3 Record the headless and native e2e evidence, platform coverage (removable classification per OS), the gate record and the privacy review under `design/workspace-refresh/evidence/folder-suggestions/`. Verify that the README links every artifact and states the limits.
-- [ ] 12.4 Review and fix the findings, commit the implementation, and archive only once all tasks and the gate outcome are resolved. A gate failure requires the user's decision before archiving as opt-in. Run the archive-to-adr judgment (expected: an ADR for the learned-navigation store, privacy guardrails and measurement-gated default), and commit the archive.
+- [ ] 12.4 Review and fix the findings, commit the implementation, and archive once all tasks are done with the gate verdict `pending` and the default false (user decision 2026-11-03), after creating the `folder-suggestions-default-on` follow-up proposal for the real-trace evaluation and default flip. Run the archive-to-adr judgment (expected: an ADR for the learned-navigation store, privacy guardrails and measurement-gated default), and commit the archive.

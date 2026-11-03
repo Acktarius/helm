@@ -1,0 +1,136 @@
+//! Frozen folder-suggestion contracts.
+//!
+//! Constants, the v1 file shape, and the pre-registered measurement gate live
+//! here. Ranking, decay, load, save and eligibility are later tasks. The gate
+//! record is compiled in; this module does not read or write a suggestions file.
+
+mod gate;
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+pub use gate::{parse_gate, recorded_gate, GateError, GateRecord, GateVerdict};
+
+/// Compiled default of `navigation.folder_suggestions`.
+///
+/// Task 6.1 reads this when it adds the settings field. It is true only when
+/// [`recorded_gate`]'s verdict is `pass`.
+pub const DEFAULT_FOLDER_SUGGESTIONS: bool = false;
+/// Days in the decay half-life `H`.
+pub const HALF_LIFE_DAYS: u32 = 14;
+/// Records scoring below this are dropped on write and load.
+pub const SCORE_FLOOR: f64 = 0.05;
+/// Most folder records a store keeps.
+pub const RECORD_CAP: usize = 500;
+/// A suggestions file larger than this is corrupt. 4 MiB.
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Encoded local paths longer than this are never recorded.
+pub const MAX_ENCODED_PATH_BYTES: usize = 4_096;
+/// Most user exclusion patterns.
+pub const MAX_EXCLUSION_PATTERNS: usize = 64;
+/// Most UTF-8 bytes in one exclusion pattern.
+pub const MAX_PATTERN_BYTES: usize = 512;
+/// A write waits this long after the last unwritten change.
+pub const WRITE_DEBOUNCE: Duration = Duration::from_secs(5);
+/// A write is forced this long after the first unwritten change.
+pub const WRITE_FORCE_AFTER: Duration = Duration::from_secs(30);
+/// Idle processes re-check the setting and the file on this interval.
+pub const RECHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// How long a suggestions write waits for the store lock.
+///
+/// Favorites keep their own 500 ms wait. The suggestions lock is 2 s
+/// (Decision 7, task 1.1 ruling 3).
+pub const LOCK_WAIT: Duration = Duration::from_secs(2);
+/// Default page size for the suggestions observation.
+pub const DEFAULT_OBSERVATION_WINDOW: u32 = 50;
+/// Largest page the suggestions observation accepts.
+pub const MAX_OBSERVATION_WINDOW: u32 = 200;
+/// Suggested rows in an empty All view.
+pub const EMPTY_VIEW_SECTION_SIZE: usize = 5;
+/// A visit value never grows past this.
+pub const VISIT_SATURATION: u32 = 10_000;
+/// Visit values are written rounded to this step.
+pub const VISIT_ROUNDING: f64 = 0.01;
+/// Schema version this build writes.
+pub const SCHEMA_VERSION: u32 = 1;
+/// Suggestions file name in the platform data directory.
+pub const FILE_NAME: &str = "folder-suggestions.toml";
+/// The one retained backup of a corrupt suggestions file.
+pub const CORRUPT_FILE_NAME: &str = "folder-suggestions.corrupt.toml";
+/// Sibling lock file. It is not `hotlist.toml.lock`.
+pub const LOCK_FILE_NAME: &str = "folder-suggestions.toml.lock";
+/// Desktop and TUI override: a complete path to the suggestions file.
+pub const ENV_FILE: &str = "HELM_FOLDER_SUGGESTIONS_FILE";
+/// Why suggestion commands are unavailable until a store is attached.
+pub const STORE_INACTIVE_REASON: &str = "folder suggestions store is inactive";
+
+/// A v1 suggestions file: identity, epoch, and folder records.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuggestionDocument {
+    pub version: u32,
+    pub instance: String,
+    pub epoch: u64,
+    #[serde(default)]
+    pub folder: Vec<SuggestionFolder>,
+}
+
+/// One learned folder. No timestamps finer than a day, and no other fields.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuggestionFolder {
+    pub path: SuggestionPath,
+    pub visits: f64,
+    pub last_visit: SuggestionDay,
+}
+
+/// The stored path is a local favorite identity: `Text` or `Native` segments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SuggestionPath {
+    Local {
+        segments: Vec<helm_api::FavoritePathSegment>,
+    },
+}
+
+/// A UTC calendar day, stored as a TOML local date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "toml::value::Datetime", into = "toml::value::Datetime")]
+pub struct SuggestionDay {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+}
+
+impl TryFrom<toml::value::Datetime> for SuggestionDay {
+    type Error = &'static str;
+
+    fn try_from(value: toml::value::Datetime) -> Result<Self, Self::Error> {
+        if value.time.is_some() || value.offset.is_some() {
+            return Err("last_visit must be a TOML local date");
+        }
+        let Some(date) = value.date else {
+            return Err("last_visit must be a TOML local date");
+        };
+        Ok(Self {
+            year: date.year,
+            month: date.month,
+            day: date.day,
+        })
+    }
+}
+
+impl From<SuggestionDay> for toml::value::Datetime {
+    fn from(day: SuggestionDay) -> Self {
+        Self {
+            date: Some(toml::value::Date {
+                year: day.year,
+                month: day.month,
+                day: day.day,
+            }),
+            time: None,
+            offset: None,
+        }
+    }
+}

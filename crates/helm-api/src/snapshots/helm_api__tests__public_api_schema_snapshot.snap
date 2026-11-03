@@ -1,6 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 9771
+assertion_line: 9849
 expression: rendered
 ---
 {
@@ -75,6 +75,7 @@ expression: rendered
     "query_result_window",
     "query_result_workspace",
     "row",
+    "suggestion_contracts",
     "view_goto_line_args",
     "view_search_args",
     "view_search_navigate_args",
@@ -284,6 +285,14 @@ expression: rendered
     },
     "row": {
       "$ref": "#/definitions/Row"
+    },
+    "suggestion_contracts": {
+      "description": "Suggestion command arguments and outcomes, so the schema lists them before any command returns one.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/FolderSuggestionContracts"
+        }
+      ]
     },
     "view_goto_line_args": {
       "$ref": "#/definitions/ViewGotoLineArgs"
@@ -1991,6 +2000,80 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "A suggestion path is not a local folder identity. Nothing was written.",
+          "type": "string",
+          "enum": [
+            "SuggestionsInvalidPath"
+          ]
+        },
+        {
+          "description": "An exclusion pattern was refused. `entry` names the pattern.",
+          "type": "object",
+          "required": [
+            "SuggestionsInvalidPattern"
+          ],
+          "properties": {
+            "SuggestionsInvalidPattern": {
+              "type": "object",
+              "required": [
+                "entry"
+              ],
+              "properties": {
+                "entry": {
+                  "description": "The refused pattern, or its position in the list.",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The exclusion list is longer than the pattern cap. Nothing was written.",
+          "type": "object",
+          "required": [
+            "SuggestionsExclusionLimit"
+          ],
+          "properties": {
+            "SuggestionsExclusionLimit": {
+              "type": "object",
+              "required": [
+                "max"
+              ],
+              "properties": {
+                "max": {
+                  "description": "Most patterns a list may hold.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The suggestions store lock was not acquired within its wait.",
+          "type": "string",
+          "enum": [
+            "SuggestionsLockBusy"
+          ]
+        },
+        {
+          "description": "The suggestions store is not active, so nothing was read or written.",
+          "type": "string",
+          "enum": [
+            "SuggestionsStoreInactive"
+          ]
+        },
+        {
+          "description": "Reading or writing the suggestions file failed. The previous file is unchanged.",
+          "type": "string",
+          "enum": [
+            "SuggestionsIo"
+          ]
+        },
+        {
           "description": "The operating system refused the connection-attempt worker thread.\n\nSeparate from the attempt's own typed connect outcomes: nothing about the endpoint failed, so a frontend must not present it as an authentication or reachability problem.",
           "type": "string",
           "enum": [
@@ -2732,6 +2815,26 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "ClearSuggestionsArgs": {
+      "description": "`folders.clear_suggestions` takes an empty object, not null.",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "ClearSuggestionsOutcome": {
+      "description": "How many records Clear removed.",
+      "type": "object",
+      "required": [
+        "removed"
+      ],
+      "properties": {
+        "removed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
     },
     "CollisionFacts": {
       "description": "Facts captured for one side of a collision. None means unavailable. Size describes a regular file's payload, never a directory tree or link target. Modification time is signed Unix epoch seconds, as reported by the provider.",
@@ -3695,6 +3798,13 @@ expression: rendered
         },
         "title": {
           "type": "string"
+        },
+        "unavailable_reason": {
+          "description": "Why this command cannot run. Absent means the catalog does not mark it unavailable. Suggestion commands carry this until a store is attached.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -5261,6 +5371,14 @@ expression: rendered
           },
           "additionalProperties": false
         }
+      ]
+    },
+    "ExclusionPurgeOutcome": {
+      "description": "Whether an exclusion purge finished in the same command.",
+      "type": "string",
+      "enum": [
+        "completed",
+        "pending"
       ]
     },
     "FailureDecision": {
@@ -10010,7 +10128,8 @@ expression: rendered
         "all",
         "favorites",
         "recent",
-        "open_tabs"
+        "open_tabs",
+        "suggested"
       ]
     },
     "FolderSearchWindow": {
@@ -10146,6 +10265,212 @@ expression: rendered
         }
       }
     },
+    "FolderSuggestionContracts": {
+      "description": "Argument and outcome types kept on the public schema before commands return them.",
+      "type": "object",
+      "required": [
+        "clear_args",
+        "clear_outcome",
+        "exclusion_purge",
+        "forget_args",
+        "forget_outcome",
+        "observation",
+        "settings_transition"
+      ],
+      "properties": {
+        "clear_args": {
+          "$ref": "#/definitions/ClearSuggestionsArgs"
+        },
+        "clear_outcome": {
+          "$ref": "#/definitions/ClearSuggestionsOutcome"
+        },
+        "exclusion_purge": {
+          "$ref": "#/definitions/ExclusionPurgeOutcome"
+        },
+        "forget_args": {
+          "$ref": "#/definitions/ForgetSuggestionArgs"
+        },
+        "forget_outcome": {
+          "$ref": "#/definitions/ForgetSuggestionOutcome"
+        },
+        "observation": {
+          "$ref": "#/definitions/FolderSuggestionsWindow"
+        },
+        "settings_transition": {
+          "$ref": "#/definitions/SuggestionSettingsTransition"
+        }
+      }
+    },
+    "FolderSuggestionRecord": {
+      "description": "One suggestion row. `target` is the typed local destination.",
+      "type": "object",
+      "required": [
+        "display_path",
+        "id",
+        "last_visit",
+        "score",
+        "target",
+        "visits"
+      ],
+      "properties": {
+        "display_path": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "last_visit": {
+          "type": "string"
+        },
+        "score": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/definitions/FavoriteTarget"
+        },
+        "visits": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FolderSuggestionsStatus": {
+      "description": "Why the suggestions observation is empty or partial.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "enabled"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "disabled_by_setting"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "inactive_newer_version"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The corrupt file could not be backed up, so this process stays inactive.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "inactive_backup_failed"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "backup",
+            "kind"
+          ],
+          "properties": {
+            "backup": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "recovered_from_corruption"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "This workspace has no suggestions store attached.\n\nDistinct from a failed backup and from the setting being off. A headless or test workspace can answer the query without a store.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "not_attached"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FolderSuggestionsWindow": {
+      "description": "One page of folder suggestions, plus why the page looks the way it does.",
+      "type": "object",
+      "required": [
+        "epoch",
+        "more",
+        "records",
+        "status",
+        "total"
+      ],
+      "properties": {
+        "epoch": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FolderSuggestionRecord"
+          }
+        },
+        "status": {
+          "$ref": "#/definitions/FolderSuggestionsStatus"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
     "FolderTarget": {
       "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
       "type": "object",
@@ -10212,6 +10537,34 @@ expression: rendered
         "cancelled",
         "stale",
         "failed"
+      ]
+    },
+    "ForgetSuggestionArgs": {
+      "description": "`folders.forget_suggestion` arguments. `path` is the local folder identity.",
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "exclude": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "path": {
+          "$ref": "#/definitions/FavoriteTarget"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ForgetSuggestionOutcome": {
+      "description": "What Forget did. An unknown folder is not an error.",
+      "type": "string",
+      "enum": [
+        "forgotten",
+        "not_present",
+        "forgotten_and_excluded"
       ]
     },
     "GroupEntryOutcome": {
@@ -13009,6 +13362,35 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "One page of folder suggestions. Default window 50, maximum 200. Requires a live workspace. `len` above 200 is [`ApiErrorKind::WindowLenExceeded`].",
+          "type": "object",
+          "required": [
+            "FolderSuggestions"
+          ],
+          "properties": {
+            "FolderSuggestions": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Cached quick menu for the exact captured pane/tab route.",
           "type": "object",
           "required": [
@@ -14471,6 +14853,19 @@ expression: rendered
           "properties": {
             "FolderSearch": {
               "$ref": "#/definitions/FolderSearchWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::FolderSuggestions`].",
+          "type": "object",
+          "required": [
+            "FolderSuggestions"
+          ],
+          "properties": {
+            "FolderSuggestions": {
+              "$ref": "#/definitions/FolderSuggestionsWindow"
             }
           },
           "additionalProperties": false
@@ -16866,6 +17261,48 @@ expression: rendered
           "type": "string"
         }
       }
+    },
+    "SuggestionSettingsTransition": {
+      "description": "Turning suggestions off deletes the files, or names whatever remains.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "deleted"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "paths"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "remaining"
+              ]
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "TabHistory": {
       "description": "Bounded back/forward directory history for the active tab of the active pane — answers [`Query::TabHistory`].\n\nBoth stacks are oldest-first: `back.last()` / `forward.last()` are what `nav.history_back` / `nav.history_forward` would open next. Paths only — never directory listings (ADR-0002).",

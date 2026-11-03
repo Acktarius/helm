@@ -24,6 +24,7 @@ mod selection;
 mod session;
 mod session_store;
 mod settings;
+pub mod suggestions;
 mod view_shape;
 mod viewer;
 mod workspace;

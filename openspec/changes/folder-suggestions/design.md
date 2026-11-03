@@ -330,6 +330,30 @@ This trace is a measurement instrument, not product storage. Decision 4's "no vi
 3. Run the scripted gate and select H. Collect at least one opt-in trace of at least 14 days (the maintainer's own use) and evaluate it once. Record the verdict. On a pass, flip the default together with the gate file in one commit, so both tests pass.
 4. Rollback: set `folder_suggestions = false` (deletes data) or revert the default commit. Older binaries ignore the file, and the docs advise turning suggestions off before downgrading.
 
+**Resolved (user, 2026-11-03):** this change ships with the gate verdict `pending` and the compiled default false. It builds and verifies everything else, including the scripted gate and the H sweep, and makes the trace step runnable. Step 3's real-trace collection, its evaluation and the default flip move to a follow-up change, `folder-suggestions-default-on`, run after at least 14 days of tracing. The gate requirement itself is unchanged: the default can only become true through a recorded pass.
+
+## Reconciliation with 8b and order 9 (task 1.1, coordinator rulings 2026-11-03)
+
+Task 1.1 recorded the real contracts in `design/workspace-refresh/evidence/folder-suggestions/README.md`. Where they differ from the text above, these rulings bind:
+
+1. **Context is historical.** 8b's recents, id-keyed favorites (`favorite_store.rs`, with `hotlist_store.rs` as a shim) and the wall clock exist. 8b's requirements are in the main specs.
+2. **The visit.** There is no separate event. A successful visit is the `EnumerationPhase::Complete` promotion branch of `Workspace::record_successful_folder_visits` (queued by `note_folder_navigation`). Session restore and passive tab switches never queue one. F5 records durable visits from that same branch, gated by `visits.enabled` exactly like session recents. Promotion is lazy, so every durable flush path (debounced write, close and explicit flush) calls `record_successful_folder_visits` first; otherwise the last visit before exit would be lost.
+3. **The lock.** The cooperating-process lock is extracted from `favorite_store.rs` into a shared helper that both stores call; favorites keep their lock file and 500 ms wait unchanged. Suggestions use their own sibling, `folder-suggestions.toml.lock`, with Decision 7's 2 s bounded wait.
+4. **Path identity.** The stored identity is 8b's `FavoriteTarget::Local` path (segments that are `Text` or `Native`), serialized exactly as the favorites store serializes it. The `path = "…"` string in Decision 1's sketch is illustrative only; the example file follows the real encoding.
+5. **Command IDs.** The IDs are `folders.forget_suggestion` (`{ path, exclude? }`) and `folders.clear_suggestions`, in category Hotlist, following 8b's `folders.recent_clear`. They replace the `hotlist.*` IDs proposed in Decision 11.
+6. **API version.** The API version is additive v2: `helm-api` 0.2.0 plus the schema snapshot. There is no separate version constant to bump.
+7. **TUI.** The picker is `FavoritesPicker`. Order 9's "Record recent folders" Settings row is display-only. F5's own Settings rows (suggestion switch, include switches, exclusions, Clear) must be operable per the helm-tui delta. Whether the recent-folders row becomes operable is out of scope.
+8. **Settings.** `[navigation]` rejects unknown fields, so the four keys are added to that struct in 6.1. Until then, older builds reject a `settings.toml` that contains them; this is consistent with Decision 6's additive-field policy.
+
+## Gate parameters settled before ranking code (coordinator, 2026-11-03)
+
+Decisions 12 and 13 left six values unstated. They are fixed here, before any ranking code exists, and recorded in `folder-suggestions-gate.toml`. The choices reuse parameters already stated elsewhere, so they favour neither policy:
+
+- `context-switch`: sets A and B have 8 folders each, the same size as steady-working-set, with the same Zipf 1.1 popularity and 20% one-off noise.
+- `periodic`: the monthly folder is visited 3 times (as the weekly one is) on day 15 of each 30-day block, so on days 15 and 45.
+- `exploration-bursts`: the 4 burst days are 12, 27, 41 and 55, roughly evenly spread with none on the first or last days.
+- Trace final marker line: `{"v":1,"end":"limit"}`.
+
 ## Open Questions
 
 - If the gate fails mainly because of traversal pollution, should suggestions (not session recents) discount pass-through visits, meaning a folder left for its own child within the same tab? This is deferred because it matters only in the failure branch, and it would be a separately reviewed amendment.

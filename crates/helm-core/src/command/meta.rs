@@ -118,6 +118,9 @@ pub struct CommandMeta {
     /// back to Helm's own (command-registry spec, "The Properties command
     /// describes what it actually opens").
     pub description: Option<&'static str>,
+    /// Why the command cannot run. `None` means the catalog does not mark it
+    /// unavailable. The palette copies this onto the wire.
+    pub unavailable_reason: Option<&'static str>,
 }
 
 impl CommandMeta {
@@ -142,6 +145,7 @@ impl CommandMeta {
             binding_args_schema: None,
             default_binding,
             description: None,
+            unavailable_reason: None,
         }
     }
 
@@ -149,6 +153,13 @@ impl CommandMeta {
     #[must_use]
     pub fn with_description(mut self, description: &'static str) -> Self {
         self.description = Some(description);
+        self
+    }
+
+    /// Mark the command unavailable, with the reason a palette shows.
+    #[must_use]
+    pub fn with_unavailable_reason(mut self, reason: &'static str) -> Self {
+        self.unavailable_reason = Some(reason);
         self
     }
 

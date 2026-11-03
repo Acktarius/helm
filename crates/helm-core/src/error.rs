@@ -288,6 +288,10 @@ pub enum CoreError {
     /// `workspace: None` for those; every other query requires one.
     #[error("this query requires a live workspace, but none was provided")]
     NoWorkspace,
+    /// A suggestion command ran while no suggestions store is active.
+    /// Nothing was read or written.
+    #[error("folder suggestions store is inactive")]
+    SuggestionsStoreInactive,
     /// A job command or query arrived at a workspace with no operation engine
     /// attached.
     ///
@@ -1525,6 +1529,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("open a workspace first, or use a query that doesn't need one"),
         ),
+        CoreError::SuggestionsStoreInactive => (
+            Kind::SuggestionsStoreInactive,
+            None,
+            Some("folder suggestions are not available"),
+        ),
         CoreError::ListingTimeout => (
             Kind::ListingTimeout,
             None,
@@ -2180,6 +2189,7 @@ mod tests {
                 actual: 2,
             },
             CoreError::NoWorkspace,
+            CoreError::SuggestionsStoreInactive,
             CoreError::ListingTimeout,
             CoreError::SettingsSyntax("bad".into()),
             CoreError::SettingsUnsupportedVersion {

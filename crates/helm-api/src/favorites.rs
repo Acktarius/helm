@@ -651,6 +651,10 @@ pub enum FolderSearchSource {
     Favorites,
     Recent,
     OpenTabs,
+    // Learned folders. Consumers that do not style it render the row as an
+    // ordinary non-favorite folder. Nothing produces this value yet. A doc
+    // comment would split this variant out of the string enum in the schema.
+    Suggested,
 }
 
 /// Folder navigation or direct-match-only transfer destination suggestions.
