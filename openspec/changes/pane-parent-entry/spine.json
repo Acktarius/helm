@@ -18,7 +18,7 @@
       "writes": "Tab path (navigation), cursor position",
       "reads": "Window view index",
       "uiConsumer": "Desktop row Enter/double-click, TUI Enter",
-      "evidence": "parent_entry_view.rs activation/cursor/landing tests green (task 2.2); desktop + TUI acceptance PENDING (4.2)"
+      "evidence": "parent_entry_view.rs activation/cursor/landing tests (task 2.2); desktop native run design/workspace-refresh/evidence/pane-parent-entry/native-run-1/results.json (Enter, double-click, Backspace, landing on '..'); TUI parent_entry_tui_tests (task 3.5); e2e.json steps 3-4 green"
     },
     {
       "capability": "file-panel: the parent entry is never a target (selection, totals, file operations, drag, find)",
@@ -36,7 +36,7 @@
       "writes": "CLI stdout",
       "reads": "WindowResult rows and has_parent_entry",
       "uiConsumer": "Scripts / CLI users",
-      "evidence": "apps/helm-cli/tests/parent_entry_output.rs green (task 3.6 tdd-runs.jsonl); shifted CLI product-loop targets (workspace_navigation, workspace_file_ops, selection_product_loop, ...) PENDING re-run"
+      "evidence": "apps/helm-cli/tests/parent_entry_output.rs green (task 3.6); shifted CLI product-loop targets green in tier 3 (verify-runs.jsonl, scope group); e2e.json step 2 green"
     }
   ]
 }
