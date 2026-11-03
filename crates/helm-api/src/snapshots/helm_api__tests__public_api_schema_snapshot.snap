@@ -1,6 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 9849
+assertion_line: 9851
 expression: rendered
 ---
 {
@@ -9488,6 +9488,10 @@ expression: rendered
         "intent": {
           "type": "string"
         },
+        "offer_forget": {
+          "description": "The directory is gone and this row is Suggested but not a favorite. The caller may offer Forget. Helm does not forget on its own.",
+          "type": "boolean"
+        },
         "status": {
           "$ref": "#/definitions/FolderWorkStatus"
         },
@@ -10094,6 +10098,10 @@ expression: rendered
           "minimum": 0.0
         },
         "recent": {
+          "type": "boolean"
+        },
+        "suggested": {
+          "description": "Learned suggestion. Omitted when false so a result with no suggestions keeps the bytes it had before this field existed.",
           "type": "boolean"
         },
         "switch_tab": {

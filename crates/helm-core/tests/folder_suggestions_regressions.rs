@@ -23,6 +23,28 @@ fn record(id: &str, name: &str, path: &str) -> FavoriteRecord {
     )
 }
 
+/// One local volume at the fake root, so eligibility finds a cached volume.
+struct RootVolume;
+
+impl helm_platform::drives::DriveProbe for RootVolume {
+    fn probe(&self) -> helm_platform::drives::DriveSnapshot {
+        let root = if cfg!(windows) { "\\" } else { "/" };
+        helm_platform::drives::DriveSnapshot {
+            entries: vec![helm_platform::drives::DriveEntry {
+                root: std::path::PathBuf::from(root),
+                label: "root".into(),
+                kind: helm_platform::drives::VolumeKind::Local,
+                media: helm_platform::drives::MediaKind::Fixed,
+                access: helm_platform::drives::DriveAccess::Reachable,
+                total_bytes: None,
+                available_bytes: None,
+                smb_identity: None,
+            }],
+            errors: Vec::new(),
+        }
+    }
+}
+
 fn wait_until_listed(workspace: &Workspace, side: PaneSide) {
     let session = workspace
         .column(side)
@@ -78,19 +100,50 @@ fn suggested_appears_after_favorites_without_reordering_them() {
     );
     let mut mounts = MountTable::new();
     mounts.mount(VPath::root(), vfs);
-    let mut workspace = Workspace::new(
+    let mut workspace = Workspace::new_with_drives(
         mounts,
         VPath::parse("/fav-a").expect("left"),
         VPath::parse("/fav-b").expect("right"),
+        helm_platform::drives::DriveCache::new(Box::new(RootVolume)),
     )
     .expect("workspace");
+    workspace.drives().read();
     wait_until_listed(&workspace, PaneSide::Left);
     workspace
         .attach_hotlist_store(store)
         .expect("attach favorites");
+    // Since task 4.1 the store attaches through the public API (it did not
+    // exist when this regression was written); suggestions are turned on
+    // explicitly because the compiled default is off until the gate passes.
+    let roots = helm_core::suggestions::SuggestionRoots {
+        temp: vec![dir.path().join("no-temp")],
+        trash: Vec::new(),
+        data_dir: dir.path().join("no-data"),
+        home: dir.path().join("no-home"),
+    };
+    workspace
+        .attach_suggestions_store(
+            dir.path().join("folder-suggestions.toml"),
+            helm_core::suggestions::SuggestionsAttachOptions {
+                probe: helm_core::suggestions::FixedSuggestionsProbe::new(true, false, false),
+                day: Arc::new(helm_core::suggestions::FixedUtcDay(20_000)),
+                clock: Arc::new(helm_core::SystemClock),
+                trace: None,
+                roots,
+                background_tick: None,
+                timings: helm_core::suggestions::SuggestionTimings::default(),
+            },
+        )
+        .expect("attach suggestions");
     workspace
         .navigate(PaneSide::Left, VPath::parse("/projects").expect("visit"))
         .expect("visit /projects");
+    wait_until_listed(&workspace, PaneSide::Left);
+    // Leave /projects so it is not the invoking folder (Decision 10 omits the
+    // invoking folder from Suggested); navigating promotes the visit.
+    workspace
+        .navigate(PaneSide::Left, VPath::parse("/fav-a").expect("back"))
+        .expect("leave /projects");
     wait_until_listed(&workspace, PaneSide::Left);
 
     let page = workspace

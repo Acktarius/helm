@@ -11,6 +11,7 @@ use helm_api::{
 use super::{Tab, Workspace};
 use crate::error::Result;
 use crate::favorites::{favorite_local_target, favorite_target_display, limit};
+use crate::suggestions::{SuggestionPath, EMPTY_VIEW_SECTION_SIZE};
 
 const MAX_RECENT_FOLDERS: usize = 200;
 
@@ -73,6 +74,8 @@ struct Candidate {
     exact: Vec<String>,
     order: usize,
     favorite_order: Option<usize>,
+    /// Rank among live suggestions, best first. `None` when this folder is not suggested.
+    suggestion_rank: Option<u32>,
 }
 
 impl Candidate {
@@ -85,6 +88,7 @@ impl Candidate {
             fields: vec![name.to_lowercase(), path.to_lowercase()],
             order,
             favorite_order: None,
+            suggestion_rank: None,
             row: FolderSearchRow {
                 alias_token: None,
                 bindings: Vec::new(),
@@ -98,6 +102,7 @@ impl Candidate {
                 group: None,
                 quick_key: None,
                 recent: false,
+                suggested: false,
                 existing_tabs: Vec::new(),
                 switch_tab: None,
                 view: None,
@@ -222,8 +227,8 @@ impl Workspace {
         let visits = self.folder_state.visits();
         if visits.enabled {
             let mut recent_seen = displayed.clone();
-            if let Some(current) = current {
-                recent_seen.insert(current);
+            if let Some(current) = &current {
+                recent_seen.insert(current.clone());
             }
             let rows: Vec<_> = visits
                 .recent
@@ -244,6 +249,48 @@ impl Workspace {
                 .collect();
             if !rows.is_empty() {
                 sections.push(FolderQuickMenuSection::Recent { rows });
+            }
+        }
+        let (suggestions, _) = self.ranked_suggestion_records();
+        if !suggestions.is_empty() {
+            // Every favorite target, including any past the 12-row cap, is
+            // only ever a favorite (folder-navigation: no second appearance).
+            let mut taken = seen.clone();
+            if let Some(current) = current {
+                taken.insert(current);
+            }
+            for section in &sections {
+                let FolderQuickMenuSection::Recent { rows } = section else {
+                    continue;
+                };
+                for row in rows {
+                    taken.insert(row.target.clone());
+                }
+            }
+            let mut rows = Vec::new();
+            for record in &suggestions {
+                if rows.len() == EMPTY_VIEW_SECTION_SIZE {
+                    break;
+                }
+                let target = suggestion_target(&record.path);
+                if !taken.insert(target.clone()) {
+                    continue;
+                }
+                let availability = self.cached_folder_availability(&target);
+                rows.push(FolderQuickMenuRow {
+                    id: target_id("recent", &target),
+                    name: folder_label(&target),
+                    path: self.folder_target_display(&target).into(),
+                    target,
+                    favorite_id: None,
+                    source: FolderSearchSource::Suggested,
+                    quick_key: None,
+                    bindings: Vec::new(),
+                    availability,
+                });
+            }
+            if !rows.is_empty() {
+                sections.push(FolderQuickMenuSection::Suggested { rows });
             }
         }
         let favorites_total = seen.len() as u64;
@@ -362,6 +409,19 @@ impl Workspace {
                 target,
                 origin,
             });
+        }
+    }
+
+    /// Drop one folder from session recents and from visits still waiting to
+    /// be promoted, so a forgotten suggestion cannot reappear on the next
+    /// successful navigation.
+    pub(super) fn forget_recent_folder(&self, target: &FavoriteTarget) {
+        let mut visits = self.folder_state.visits();
+        let before = visits.recent.len();
+        visits.recent.retain(|saved| saved != target);
+        visits.pending.retain(|pending| pending.target != *target);
+        if visits.recent.len() != before {
+            visits.revision = visits.revision.wrapping_add(1);
         }
     }
 
@@ -553,6 +613,32 @@ impl Workspace {
             });
             candidates[index].row.recent = true;
         }
+        let (suggestions, suggestion_today) = if destination {
+            (Vec::new(), 0)
+        } else {
+            self.ranked_suggestion_records()
+        };
+        let invoking = if destination {
+            None
+        } else {
+            self.cached_folder_target(self.column(self.active_side()).active())
+        };
+        for (rank, record) in suggestions.iter().enumerate() {
+            let target = suggestion_target(&record.path);
+            let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+            let index = *identities.entry(target.clone()).or_insert_with(|| {
+                let index = candidates.len();
+                candidates.push(Candidate::new(
+                    target_id("recent", &target),
+                    folder_label(&target),
+                    target.clone(),
+                    usize::MAX,
+                ));
+                index
+            });
+            candidates[index].row.suggested = true;
+            candidates[index].suggestion_rank = Some(rank);
+        }
         let mut tabs = Vec::new();
         for side in [PaneSide::Left, PaneSide::Right]
             .into_iter()
@@ -637,6 +723,16 @@ impl Workspace {
             existing.route_generation.hash(&mut hash);
             (existing.pane as u8).hash(&mut hash);
         }
+        // An empty snapshot hashes nothing, so disabled, inactive, and empty
+        // stores keep the revision bytes the query had without suggestions.
+        if !suggestions.is_empty() {
+            for record in &suggestions {
+                suggestion_target(&record.path).hash(&mut hash);
+                record.visits.to_bits().hash(&mut hash);
+                record.last_visit.hash(&mut hash);
+            }
+            suggestion_today.hash(&mut hash);
+        }
         let revision = format!("folders:{:016x}", hash.finish());
         if query
             .expected_revision
@@ -645,6 +741,8 @@ impl Workspace {
         {
             return Err(crate::FavoriteError::Conflict.into());
         }
+        // The empty-All Suggested band; empty for every other query.
+        let mut suggested_kept = HashSet::new();
         if query.source == FolderSearchSource::OpenTabs {
             candidates = tabs
                 .into_iter()
@@ -664,28 +762,24 @@ impl Workspace {
                     candidate.favorite_order = source.favorite_order;
                     candidate.row.group = source.row.group.clone();
                     candidate.row.recent = source.row.recent;
+                    candidate.row.suggested = source.row.suggested;
+                    candidate.suggestion_rank = source.suggestion_rank;
                     candidate.row.existing_tabs = vec![tab.clone()];
                     candidate.row.switch_tab = Some(tab);
                     Some(candidate)
                 })
                 .collect();
         } else {
-            let mut extra_recent = 0;
+            suggested_kept = empty_suggested_section(&candidates, invoking.as_ref());
+            let recent_kept = empty_recent_section(&candidates, &recent, &suggested_kept);
             candidates.retain(|candidate| match query.source {
                 FolderSearchSource::Favorites => candidate.row.favorite_id.is_some(),
                 FolderSearchSource::Recent => candidate.row.recent,
-                // Suggested is not produced yet. The filter stays empty
-                // instead of listing every folder as if it were All.
-                FolderSearchSource::Suggested => false,
+                FolderSearchSource::Suggested => candidate.suggestion_rank.is_some(),
                 FolderSearchSource::All if query.text.trim().is_empty() => {
-                    if candidate.row.favorite_id.is_some() {
-                        true
-                    } else if candidate.row.recent && extra_recent < 5 {
-                        extra_recent += 1;
-                        true
-                    } else {
-                        false
-                    }
+                    candidate.row.favorite_id.is_some()
+                        || suggested_kept.contains(&candidate.row.target)
+                        || recent_kept.contains(&candidate.row.target)
                 }
                 _ => true,
             });
@@ -729,9 +823,37 @@ impl Workspace {
             .into_iter()
             .filter_map(|candidate| {
                 let rank = rank(&candidate.fields, &candidate.exact)?;
+                let suggested_source = query.source == FolderSearchSource::Suggested;
                 let favorite = candidate.row.favorite_id.is_some()
-                    && !(words.is_empty() && query.source == FolderSearchSource::Recent);
-                let order = if query.source == FolderSearchSource::Recent {
+                    && !(words.is_empty()
+                        && matches!(
+                            query.source,
+                            FolderSearchSource::Recent | FolderSearchSource::Suggested
+                        ));
+                // Match class and favorite status stay ahead of this key
+                // (Decision 10). Favorites keep saved order.
+                // - Empty All: only the Suggested band orders by rank; the
+                //   recent band after it keeps 8b's visit order, even for a
+                //   recent that is also a lower-ranked suggestion.
+                // - Empty Recent filter: visit order.
+                // - Any search (and the Suggested filter): non-favorites with
+                //   a live rank precede those without, then visit order.
+                let empty_all = words.is_empty() && query.source == FolderSearchSource::All;
+                let empty_recent = words.is_empty() && query.source == FolderSearchSource::Recent;
+                let in_suggested_band = empty_all && suggested_kept.contains(&candidate.row.target);
+                let suggestion_key = if favorite || empty_recent {
+                    0
+                } else if empty_all && !in_suggested_band {
+                    u32::MAX
+                } else {
+                    candidate.suggestion_rank.unwrap_or(u32::MAX)
+                };
+                let order = if suggested_source {
+                    usize::try_from(candidate.suggestion_rank.unwrap_or(u32::MAX))
+                        .unwrap_or(usize::MAX)
+                } else if query.source == FolderSearchSource::Recent
+                    || (empty_all && !favorite && !in_suggested_band)
+                {
                     recent
                         .iter()
                         .position(|target| *target == candidate.row.target)
@@ -742,13 +864,14 @@ impl Workspace {
                 Some((
                     rank,
                     !favorite,
+                    suggestion_key,
                     order,
                     candidate.row,
                     candidate.favorite_order,
                 ))
             })
             .collect();
-        ranked.sort_by(|a, b| (a.0, a.1, a.2, &a.3.id).cmp(&(b.0, b.1, b.2, &b.3.id)));
+        ranked.sort_by(|a, b| (a.0, a.1, a.2, a.3, &a.4.id).cmp(&(b.0, b.1, b.2, b.3, &b.4.id)));
         let total = ranked.len() as u64;
         // Ranking/search enrichment still sees all duplicate aliases and paths.
         // Only emitted rows (or the single requested resolution) project the
@@ -775,15 +898,15 @@ impl Workspace {
         let resolved = result_id.and_then(|id| {
             ranked
                 .iter()
-                .find(|row| row.3.id == id)
-                .map(|row| project(row.3.clone(), row.4))
+                .find(|row| row.4.id == id)
+                .map(|row| project(row.4.clone(), row.5))
         });
         let rows: Vec<_> = ranked
             .into_iter()
             .skip(usize::try_from(query.offset).unwrap_or(usize::MAX))
             .take(query.len as usize)
             .map(|ranked| {
-                let mut row = project(ranked.3, ranked.4);
+                let mut row = project(ranked.4, ranked.5);
                 row.availability = self.cached_folder_availability(&row.target);
                 if destination {
                     row.destination = Some(self.cached_transfer_destination(&row.target));
@@ -885,6 +1008,59 @@ pub(super) fn validate_search_args(query: &FolderSearchArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn suggestion_target(path: &SuggestionPath) -> FavoriteTarget {
+    let SuggestionPath::Local { segments } = path;
+    FavoriteTarget::Local {
+        segments: segments.clone(),
+    }
+}
+
+/// Top non-favorite suggestions for an empty All view, other than the invoking folder.
+fn empty_suggested_section(
+    candidates: &[Candidate],
+    invoking: Option<&FavoriteTarget>,
+) -> HashSet<FavoriteTarget> {
+    let mut eligible: Vec<&Candidate> = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.suggestion_rank.is_some()
+                && candidate.row.favorite_id.is_none()
+                && invoking != Some(&candidate.row.target)
+        })
+        .collect();
+    eligible.sort_by_key(|candidate| candidate.suggestion_rank.unwrap_or(u32::MAX));
+    eligible
+        .into_iter()
+        .take(EMPTY_VIEW_SECTION_SIZE)
+        .map(|candidate| candidate.row.target.clone())
+        .collect()
+}
+
+/// Session recents that are not already a favorite or a Suggested row.
+fn empty_recent_section(
+    candidates: &[Candidate],
+    recent: &VecDeque<FavoriteTarget>,
+    suggested_kept: &HashSet<FavoriteTarget>,
+) -> HashSet<FavoriteTarget> {
+    let mut kept = HashSet::new();
+    for target in recent {
+        if kept.len() == EMPTY_VIEW_SECTION_SIZE {
+            break;
+        }
+        if suggested_kept.contains(target) {
+            continue;
+        }
+        let favorite = candidates.iter().any(|candidate| {
+            candidate.row.target == *target && candidate.row.favorite_id.is_some()
+        });
+        if favorite {
+            continue;
+        }
+        kept.insert(target.clone());
+    }
+    kept
 }
 
 fn target_id(prefix: &str, target: &FavoriteTarget) -> String {

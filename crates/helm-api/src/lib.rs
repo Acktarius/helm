@@ -7769,6 +7769,7 @@ mod tests {
                 tab: None,
                 error: None,
                 connection_attempt: None,
+                offer_forget: false,
             }),
             query_result_pair_open: QueryResult::PairOpen(PairOpenResult {
                 id: "favorite-projects".into(),
@@ -7917,6 +7918,7 @@ mod tests {
                     group: Some("Work".into()),
                     quick_key: Some(1),
                     recent: true,
+                    suggested: false,
                     existing_tabs: vec![FolderExistingTab {
                         pane: PaneSide::Left,
                         tab: TabId::new(1),

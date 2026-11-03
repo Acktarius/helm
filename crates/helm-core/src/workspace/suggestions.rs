@@ -15,6 +15,7 @@
 //! that queue is drained.
 
 use std::collections::VecDeque;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak};
@@ -25,9 +26,10 @@ use helm_vfs::ProviderKind;
 
 use super::Workspace;
 use crate::suggestions::{
-    classify_visit, compile_exclusions, format_trace_day, CompiledRoots, ExclusionMatcher,
-    PollAction, SuggestionPath, SuggestionSettingsProbe, SuggestionStoreError, SuggestionWriter,
-    SuggestionsAttachOptions, TraceLog, UtcDaySource, VisitOrigin, WriterParts, RECORD_CAP,
+    classify_visit, cmp_rank, compile_exclusions, format_trace_day, CompiledRoots,
+    ExclusionMatcher, PollAction, SuggestionPath, SuggestionSettingsProbe, SuggestionStoreError,
+    SuggestionWriter, SuggestionsAttachOptions, TraceLog, UtcDaySource, VisitOrigin, VisitRecord,
+    WriterParts, RECORD_CAP,
 };
 
 struct SharedProbe(Arc<dyn SuggestionSettingsProbe>);
@@ -77,6 +79,9 @@ struct QueuedVisit {
 
 pub(crate) struct SuggestionsState {
     inner: Mutex<Option<SuggestionsInner>>,
+    /// Ranked records for the folder query. The query clones this `Arc` and
+    /// never takes `inner`, so a timer blocked on the file lock cannot stall it.
+    published: Mutex<Arc<[VisitRecord]>>,
     class: RwLock<Option<Arc<ClassInputs>>>,
     queue: Mutex<VecDeque<QueuedVisit>>,
     generation: AtomicU64,
@@ -89,6 +94,7 @@ pub(crate) struct SuggestionsState {
 pub(crate) fn empty_suggestions_state() -> Arc<SuggestionsState> {
     Arc::new(SuggestionsState {
         inner: Mutex::new(None),
+        published: Mutex::new(Arc::from(Vec::<VisitRecord>::new())),
         class: RwLock::new(None),
         queue: Mutex::new(VecDeque::new()),
         generation: AtomicU64::new(0),
@@ -256,6 +262,69 @@ impl Workspace {
         accept_learned_visit(&self.suggestions, visit);
     }
 
+    /// Remove one folder from the suggestion store and from session recents.
+    ///
+    /// `exclude` asks the writer for a pattern. Saving that pattern is the
+    /// caller's settings write. A writer error leaves session recents in place.
+    pub fn forget_suggestion(
+        &mut self,
+        target: &FavoriteTarget,
+        exclude: bool,
+        current_exclusions: &[String],
+    ) -> Result<crate::suggestions::ForgetReport, SuggestionStoreError> {
+        let FavoriteTarget::Local { segments } = target else {
+            return Err(SuggestionStoreError::InvalidPath);
+        };
+        let path = SuggestionPath::Local {
+            segments: segments.clone(),
+        };
+        let report = {
+            let mut held = lock_and_drain(&self.suggestions);
+            let Some(inner) = held.as_mut() else {
+                return Err(SuggestionStoreError::Inactive);
+            };
+            inner.writer.forget(&path, exclude, current_exclusions)?
+        };
+        self.forget_recent_folder(target);
+        Ok(report)
+    }
+
+    /// A missing directory offers Forget only for a Suggested row that is not
+    /// also a saved favorite. Reads the published snapshot, not the writer.
+    pub(super) fn suggestion_offers_forget(&self, target: &FavoriteTarget) -> bool {
+        let FavoriteTarget::Local { segments } = target else {
+            return false;
+        };
+        if self.folder_is_favorite(target) {
+            return false;
+        }
+        let path = SuggestionPath::Local {
+            segments: segments.clone(),
+        };
+        let records = Arc::clone(&*lock_mutex(&self.suggestions.published));
+        records.iter().any(|record| record.path == path)
+    }
+
+    /// Suggestions the folder query can score without taking the writer mutex.
+    ///
+    /// The snapshot is an `Arc` replaced whenever the live list changes. The
+    /// query clones that `Arc` under `published` only, then scores outside the
+    /// lock. Today is the attach calendar, also outside the writer. An empty
+    /// snapshot returns today `0` and no records, so a disabled or inactive
+    /// store adds nothing for the query to hash.
+    pub(super) fn ranked_suggestion_records(&self) -> (Vec<VisitRecord>, i64) {
+        let records = Arc::clone(&*lock_mutex(&self.suggestions.published));
+        if records.is_empty() {
+            return (Vec::new(), 0);
+        }
+        let today = class_inputs(&self.suggestions)
+            .map(|class| class.day.utc_day())
+            .unwrap_or(0);
+        let mut ranked = records.to_vec();
+        ranked.sort_by(|left, right| cmp_rank(left, right, today));
+        (ranked, today)
+    }
+
     /// `true` while the suggestions thread has not exited.
     #[doc(hidden)]
     pub fn suggestions_timer_alive_for_test(&self) -> Option<Arc<AtomicBool>> {
@@ -267,13 +336,20 @@ impl Workspace {
     #[doc(hidden)]
     pub fn suggestions_lock_busy_for_test(&self) -> bool {
         match self.suggestions.inner.try_lock() {
-            Ok(mut guard) => {
-                drain_queue(&self.suggestions.queue, &mut guard);
+            Ok(guard) => {
+                let mut held = HeldSuggestions {
+                    state: &self.suggestions,
+                    guard,
+                };
+                drain_queue(&self.suggestions.queue, &mut held);
                 false
             }
             Err(TryLockError::Poisoned(poisoned)) => {
-                let mut guard = poisoned.into_inner();
-                drain_queue(&self.suggestions.queue, &mut guard);
+                let mut held = HeldSuggestions {
+                    state: &self.suggestions,
+                    guard: poisoned.into_inner(),
+                };
+                drain_queue(&self.suggestions.queue, &mut held);
                 false
             }
             Err(TryLockError::WouldBlock) => true,
@@ -411,13 +487,13 @@ where
             .unwrap_or_else(PoisonError::into_inner);
         *slot = Some(class);
     }
-    let mut guard = lock_mutex(&ws.suggestions.inner);
-    *guard = Some(SuggestionsInner {
+    let mut held = hold_writer(&ws.suggestions);
+    *held.guard = Some(SuggestionsInner {
         writer,
         trace: trace.map(crate::suggestions::TraceSink::into_log),
         generation,
     });
-    drain_queue(&ws.suggestions.queue, &mut guard);
+    drain_queue(&ws.suggestions.queue, &mut held);
     Ok((generation, background_tick))
 }
 
@@ -459,13 +535,13 @@ fn suggestions_timer_loop(weak: Weak<SuggestionsState>, generation: u64, tick: D
 }
 
 fn timer_tick(state: &SuggestionsState, generation: u64, tick: Duration) -> Option<Duration> {
-    let mut guard = lock_mutex(&state.inner);
-    if guard.as_ref()?.generation != generation {
+    let mut held = hold_writer(state);
+    if held.as_ref()?.generation != generation {
         return None;
     }
-    drain_queue(&state.queue, &mut guard);
+    drain_queue(&state.queue, &mut held);
     let wake_at = {
-        let inner = guard.as_mut()?;
+        let inner = held.as_mut()?;
         if inner.generation != generation {
             return None;
         }
@@ -475,7 +551,7 @@ fn timer_tick(state: &SuggestionsState, generation: u64, tick: Duration) -> Opti
         }
         report.wake_at
     };
-    drain_queue(&state.queue, &mut guard);
+    drain_queue(&state.queue, &mut held);
     Some(tick_sleep(wake_at, tick))
 }
 
@@ -504,14 +580,19 @@ fn nonzero_tick(tick: Duration) -> Duration {
 }
 
 fn accept_learned_visit(state: &SuggestionsState, visit: QueuedVisit) {
-    match state.inner.try_lock() {
-        Ok(mut guard) => accept_locked(&state.queue, &mut guard, visit),
-        Err(TryLockError::Poisoned(poisoned)) => {
-            let mut guard = poisoned.into_inner();
-            accept_locked(&state.queue, &mut guard, visit);
-        }
-        Err(TryLockError::WouldBlock) => enqueue_visit(state, visit),
-    }
+    let held = match state.inner.try_lock() {
+        Ok(guard) => Some(HeldSuggestions { state, guard }),
+        Err(TryLockError::Poisoned(poisoned)) => Some(HeldSuggestions {
+            state,
+            guard: poisoned.into_inner(),
+        }),
+        Err(TryLockError::WouldBlock) => None,
+    };
+    let Some(mut held) = held else {
+        enqueue_visit(state, visit);
+        return;
+    };
+    accept_locked(&state.queue, &mut held, visit);
 }
 
 fn accept_locked(
@@ -569,24 +650,66 @@ fn class_inputs(state: &SuggestionsState) -> Option<Arc<ClassInputs>> {
     slot.as_ref().map(Arc::clone)
 }
 
-fn lock_and_drain(state: &SuggestionsState) -> MutexGuard<'_, Option<SuggestionsInner>> {
-    let mut guard = lock_mutex(&state.inner);
-    drain_queue(&state.queue, &mut guard);
-    guard
+/// Holds the writer mutex and publishes the live list when dropped.
+///
+/// The folder query never takes this mutex. It reads [`SuggestionsState::published`].
+struct HeldSuggestions<'a> {
+    state: &'a SuggestionsState,
+    guard: MutexGuard<'a, Option<SuggestionsInner>>,
+}
+
+impl Drop for HeldSuggestions<'_> {
+    fn drop(&mut self) {
+        publish_suggestions(self.state, &self.guard);
+    }
+}
+
+impl<'a> Deref for HeldSuggestions<'a> {
+    type Target = MutexGuard<'a, Option<SuggestionsInner>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl<'a> DerefMut for HeldSuggestions<'a> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+fn hold_writer(state: &SuggestionsState) -> HeldSuggestions<'_> {
+    HeldSuggestions {
+        state,
+        guard: lock_mutex(&state.inner),
+    }
+}
+
+fn publish_suggestions(state: &SuggestionsState, guard: &MutexGuard<'_, Option<SuggestionsInner>>) {
+    let snapshot: Arc<[VisitRecord]> = match guard.as_ref() {
+        Some(inner) => Arc::from(inner.writer.records().to_vec()),
+        None => Arc::from(Vec::new()),
+    };
+    *lock_mutex(&state.published) = snapshot;
+}
+
+fn lock_and_drain(state: &SuggestionsState) -> HeldSuggestions<'_> {
+    let mut held = hold_writer(state);
+    drain_queue(&state.queue, &mut held);
+    held
 }
 
 /// [`lock_and_drain`] without waiting: `None` while another holder (the
 /// timer) has the writer mutex.
-fn try_lock_and_drain(
-    state: &SuggestionsState,
-) -> Option<MutexGuard<'_, Option<SuggestionsInner>>> {
-    let mut guard = match state.inner.try_lock() {
+fn try_lock_and_drain(state: &SuggestionsState) -> Option<HeldSuggestions<'_>> {
+    let guard = match state.inner.try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         Err(TryLockError::WouldBlock) => return None,
     };
-    drain_queue(&state.queue, &mut guard);
-    Some(guard)
+    let mut held = HeldSuggestions { state, guard };
+    drain_queue(&state.queue, &mut held);
+    Some(held)
 }
 
 fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

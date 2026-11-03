@@ -32,11 +32,11 @@
     {
       "capability": "folder-navigation: Suggested source — empty-All section (<=5, between favorites and recents), Suggested filter paging, non-favorite search tie-break, bounded window",
       "library": "crates/helm-core/src/workspace/folders.rs folder query",
-      "runtimeOwner": "Workspace::folder_search behind the folder query; Query::FolderSuggestions",
-      "writes": "folder query results with source Suggested and badge",
+      "runtimeOwner": "Workspace::folder_search / cached_folder_search (empty-All Suggested band, Suggested filter, search tie-break); Workspace::folder_quick_menu Suggested section; published Arc snapshot SuggestionsState.published (no writer mutex on query)",
+      "writes": "FolderSearchRow.suggested badge, FolderQuickMenuSection::Suggested rows, FolderOpenResult.offer_forget",
       "reads": "in-memory suggestion records",
       "uiConsumer": "Desktop Favorites & folders picker, TUI FavoritesPicker, helm-cli workspace query",
-      "evidence": "pending — tasks 5.1, 5.2, 9.2, 10.1"
+      "evidence": "crates/helm-core/tests/folder_suggestions_query.rs (tasks 5.1, 5.2 incl. byte-equality and review_ ordering tests), folder_suggestions_regressions.rs (task 1.2 green); group-05 APPROVED round 2; pending — 9.2 desktop, 10.1 TUI"
     },
     {
       "capability": "folder-suggestions: Forget / Never suggest / Clear all / settings transition (delete on off, purge on new exclusions)",

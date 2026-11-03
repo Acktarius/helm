@@ -186,6 +186,7 @@ fn opened(
         tab,
         error: error.map(Into::into),
         connection_attempt: None,
+        offer_forget: false,
     }
 }
 
@@ -1659,6 +1660,7 @@ impl Workspace {
                     Finished::Open { result, .. },
                 ) => {
                     let capture = target_capture(&args).clone();
+                    let opened_target = favorite_local_target(&target);
                     let placeholder = self.folder_work.placeholders.get(&args.intent).copied();
                     let preset = self.folder_work.presets.get(&args.intent).cloned();
                     // After the worker's configured defaults, before install.
@@ -1732,7 +1734,16 @@ impl Workspace {
                             None,
                             Some(CoreError::FolderTargetStale),
                         ),
-                        Err(error) => opened(&args, FolderWorkStatus::Failed, None, Some(error)),
+                        Err(error) => {
+                            let offer_forget = matches!(
+                                error,
+                                CoreError::Vfs(helm_vfs::VfsError::NotFound { .. })
+                            ) && self.suggestion_offers_forget(&opened_target);
+                            let mut response =
+                                opened(&args, FolderWorkStatus::Failed, None, Some(error));
+                            response.offer_forget = offer_forget;
+                            response
+                        }
                     };
                     response.connection_attempt = attempt;
                     self.retain_folder_open(args, response, error);

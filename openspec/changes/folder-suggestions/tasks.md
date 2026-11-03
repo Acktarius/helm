@@ -46,8 +46,8 @@
 
 ## 5. Integrate Suggested into the folder query
 
-- [ ] 5.1 Add the Suggested source, the empty-All section (at most 5, excluding favorite targets and the invoking folder, between favorites and recents), the paged Suggested filter, the caller-bounded window and typed-target deduplication with a badge. Verify with core query tests for order and bounds. A regression must show the disabled, inactive and empty modes byte-equal to 8b's output, with no provider calls.
-- [ ] 5.2 Add the non-favorite search tie-break by suggestion rank after match class and favorite status. Make Forget remove the folder from session recents, make pick-only record no visit, and offer Forget on a missing-folder activation failure. Verify with ranking tests (`src` ties, match class dominance), a pick-only state-unchanged test, and a failure-recovery test.
+- [x] 5.1 Add the Suggested source, the empty-All section (at most 5, excluding favorite targets and the invoking folder, between favorites and recents), the paged Suggested filter, the caller-bounded window and typed-target deduplication with a badge. Verify with core query tests for order and bounds. A regression must show the disabled, inactive and empty modes byte-equal to 8b's output, with no provider calls.
+- [x] 5.2 Add the non-favorite search tie-break by suggestion rank after match class and favorite status. Make Forget remove the folder from session recents, make pick-only record no visit, and offer Forget on a missing-folder activation failure. Verify with ranking tests (`src` ties, match class dominance), a pick-only state-unchanged test, and a failure-recovery test.
 
 ## 6. Expose the API, commands and settings
 
