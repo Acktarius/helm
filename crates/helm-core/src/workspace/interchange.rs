@@ -802,6 +802,17 @@ impl Workspace {
             let shape = crate::view_shape::ViewShape {
                 has_parent: tab.file()?.has_parent(),
             };
+            // `to_content` is None for the parent slot. That is an address of
+            // the parent row, not an omitted index, so it must not fall
+            // through to the cursor's file. A marked set never consults the
+            // fallback.
+            if tab.file()?.selection().is_empty() {
+                if let Some(index) = fallback_index {
+                    if shape.to_content(index).is_none() {
+                        return Err(CoreError::NothingChosen);
+                    }
+                }
+            }
             let fallback_index = fallback_index.and_then(|index| shape.to_content(index));
             let ids: Vec<_> = if !tab.file()?.selection().is_empty() {
                 tab.file()?.selection().iter().copied().collect()

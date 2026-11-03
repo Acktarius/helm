@@ -287,6 +287,28 @@ impl Workspace {
                     .is_some_and(|index| shape.to_content(index).is_none())
         };
         if on_parent_slot {
+            // Same generation and source checks as `resolve_context_row`,
+            // before any cursor or mark change. The parent has no id, so
+            // the content resolver cannot run them for this slot.
+            let file = self.active_tab().file()?;
+            if let Some(expected) = args.generation {
+                let actual = file.session().generation();
+                if expected != actual {
+                    return Err(CoreError::CursorGenerationMismatch { expected, actual });
+                }
+            }
+            if let Some(expected) = args.source_id {
+                let actual = file.session().source_id();
+                if expected == 0 || expected != actual {
+                    return Err(CoreError::ContextScopeStale);
+                }
+            }
+            if args.index.is_none() {
+                let (_, cursor_epoch) = file.cursor_with_epoch();
+                if cursor_epoch != file.session().enumeration_epoch() {
+                    return Err(CoreError::NothingChosen);
+                }
+            }
             self.clear_keyboard_range_session();
             let side = self.active_side();
             let tab = self.column_mut(side).active_mut();
@@ -557,7 +579,10 @@ impl Workspace {
         let continuing = existing.filter(|session| {
             session.additive == additive
                 && session.epoch == view.epoch
-                && view.view_ids.contains(&session.anchor)
+                && match session.anchor {
+                    super::tab::KeyboardRangeAnchor::Parent => shape.has_parent,
+                    super::tab::KeyboardRangeAnchor::Entry(id) => view.view_ids.contains(&id),
+                }
         });
         let target_index = match target {
             KeyboardRangeTarget::Relative(delta) => match current {
@@ -574,12 +599,15 @@ impl Workspace {
             KeyboardRangeTarget::Last => total - 1,
         };
         let anchor_view = match &continuing {
-            Some(session) => view
-                .view_ids
-                .iter()
-                .position(|&id| id == session.anchor)
-                .map(|content| shape.to_view(content as u64))
-                .unwrap_or(current.unwrap_or(first_content)),
+            Some(session) => match session.anchor {
+                super::tab::KeyboardRangeAnchor::Parent => 0,
+                super::tab::KeyboardRangeAnchor::Entry(id) => view
+                    .view_ids
+                    .iter()
+                    .position(|&visible| visible == id)
+                    .map(|content| shape.to_view(content as u64))
+                    .unwrap_or(current.unwrap_or(first_content)),
+            },
             None => current.unwrap_or(first_content),
         };
         let start = anchor_view.min(target_index);
@@ -594,10 +622,16 @@ impl Workspace {
             })
             .map(|(_, id)| *id)
             .collect();
-        let anchor_id = shape
-            .to_content(anchor_view)
-            .and_then(|content| view.view_ids.get(content as usize).copied())
-            .or_else(|| range.iter().copied().next());
+        // The parent slot is the anchor itself. Substituting any id from
+        // `range` would pin the next key to an arbitrary content row.
+        let anchor = if shape.has_parent && anchor_view == 0 {
+            Some(super::tab::KeyboardRangeAnchor::Parent)
+        } else {
+            shape
+                .to_content(anchor_view)
+                .and_then(|content| view.view_ids.get(content as usize).copied())
+                .map(super::tab::KeyboardRangeAnchor::Entry)
+        };
         let visible: std::collections::HashSet<_> = view.view_ids.iter().copied().collect();
 
         let side = self.active_side();
@@ -611,7 +645,7 @@ impl Workspace {
                 } else {
                     std::collections::HashSet::new()
                 };
-                if let Some(anchor) = anchor_id {
+                if let Some(anchor) = anchor {
                     tab.file_mut()?
                         .set_keyboard_range(super::tab::KeyboardRangeSession {
                             anchor,

@@ -620,11 +620,21 @@ pub(crate) struct FindViewState {
     pub cursor: usize,
 }
 
+/// Where a keyboard range is anchored.
+///
+/// The parent slot has no [`EntryId`]. A content id stored in its place would
+/// make the next Shift key rebuild the span from whichever row that id names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyboardRangeAnchor {
+    Parent,
+    Entry(EntryId),
+}
+
 /// Persistent keyboard range gesture: the original anchor identity plus the
 /// selection captured before the first Shift/Ctrl+Shift step of this session.
 #[derive(Debug, Clone)]
 pub(super) struct KeyboardRangeSession {
-    pub(super) anchor: EntryId,
+    pub(super) anchor: KeyboardRangeAnchor,
     pub(super) epoch: u64,
     pub(super) additive: bool,
     pub(super) baseline: HashSet<EntryId>,
@@ -1169,8 +1179,12 @@ impl FileTab {
         self.query_window_with_ids(offset, len, None).0
     }
 
-    /// [`Self::query_window`] plus the [`EntryId`] each returned row belongs
-    /// to, from the same single lock hold.
+    /// [`Self::query_window`] plus the id each returned row belongs to, from
+    /// the same single lock hold.
+    ///
+    /// `ids[i]` names `rows[i]`. The parent slot has no [`EntryId`], so its
+    /// entry is `None`. A zip of the two therefore cannot attach a content
+    /// id to `..`.
     ///
     /// The workspace passes its Cut offer's captured epoch and slot stamps.
     /// The session validates them while reading the window under the table
@@ -1179,18 +1193,18 @@ impl FileTab {
     ///
     /// `pending_cut` empty means "no offer for this tab" — every caller but
     /// the panel poll passes exactly that.
-    pub(super) fn query_window_with_ids(
+    pub fn query_window_with_ids(
         &self,
         offset: u64,
         len: u32,
         pending_cut: Option<(u64, &std::collections::HashMap<EntryId, u64>)>,
-    ) -> (WindowResult, Vec<EntryId>) {
+    ) -> (WindowResult, Vec<Option<EntryId>>) {
         let pending_cut = pending_cut.filter(|(epoch, _)| *epoch == self.enumeration_epoch);
         let shape = ViewShape {
             has_parent: self.has_parent,
         };
         let (content_offset, content_len, lead) = shape.content_window(offset, len);
-        let (mut window, ids) =
+        let (mut window, content_ids) =
             self.session
                 .query_window_with_ids(content_offset, content_len, pending_cut);
         // Same rule as [`Self::cursor_view_index`]: between a rescan and the
@@ -1199,12 +1213,14 @@ impl FileTab {
         // Cut offer's rows are both id sets carried across that boundary, so
         // one check gates both: they go blank together or neither does.
         let fresh = self.enumeration_epoch == self.session.enumeration_epoch();
-        for (row, id) in window.rows.iter_mut().zip(ids.iter()) {
+        for (row, id) in window.rows.iter_mut().zip(content_ids.iter()) {
             row.selected = fresh && self.selection.contains(id);
             row.pending_cut &= fresh;
         }
+        let mut ids: Vec<Option<EntryId>> = content_ids.into_iter().map(Some).collect();
         if lead {
             window.rows.insert(0, parent_row());
+            ids.insert(0, None);
         }
         // Describes the view, not this slice: a page that starts at the
         // first content row still reports the parent entry.

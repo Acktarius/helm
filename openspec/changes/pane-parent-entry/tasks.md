@@ -15,10 +15,10 @@
 ## 3. Wire and pane
 
 - [x] 3.1 Add the `Row` flag, regenerate the frontend API, and record the schema snapshot bump through the existing guard.
-- [ ] 3.2 Render the entry in `FilePanel` with the up-arrow glyph, `..`, empty Ext/Size/Modified and no checkbox, identified by the flag and never by name.
+- [x] 3.2 Render the entry in `FilePanel` with the up-arrow glyph, `..`, empty Ext/Size/Modified and no checkbox, identified by the flag and never by name.
 - [ ] 3.3 Activate it through the existing gateway to the same operation `nav.parent` performs — no second way to navigate up — and let the cursor rest on it so keyboard navigation reaches it.
-- [ ] 3.4 Make the footer's item count and selected-size totals exclude it, and confirm the virtualized window's offset arithmetic is right at the top of a long listing.
-- [ ] 3.5 Render the entry in the `helm-tui` pane with an up-arrow marker, `..`, empty Ext/Size/Modified cells and no mark, identified by the flag; activate it through the same `nav.parent` operation; let the cursor rest on it; keep it out of the TUI's marks and footer totals.
+- [x] 3.4 Make the footer's item count and selected-size totals exclude it, and confirm the virtualized window's offset arithmetic is right at the top of a long listing.
+- [x] 3.5 Render the entry in the `helm-tui` pane with an up-arrow marker, `..`, empty Ext/Size/Modified cells and no mark, identified by the flag; activate it through the same `nav.parent` operation; let the cursor rest on it; keep it out of the TUI's marks and footer totals.
 - [ ] 3.6 Keep `helm-cli ls` and its `sort`/`filter` output content-only by filtering on the flag, and let workspace-script window queries report the entry with its flag; update the affected CLI tests and snapshots.
 
 ## 4. Acceptance

@@ -31,12 +31,12 @@
     },
     {
       "capability": "helm-cli-ls: ls/sort/filter output stays content-only; workspace window query reports the flag",
-      "library": "PENDING 3.6 (apps/helm-cli)",
+      "library": "apps/helm-cli/src/lib.rs query_window_output (content offset -> view offset, one place), format_window (skips is_parent), format_window_with_sizes (parent line '..\t0\tparent')",
       "runtimeOwner": "helm-cli ls/sort/filter and workspace query window",
       "writes": "CLI stdout",
       "reads": "WindowResult rows and has_parent_entry",
       "uiConsumer": "Scripts / CLI users",
-      "evidence": "PENDING: helm-cli tests for 3.6"
+      "evidence": "apps/helm-cli/tests/parent_entry_output.rs green (task 3.6 tdd-runs.jsonl); shifted CLI product-loop targets (workspace_navigation, workspace_file_ops, selection_product_loop, ...) PENDING re-run"
     }
   ]
 }
