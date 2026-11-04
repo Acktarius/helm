@@ -59,6 +59,7 @@ pub mod saved_searches_file;
 pub mod session_file;
 pub mod settings_file;
 mod state;
+pub mod suggestions_file;
 #[cfg(test)]
 mod test_support;
 mod webkit;

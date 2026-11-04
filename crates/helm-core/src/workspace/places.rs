@@ -871,10 +871,8 @@ impl Workspace {
                 &self.clock,
                 &self.cached_drive_locations(),
             )?;
-            if mode == PairOpenMode::NewTabs {
-                if let Some(settings) = self.settings_store().and_then(|store| store.load().ok()) {
-                    super::apply_configured_panel_defaults(&session, &settings);
-                }
+            if let Some(settings) = self.settings_store().and_then(|store| store.load().ok()) {
+                super::apply_configured_panel_defaults(&session, &settings);
             }
             if let Some(preset) = &place.view {
                 apply_arrival_view(&session, preset);

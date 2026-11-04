@@ -505,6 +505,7 @@ fn network_frames(frames: &mut Vec<Value>) {
         root: mount,
         label: "Storage".into(),
         kind: VolumeKind::Network,
+        media: helm_platform::drives::MediaKind::Unknown,
         access: DriveAccess::Reachable,
         total_bytes: None,
         available_bytes: None,
@@ -714,8 +715,16 @@ fn visual_8_4_records_missing_states_and_paint_fixes() {
     let command: Command =
         serde_json::from_value(json!({"UpdateSettings": {"theme": "light"}})).expect("theme");
     app.shell.dispatch_command(command).expect("theme");
-    let slash = size_visible_directory_style(&mut app);
-    let theme = TuiTheme::from_choice(ThemeChoice::Light);
+    // F90: visual_8_2 sets COLORTERM process-wide under the env lock, so the
+    // draw and the expected theme must resolve colour depth under it too.
+    let (slash, theme) = {
+        let _guard = helm_testkit::env::env_lock();
+        let _colorterm = helm_testkit::env::scoped_var("COLORTERM", None);
+        (
+            size_visible_directory_style(&mut app),
+            TuiTheme::from_choice(ThemeChoice::Light),
+        )
+    };
     assert_eq!(
         slash.fg, theme.directory.fg,
         "directory name stays the directory role"

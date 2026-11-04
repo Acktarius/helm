@@ -188,6 +188,7 @@ mod tests {
             binding_details: Vec::new(),
             binding_args_schema: None,
             args_schema: json!({"type": "null"}),
+            unavailable_reason: None,
         }
     }
 

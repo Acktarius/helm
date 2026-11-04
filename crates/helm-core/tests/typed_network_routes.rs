@@ -416,6 +416,7 @@ fn mounted_smb_identity_survives_initial_tab_duplicate_and_navigation() {
                     root: "/mnt/team".into(),
                     label: "Team".into(),
                     kind: VolumeKind::Network,
+                    media: helm_platform::drives::MediaKind::Unknown,
                     access: DriveAccess::Reachable,
                     total_bytes: None,
                     available_bytes: None,

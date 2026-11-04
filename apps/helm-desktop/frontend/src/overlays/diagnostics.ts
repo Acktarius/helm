@@ -1,7 +1,7 @@
 /**
  * Config-load diagnostics, made visible (task 6.3).
  *
- * The shell reports queue, settings, session, connections, keymap, hotlist, and discovery
+ * The shell reports queue, settings, session, connections, keymap, hotlist, suggestions, and discovery
  * startup failures on its own bridge surface (`bridge.rs`'s
  * `ConfigDiagnostics`). Nothing
  * read it, so a malformed `settings.toml` or `keymap.toml` still opened a
@@ -19,8 +19,8 @@
  * failure that was reachable — the queue error, which `main.tsx` reads at
  * mount and renders in the statusbar as `Queue: <reason>`. The same treatment
  * for the other startup facts (`Settings:`, `Session:`, `Connections:`,
- * `Keymap:`, `Favorites:`, `Discovery:`) puts the reason in front of the user at
- * startup, and the General section then lists all seven
+ * `Keymap:`, `Favorites:`, `Folder suggestions:`, `Discovery:`) puts the reason in front of the user at
+ * startup, and the General section then lists all eight
  * in one place for someone who *is* looking.
  *
  * `statusbarConfigProblems` leaves queue and connections to their dedicated
@@ -31,7 +31,10 @@
  * problem. A generic "config failed" would be strictly worse than the
  * silence it replaces.
  */
-import { configDiagnostics, type ConfigDiagnostics } from "../api";
+import { configDiagnostics, type ConfigDiagnostics as ShellConfigDiagnostics } from "../api";
+
+/** Optional for callers holding diagnostics from an older desktop shell. */
+type ConfigDiagnostics = ShellConfigDiagnostics & { suggestionsError?: string | null };
 
 /** Shell-owned startup diagnostics, in the order they are reported. */
 export const CONFIG_STORE_IDS = [
@@ -41,6 +44,7 @@ export const CONFIG_STORE_IDS = [
   "connections",
   "keymap",
   "hotlist",
+  "suggestions",
   "discovery",
 ] as const;
 
@@ -64,6 +68,7 @@ const LABELS: Record<ConfigStoreId, string> = {
   connections: "Connections",
   keymap: "Keymap",
   hotlist: "Favorites",
+  suggestions: "Folder suggestions",
   discovery: "Discovery",
 };
 
@@ -76,6 +81,7 @@ const READERS: Record<ConfigStoreId, (d: ConfigDiagnostics) => string | null> = 
   connections: (d) => d.connectionsError,
   keymap: (d) => d.keymapError,
   hotlist: (d) => d.hotlistError,
+  suggestions: (d) => d.suggestionsError ?? null,
   discovery: (d) => d.discoveryError,
 };
 

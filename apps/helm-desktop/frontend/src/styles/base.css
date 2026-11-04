@@ -10347,3 +10347,15 @@ td.catalogue__name-cell {
   color: var(--text-secondary);
   font-weight: 600;
 }
+
+/* Folder-suggestion controls (folder-suggestions 9.4), nested under recent folders. */
+.settings-row--nested { padding-left: var(--space-6); }
+.settings-row--nested-2 { padding-left: calc(var(--space-6) * 2); }
+.suggestion-exclusions { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }
+.suggestion-exclusions__list { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.suggestion-exclusions__item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.suggestion-exclusions__item code, .suggestion-exclusions code { font: var(--text-sm) var(--font-mono); overflow-wrap: anywhere; }
+.suggestion-exclusions__add { display: flex; gap: var(--space-2); }
+.suggestion-exclusions__add input { flex: 1; min-width: 0; }
+.suggestion-settings__confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 var(--space-2) var(--space-6); padding: var(--space-2) var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--surface-raised); }
+.suggestion-settings__confirm p { margin: 0; flex-basis: 100%; }

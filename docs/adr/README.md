@@ -133,3 +133,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0127 | Place activations are captured, two-phase and undoable | Accepted | 2026-11-01 |
 | 0128 | Alias text resolves to guarded typed destinations in core | Accepted | 2026-11-02 |
 | 0129 | The core view emits the parent entry as a flagged row | Accepted | 2026-11-03 |
+| 0130 | Learned folders live in a separate, core-owned, decayed store with privacy guardrails | Accepted | 2026-11-04 |
+| 0131 | A learned feature's default is bound to a pre-registered measurement gate | Accepted | 2026-11-04 |

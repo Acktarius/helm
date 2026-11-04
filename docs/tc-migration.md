@@ -122,6 +122,12 @@ tested; Linux interception depends on the desktop/window manager. See the
 
 ## Deliberate deviations (§7.2)
 
+TC has no learned folder suggestions. Helm's **Suggested folders** are an
+opt-in, local-only addition and leave the hotlist's saved order untouched.
+Use the row menu's **Forget** or **Never suggest this folder** to remove a
+suggestion; these actions never use **Shift+Delete**, which retains its
+permanent-file-delete meaning. See [what is learned and how to erase it](user-guide.md#suggested-folders).
+
 Inside the desktop Favorites picker, **Ctrl+Enter** means New tab and
 **Alt+Enter** means Other pane. The visible Open menu offers both actions, plus
 New tab in other pane. These are local dialog actions; they do not change

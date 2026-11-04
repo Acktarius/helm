@@ -8,6 +8,7 @@ mod hostile;
 mod memory;
 mod path_taken;
 mod stress;
+pub mod suggestions_corpus;
 
 pub use clock::TestClock;
 pub use fake_vfs::{

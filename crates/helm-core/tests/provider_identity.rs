@@ -103,6 +103,7 @@ fn human_drive_label_reaches_pane_provider_identity_unchanged() {
         root: PathBuf::from("/run/user/1000/gvfs/atheneum-storage"),
         label: label.to_owned(),
         kind: VolumeKind::Network,
+        media: helm_platform::drives::MediaKind::Unknown,
         access: DriveAccess::Reachable,
         total_bytes: None,
         available_bytes: None,

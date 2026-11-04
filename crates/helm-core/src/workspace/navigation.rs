@@ -318,7 +318,9 @@ impl Workspace {
         self.sync_quick_view();
         self.mark_session_dirty();
         if !matches!(mode, HistoryMode::Refresh) {
-            self.note_folder_navigation(side, index);
+            let history = matches!(mode, HistoryMode::Back | HistoryMode::Forward);
+            let origin = self.consume_visit_origin(history);
+            self.note_folder_navigation_with_origin(side, index, origin);
         }
         Ok(())
     }
@@ -523,7 +525,10 @@ impl Workspace {
                 // no-op, same as Enter with no cursor in directory mode.
                 None => return Ok(()),
                 Some(hit) if hit.is_dir => {
-                    self.navigate_tab(side, index, hit.path, HistoryMode::Push)?;
+                    self.arm_adjacent_visit();
+                    let result = self.navigate_tab(side, index, hit.path, HistoryMode::Push);
+                    self.disarm_visit_origin();
+                    result?;
                     self.queue_first_row_landing(side, index);
                     return Ok(());
                 }
@@ -533,7 +538,10 @@ impl Workspace {
             }
         }
         if let Some(target) = cursor_target(self.column(side).active()) {
-            self.navigate_tab(side, index, target, HistoryMode::Push)?;
+            self.arm_adjacent_visit();
+            let result = self.navigate_tab(side, index, target, HistoryMode::Push);
+            self.disarm_visit_origin();
+            result?;
             self.queue_first_row_landing(side, index);
             return Ok(());
         }
@@ -582,7 +590,10 @@ impl Workspace {
             return Ok(());
         };
         let leaving_exact_mount = is_exact_mount_point(&self.mounts, &current);
-        self.navigate_tab(side, index, target, HistoryMode::Push)?;
+        self.arm_adjacent_visit();
+        let result = self.navigate_tab(side, index, target, HistoryMode::Push);
+        self.disarm_visit_origin();
+        result?;
         // Total Commander's return landing: the cursor goes back onto the
         // directory just exited. Queued by name — the fresh parent listing
         // is still enumerating, so the rebind resolves when it settles (and
@@ -1097,6 +1108,7 @@ mod tests {
                 root: PathBuf::from("/mnt/nas"),
                 label: "nas".to_owned(),
                 kind: VolumeKind::Network,
+                media: helm_platform::drives::MediaKind::Unknown,
                 access: DriveAccess::Reachable,
                 total_bytes: None,
                 available_bytes: None,

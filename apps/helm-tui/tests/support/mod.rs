@@ -107,6 +107,7 @@ fn open_inner(
     let private_connections = stores.path().join("connections.toml");
     let private_known_hosts = stores.path().join("known_hosts");
     let private_saved_searches = stores.path().join("saved-searches.json");
+    let private_suggestions = stores.path().join("folder-suggestions.toml");
     std::fs::write(&private_known_hosts, "").expect("write private known_hosts");
 
     let guard = env_lock();
@@ -132,9 +133,18 @@ fn open_inner(
         "HELM_SAVED_SEARCHES_FILE",
         Some(private_saved_searches.as_os_str()),
     );
+    // Startup attaches the suggestions store; with suggestions off it deletes
+    // the store file, so it must never resolve to the developer's real one.
+    let _suggestions_var = scoped_var(
+        "HELM_FOLDER_SUGGESTIONS_FILE",
+        Some(private_suggestions.as_os_str()),
+    );
+    let _suggestions_trace_var = scoped_var("HELM_SUGGESTIONS_TRACE", None);
     let _credentials_var = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
     let opened = ShellState::open(root);
     drop(_credentials_var);
+    drop(_suggestions_trace_var);
+    drop(_suggestions_var);
     drop(_saved_searches_var);
     drop(_known_hosts_var);
     drop(_connections_var);

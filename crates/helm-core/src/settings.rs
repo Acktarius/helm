@@ -512,6 +512,63 @@ impl Default for SafetySettings {
     }
 }
 
+/// Resolved `folder_suggestions`: an absent key uses `default_when_absent`.
+///
+/// Production passes [`crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS`]. A
+/// stored `Some(false)` stays false when that default later becomes true.
+pub fn resolve_folder_suggestions(stored: Option<bool>, default_when_absent: bool) -> bool {
+    stored.unwrap_or(default_when_absent)
+}
+
+/// `[navigation]` section.
+///
+/// `folder_suggestions` is `None` until the user sets it, so a later change
+/// of the compiled default still applies. The other suggestion fields are
+/// stored as their resolved values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavigationSettings {
+    pub record_recent_folders: bool,
+    pub folder_suggestions: Option<bool>,
+    pub suggest_network_folders: bool,
+    pub suggest_removable_folders: bool,
+    pub suggestion_exclusions: Vec<String>,
+}
+
+impl Default for NavigationSettings {
+    fn default() -> Self {
+        Self {
+            record_recent_folders: true,
+            folder_suggestions: None,
+            suggest_network_folders: false,
+            suggest_removable_folders: false,
+            suggestion_exclusions: Vec::new(),
+        }
+    }
+}
+
+impl NavigationSettings {
+    /// `record_recent_folders && folder_suggestions`, with `folder_suggestions`
+    /// filled in by [`resolve_folder_suggestions`].
+    pub fn suggestions_effective(&self, default_when_absent: bool) -> bool {
+        self.record_recent_folders
+            && resolve_folder_suggestions(self.folder_suggestions, default_when_absent)
+    }
+
+    /// Wire snapshot. `folder_suggestions` uses the compiled default.
+    pub fn snapshot(&self) -> helm_api::NavigationSettingsSnapshot {
+        helm_api::NavigationSettingsSnapshot {
+            record_recent_folders: self.record_recent_folders,
+            folder_suggestions: resolve_folder_suggestions(
+                self.folder_suggestions,
+                crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS,
+            ),
+            suggest_network_folders: self.suggest_network_folders,
+            suggest_removable_folders: self.suggest_removable_folders,
+            suggestion_exclusions: self.suggestion_exclusions.clone(),
+        }
+    }
+}
+
 /// `[find]` section.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FindSettings {
@@ -528,7 +585,7 @@ pub struct FindSettings {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     /// `[navigation]` section. Activity is session-only and defaults on.
-    pub navigation: helm_api::NavigationSettingsSnapshot,
+    pub navigation: NavigationSettings,
     /// `[ui]` section.
     pub ui: UiSettings,
     /// `[keymap]` section.
@@ -598,6 +655,7 @@ impl SettingsStore {
     /// then rename it over. A crash mid-save leaves the old complete file
     /// or the new one, never a partial.
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
+        validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
         validate_pane_split_percent(i64::from(settings.ui.pane_split_percent))?;
 
         if let Some(parent) = self.path.parent() {
@@ -643,7 +701,13 @@ impl SettingsStore {
             find: RawFindSettingsOut {
                 record_recent_searches: settings.find.record_recent_searches,
             },
-            navigation: &settings.navigation,
+            navigation: RawNavigationSettingsOut {
+                record_recent_folders: settings.navigation.record_recent_folders,
+                folder_suggestions: settings.navigation.folder_suggestions,
+                suggest_network_folders: settings.navigation.suggest_network_folders,
+                suggest_removable_folders: settings.navigation.suggest_removable_folders,
+                suggestion_exclusions: &settings.navigation.suggestion_exclusions,
+            },
         };
         let body = toml::to_string_pretty(&doc).map_err(|e| SettingsError::Syntax {
             path: self.path.display().to_string(),
@@ -659,6 +723,13 @@ impl SettingsStore {
             path: self.path.display().to_string(),
             reason: e.to_string(),
         })
+    }
+
+    /// Parse `source` and save it only when it is valid. A refusal leaves the
+    /// current file bytes untouched.
+    pub fn save_source(&self, source: &str) -> Result<(), SettingsError> {
+        let settings = parse_settings_toml(&self.path, source)?;
+        self.save(&settings)
     }
 
     /// Temp sibling the atomic save writes before renaming over the target.
@@ -768,6 +839,14 @@ struct RawFindSettings {
 struct RawNavigationSettings {
     #[serde(default)]
     record_recent_folders: Option<bool>,
+    #[serde(default)]
+    folder_suggestions: Option<bool>,
+    #[serde(default)]
+    suggest_network_folders: Option<bool>,
+    #[serde(default)]
+    suggest_removable_folders: Option<bool>,
+    #[serde(default)]
+    suggestion_exclusions: Option<Vec<String>>,
 }
 
 /// Serialization writes every field — the file is meant to be hand-edited,
@@ -782,7 +861,17 @@ struct RawSettingsDocOut<'a> {
     panel: RawPanelSettingsOut<'a>,
     safety: RawSafetySettingsOut,
     find: RawFindSettingsOut,
-    navigation: &'a helm_api::NavigationSettingsSnapshot,
+    navigation: RawNavigationSettingsOut<'a>,
+}
+
+#[derive(Debug, Serialize)]
+struct RawNavigationSettingsOut<'a> {
+    record_recent_folders: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder_suggestions: Option<bool>,
+    suggest_network_folders: bool,
+    suggest_removable_folders: bool,
+    suggestion_exclusions: &'a [String],
 }
 
 #[derive(Debug, Serialize)]
@@ -847,9 +936,19 @@ pub(crate) fn validate_pane_split_percent(value: i64) -> Result<u8, SettingsErro
 }
 
 fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsError> {
-    let doc: RawSettingsDoc = toml::from_str(source).map_err(|e| SettingsError::Syntax {
-        path: path.display().to_string(),
-        reason: e.to_string(),
+    let doc: RawSettingsDoc = toml::from_str(source).map_err(|e| {
+        let reason = e.to_string();
+        if reason.contains("suggestion_exclusions") {
+            return SettingsError::InvalidChoice {
+                key: "navigation.suggestion_exclusions".to_owned(),
+                value: reason,
+                expected: "an array of strings".to_owned(),
+            };
+        }
+        SettingsError::Syntax {
+            path: path.display().to_string(),
+            reason,
+        }
     })?;
 
     if doc.version != u64::from(SCHEMA_VERSION) {
@@ -899,7 +998,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => IconSizeChoice::default(),
     };
 
-    Ok(Settings {
+    let settings = Settings {
         ui: UiSettings {
             theme,
             first_run_seen: doc.ui.first_run_seen.unwrap_or(false),
@@ -930,10 +1029,51 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         find: FindSettings {
             record_recent_searches: doc.find.record_recent_searches.unwrap_or(false),
         },
-        navigation: helm_api::NavigationSettingsSnapshot {
+        navigation: NavigationSettings {
             record_recent_folders: doc.navigation.record_recent_folders.unwrap_or(true),
+            folder_suggestions: doc.navigation.folder_suggestions,
+            suggest_network_folders: doc.navigation.suggest_network_folders.unwrap_or(false),
+            suggest_removable_folders: doc.navigation.suggest_removable_folders.unwrap_or(false),
+            suggestion_exclusions: doc.navigation.suggestion_exclusions.unwrap_or_default(),
         },
-    })
+    };
+    validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
+    Ok(settings)
+}
+
+pub(crate) fn validate_suggestion_exclusions(patterns: &[String]) -> Result<(), SettingsError> {
+    let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    crate::suggestions::compile_exclusions(&refs, "/")
+        .map(|_| ())
+        .map_err(exclusions_error)
+}
+
+fn exclusions_error(err: crate::suggestions::SuggestionStoreError) -> SettingsError {
+    let key = "navigation.suggestion_exclusions".to_owned();
+    match err {
+        crate::suggestions::SuggestionStoreError::InvalidPattern { entry } => {
+            SettingsError::InvalidChoice {
+                key,
+                value: entry,
+                expected: format!(
+                    "at most {} bytes, absolute or starting with **",
+                    crate::suggestions::MAX_PATTERN_BYTES
+                ),
+            }
+        }
+        crate::suggestions::SuggestionStoreError::ExclusionLimit { max } => {
+            SettingsError::InvalidChoice {
+                key,
+                value: format!("more than {max} patterns"),
+                expected: format!("at most {max} patterns"),
+            }
+        }
+        other => SettingsError::InvalidChoice {
+            key,
+            value: other.to_string(),
+            expected: "a list of exclusion patterns".to_owned(),
+        },
+    }
 }
 
 #[cfg(test)]

@@ -288,6 +288,36 @@ pub enum CoreError {
     /// `workspace: None` for those; every other query requires one.
     #[error("this query requires a live workspace, but none was provided")]
     NoWorkspace,
+    /// A suggestion command ran while no suggestions store is active.
+    /// Nothing was read or written.
+    #[error("folder suggestions store is inactive")]
+    SuggestionsStoreInactive,
+    /// Forget was given a path that is not a local folder. Nothing was written.
+    #[error("the folder is not a local path")]
+    SuggestionsInvalidPath,
+    /// An exclusion pattern was refused. Nothing was written.
+    #[error("exclusion pattern `{entry}` is not valid")]
+    SuggestionsInvalidPattern {
+        /// The refused pattern.
+        entry: String,
+    },
+    /// The exclusion list cannot take another pattern. Nothing was written.
+    #[error("the exclusion list is limited to {max} patterns")]
+    SuggestionsExclusionLimit {
+        /// Most patterns a list may hold.
+        max: u32,
+    },
+    /// The suggestions store lock was not acquired. Both copies keep their records.
+    #[error("another process holds the suggestions store lock")]
+    SuggestionsLockBusy,
+    /// Reading or writing the suggestions file failed. The previous file is unchanged.
+    #[error("could not update suggestions file {path}: {message}")]
+    SuggestionsIo {
+        /// Suggestions file that could not be updated.
+        path: String,
+        /// Operating-system or encode error.
+        message: String,
+    },
     /// A job command or query arrived at a workspace with no operation engine
     /// attached.
     ///
@@ -1185,6 +1215,18 @@ fn saved_search_classification(
     }
 }
 
+pub(crate) fn suggestion_failure(err: crate::suggestions::SuggestionStoreError) -> CoreError {
+    use crate::suggestions::SuggestionStoreError as StoreError;
+    match err {
+        StoreError::LockBusy => CoreError::SuggestionsLockBusy,
+        StoreError::Inactive => CoreError::SuggestionsStoreInactive,
+        StoreError::Io { path, message } => CoreError::SuggestionsIo { path, message },
+        StoreError::InvalidPath => CoreError::SuggestionsInvalidPath,
+        StoreError::InvalidPattern { entry } => CoreError::SuggestionsInvalidPattern { entry },
+        StoreError::ExclusionLimit { max } => CoreError::SuggestionsExclusionLimit { max },
+    }
+}
+
 fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
     use helm_api::ApiErrorKind as Kind;
     match err {
@@ -1524,6 +1566,38 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::NoWorkspace,
             None,
             Some("open a workspace first, or use a query that doesn't need one"),
+        ),
+        CoreError::SuggestionsStoreInactive => (
+            Kind::SuggestionsStoreInactive,
+            None,
+            Some("folder suggestions are not available"),
+        ),
+        CoreError::SuggestionsInvalidPath => (
+            Kind::SuggestionsInvalidPath,
+            None,
+            Some("pass a local folder path"),
+        ),
+        CoreError::SuggestionsInvalidPattern { entry } => (
+            Kind::SuggestionsInvalidPattern {
+                entry: entry.clone(),
+            },
+            Some(entry.clone()),
+            Some("fix the exclusion pattern"),
+        ),
+        CoreError::SuggestionsExclusionLimit { max } => (
+            Kind::SuggestionsExclusionLimit { max: *max },
+            None,
+            Some("remove an exclusion before adding another"),
+        ),
+        CoreError::SuggestionsLockBusy => (
+            Kind::SuggestionsLockBusy,
+            None,
+            Some("retry when the suggestions store lock is free"),
+        ),
+        CoreError::SuggestionsIo { path, .. } => (
+            Kind::SuggestionsIo,
+            Some(path.clone()),
+            Some("check the suggestions file and retry"),
         ),
         CoreError::ListingTimeout => (
             Kind::ListingTimeout,
@@ -2180,6 +2254,7 @@ mod tests {
                 actual: 2,
             },
             CoreError::NoWorkspace,
+            CoreError::SuggestionsStoreInactive,
             CoreError::ListingTimeout,
             CoreError::SettingsSyntax("bad".into()),
             CoreError::SettingsUnsupportedVersion {

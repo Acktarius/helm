@@ -652,6 +652,21 @@ pub struct ListingSession {
     path: VPath,
 }
 
+/// Read-only lifecycle handle for background successful-visit promotion.
+/// It owns no workers and dropping it never cancels the listing.
+pub(crate) struct EnumerationObserver {
+    shared: std::sync::Weak<Shared>,
+}
+
+impl EnumerationObserver {
+    pub(crate) fn phase(&self) -> EnumerationPhase {
+        match self.shared.upgrade() {
+            Some(shared) if !shared.cancel.load(Ordering::SeqCst) => shared.phase(),
+            _ => EnumerationPhase::Cancelled,
+        }
+    }
+}
+
 impl std::fmt::Debug for ListingSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ListingSession")
@@ -2032,6 +2047,12 @@ impl ListingSession {
     /// restarts on its own.
     pub fn is_complete(&self) -> bool {
         self.shared.complete.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn enumeration_observer(&self) -> EnumerationObserver {
+        EnumerationObserver {
+            shared: Arc::downgrade(&self.shared),
+        }
     }
 
     /// Current enumeration lifecycle phase — see [`EnumerationPhase`].

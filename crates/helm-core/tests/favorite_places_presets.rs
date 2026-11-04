@@ -169,6 +169,15 @@ fn mounts(provider: &Arc<Counted>) -> MountTable {
     mounts
 }
 
+/// The fixture's configured `[panel]` defaults: name descending, hidden off.
+fn configured_panel() -> PanelSettings {
+    PanelSettings {
+        sort_key: helm_api::SortKey::Name,
+        sort_direction: helm_api::SortDirection::Desc,
+        show_hidden: false,
+    }
+}
+
 /// The standard tree, with `[panel]` defaults name descending, hidden off.
 fn fixture(left: &str, right: &str) -> Fixture {
     let provider = provider_with(&[
@@ -183,11 +192,7 @@ fn fixture(left: &str, right: &str) -> Fixture {
     let settings = SettingsStore::at(dir.path().join("settings.toml"));
     settings
         .save(&Settings {
-            panel: PanelSettings {
-                sort_key: helm_api::SortKey::Name,
-                sort_direction: helm_api::SortDirection::Desc,
-                show_hidden: false,
-            },
+            panel: configured_panel(),
             ..Default::default()
         })
         .expect("settings");
@@ -207,7 +212,18 @@ fn fixture(left: &str, right: &str) -> Fixture {
 }
 
 fn configured() -> (SortKey, SortDirection) {
-    (SortKey::Name, SortDirection::Desc)
+    let panel = configured_panel();
+    let key = match panel.sort_key {
+        helm_api::SortKey::Name => SortKey::Name,
+        helm_api::SortKey::Ext => SortKey::Ext,
+        helm_api::SortKey::Size => SortKey::Size,
+        helm_api::SortKey::Mtime => SortKey::Mtime,
+    };
+    let direction = match panel.sort_direction {
+        helm_api::SortDirection::Asc => SortDirection::Asc,
+        helm_api::SortDirection::Desc => SortDirection::Desc,
+    };
+    (key, direction)
 }
 
 fn preset(
@@ -469,16 +485,12 @@ fn folder_preset_reaches_the_first_window_in_every_destination_mode() {
     }
 }
 
-/// Absent preset fields leave the defaults the tab would otherwise get: the
-/// configured `[panel]` defaults for a created tab, the engine defaults for a
-/// navigated one.
+/// Absent preset fields leave the configured `[panel]` defaults in effect,
+/// whether the arrival creates a tab or navigates the current one.
 #[test]
 fn absent_preset_fields_leave_the_tab_defaults_in_effect() {
     let only_filter = preset(None, Some("log"), None);
-    for (mode, base) in [
-        ("new_tab", configured()),
-        ("current", (SortKey::Name, SortDirection::Asc)),
-    ] {
+    for mode in ["new_tab", "current"] {
         let mut fx = fixture("/left", "/right");
         let id = add_folder(
             &mut fx,
@@ -499,7 +511,7 @@ fn absent_preset_fields_leave_the_tab_defaults_in_effect() {
         let view = view_of_tab(&fx.ws, tab);
         assert_eq!(
             (view.sort, view.filter.as_deref(), view.hidden),
-            (base, Some("log"), false),
+            (configured(), Some("log"), configured_panel().show_hidden),
             "{mode}"
         );
     }
@@ -542,8 +554,8 @@ fn pair_sides_and_group_entries_apply_their_own_presets() {
         expected(LOGS, "/data", &right_preset)
     );
 
-    // Current-tabs mode: the sides navigate the captured tabs and the preset
-    // overrides the engine defaults there.
+    // Current-tabs mode: the sides navigate the captured tabs. A preset's set
+    // fields win; a side with no preset starts from the configured defaults.
     let mut fx = fixture("/left", "/right");
     let pair = add_pair(
         &mut fx,
@@ -569,8 +581,8 @@ fn pair_sides_and_group_entries_apply_their_own_presets() {
     let right = view_of(&fx.ws, PaneSide::Right);
     assert_eq!(
         (right.sort, right.filter, right.hidden),
-        ((SortKey::Name, SortDirection::Asc), None, false),
-        "a side without a preset gets the ordinary navigation view"
+        (configured(), None, configured_panel().show_hidden),
+        "a side without a preset gets the configured panel defaults"
     );
 
     // Group entries: one with a preset, one without.
@@ -1088,7 +1100,8 @@ fn a_failed_remote_side_applies_its_preset_on_the_retry_into_the_same_tab() {
 }
 
 /// The preset intent is dropped once the user navigates the tab: coming Back
-/// to the same recovery route and retrying gives the ordinary view.
+/// to the same recovery route and retrying gives the configured `[panel]`
+/// defaults (F82), not the listing engine's Name/Asc.
 #[test]
 fn a_failed_remote_side_drops_its_preset_once_the_user_navigates_the_tab() {
     let mut fx = fixture("/left", "/right");
@@ -1116,7 +1129,7 @@ fn a_failed_remote_side_drops_its_preset_once_the_user_navigates_the_tab() {
     let view = view_of_tab(&fx.ws, tab);
     assert_eq!(
         (view.sort, view.filter, view.hidden),
-        ((SortKey::Name, SortDirection::Asc), None, false)
+        (configured(), None, configured_panel().show_hidden)
     );
 }
 

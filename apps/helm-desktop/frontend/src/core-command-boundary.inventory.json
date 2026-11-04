@@ -577,6 +577,20 @@
       "column": 10
     },
     {
+      "file": "overlays/suggestionSettings.ts",
+      "imported": "dispatch",
+      "local": "dispatch",
+      "line": 13,
+      "column": 10
+    },
+    {
+      "file": "overlays/suggestionSettings.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 13,
+      "column": 20
+    },
+    {
       "file": "overlays/ViewerOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
@@ -890,7 +904,7 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 5595,
+      "line": 5599,
       "column": 23
     },
     {
@@ -960,7 +974,14 @@
       "file": "overlays/folderPicker.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 218,
+      "line": 245,
+      "column": 26
+    },
+    {
+      "file": "overlays/folderPicker.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 251,
       "column": 17
     },
     {
@@ -1009,21 +1030,7 @@
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 205,
-      "column": 32
-    },
-    {
-      "file": "overlays/HotlistOverlay.tsx",
-      "imported": "execute",
-      "local": "execute",
-      "line": 229,
-      "column": 60
-    },
-    {
-      "file": "overlays/HotlistOverlay.tsx",
-      "imported": "execute",
-      "local": "execute",
-      "line": 254,
+      "line": 211,
       "column": 32
     },
     {
@@ -1031,41 +1038,62 @@
       "imported": "execute",
       "local": "execute",
       "line": 264,
+      "column": 28
+    },
+    {
+      "file": "overlays/HotlistOverlay.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 293,
+      "column": 60
+    },
+    {
+      "file": "overlays/HotlistOverlay.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 318,
+      "column": 32
+    },
+    {
+      "file": "overlays/HotlistOverlay.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 328,
       "column": 30
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 331,
-      "column": 28
-    },
-    {
-      "file": "overlays/HotlistOverlay.tsx",
-      "imported": "execute",
-      "local": "execute",
-      "line": 353,
-      "column": 28
-    },
-    {
-      "file": "overlays/HotlistOverlay.tsx",
-      "imported": "execute",
-      "local": "execute",
       "line": 395,
+      "column": 28
+    },
+    {
+      "file": "overlays/HotlistOverlay.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 417,
+      "column": 28
+    },
+    {
+      "file": "overlays/HotlistOverlay.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 459,
       "column": 17
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 401,
+      "line": 465,
       "column": 17
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 599,
+      "line": 681,
       "column": 55
     },
     {
@@ -1165,6 +1193,20 @@
       "local": "dispatch",
       "line": 70,
       "column": 9
+    },
+    {
+      "file": "overlays/suggestionSettings.ts",
+      "imported": "dispatch",
+      "local": "dispatch",
+      "line": 65,
+      "column": 24
+    },
+    {
+      "file": "overlays/suggestionSettings.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 100,
+      "column": 24
     },
     {
       "file": "overlays/ViewerOverlay.tsx",
@@ -1494,28 +1536,28 @@
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 122,
+      "line": 128,
       "column": 10
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 145,
+      "line": 151,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 154,
+      "line": 160,
       "column": 46
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 204,
+      "line": 210,
       "column": 38
     },
     {

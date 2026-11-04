@@ -1,0 +1,60 @@
+{
+  "change": "folder-suggestions",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "folder-suggestions: durable decayed store (schema v1, limits, prune floor/cap, recovery to one backup, newer-version inactive, locked debounced atomic writes, incarnation merge)",
+      "library": "crates/helm-core/src/suggestions/ (store, decay, recovery, writer)",
+      "runtimeOwner": "Workspace::attach_suggestions_store (frontends call it: CLI 8.1, desktop 9.1, TUI 10.1); Workspace::poll_suggestions from poll_folder_work / query_list_window; Workspace::flush_suggestions and Workspace Drop",
+      "writes": "folder-suggestions.toml, folder-suggestions.corrupt.toml, temp siblings, folder-suggestions.toml.lock",
+      "reads": "folder-suggestions.toml, settings.toml [navigation]",
+      "uiConsumer": "Query::FolderSuggestions, folder query Suggested source",
+      "evidence": "crates/helm-core/tests/folder_suggestions_store.rs, folder_suggestions_writes.rs (tasks 3.1-3.5), folder_suggestions_visits.rs (task 4.1); group-03 approved; pending — 8.2 product loops"
+    },
+    {
+      "capability": "folder-suggestions: eligible visit recording (8b Complete-promotion branch; temp/trash/data roots, drive snapshot kind/media, include toggles, exclusion patterns; zero I/O)",
+      "library": "crates/helm-core/src/suggestions/ (SuggestionRoots, eligibility, exclude.rs ExclusionMatcher); crates/helm-core/src/workspace/suggestions.rs learn_successful_folder_visit (promotion in workspace/folders.rs promote_successful_visits)",
+      "runtimeOwner": "Workspace::navigate queues the visit with an admission token; FolderState::promote_successful_visits (workspace/folders.rs) promotes Complete listing generations from either the foreground hook (Workspace::record_successful_folder_visits) or the attached store's background timer (workspace/suggestions.rs); admission under the writer lock drops tokens a later Forget, Clear, off or purge invalidated; production_suggestions_probe refreshes the include flags and saved exclusions",
+      "writes": "in-memory suggestion records and pending deltas",
+      "reads": "DriveCache::read_cached snapshot (kind, media), SuggestionRoots computed at attach, compiled ExclusionMatcher",
+      "uiConsumer": "N/A (feeds the store)",
+      "evidence": "crates/helm-core/tests/folder_suggestions_visits.rs (tasks 4.1, 4.2: exclusion classes, zero-I/O counting probes); frontends hydrate the drive cache at open (CLI synchronously, desktop drive bar, TUI on a background thread: suggestions_tui_startup_hydrates_the_drive_cache_off_the_ui_thread), proven end to end by the TUI PTY loop; task 12.4: timer_idle_completed_navigation_is_learned_without_frontend_promotion, the promotion_ interleaving regressions (Forget, Clear, off/on, purge, foreground) and foreign_exclusion_ tests (folder_suggestions_api.rs)"
+    },
+    {
+      "capability": "platform-drives: removable-media classification cached on drive entries",
+      "library": "crates/helm-platform/src/drive_media.rs (classify_windows_media, classify_linux_media, classify_macos_media); crates/helm-platform/src/drives.rs (windows_storage_bus_type IOCTL_STORAGE_QUERY_PROPERTY, read_linux_block_media)",
+      "runtimeOwner": "DriveCache probe (WindowsDriveProbe / Linux / macOS DriveProbe::probe) behind DriveCache::read/refresh; helm-cli drives; --drives-fixture",
+      "writes": "DriveEntry.media",
+      "reads": "Windows drive type + bus type, Linux sysfs, macOS /Volumes",
+      "uiConsumer": "helm-cli drives output; suggestion eligibility",
+      "evidence": "crates/helm-platform/tests/drive_media.rs, drives.rs drive_media_windows_bus_query_reads_the_system_drive_bus + counting-probe test, apps/helm-cli/tests/drives_media.rs (tasks 2.1/2.2 tdd-runs.jsonl); group-02 review APPROVED round 2"
+    },
+    {
+      "capability": "folder-navigation: Suggested source — empty-All section (<=5, between favorites and recents), Suggested filter paging, non-favorite search tie-break, bounded window",
+      "library": "crates/helm-core/src/workspace/folders.rs folder query",
+      "runtimeOwner": "Workspace::folder_search / cached_folder_search (empty-All Suggested band, Suggested filter, search tie-break); Workspace::folder_quick_menu Suggested section; published Arc snapshot SuggestionsState.published (no writer mutex on query)",
+      "writes": "FolderSearchRow.suggested badge, FolderQuickMenuSection::Suggested rows, FolderOpenResult.offer_forget",
+      "reads": "in-memory suggestion records",
+      "uiConsumer": "Desktop Favorites & folders picker, TUI FavoritesPicker, helm-cli workspace query",
+      "evidence": "crates/helm-core/tests/folder_suggestions_query.rs (5.1, 5.2, band-only flag fix); desktop HotlistOverlay.suggestions.dom.test.ts (9.2, 9.3); native-final results.json 31/31 (desktop picker after restart); pending — 10.1 TUI; TUI 10.1: apps/helm-tui/src/suggestions_tui_tests.rs (suggestions_tui_*) and the Linux PTY loop design/workspace-refresh/evidence/folder-suggestions/tui-pty/result.json"
+    },
+    {
+      "capability": "folder-suggestions: Forget / Never suggest / Clear all / settings transition (delete on off, purge on new exclusions)",
+      "library": "crates/helm-core/src/suggestions/ mutations + settings transition routine",
+      "runtimeOwner": "handle_command -> folders.forget_suggestion (Workspace::execute_forget_suggestion), folders.clear_suggestions (execute_clear_suggestions); Command::UpdateSettings -> Workspace::update_settings / apply_suggestion_settings (QueryResult::SuggestionSettingsUpdated); standalone apply_suggestion_settings_transition for helm-cli settings set",
+      "writes": "folder-suggestions.toml (epoch++), deletion of file/backup/temp siblings, settings.toml suggestion_exclusions",
+      "reads": "folder-suggestions.toml, settings.toml",
+      "uiConsumer": "Desktop picker row menu and Settings, TUI row actions and Settings, helm-cli",
+      "evidence": "crates/helm-core/tests/folder_suggestions_api.rs (api_, fix_, atomic_), folder_suggestions_settings.rs (settings_, fix_), folder_suggestions_writes.rs (maintain_); group-06 approved by coordinator after round 2; apps/helm-cli/tests/folder_suggestions_product.rs (8.2); desktop SuggestionSettingsGroup.dom.test.ts (9.4) and native-final 31/31 (9.3/9.4 disk effects); pending — 10.1 TUI; TUI 10.1: apps/helm-tui/src/suggestions_tui_tests.rs (suggestions_tui_*) and the Linux PTY loop design/workspace-refresh/evidence/folder-suggestions/tui-pty/result.json"
+    },
+    {
+      "capability": "folder-suggestions: measurement gate (pre-registered record, scripted corpus, replay evaluator, default tie) and opt-in trace",
+      "library": "crates/helm-core/src/suggestions/gate.rs (recorded_gate), suggestions/evaluate.rs (replay evaluator on production classify_visit, admission, decay, pruning and the shared workspace/folders.rs rank_folder_candidates); crates/helm-testkit suggestions_corpus (seeded generator); suggestions/trace.rs",
+      "runtimeOwner": "helm-cli suggestions evaluate (builtin/dir corpus, --trace, --half-life, --json); DEFAULT_FOLDER_SUGGESTIONS bound to the gate verdict by test; HELM_SUGGESTIONS_TRACE attached by frontends (CLI 8.1, desktop 9.1, TUI 10.1)",
+      "writes": "folder-suggestions-gate.toml: verdict fail, scripted results at H=7 with the 7/14/30 sweep, corpus hash, evaluator version, real trace not run (user decision 2026-11-04); opt-in trace JSONL (never committed)",
+      "reads": "seeded corpus, trace file",
+      "uiConsumer": "helm-cli suggestions evaluate output (aggregates only)",
+      "evidence": "crates/helm-core/tests/folder_suggestions_gate.rs (1.4 default tie incl. fail => default false), folder_suggestions_evaluate.rs (7.1), apps/helm-cli/tests/folder_suggestions_gate_cli.rs (7.2-7.4 reproducibility, privacy, synthetic trace); evidence README \"Measurement gate — scripted\"; pending — frontend trace attachment 8.1/9.1/10.1"
+    }
+  ]
+}

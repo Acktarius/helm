@@ -541,24 +541,20 @@ impl FavoriteStore {
             std::fs::create_dir_all(parent).map_err(|error| self.io(parent, error))?;
         }
         let path = sibling(&self.path, ".lock");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|error| self.io(&path, error))?;
-        let started = Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(std::fs::TryLockError::WouldBlock) => {}
-                Err(std::fs::TryLockError::Error(error)) => return Err(self.io(&path, error)),
+        match crate::store_lock::acquire_store_lock(
+            &path,
+            LOCK_WAIT,
+            Instant::now,
+            std::thread::sleep,
+        ) {
+            Ok(file) => Ok(file),
+            Err(crate::store_lock::StoreLockError::Busy) => Err(FavoriteError::Busy),
+            Err(crate::store_lock::StoreLockError::Io { path, message }) => {
+                Err(FavoriteError::Io {
+                    path,
+                    reason: message,
+                })
             }
-            if started.elapsed() >= LOCK_WAIT {
-                return Err(FavoriteError::Busy);
-            }
-            std::thread::sleep(Duration::from_millis(10));
         }
     }
 

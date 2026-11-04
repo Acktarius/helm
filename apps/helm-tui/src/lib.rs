@@ -35,6 +35,7 @@ mod search;
 mod settings;
 pub mod settings_file;
 mod state;
+pub mod suggestions_file;
 #[cfg(test)]
 mod test_support;
 mod theme;

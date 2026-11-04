@@ -28,6 +28,7 @@
  * nothing.
  */
 import { createSignal, For, onMount, Show } from "solid-js";
+import { SuggestionSettingsGroup } from "./SuggestionSettingsGroup";
 
 import type { SortDirection, SortKey } from "../generated/api";
 import { configProblems, loadConfigDiagnostics, type ConfigProblem } from "./diagnostics";
@@ -242,6 +243,7 @@ export function GeneralSection() {
             data-setting-id="general.record-recent-folders" aria-describedby="general-record-recent-folders-help"
             onChange={(event) => void recentFolders.set(event.currentTarget.checked)} />
         </div>
+        <SuggestionSettingsGroup recentFolders={recordRecentFolders()} />
         <hr class="settings-overlay__divider" />
         <div class="appearance-group__head">
           <p class="appearance-group__label">Safety</p>

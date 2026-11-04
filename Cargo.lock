@@ -2285,6 +2285,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.19",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -2293,6 +2294,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "helm-api",
+ "helm-core",
  "helm-ops",
  "helm-platform",
  "helm-testkit",

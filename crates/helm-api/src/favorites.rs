@@ -651,6 +651,10 @@ pub enum FolderSearchSource {
     Favorites,
     Recent,
     OpenTabs,
+    // Learned folders (folder suggestions, opt-in). Consumers that do not
+    // style it render the row as an ordinary non-favorite folder. A doc
+    // comment would split this variant out of the string enum in the schema.
+    Suggested,
 }
 
 /// Folder navigation or direct-match-only transfer destination suggestions.
@@ -755,6 +759,10 @@ pub struct FolderSearchRow {
     pub group: Option<String>,
     pub quick_key: Option<u8>,
     pub recent: bool,
+    /// Learned suggestion. Omitted when false so a result with no suggestions
+    /// keeps the bytes it had before this field existed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub suggested: bool,
     pub existing_tabs: Vec<FolderExistingTab>,
     pub switch_tab: Option<FolderExistingTab>,
     /// The folder favorite's arrival preset, read from the favorites cache.
@@ -857,6 +865,10 @@ impl Default for FolderSearchArgs {
 
 fn is_default_alias_len(value: &u32) -> bool {
     *value == default_alias_len()
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_alias_len() -> u32 {
@@ -1505,6 +1517,10 @@ pub struct FolderOpenResult {
     pub tab: Option<TabId>,
     pub error: Option<crate::ApiError>,
     pub connection_attempt: Option<u64>,
+    /// The directory is gone and this row is Suggested but not a favorite.
+    /// The caller may offer Forget. Helm does not forget on its own.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub offer_forget: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

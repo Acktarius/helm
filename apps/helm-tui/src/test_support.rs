@@ -103,6 +103,33 @@ pub(crate) fn open_isolated_app(root: &Path) -> IsolatedApp {
     open_inner(root, None, None, None, None, None)
 }
 
+/// Startup fixtures that need to seed, lock, and reopen one suggestions file.
+/// The caller owns `stores` until the returned app has been dropped.
+pub(crate) fn open_isolated_app_with_suggestions_at(
+    root: &Path,
+    stores: &Path,
+    suggestions: &Path,
+) -> App {
+    let _guard = env_lock();
+    let paths = [
+        (QUEUE_DIR_ENV, stores.join("queue")),
+        (SETTINGS_FILE_ENV, stores.join("settings.toml")),
+        ("HELM_KEYMAP_FILE", stores.join("keymap.toml")),
+        (CONNECTIONS_FILE_ENV, stores.join("connections.toml")),
+        (HOTLIST_FILE_ENV, stores.join("hotlist.toml")),
+        (SAVED_SEARCHES_FILE_ENV, stores.join("saved-searches.json")),
+        ("HELM_FOLDER_SUGGESTIONS_FILE", suggestions.to_path_buf()),
+        ("HELM_SFTP_KNOWN_HOSTS", stores.join("known_hosts")),
+    ];
+    let _vars: Vec<_> = paths
+        .iter()
+        .map(|(key, path)| scoped_var(key, Some(path.as_os_str())))
+        .collect();
+    let _trace = scoped_var("HELM_SUGGESTIONS_TRACE", None);
+    let _credentials = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
+    App::new(ShellState::open(root).expect("suggestions never block startup"))
+}
+
 /// Open an app on `root` against a caller-supplied queue directory.
 ///
 /// For the tests that seed a journal, break one on purpose, or read jobs back
@@ -194,6 +221,12 @@ fn open_inner(
     let _connections_var = scoped_var(CONNECTIONS_FILE_ENV, Some(connections.as_os_str()));
     let _hotlist_var = scoped_var(HOTLIST_FILE_ENV, Some(hotlist.as_os_str()));
     let _saved_searches_var = scoped_var(SAVED_SEARCHES_FILE_ENV, Some(saved_searches.as_os_str()));
+    let suggestions = stores.path().join("folder-suggestions.toml");
+    let _suggestions_var = scoped_var(
+        "HELM_FOLDER_SUGGESTIONS_FILE",
+        Some(suggestions.as_os_str()),
+    );
+    let _suggestions_trace_var = scoped_var("HELM_SUGGESTIONS_TRACE", None);
     let _known_hosts_var = scoped_var("HELM_SFTP_KNOWN_HOSTS", Some(known_hosts.as_os_str()));
     let _credentials_var = scoped_var("HELM_FAKE_CREDENTIALS", Some(std::ffi::OsStr::new("1")));
     let shell = match connections_error {
@@ -202,6 +235,8 @@ fn open_inner(
     }
     .expect("open");
     drop(_credentials_var);
+    drop(_suggestions_trace_var);
+    drop(_suggestions_var);
     drop(_known_hosts_var);
     drop(_saved_searches_var);
     drop(_hotlist_var);

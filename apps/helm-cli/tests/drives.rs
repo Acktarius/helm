@@ -24,9 +24,16 @@ fn drives_prints_at_least_one_real_listable_root() {
         "expected at least one enumerated mount root, got empty output"
     );
     for row in &rows {
-        let (root, capacity) = row
+        let (root, rest) = row
             .split_once('\t')
             .unwrap_or_else(|| panic!("drive row must contain a capacity suffix: `{row}`"));
+        let (capacity, media) = rest
+            .rsplit_once('\t')
+            .unwrap_or_else(|| panic!("drive row must print media: `{row}`"));
+        assert!(
+            matches!(media, "fixed" | "removable" | "unknown"),
+            "drive row must print media: `{row}`"
+        );
         assert!(
             capacity == "space unknown" || capacity.contains(" free of "),
             "drive row must contain known or explicit unknown capacity: `{row}`"

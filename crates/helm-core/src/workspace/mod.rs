@@ -74,6 +74,12 @@ mod find;
 mod folder_navigation;
 mod folder_remotes;
 mod folders;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use folders::with_reversed_folder_order_for_test;
+pub(crate) use folders::{
+    prepare_replay_rows, ReplayCandidateCache, ReplayRows, MAX_RECENT_FOLDERS,
+};
 mod history;
 mod hotlist;
 mod interchange;
@@ -91,6 +97,7 @@ mod saved_searches;
 mod selection;
 mod selection_summary;
 mod session_persist;
+mod suggestions;
 mod tab;
 mod terminal;
 mod transfer;
@@ -251,7 +258,8 @@ fn open_resolved_session(
 /// `sort_direction`) to a freshly opened `session` — shared by every place
 /// that CREATES a tab ([`Self::new_with_clock_drives_and_settings`]'s
 /// initial two tabs, [`lifecycle`]'s `tab.new`) and by navigation
-/// ([`navigation`]'s `navigate_file_tab`), never by a tab being
+/// ([`navigation`]'s `navigate_file_tab`, and a folder open that installs a
+/// new listing into the current tab or a new one), never by a tab being
 /// RESTORED (`session_persist`'s `open_restored_tab`, which does not call
 /// this), per the workspace-session spec's "the configured defaults apply
 /// to tabs being created, not to tabs being restored."
@@ -307,7 +315,7 @@ pub struct Workspace {
     active_side: PaneSide,
     hotlist: Hotlist,
     favorite_state: hotlist::FavoriteState,
-    folder_state: folders::FolderState,
+    folder_state: Arc<folders::FolderState>,
     folder_work: folder_navigation::FolderWork,
     /// The latest pair or group activation, for Undo open (favorite-places).
     /// Session memory only; never persisted.
@@ -316,6 +324,13 @@ pub struct Workspace {
     /// focused workspaces, but `hotlist.add` refuses rather than claiming an
     /// in-memory-only favorite was saved.
     hotlist_store: Option<crate::HotlistStore>,
+    /// Durable folder-suggestions store, shared with the `helm-suggestions`
+    /// thread. An empty store leaves session recents on their own path:
+    /// visits are not learned and drop does not promote them.
+    suggestions: std::sync::Arc<suggestions::SuggestionsState>,
+    /// Child and parent navigation set this so the queued visit is `adjacent`.
+    /// History mode supplies `history` when it is empty.
+    visit_origin_override: std::sync::Mutex<Option<crate::suggestions::VisitOrigin>>,
     /// Durable saved-search store (`saved-searches.json`). `None` refuses
     /// every saved-search operation with a typed I/O error rather than
     /// keeping searches in memory only.
@@ -780,12 +795,14 @@ impl Workspace {
             favorite_state: hotlist::FavoriteState::default(),
             folder_work: folder_navigation::FolderWork::default(),
             place_receipt: None,
-            folder_state: folders::FolderState::new(
+            folder_state: Arc::new(folders::FolderState::new(
                 configured_settings
                     .as_ref()
                     .is_none_or(|settings| settings.navigation.record_recent_folders),
-            ),
+            )),
             hotlist_store: None,
+            suggestions: suggestions::empty_suggestions_state(),
+            visit_origin_override: std::sync::Mutex::new(None),
             saved_search_store: None,
             recent_record_error: None,
             mounts,

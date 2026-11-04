@@ -78,6 +78,11 @@ mod place_actions;
 mod quick_access_cells_tests;
 #[path = "quick_menu.rs"]
 mod quick_menu;
+#[path = "suggestion_actions.rs"]
+mod suggestion_actions;
+#[cfg(test)]
+#[path = "suggestions_tui_tests.rs"]
+mod suggestions_tui_tests;
 use quick_menu::QuickMenu;
 #[cfg(test)]
 #[path = "help_screen_tests.rs"]
@@ -863,7 +868,7 @@ impl App {
                 .get(job)
                 .is_none_or(|seen| *generation > *seen)
         });
-        let search_changed = self.refresh_visible_search();
+        let search_changed = self.refresh_visible_search() | self.observe_suggestions();
         if self.connections.is_some() {
             attempt_notice_changed |= self.observe_captured_attempt();
             attempt_notice_changed |= self.observe_connection_recovery();
@@ -1367,6 +1372,7 @@ impl App {
     ) -> Result<(), ApiError> {
         let len = favorites_query_len(self.favorites_height.get());
         let mut picker = FavoritesPicker::new(context, len);
+        picker.apply_suggestions_status(&self.query_suggestions_status()?);
         self.pending_chords.clear();
         if len > 0 {
             let window = self.query_folder_search(picker.search_args())?;
@@ -1493,6 +1499,9 @@ impl App {
         }
         // A group over the tab limit waits for y or n before anything else.
         if let Some(outcome) = self.handle_truncation_key(event) {
+            return outcome;
+        }
+        if let Some(outcome) = self.handle_suggestion_key(event) {
             return outcome;
         }
         if event.code == KeyCode::Esc {
@@ -1785,6 +1794,18 @@ impl App {
                 | helm_api::FolderWorkStatus::Unchanged
                 | helm_api::FolderWorkStatus::Switched => return Ok(result),
                 _ => {
+                    if result.offer_forget {
+                        if let Some(picker) = self.favorites.as_mut() {
+                            picker.offer_forget();
+                            let reason = result
+                                .error
+                                .as_ref()
+                                .map(format_actionable_api_error)
+                                .unwrap_or_else(|| "Folder could not be opened".into());
+                            picker
+                                .suggestion_notice(format!("{reason} · f Forget suggestion"), true);
+                        }
+                    }
                     return Err(result.error.unwrap_or_else(|| {
                         api_internal(format!("Folder open finished as {:?}", result.status))
                     }));
@@ -2315,6 +2336,9 @@ impl App {
         };
         let keymap_note = self.current_keymap_note();
         self.settings = Some(SettingsScreen::from_loaded(loaded, path, keymap_note));
+        if let Some(screen) = self.settings.as_mut() {
+            screen.suggestions_diagnostic(self.shell.suggestions_error().map(ToString::to_string));
+        }
         self.mode = UiMode::Settings;
         Ok(())
     }
@@ -2432,6 +2456,36 @@ impl App {
             }
             crate::settings::SettingsAction::Save => self.commit_settings(),
             crate::settings::SettingsAction::Retry => self.retry_settings(),
+            crate::settings::SettingsAction::AskClearSuggestions => {
+                match self.query_suggestions_status() {
+                    Ok(window) => {
+                        if let Some(screen) = self.settings.as_mut() {
+                            screen.ask_clear_suggestions(window.total);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(screen) = self.settings.as_mut() {
+                            screen.fail_validation(format_actionable_api_error(&error));
+                        }
+                    }
+                }
+            }
+            crate::settings::SettingsAction::ClearSuggestions => {
+                self.clear_suggestions_from_settings()
+            }
+        }
+    }
+
+    fn confirm_settings(
+        &mut self,
+        snapshot: helm_api::SettingsSnapshot,
+        answer: Option<&helm_api::QueryResult>,
+    ) {
+        if let Some(screen) = self.settings.as_mut() {
+            screen.confirm(snapshot);
+            if let Some(message) = suggestion_actions::settings_outcome_message(answer) {
+                screen.suggestion_status(Some(message));
+            }
         }
     }
 
@@ -2449,12 +2503,15 @@ impl App {
             return;
         };
         match self.shell.dispatch_command(command) {
-            Ok(_) => match self.query_settings() {
-                Ok(snapshot) => {
-                    if let Some(screen) = self.settings.as_mut() {
-                        screen.confirm(snapshot);
-                    }
+            Ok(answer) => match self.query_settings() {
+                Ok(snapshot) if suggestion_actions::learning_turned_on(answer.as_ref()) => {
+                    let cache = self
+                        .shell
+                        .with_workspace(|workspace, _, _| workspace.drives().clone());
+                    crate::suggestions_file::hydrate_drive_cache(&cache);
+                    self.confirm_settings(snapshot, answer.as_ref());
                 }
+                Ok(snapshot) => self.confirm_settings(snapshot, answer.as_ref()),
                 Err(err) => {
                     let message = format!(
                         "Not saved: write was acknowledged but could not be read back: {}",
@@ -11474,6 +11531,9 @@ impl App {
         if let Some(notice) = &self.place_notice {
             return Some((notice.clone(), theme.muted));
         }
+        if let Some(diagnostic) = self.shell.suggestions_error() {
+            return Some((diagnostic.to_string(), theme.warning));
+        }
         if !self.shell.writes_available() {
             let message = self
                 .shell
@@ -13567,6 +13627,7 @@ mod tests {
             root: root.to_path_buf(),
             label: label.to_owned(),
             kind: helm_platform::drives::VolumeKind::Network,
+            media: helm_platform::drives::MediaKind::Unknown,
             access: helm_platform::drives::DriveAccess::Reachable,
             total_bytes: None,
             available_bytes: None,

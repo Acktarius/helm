@@ -57,6 +57,7 @@ fn entry(root: &str, label: &str, kind: VolumeKind) -> DriveEntry {
         root: std::path::PathBuf::from(root),
         label: label.to_owned(),
         kind,
+        media: helm_platform::drives::MediaKind::Unknown,
         access: helm_platform::drives::DriveAccess::Unknown,
         total_bytes: None,
         available_bytes: None,

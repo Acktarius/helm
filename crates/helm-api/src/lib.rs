@@ -438,12 +438,31 @@
 //!   a later root. The field defaults to empty, so an older core's chrome
 //!   still parses; a newer frontend then falls back to `[root]`. An older
 //!   frontend ignores the field.
+//!
+//! # Folder suggestions (additive v2)
+//!
+//! [`Query::FolderSuggestions`], the `Suggested` folder source, the
+//! suggestion command arguments and outcomes, and the suggestion error kinds
+//! extend API v2 / crate 0.2.0. There is no protocol version constant.
+//! `folders.forget_suggestion` answers [`QueryResult::ForgetSuggestion`] and
+//! `folders.clear_suggestions` answers [`QueryResult::ClearSuggestions`].
+//! Suggestion-control changes through `UpdateSettings` answer
+//! [`QueryResult::SuggestionSettingsUpdated`]; unrelated updates keep no payload.
+//! Until a suggestions store is attached, the observation is `not_attached`
+//! and those commands answer [`ApiErrorKind::SuggestionsStoreInactive`].
 
 mod bindings;
+mod suggestions;
 pub use bindings::{
     BindingHostWarning, BindingPreview, BindingPreviewComposition, BindingPreviewHost,
     BindingPreviewMap, BindingQuickKeyOverlap, CommandBindingDetail, DisplacedCommandBinding,
     FavoriteBindingTarget,
+};
+pub use suggestions::{
+    ClearSuggestionsArgs, ClearSuggestionsOutcome, ExclusionPurgeOutcome,
+    FolderSuggestionContracts, FolderSuggestionRecord, FolderSuggestionsStatus,
+    FolderSuggestionsWindow, ForgetSuggestionArgs, ForgetSuggestionOutcome, SuggestionDecimal,
+    SuggestionSettingsTransition,
 };
 mod catalogue;
 mod favorites;
@@ -945,6 +964,19 @@ pub enum Command {
         /// `[navigation] record_recent_folders`; disabling clears session recents.
         #[serde(default)]
         record_recent_folders: Option<bool>,
+        /// `[navigation] folder_suggestions`. Absent leaves the stored value
+        /// untouched. Effective only together with `record_recent_folders`.
+        #[serde(default)]
+        folder_suggestions: Option<bool>,
+        /// `[navigation] suggest_network_folders`.
+        #[serde(default)]
+        suggest_network_folders: Option<bool>,
+        /// `[navigation] suggest_removable_folders`.
+        #[serde(default)]
+        suggest_removable_folders: Option<bool>,
+        /// `[navigation] suggestion_exclusions`, a list of patterns.
+        #[serde(default)]
+        suggestion_exclusions: Option<Vec<String>>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -1378,6 +1410,12 @@ pub enum Query {
     /// Cached full-collection folder search followed by bounded pagination.
     FolderSearch {
         query: FolderSearchArgs,
+    },
+    /// One page of folder suggestions. Default window 50, maximum 200.
+    /// Requires a live workspace. `len` above 200 is [`ApiErrorKind::WindowLenExceeded`].
+    FolderSuggestions {
+        offset: u64,
+        len: u32,
     },
     /// Cached quick menu for the exact captured pane/tab route.
     FolderQuickMenu {
@@ -2047,6 +2085,18 @@ pub enum QueryResult {
     UndoOpen(UndoOpenResult),
     FolderCompletion(FolderCompletionWindow),
     FolderSearch(FolderSearchWindow),
+    /// Answers [`Query::FolderSuggestions`].
+    FolderSuggestions(FolderSuggestionsWindow),
+    /// Answers `folders.forget_suggestion`.
+    ForgetSuggestion(ForgetSuggestionOutcome),
+    /// Answers `folders.clear_suggestions`.
+    ClearSuggestions(ClearSuggestionsOutcome),
+    /// Suggestion side effects of an effective settings change.
+    SuggestionSettingsUpdated {
+        disabled: Option<SuggestionSettingsTransition>,
+        purge: Option<ExclusionPurgeOutcome>,
+        fresh: bool,
+    },
     FolderQuickMenu(FolderQuickMenu),
     FolderContext(FolderOpenContext),
     /// Answers [`Query::PlaceAvailability`].
@@ -4697,6 +4747,10 @@ pub struct CommandInfo {
     /// Binding-safe non-null argument schema; absent means null-only bindings.
     #[serde(default)]
     pub binding_args_schema: Option<serde_json::Value>,
+    /// Why this command cannot run. Absent means the catalog does not mark it
+    /// unavailable. Suggestion commands carry this until a store is attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
 }
 
 /// One named hotlist shortcut — answers part of [`Query::Hotlist`].
@@ -5980,12 +6034,26 @@ pub struct FindSettingsSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NavigationSettingsSnapshot {
     pub record_recent_folders: bool,
+    /// Resolved `folder_suggestions`. Old payloads omit it and read as false,
+    /// which matches the compiled default until the gate passes.
+    #[serde(default)]
+    pub folder_suggestions: bool,
+    #[serde(default)]
+    pub suggest_network_folders: bool,
+    #[serde(default)]
+    pub suggest_removable_folders: bool,
+    #[serde(default)]
+    pub suggestion_exclusions: Vec<String>,
 }
 
 impl Default for NavigationSettingsSnapshot {
     fn default() -> Self {
         Self {
             record_recent_folders: true,
+            folder_suggestions: false,
+            suggest_network_folders: false,
+            suggest_removable_folders: false,
+            suggestion_exclusions: Vec::new(),
         }
     }
 }
@@ -6480,6 +6548,24 @@ pub enum ApiErrorKind {
         /// The unknown attempt id.
         attempt: u64,
     },
+    /// A suggestion path is not a local folder identity. Nothing was written.
+    SuggestionsInvalidPath,
+    /// An exclusion pattern was refused. `entry` names the pattern.
+    SuggestionsInvalidPattern {
+        /// The refused pattern, or its position in the list.
+        entry: String,
+    },
+    /// The exclusion list is longer than the pattern cap. Nothing was written.
+    SuggestionsExclusionLimit {
+        /// Most patterns a list may hold.
+        max: u32,
+    },
+    /// The suggestions store lock was not acquired within its wait.
+    SuggestionsLockBusy,
+    /// The suggestions store is not active, so nothing was read or written.
+    SuggestionsStoreInactive,
+    /// Reading or writing the suggestions file failed. The previous file is unchanged.
+    SuggestionsIo,
     /// The operating system refused the connection-attempt worker thread.
     ///
     /// Separate from the attempt's own typed connect outcomes: nothing about
@@ -6603,6 +6689,13 @@ pub struct PublicApiSurface {
     pub view_target_args: ViewTargetArgs,
     pub view_search_navigate_args: ViewSearchNavigateArgs,
     pub view_goto_line_args: ViewGotoLineArgs,
+    /// Suggestion command arguments and outcomes, so the schema lists them
+    /// before any command returns one.
+    pub suggestion_contracts: FolderSuggestionContracts,
+    /// `folders.forget_suggestion` result.
+    pub query_result_forget_suggestion: QueryResult,
+    /// `folders.clear_suggestions` result.
+    pub query_result_clear_suggestions: QueryResult,
 }
 
 /// Cached network controls. Reading this never enumerates SMB shares.
@@ -7235,6 +7328,7 @@ mod tests {
                 "required": ["name"],
                 "properties": {"name": {"type": "string"}}
             }),
+            unavailable_reason: None,
         };
         let value = serde_json::to_value(&info).expect("CommandInfo should serialize");
         let round_tripped: CommandInfo =
@@ -7305,6 +7399,7 @@ mod tests {
                 binding_details: Vec::new(),
                 binding_args_schema: None,
                 args_schema: json!({"type": "null"}),
+                unavailable_reason: None,
             },
             // An unbound command: empty, not a one-element list holding an
             // empty string.
@@ -7321,6 +7416,7 @@ mod tests {
                     "required": ["name"],
                     "properties": {"name": {"type": "string"}}
                 }),
+                unavailable_reason: None,
             },
         ];
         let result = QueryResult::Commands(commands.clone());
@@ -7718,6 +7814,7 @@ mod tests {
                 tab: None,
                 error: None,
                 connection_attempt: None,
+                offer_forget: false,
             }),
             query_result_pair_open: QueryResult::PairOpen(PairOpenResult {
                 id: "favorite-projects".into(),
@@ -7866,6 +7963,7 @@ mod tests {
                     group: Some("Work".into()),
                     quick_key: Some(1),
                     recent: true,
+                    suggested: false,
                     existing_tabs: vec![FolderExistingTab {
                         pane: PaneSide::Left,
                         tab: TabId::new(1),
@@ -7943,6 +8041,30 @@ mod tests {
                 target: ViewTarget::QuickView,
                 line: 9,
             },
+            suggestion_contracts: FolderSuggestionContracts {
+                forget_args: ForgetSuggestionArgs {
+                    path: favorite_entry("projects", "/home/me/projects").target,
+                    exclude: None,
+                },
+                clear_args: ClearSuggestionsArgs {},
+                forget_outcome: ForgetSuggestionOutcome::Forgotten,
+                clear_outcome: ClearSuggestionsOutcome { removed: 137 },
+                settings_transition: SuggestionSettingsTransition::Deleted {},
+                exclusion_purge: ExclusionPurgeOutcome::Completed,
+                observation: FolderSuggestionsWindow {
+                    records: Vec::new(),
+                    total: 0,
+                    more: false,
+                    epoch: 0,
+                    status: FolderSuggestionsStatus::InactiveBackupFailed {},
+                },
+            },
+            query_result_forget_suggestion: QueryResult::ForgetSuggestion(
+                ForgetSuggestionOutcome::ForgottenAndExcluded,
+            ),
+            query_result_clear_suggestions: QueryResult::ClearSuggestions(
+                ClearSuggestionsOutcome { removed: 2 },
+            ),
             query: Query::ListWindow {
                 tab: TabId::new(7),
                 offset: 0,
@@ -8079,6 +8201,7 @@ mod tests {
                 ),
                 args_schema: serde_json::to_value(schemars::schema_for!(HotlistGoCommandArgs))
                     .expect("execution schema"),
+                unavailable_reason: None,
             }]),
             query_result_hotlist: QueryResult::Hotlist(favorites_window(vec![{
                 let mut entry = favorite_entry("projects", "/home/me/projects");
@@ -9151,6 +9274,10 @@ mod tests {
                 icon_size: None,
                 record_recent_searches: None,
                 record_recent_folders: None,
+                folder_suggestions: None,
+                suggest_network_folders: None,
+                suggest_removable_folders: None,
+                suggestion_exclusions: None,
             }
         );
 
@@ -9174,6 +9301,10 @@ mod tests {
             icon_size: None,
             record_recent_searches: None,
             record_recent_folders: None,
+            folder_suggestions: None,
+            suggest_network_folders: None,
+            suggest_removable_folders: None,
+            suggestion_exclusions: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -9244,6 +9375,10 @@ mod tests {
             icon_size: None,
             record_recent_searches: None,
             record_recent_folders: None,
+            folder_suggestions: None,
+            suggest_network_folders: None,
+            suggest_removable_folders: None,
+            suggestion_exclusions: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -9353,6 +9488,10 @@ mod tests {
             icon_size: None,
             record_recent_searches: None,
             record_recent_folders: None,
+            folder_suggestions: None,
+            suggest_network_folders: None,
+            suggest_removable_folders: None,
+            suggestion_exclusions: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(

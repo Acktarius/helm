@@ -666,6 +666,7 @@ mod tests {
             root: PathBuf::from(root),
             label: label.to_owned(),
             kind,
+            media: helm_platform::drives::MediaKind::Unknown,
             access: DriveAccess::Unknown,
             total_bytes: None,
             available_bytes: None,

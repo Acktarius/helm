@@ -24,9 +24,14 @@ mod selection;
 mod session;
 mod session_store;
 mod settings;
+mod store_lock;
+pub mod suggestions;
 mod view_shape;
 mod viewer;
 mod workspace;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use workspace::with_reversed_folder_order_for_test;
 
 #[cfg(test)]
 mod generation_coherence_tests;
@@ -114,9 +119,10 @@ pub use session_store::{
     TabSession, DEFAULT_TAB_PATH, SCHEMA_VERSION as SESSION_SCHEMA_VERSION,
 };
 pub use settings::{
-    default_path as settings_default_path, FindSettings, KeymapPreset, KeymapSettings,
-    PanelSettings, SafetySettings, Settings, SettingsError, SettingsStore, ThemeChoice,
-    ToolsSettings, UiSettings, ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
+    default_path as settings_default_path, resolve_folder_suggestions, FindSettings, KeymapPreset,
+    KeymapSettings, NavigationSettings, PanelSettings, SafetySettings, Settings, SettingsError,
+    SettingsStore, ThemeChoice, ToolsSettings, UiSettings, ViewerDefaultMode, ViewerSettings,
+    SCHEMA_VERSION,
 };
 pub use viewer::{
     DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, MatchSpan, NavigationState,

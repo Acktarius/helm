@@ -272,19 +272,19 @@ fn drives_output_uses_binary_units_and_stable_precision() {
         lines,
         vec![
             format!(
-                "{}\t{system_available_display:.1} GiB free of {system_total_gib} GiB",
+                "{}\t{system_available_display:.1} GiB free of {system_total_gib} GiB\tunknown",
                 system.display()
             ),
             format!(
-                "{}\t{local_available_display:.1} MiB free of {local_total_mib} MiB",
+                "{}\t{local_available_display:.1} MiB free of {local_total_mib} MiB\tunknown",
                 local.display()
             ),
             format!(
-                "{}\t{archive_available_display:.1} TiB free of {archive_total_tib} TiB",
+                "{}\t{archive_available_display:.1} TiB free of {archive_total_tib} TiB\tunknown",
                 archive.display()
             ),
             format!(
-                "{}\t{small_available_bytes} B free of {small_total_kib:.1} KiB",
+                "{}\t{small_available_bytes} B free of {small_total_kib:.1} KiB\tunknown",
                 small.display()
             ),
         ]
@@ -326,6 +326,9 @@ fn drives_output_marks_unknown_and_preserves_kind_filter() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout, format!("{}\tspace unknown\n", network.display()));
+    assert_eq!(
+        stdout,
+        format!("{}\tspace unknown\tunknown\n", network.display())
+    );
     assert!(!stdout.contains(system.to_string_lossy().as_ref()));
 }

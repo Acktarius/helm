@@ -2,7 +2,7 @@
 //!
 //! # The bug this exists to prevent
 //!
-//! `ShellState::open` resolves seven ambient paths from the environment, and
+//! `ShellState::open` resolves eight ambient paths from the environment, and
 //! falls back to the *platform data directory* for each one when the matching
 //! variable is unset (`session_file.rs`, `settings_file.rs`, `keymap_file.rs`,
 //! `hotlist_file.rs`, `saved_searches_file.rs`, `queue_dir.rs`). A test that opens a shell without setting them therefore
@@ -14,7 +14,7 @@
 //! machine and then trips over its own poison (F62).
 //!
 //! So every open in this package's integration tests goes through
-//! [`open_isolated`] (or a sibling), which points all seven variables at paths
+//! [`open_isolated`] (or a sibling), which points all eight variables at paths
 //! under a tempdir **owned by the returned handle**. Nothing this module opens
 //! reads or writes anything under the user's data directory.
 //!
@@ -128,6 +128,7 @@ fn open_isolated_inner(root: &Path, queue: QueueChoice<'_>) -> IsolatedShell {
     let settings = stores.path().join("settings.toml");
     let keymap = stores.path().join("keymap.toml");
     let hotlist = stores.path().join("hotlist.toml");
+    let suggestions = stores.path().join("folder-suggestions.toml");
     let saved_searches = stores.path().join("saved-searches.json");
     let private_queue = stores.path().join("queue");
 
@@ -138,6 +139,8 @@ fn open_isolated_inner(root: &Path, queue: QueueChoice<'_>) -> IsolatedShell {
         SETTINGS_FILE_ENV,
         KEYMAP_FILE_ENV,
         HOTLIST_FILE_ENV,
+        helm_core::suggestions::ENV_FILE,
+        "HELM_SUGGESTIONS_TRACE",
         SAVED_SEARCHES_FILE_ENV,
         QUEUE_DIR_ENV,
     ]
@@ -148,6 +151,8 @@ fn open_isolated_inner(root: &Path, queue: QueueChoice<'_>) -> IsolatedShell {
     std::env::set_var(SETTINGS_FILE_ENV, &settings);
     std::env::set_var(KEYMAP_FILE_ENV, &keymap);
     std::env::set_var(HOTLIST_FILE_ENV, &hotlist);
+    std::env::set_var(helm_core::suggestions::ENV_FILE, &suggestions);
+    std::env::remove_var("HELM_SUGGESTIONS_TRACE");
     std::env::set_var(SAVED_SEARCHES_FILE_ENV, &saved_searches);
     match queue {
         QueueChoice::Private => std::env::set_var(QUEUE_DIR_ENV, &private_queue),
