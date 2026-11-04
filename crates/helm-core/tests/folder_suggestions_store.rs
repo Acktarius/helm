@@ -219,8 +219,8 @@ mod rank {
     }
 
     #[test]
-    fn two_visits_fourteen_days_apart_match_the_undecayed_sum() {
-        // Day 0 contributes 2^(-14/14) = 0.5; the visit on day 14 contributes 1.
+    fn two_visits_one_half_life_apart_match_the_undecayed_sum() {
+        // After one half-life the first visit contributes 0.5; the second adds 1.
         let updated = record_visit(1.0, 0, i64::from(HALF_LIFE_DAYS)).expect("second visit");
         assert_eq!(visit_steps(updated.visits), visit_steps(1.5));
     }

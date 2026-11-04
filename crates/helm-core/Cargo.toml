@@ -6,6 +6,8 @@ description = "Helm core: session, commands, listing engine, keymaps, config"
 
 [features]
 default = []
+# Scoped ordering perturbations and state inspection for downstream tests only.
+test-support = []
 # Forwards helm-vfs `unrar` (R5 license isolation — default off).
 unrar = ["helm-vfs/unrar"]
 # F77 diagnosis (group 1): dev/test-only structure-size accessors
@@ -33,6 +35,7 @@ regex = { workspace = true }
 toml = "0.8"
 
 [dev-dependencies]
+helm-core = { path = ".", features = ["test-support"] }
 helm-testkit = { path = "../helm-testkit" }
 proptest = "1.6"
 criterion = "0.5"

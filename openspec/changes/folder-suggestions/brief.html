@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:ce896d4d4bc40672 -->
+<!-- forge-brief-specs-hash:a5db67c52f6d539b -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -33,7 +33,7 @@
 </ul>
 
 <h2>How it works</h2>
-<p>Every successful visit to an eligible local folder updates an in-memory score: <em>previous score faded by age, plus one</em>, with a 14-day half-life. This is exactly the same as summing every past visit faded by its age, so two numbers per folder are enough and no visit history is stored. The store keeps at most 500 folders in its own <code>folder-suggestions.toml</code>, separate from favorites. Writes are batched a few seconds after a visit, locked so two Helm windows cannot lose or resurrect each other's data, and atomic. A damaged file is moved aside to one backup and Helm starts fresh without crashing. Checking a visit and answering a picker query never touch the disk or the network.</p>
+<p>Every successful visit to an eligible local folder updates an in-memory score: <em>previous score faded by age, plus one</em>, with a 7-day half-life (chosen by the measurement sweep). This is exactly the same as summing every past visit faded by its age, so two numbers per folder are enough and no visit history is stored. The store keeps at most 500 folders in its own <code>folder-suggestions.toml</code>, separate from favorites. Writes are batched a few seconds after a visit, locked so two Helm windows cannot lose or resurrect each other's data, and atomic. A damaged file is moved aside to one backup and Helm starts fresh without crashing. Checking a visit and answering a picker query never touch the disk or the network.</p>
 <pre class="mermaid">
 flowchart LR
   V[Successful folder visit] --> E{Eligible?\nlocal, not temp/trash,\nknown drive, not excluded}
@@ -54,11 +54,11 @@ flowchart LR
 
 <h2>Risks and open questions</h2>
 <ul>
-  <li><strong>Calendar time — decided.</strong> Everything except the real-trace gate is built and verified now. The trace needs two weeks of real use, so (your choice, 2026-11-03) this change ships with suggestions <em>off by default</em> and the gate <code>pending</code>. A small follow-up change, <code>folder-suggestions-default-on</code>, evaluates your trace afterwards and turns the default on only on a pass.</li>
+  <li><strong>Measurement result (2026-11-04).</strong> On the simulated usage, remembering folders across restarts cuts the average keystrokes to reach a folder from about 17.4 to about 4.9, but ranking by frequency only adds about 7% over plain recency, short of the 10% bar. The gate is recorded as <em>failed</em>, so suggestions ship <em>off by default</em> (you can turn them on in Settings), and the planned default-on follow-up is dropped. The 7-day half-life was adopted because it scored best.</li>
   <li>The gate may fail. Then suggestions ship off by default (opt-in), and you decide with the recorded numbers. Nothing flips silently.</li>
   <li>Folders you pass through on the way somewhere (parents) also count as visits and could crowd the list. The simulated scenarios model this, so the gate shows it if it matters.</li>
   <li>Removable detection is a best effort: some USB hard disks on Windows or secondary internal disks on macOS may be classified wrongly. A wrong classification only ever excludes more.</li>
-  <li>The 14-day half-life is chosen on the simulated data (7, 14 or 30 days); if another value wins, the specs are amended in this change.</li>
+  <li>Durable plain recency or damping folders you only pass through could do better; both are recorded as ideas for a later, separately reviewed change.</li>
 </ul>
 
 <h2>Out of scope</h2>

@@ -49,12 +49,12 @@
     },
     {
       "capability": "folder-suggestions: measurement gate (pre-registered record, scripted corpus, replay evaluator, default tie) and opt-in trace",
-      "library": "crates/helm-core/src/suggestions/gate.rs + evaluator; crates/helm-testkit corpus generator; trace writer",
-      "runtimeOwner": "helm-cli suggestions evaluate; HELM_SUGGESTIONS_TRACE at process start; DEFAULT_FOLDER_SUGGESTIONS bound to the gate record",
-      "writes": "folder-suggestions-gate.toml (recorded metrics, verdict pending), trace JSONL (opt-in, never committed)",
+      "library": "crates/helm-core/src/suggestions/gate.rs (recorded_gate), suggestions/evaluate.rs (replay evaluator on production classify_visit, admission, decay, pruning and the shared workspace/folders.rs rank_folder_candidates); crates/helm-testkit suggestions_corpus (seeded generator); suggestions/trace.rs",
+      "runtimeOwner": "helm-cli suggestions evaluate (builtin/dir corpus, --trace, --half-life, --json); DEFAULT_FOLDER_SUGGESTIONS bound to the gate verdict by test; HELM_SUGGESTIONS_TRACE attached by frontends (CLI 8.1, desktop 9.1, TUI 10.1)",
+      "writes": "folder-suggestions-gate.toml: verdict fail, scripted results at H=7 with the 7/14/30 sweep, corpus hash, evaluator version, real trace not run (user decision 2026-11-04); opt-in trace JSONL (never committed)",
       "reads": "seeded corpus, trace file",
       "uiConsumer": "helm-cli suggestions evaluate output (aggregates only)",
-      "evidence": "crates/helm-core/tests/folder_suggestions_gate.rs (1.4); trace writer folder_suggestions_visits.rs trace_ tests (4.3); pending — 7.1-7.4"
+      "evidence": "crates/helm-core/tests/folder_suggestions_gate.rs (1.4 default tie incl. fail => default false), folder_suggestions_evaluate.rs (7.1), apps/helm-cli/tests/folder_suggestions_gate_cli.rs (7.2-7.4 reproducibility, privacy, synthetic trace); evidence README \"Measurement gate — scripted\"; pending — frontend trace attachment 8.1/9.1/10.1"
     }
   ]
 }

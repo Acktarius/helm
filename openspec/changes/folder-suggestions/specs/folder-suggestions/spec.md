@@ -77,7 +77,7 @@ An empty, relative (other than `~`-prefixed), over-long or malformed pattern, or
 - **THEN** the visit is excluded, while the stored identity of any other record keeps its original spelling
 
 ### Requirement: Ranking uses a decayed visit count with deterministic ties
-Days SHALL be UTC calendar days from an injectable wall-clock source. For a record with visit value `v` and last visit `d`, with `t` as today and `H` as a half-life of 14 days, `age = max(0, t − d)` in days and `score = v × 2^(−age / H)`. Recording a visit SHALL set `v` to `min(10000, v × 2^(−age / H) + 1)` and `d` to `t`; a new record SHALL start at `v = 1`. With this rule the score equals the sum of `2^(−(t − visit day) / H)` over past visits, so no visit log is needed. A `last_visit` later than today SHALL be treated as age 0. Records SHALL rank by score descending, then later `last_visit`, then higher `v`, then ascending lossless path order.
+Days SHALL be UTC calendar days from an injectable wall-clock source. For a record with visit value `v` and last visit `d`, with `t` as today and `H` as a half-life of 7 days (chosen by the scripted sweep, see the gate requirement), `age = max(0, t − d)` in days and `score = v × 2^(−age / H)`. Recording a visit SHALL set `v` to `min(10000, v × 2^(−age / H) + 1)` and `d` to `t`; a new record SHALL start at `v = 1`. With this rule the score equals the sum of `2^(−(t − visit day) / H)` over past visits, so no visit log is needed. A `last_visit` later than today SHALL be treated as age 0. Records SHALL rank by score descending, then later `last_visit`, then higher `v`, then ascending lossless path order.
 
 #### Scenario: Recent regular use outranks stale heavy use
 - **WHEN** folder A had 40 visits ending 120 days ago and folder B had 3 visits this week
@@ -100,10 +100,10 @@ Days SHALL be UTC calendar days from an injectable wall-clock source. For a reco
 - **THEN** they rank by ascending lossless path order in every query and process
 
 ### Requirement: Decay-based pruning keeps the store bounded
-Every store write and every load SHALL drop records whose score is below 0.05; with the 14-day half-life, a folder visited once expires after 61 days without visits. When recording would leave more than 500 records, the store SHALL evict the lowest-ranked record under the ranking order, including the candidate itself. A saturated store therefore keeps folders used more than a one-off visit, and does not admit a new folder whose score is lower than every retained record. Pruning SHALL be deterministic for identical inputs and days.
+Every store write and every load SHALL drop records whose score is below 0.05; with the 7-day half-life, a folder visited once expires after 31 days without visits. When recording would leave more than 500 records, the store SHALL evict the lowest-ranked record under the ranking order, including the candidate itself. A saturated store therefore keeps folders used more than a one-off visit, and does not admit a new folder whose score is lower than every retained record. Pruning SHALL be deterministic for identical inputs and days.
 
 #### Scenario: One-off visit expires
-- **WHEN** a folder visited once is not visited again for 61 days and the store is then written
+- **WHEN** a folder visited once is not visited again for 31 days and the store is then written
 - **THEN** its record is absent from the file and from live suggestions
 
 #### Scenario: Full store evicts the weakest record
@@ -205,7 +205,7 @@ The gate SHALL pass only when both of the following hold:
 - On the committed seeded scenario corpus, the candidate's mean cost is at most 0.90 times the baseline's, and no scenario family's mean cost exceeds 1.05 times its baseline.
 - On at least one opt-in real-use trace spanning at least 14 distinct days and 300 tasks, the candidate's mean cost is at most 0.95 times the baseline's, and the upper bound of the 95% paired bootstrap interval (2,000 resamples, recorded seed) of the per-task cost difference is below zero.
 
-The half-life SHALL be chosen from {7, 14, 30} days using the scripted corpus alone, before the real trace is evaluated. The chosen value, corpus seed, evaluator version and aggregate metrics SHALL be recorded with the verdict.
+The half-life SHALL be chosen from {7, 14, 30} days using the scripted corpus alone, before the real trace is evaluated (the recorded sweep chose 7 days). The chosen value, corpus seed, evaluator version and aggregate metrics SHALL be recorded with the verdict.
 
 #### Scenario: Unpassed gate keeps the feature opt-in
 - **WHEN** the recorded gate result is missing or failing

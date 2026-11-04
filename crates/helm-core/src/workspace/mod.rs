@@ -74,6 +74,12 @@ mod find;
 mod folder_navigation;
 mod folder_remotes;
 mod folders;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use folders::with_reversed_folder_order_for_test;
+pub(crate) use folders::{
+    prepare_replay_rows, ReplayCandidateCache, ReplayRows, MAX_RECENT_FOLDERS,
+};
 mod history;
 mod hotlist;
 mod interchange;

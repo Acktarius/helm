@@ -11,6 +11,11 @@ use helm_core::suggestions::{
 #[test]
 fn compiled_default_matches_recorded_gate() {
     let record = recorded_gate().expect("recorded gate parses");
+    assert_eq!(record.scripted.status, GateVerdict::Fail);
+    if record.scripted.status == GateVerdict::Fail {
+        assert_eq!(record.verdict, GateVerdict::Fail);
+        assert!(!std::hint::black_box(DEFAULT_FOLDER_SUGGESTIONS));
+    }
     assert_eq!(
         DEFAULT_FOLDER_SUGGESTIONS,
         record.verdict == GateVerdict::Pass
@@ -89,5 +94,16 @@ fn malformed_gate_record_is_a_typed_error() {
                 "the typed error should name the unknown field, got {reason}"
             );
         }
+    }
+}
+
+#[test]
+fn recorded_results_reject_unknown_nested_fields() {
+    let source = include_str!("../folder-suggestions-gate.toml").replace("\r\n", "\n");
+    for table in ["scripted", "scripted.aggregate.f", "real_trace"] {
+        let header = format!("[{table}]\n");
+        assert!(source.contains(&header), "missing result table {table}");
+        let unknown = source.replacen(&header, &format!("{header}unexpected = true\n"), 1);
+        assert!(parse_gate(&unknown).is_err(), "unknown field in {table}");
     }
 }

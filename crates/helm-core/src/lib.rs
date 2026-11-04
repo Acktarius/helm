@@ -29,6 +29,9 @@ pub mod suggestions;
 mod view_shape;
 mod viewer;
 mod workspace;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use workspace::with_reversed_folder_order_for_test;
 
 #[cfg(test)]
 mod generation_coherence_tests;

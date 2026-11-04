@@ -84,6 +84,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod alias_paths;
+mod suggestions;
+pub use suggestions::SuggestionsAction;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
@@ -948,6 +950,11 @@ pub struct QueueLocation {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Local folder-suggestions tools.
+    Suggestions {
+        #[command(subcommand)]
+        action: SuggestionsAction,
+    },
     /// Copy paths into a destination directory, as a queued job.
     Copy {
         /// Sources first, then the destination directory last — the shape
@@ -1951,6 +1958,7 @@ fn run_main_inner() -> Result<(), CliError> {
     let mut cli = Cli::parse();
     alias_paths::resolve_content_paths(&mut cli.command)?;
     match cli.command {
+        Commands::Suggestions { action } => suggestions::run(action),
         Commands::Ls {
             path,
             provider,

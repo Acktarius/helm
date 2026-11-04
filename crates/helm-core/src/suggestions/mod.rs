@@ -6,6 +6,7 @@
 
 mod day;
 mod eligibility;
+pub mod evaluate;
 mod exclude;
 mod gate;
 mod options;
@@ -56,7 +57,7 @@ pub use writer::{
 /// [`recorded_gate`]'s verdict is `pass`.
 pub const DEFAULT_FOLDER_SUGGESTIONS: bool = false;
 /// Days in the decay half-life `H`.
-pub const HALF_LIFE_DAYS: u32 = 14;
+pub const HALF_LIFE_DAYS: u32 = 7;
 /// Records scoring below this are dropped on write and load.
 pub const SCORE_FLOOR: f64 = 0.05;
 /// Most folder records a store keeps.

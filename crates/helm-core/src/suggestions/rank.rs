@@ -43,7 +43,17 @@ pub enum AdmitOutcome {
 /// `v · 2^(−max(0, today−last)/H)`. `None` when `visits` is not a finite
 /// non-negative number or the half-life cannot produce a finite score.
 pub fn score(visits: f64, last_visit: i64, today: i64) -> Option<f64> {
-    if !visits.is_finite() || visits < 0.0 || HALF_LIFE_DAYS == 0 {
+    score_with_half_life(visits, last_visit, today, HALF_LIFE_DAYS)
+}
+
+/// Production decay with an explicit half-life for the pre-registered sweep.
+pub fn score_with_half_life(
+    visits: f64,
+    last_visit: i64,
+    today: i64,
+    half_life: u32,
+) -> Option<f64> {
+    if !visits.is_finite() || visits < 0.0 || half_life == 0 {
         return None;
     }
     let age = if today > last_visit {
@@ -51,7 +61,7 @@ pub fn score(visits: f64, last_visit: i64, today: i64) -> Option<f64> {
     } else {
         0
     };
-    let exponent = -(age as f64) / f64::from(HALF_LIFE_DAYS);
+    let exponent = -(age as f64) / f64::from(half_life);
     let factor = exponent.exp2();
     let scored = visits * factor;
     scored.is_finite().then_some(scored)
@@ -99,7 +109,16 @@ fn visit_steps(value: f64) -> Option<i64> {
 
 /// Apply one visit on `today` and store the rounded result.
 pub fn record_visit(visits: f64, last_visit: i64, today: i64) -> Option<UpdatedVisit> {
-    let summed = score(visits, last_visit, today)? + 1.0;
+    record_visit_with_half_life(visits, last_visit, today, HALF_LIFE_DAYS)
+}
+
+fn record_visit_with_half_life(
+    visits: f64,
+    last_visit: i64,
+    today: i64,
+    half_life: u32,
+) -> Option<UpdatedVisit> {
+    let summed = score_with_half_life(visits, last_visit, today, half_life)? + 1.0;
     if !summed.is_finite() {
         return None;
     }
@@ -116,29 +135,74 @@ pub fn record_visit(visits: f64, last_visit: i64, today: i64) -> Option<UpdatedV
 /// Best rank first: higher score, newer `last_visit`, larger `v`, then
 /// ascending lossless path bytes. Equal only when every key matches.
 pub fn cmp_rank(left: &VisitRecord, right: &VisitRecord, today: i64) -> Ordering {
-    match cmp_finite_desc(
-        score(left.visits, left.last_visit, today),
-        score(right.visits, right.last_visit, today),
-    ) {
-        Ordering::Equal => {}
-        order => return order,
-    }
-    match right.last_visit.cmp(&left.last_visit) {
-        Ordering::Equal => {}
-        order => return order,
-    }
-    match cmp_finite_desc(Some(left.visits), Some(right.visits)) {
-        Ordering::Equal => {}
-        order => return order,
-    }
-    path_order_key(&left.path).cmp(&path_order_key(&right.path))
+    cmp_rank_with_half_life(left, right, today, HALF_LIFE_DAYS)
+}
+
+pub(crate) fn cmp_rank_with_half_life(
+    left: &VisitRecord,
+    right: &VisitRecord,
+    today: i64,
+    half_life: u32,
+) -> Ordering {
+    rank_key(left, today, half_life).cmp(&rank_key(right, today, half_life))
+}
+
+type RankKey = (
+    std::cmp::Reverse<Option<u64>>,
+    std::cmp::Reverse<i64>,
+    std::cmp::Reverse<Option<u64>>,
+    Vec<u8>,
+);
+
+fn rank_key(record: &VisitRecord, today: i64, half_life: u32) -> RankKey {
+    (
+        std::cmp::Reverse(finite_order_key(score_with_half_life(
+            record.visits,
+            record.last_visit,
+            today,
+            half_life,
+        ))),
+        std::cmp::Reverse(record.last_visit),
+        std::cmp::Reverse(finite_order_key(Some(record.visits))),
+        path_order_key(&record.path),
+    )
+}
+
+// Map finite IEEE values to integer order; signed zeros compare equally.
+fn finite_order_key(value: Option<f64>) -> Option<u64> {
+    let value = value.filter(|value| value.is_finite())?;
+    let bits = if value == 0.0 {
+        0.0f64.to_bits()
+    } else {
+        value.to_bits()
+    };
+    Some(if bits >> 63 == 0 {
+        bits ^ (1 << 63)
+    } else {
+        !bits
+    })
+}
+
+/// Compute expensive score/path keys once per record, using cmp_rank's keys.
+pub(crate) fn ranked_records(
+    records: &[VisitRecord],
+    today: i64,
+    half_life: u32,
+) -> Vec<&VisitRecord> {
+    let mut ranked: Vec<_> = records.iter().collect();
+    ranked.sort_by_cached_key(|record| rank_key(record, today, half_life));
+    ranked
 }
 
 /// Drop records whose score is below [`SCORE_FLOOR`]. A non-finite score goes too.
 pub fn prune_expired(records: &mut Vec<VisitRecord>, today: i64) {
+    prune_with_half_life(records, today, HALF_LIFE_DAYS);
+}
+
+pub(crate) fn prune_with_half_life(records: &mut Vec<VisitRecord>, today: i64, half_life: u32) {
     records.retain(|record| {
         matches!(
-            score(record.visits, record.last_visit, today),
+            score_with_half_life(record.visits, record.last_visit, today, half_life),
             Some(value) if value >= SCORE_FLOOR
         )
     });
@@ -151,25 +215,40 @@ pub fn admit_visit(
     path: SuggestionPath,
     today: &dyn UtcDaySource,
 ) -> Option<AdmitOutcome> {
-    let today = today.utc_day();
+    admit_with_half_life(records, path, today.utc_day(), HALF_LIFE_DAYS)
+}
+
+pub(crate) fn admit_with_half_life(
+    records: &mut Vec<VisitRecord>,
+    path: SuggestionPath,
+    today: i64,
+    half_life: u32,
+) -> Option<AdmitOutcome> {
     if let Some(index) = records.iter().position(|record| record.path == path) {
-        let updated = record_visit(records[index].visits, records[index].last_visit, today)?;
+        let updated = record_visit_with_half_life(
+            records[index].visits,
+            records[index].last_visit,
+            today,
+            half_life,
+        )?;
         records[index].visits = updated.visits;
         records[index].last_visit = updated.last_visit;
-        prune_expired(records, today);
+        prune_with_half_life(records, today, half_life);
         return Some(AdmitOutcome::Updated);
     }
-    prune_expired(records, today);
+    prune_with_half_life(records, today, half_life);
     let candidate = VisitRecord {
         path,
         visits: 1.0,
         last_visit: today,
     };
-    if records.len() >= RECORD_CAP && ranks_strictly_last(&candidate, records, today) {
+    if records.len() >= RECORD_CAP && ranks_strictly_last(&candidate, records, today, half_life) {
         return Some(AdmitOutcome::Rejected);
     }
     if records.len() >= RECORD_CAP {
-        let removed = records.swap_remove(worst_index(records, today)).path;
+        let removed = records
+            .swap_remove(worst_index(records, today, half_life))
+            .path;
         records.push(candidate);
         return Some(AdmitOutcome::Evicted { removed });
     }
@@ -177,39 +256,28 @@ pub fn admit_visit(
     Some(AdmitOutcome::Inserted)
 }
 
-fn ranks_strictly_last(candidate: &VisitRecord, records: &[VisitRecord], today: i64) -> bool {
+fn ranks_strictly_last(
+    candidate: &VisitRecord,
+    records: &[VisitRecord],
+    today: i64,
+    half_life: u32,
+) -> bool {
     !records.is_empty()
-        && records
-            .iter()
-            .all(|record| cmp_rank(candidate, record, today) == Ordering::Greater)
+        && records.iter().all(|record| {
+            cmp_rank_with_half_life(candidate, record, today, half_life) == Ordering::Greater
+        })
 }
 
-fn worst_index(records: &[VisitRecord], today: i64) -> usize {
+fn worst_index(records: &[VisitRecord], today: i64, half_life: u32) -> usize {
     let mut worst = 0;
     for index in 1..records.len() {
-        if cmp_rank(&records[index], &records[worst], today) == Ordering::Greater {
+        if cmp_rank_with_half_life(&records[index], &records[worst], today, half_life)
+            == Ordering::Greater
+        {
             worst = index;
         }
     }
     worst
-}
-
-/// Higher finite value ranks first. A missing or non-finite value ranks last.
-fn cmp_finite_desc(left: Option<f64>, right: Option<f64>) -> Ordering {
-    match (finite(left), finite(right)) {
-        (Some(left), Some(right)) => match left.partial_cmp(&right) {
-            Some(Ordering::Greater) => Ordering::Less,
-            Some(Ordering::Less) => Ordering::Greater,
-            _ => Ordering::Equal,
-        },
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
-    }
-}
-
-fn finite(value: Option<f64>) -> Option<f64> {
-    value.filter(|value| value.is_finite())
 }
 
 /// Length-prefixed path identity. Text and native segments stay distinct, and

@@ -63,7 +63,7 @@ fn local_path() -> Value {
 
 #[test]
 fn suggestion_constants_match_the_frozen_spec() {
-    assert_eq!(HALF_LIFE_DAYS, 14);
+    assert_eq!(HALF_LIFE_DAYS, 7);
     assert_eq!(SCORE_FLOOR, 0.05);
     assert_eq!(RECORD_CAP, 500);
     assert_eq!(MAX_FILE_BYTES, 4 * 1024 * 1024);

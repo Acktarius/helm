@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 use thiserror::Error;
 
+use super::evaluate::{FamilyMetrics, Policies, ScriptedReport};
+
 const RECORDED_GATE_TOML: &str = include_str!("../../folder-suggestions-gate.toml");
 
 /// The checked-in gate record. `pending` is not a pass.
@@ -36,7 +38,7 @@ pub struct GateRecord {
     pub task: GateTask,
     pub thresholds: GateThresholds,
     pub trace: GateTrace,
-    pub scripted: GatePendingResults,
+    pub scripted: GateScriptedResults,
     pub real_trace: GatePendingResults,
 }
 
@@ -236,6 +238,20 @@ pub struct GateTrace {
 #[serde(deny_unknown_fields)]
 pub struct GatePendingResults {
     pub status: GateVerdict,
+    /// Why no real-use measurement is recorded; pending is never a pass.
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GateScriptedResults {
+    pub status: GateVerdict,
+    pub half_life_days: u32,
+    pub evaluator_version: String,
+    pub corpus_hash: String,
+    pub families: Vec<FamilyMetrics>,
+    pub aggregate: Policies,
+    pub sweep: Vec<ScriptedReport>,
 }
 
 /// The gate record compiled into this build.

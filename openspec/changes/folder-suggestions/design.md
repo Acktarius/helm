@@ -330,7 +330,7 @@ This trace is a measurement instrument, not product storage. Decision 4's "no vi
 3. Run the scripted gate and select H. Collect at least one opt-in trace of at least 14 days (the maintainer's own use) and evaluate it once. Record the verdict. On a pass, flip the default together with the gate file in one commit, so both tests pass.
 4. Rollback: set `folder_suggestions = false` (deletes data) or revert the default commit. Older binaries ignore the file, and the docs advise turning suggestions off before downgrading.
 
-**Resolved (user, 2026-11-03):** this change ships with the gate verdict `pending` and the compiled default false. It builds and verifies everything else, including the scripted gate and the H sweep, and makes the trace step runnable. Step 3's real-trace collection, its evaluation and the default flip move to a follow-up change, `folder-suggestions-default-on`, run after at least 14 days of tracing. The gate requirement itself is unchanged: the default can only become true through a recorded pass.
+**Resolved (user, 2026-11-03; superseded 2026-11-04 by "Gate result and amendments": the scripted gate failed, the verdict is `fail` and no default-on follow-up is created):** this change ships with the gate verdict `pending` and the compiled default false. It builds and verifies everything else, including the scripted gate and the H sweep, and makes the trace step runnable. Step 3's real-trace collection, its evaluation and the default flip move to a follow-up change, `folder-suggestions-default-on`, run after at least 14 days of tracing. The gate requirement itself is unchanged: the default can only become true through a recorded pass.
 
 ## Reconciliation with 8b and order 9 (task 1.1, coordinator rulings 2026-11-03)
 
@@ -344,6 +344,27 @@ Task 1.1 recorded the real contracts in `design/workspace-refresh/evidence/folde
 6. **API version.** The API version is additive v2: `helm-api` 0.2.0 plus the schema snapshot. There is no separate version constant to bump.
 7. **TUI.** The picker is `FavoritesPicker`. Order 9's "Record recent folders" Settings row is display-only. F5's own Settings rows (suggestion switch, include switches, exclusions, Clear) must be operable per the helm-tui delta. Whether the recent-folders row becomes operable is out of scope.
 8. **Settings.** `[navigation]` rejects unknown fields, so the four keys are added to that struct in 6.1. Until then, older builds reject a `settings.toml` that contains them; this is consistent with Decision 6's additive-field policy.
+
+## Gate result and amendments (user decision, 2026-11-04)
+
+The scripted sweep (task 7.3; evaluator `folder-suggestions-replay-v1`, corpus `fnv1a64:64860e398ed0131a`, seed 20260929) gave these macro mean costs in keystrokes:
+
+| H | F (decayed) | R (durable recency) | 8b (session-only) |
+| --- | --- | --- | --- |
+| 7 | 4.5258 | 4.8650 | 17.3694 |
+| 14 | 4.5896 | 4.8650 | 17.3694 |
+| 30 | 4.6584 | 4.8650 | 17.3694 |
+
+- **H = 7 days is adopted**, by the pre-registered rule: lowest scripted F wins. It replaces 14 in Decision 2 and in the specs. A single visit now expires after 31 days (`7·log₂20 ≈ 30.25`), not 61. Ten decayed visits expire after about 54 days, not 107. Decision 3's "about two weeks" saturation note becomes about one week.
+- **The scripted gate fails at every H.**
+  - The overall ratio is F/R = 0.930 against the required 0.90.
+  - At H = 14 and H = 30, `context-switch` also exceeds 1.05.
+  - At H = 7 no family is worse than R.
+- The overall verdict needs both the scripted and the trace gates to pass, so it is recorded as **`fail`**. The compiled default stays false, and suggestions ship opt-in.
+- The `folder-suggestions-default-on` follow-up planned on 2026-11-03 is dropped, since a real trace cannot overturn a scripted fail. The trace tooling stays as a diagnostic.
+- **Recorded for later** as a Forge finding, not part of this change. Durable memory, not frequency weighting, carries most of the gain: both durable policies are about 3.5× better than 8b's session-only recents. Two candidates for a future, separately reviewed change:
+  - damping pass-through visits (the Open Question below);
+  - shipping durable plain recency.
 
 ## Gate parameters settled before ranking code (coordinator, 2026-11-03)
 
