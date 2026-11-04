@@ -347,6 +347,9 @@ Task 1.1 recorded the real contracts in `design/workspace-refresh/evidence/folde
 
 ## Gate result and amendments (user decision, 2026-11-04)
 
+
+**Trace append amendment (task 12.4).** Trace writes append whole JSONL batches under an exclusive file lock and never truncate. At open and again under the append lock, the writer may inspect byte length, count newline bytes and compare only the last line with the exact limit marker. This read exists solely to enforce the file-wide 200,000-line / 64 MiB bounds and the single terminal marker; it never parses or uses visit records. A file at a bound or ending in the marker receives no further bytes. Sessions use Helm's opaque time/sequence/pid identity without reading trace records; the evaluator treats session numbers as keys and does not require numeric start order.
+
 The scripted sweep (task 7.3; evaluator `folder-suggestions-replay-v1`, corpus `fnv1a64:64860e398ed0131a`, seed 20260929) gave these macro mean costs in keystrokes:
 
 | H | F (decayed) | R (durable recency) | 8b (session-only) |

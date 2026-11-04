@@ -33,27 +33,34 @@ use crate::suggestions::{
     RECORD_CAP,
 };
 
-struct SharedProbe(Arc<dyn SuggestionSettingsProbe>);
+struct SharedProbe {
+    probe: Arc<dyn SuggestionSettingsProbe>,
+    exclusions: Arc<Mutex<ExclusionMatcher>>,
+}
 
 impl SuggestionSettingsProbe for SharedProbe {
     fn suggestions_effective(&self) -> Result<bool, SuggestionStoreError> {
-        self.0.suggestions_effective()
+        self.probe.suggestions_effective()
     }
 
     fn include_network(&self) -> bool {
-        self.0.include_network()
+        self.probe.include_network()
     }
 
     fn include_removable(&self) -> bool {
-        self.0.include_removable()
+        self.probe.include_removable()
     }
 
     fn cache_include_flags(&self, network: bool, removable: bool) {
-        self.0.cache_include_flags(network, removable);
+        self.probe.cache_include_flags(network, removable);
+    }
+
+    fn exclusion_matcher(&self) -> Option<ExclusionMatcher> {
+        Some(lock_mutex(&self.exclusions).clone())
     }
 
     fn settings_load_count(&self) -> u64 {
-        self.0.settings_load_count()
+        self.probe.settings_load_count()
     }
 }
 
@@ -62,7 +69,8 @@ impl SuggestionSettingsProbe for SharedProbe {
 /// visible on the next visit.
 struct ClassInputs {
     roots: CompiledRoots,
-    exclusions: Mutex<ExclusionMatcher>,
+    drives: helm_platform::drives::DriveCache,
+    exclusions: Arc<Mutex<ExclusionMatcher>>,
     probe: Arc<dyn SuggestionSettingsProbe>,
     day: Arc<dyn UtcDaySource>,
 }
@@ -78,12 +86,22 @@ struct SuggestionsInner {
 /// A visit that already passed eligibility. `day` and `display` are captured
 /// at classification so the trace line does not change while the visit waits.
 struct QueuedVisit {
+    admission: Arc<VisitAdmission>,
     path: SuggestionPath,
     origin: VisitOrigin,
     favorite: bool,
     day: i64,
     tab: u64,
     display: String,
+}
+
+/// Follows a navigation from pending completion through classification and
+/// the side queue. Destructive mutations invalidate it under the writer lock,
+/// which also serializes its final admission. Registration never takes that
+/// lock, so navigation cannot wait for store I/O.
+pub(super) struct VisitAdmission {
+    target: FavoriteTarget,
+    valid: AtomicBool,
 }
 
 pub(crate) struct SuggestionsState {
@@ -94,6 +112,7 @@ pub(crate) struct SuggestionsState {
     published: Mutex<PublishedSuggestions>,
     class: RwLock<Option<Arc<ClassInputs>>>,
     queue: Mutex<VecDeque<QueuedVisit>>,
+    admissions: Mutex<Vec<Weak<VisitAdmission>>>,
     generation: AtomicU64,
     attached: AtomicBool,
     queued_learns: AtomicU64,
@@ -107,12 +126,53 @@ pub(crate) fn empty_suggestions_state() -> Arc<SuggestionsState> {
         published: Mutex::new(unpublished_suggestions()),
         class: RwLock::new(None),
         queue: Mutex::new(VecDeque::new()),
+        admissions: Mutex::new(Vec::new()),
         generation: AtomicU64::new(0),
         attached: AtomicBool::new(false),
         queued_learns: AtomicU64::new(0),
         skipped_polls: AtomicU64::new(0),
         timer_alive: Mutex::new(None),
     })
+}
+
+impl SuggestionsState {
+    pub(super) fn begin_visit(&self, target: &FavoriteTarget) -> Arc<VisitAdmission> {
+        let admission = Arc::new(VisitAdmission {
+            target: target.clone(),
+            valid: AtomicBool::new(true),
+        });
+        let mut admissions = lock_mutex(&self.admissions);
+        // Keep only live handoffs: no path tombstones or mutation history
+        // accumulate as the user browses or forgets folders.
+        admissions.retain(|pending| pending.strong_count() != 0);
+        admissions.push(Arc::downgrade(&admission));
+        admission
+    }
+
+    /// Caller holds `inner` until the mutation and invalidation both finish.
+    fn invalidate_visits(&self, matches: impl Fn(&FavoriteTarget) -> bool) {
+        lock_mutex(&self.admissions).retain(|pending| {
+            let Some(admission) = pending.upgrade() else {
+                return false;
+            };
+            if matches(&admission.target) {
+                admission.valid.store(false, Ordering::SeqCst);
+                return false;
+            }
+            true
+        });
+    }
+
+    fn invalidate_excluded_visits(&self, matcher: &ExclusionMatcher) {
+        self.invalidate_visits(|target| match target {
+            FavoriteTarget::Local { segments } => {
+                matcher.matches_suggestion(&SuggestionPath::Local {
+                    segments: segments.clone(),
+                })
+            }
+            _ => false,
+        });
+    }
 }
 
 struct TimerDone(Arc<AtomicBool>);
@@ -141,7 +201,12 @@ impl Workspace {
         let (generation, tick) = install_store(self, path, options)?;
         self.suggestions.attached.store(true, Ordering::SeqCst);
         if let Some(tick) = tick {
-            spawn_suggestions_timer(&self.suggestions, generation, tick)?;
+            spawn_suggestions_timer(
+                &self.suggestions,
+                Arc::clone(&self.folder_state),
+                generation,
+                tick,
+            )?;
         }
         Ok(())
     }
@@ -192,6 +257,7 @@ impl Workspace {
         *lock_mutex(&class.exclusions) = matcher.clone();
         let mut held = lock_and_drain(&self.suggestions);
         if let Some(inner) = held.as_mut() {
+            self.suggestions.invalidate_excluded_visits(&matcher);
             inner
                 .writer
                 .defer_exclusion_purge(move |candidate| matcher.matches_suggestion(candidate));
@@ -240,15 +306,21 @@ impl Workspace {
                 });
             };
             let purge = matcher.clone();
-            inner.writer.apply_settings_transition(
+            let report = inner.writer.apply_settings_transition(
                 old_effective,
                 new_effective,
                 &old.suggestion_exclusions,
                 &new.suggestion_exclusions,
                 move |candidate| purge.matches_suggestion(candidate),
-            )
+            );
+            if old_effective && !new_effective {
+                self.suggestions.invalidate_visits(|_| true);
+            } else {
+                self.suggestions.invalidate_excluded_visits(&matcher);
+            }
+            *lock_mutex(&class.exclusions) = matcher;
+            report
         };
-        *lock_mutex(&class.exclusions) = matcher;
         class
             .probe
             .cache_include_flags(new.suggest_network_folders, new.suggest_removable_folders);
@@ -311,11 +383,7 @@ impl Workspace {
 
     /// Drive one debounce check from [`super::Workspace::poll_folder_work`].
     ///
-    /// The `helm-suggestions` thread is the idle driver. It cannot call
-    /// [`Self::record_successful_folder_visits`] because that needs
-    /// `&Workspace`, so a visit stays pending until navigation, folder search,
-    /// flush, or close promotes it. The thread writes and re-checks visits
-    /// that are already learned.
+    /// The idle timer promotes the same completed visits before polling.
     ///
     /// This runs on the caller's (UI) thread, so it never waits for the writer
     /// mutex: when the timer holds it (possibly waiting on the cross-process
@@ -373,18 +441,6 @@ impl Workspace {
         })
     }
 
-    pub(super) fn learn_successful_folder_visit(
-        &self,
-        target: &FavoriteTarget,
-        origin: VisitOrigin,
-        tab: u64,
-    ) {
-        let Some(visit) = self.classify_learned_visit(target, origin, tab) else {
-            return;
-        };
-        accept_learned_visit(&self.suggestions, visit);
-    }
-
     /// Remove one folder from the suggestion store and from session recents.
     ///
     /// `exclude` asks the writer for a pattern. Saving that pattern is the
@@ -406,7 +462,10 @@ impl Workspace {
             let Some(inner) = held.as_mut() else {
                 return Err(SuggestionStoreError::Inactive);
             };
-            inner.writer.forget(&path, exclude, current_exclusions)?
+            let report = inner.writer.forget(&path, exclude, current_exclusions)?;
+            self.suggestions
+                .invalidate_visits(|pending| pending == target);
+            report
         };
         self.forget_recent_folder(target);
         Ok(report)
@@ -510,13 +569,18 @@ impl Workspace {
                 .records
                 .iter()
                 .any(|record| record.path == path);
-            self.save_suggestion_exclusion(&current, &pattern)?;
+            let report = self.save_suggestion_exclusion(&current, &pattern)?;
             self.forget_recent_folder(&args.path);
-            return Ok(if present {
-                helm_api::ForgetSuggestionOutcome::ForgottenAndExcluded
-            } else {
-                helm_api::ForgetSuggestionOutcome::NotPresent
-            });
+            return Ok(
+                if report.is_some_and(|r| r.purge == Some(helm_api::ExclusionPurgeOutcome::Pending))
+                {
+                    helm_api::ForgetSuggestionOutcome::ForgottenAndExcludedPurgePending
+                } else if present {
+                    helm_api::ForgetSuggestionOutcome::ForgottenAndExcluded
+                } else {
+                    helm_api::ForgetSuggestionOutcome::NotPresent
+                },
+            );
         }
         self.forget_suggestion(&args.path, false, &[])
             .map(|report| report.outcome)
@@ -531,10 +595,12 @@ impl Workspace {
         let Some(inner) = held.as_mut() else {
             return Err(crate::CoreError::SuggestionsStoreInactive);
         };
-        inner
+        let outcome = inner
             .writer
             .clear()
-            .map_err(crate::error::suggestion_failure)
+            .map_err(crate::error::suggestion_failure)?;
+        self.suggestions.invalidate_visits(|_| true);
+        Ok(outcome)
     }
 
     fn suggestion_exclusion_list(&self) -> crate::Result<Vec<String>> {
@@ -546,12 +612,16 @@ impl Workspace {
             .suggestion_exclusions)
     }
 
-    fn save_suggestion_exclusion(&self, current: &[String], pattern: &str) -> crate::Result<()> {
+    fn save_suggestion_exclusion(
+        &self,
+        current: &[String],
+        pattern: &str,
+    ) -> crate::Result<Option<crate::suggestions::TransitionReport>> {
         let mut exclusions = current.to_vec();
         if !exclusions.iter().any(|existing| existing == pattern) {
             exclusions.push(pattern.to_owned());
         }
-        self.update_settings(
+        let report = self.update_settings(
             None,
             None,
             None,
@@ -574,9 +644,30 @@ impl Workspace {
             None,
             None,
             None,
-            Some(exclusions),
+            Some(exclusions.clone()),
         )?;
-        Ok(())
+        if report.is_some() {
+            return Ok(report);
+        }
+        // The same exclusion may already be saved while its purge is pending
+        // (including one saved by a different process). Retry it even though
+        // the settings transition itself had no change to report.
+        let class =
+            class_inputs(&self.suggestions).ok_or(crate::CoreError::SuggestionsStoreInactive)?;
+        let refs: Vec<_> = exclusions.iter().map(String::as_str).collect();
+        let matcher = compile_exclusions(&refs, class.roots.home())
+            .map_err(crate::error::suggestion_failure)?;
+        *lock_mutex(&class.exclusions) = matcher.clone();
+        let mut held = lock_and_drain(&self.suggestions);
+        let inner = held
+            .as_mut()
+            .ok_or(crate::CoreError::SuggestionsStoreInactive)?;
+        self.suggestions.invalidate_excluded_visits(&matcher);
+        inner
+            .writer
+            .purge_exclusions(matcher)
+            .map(Some)
+            .map_err(crate::error::suggestion_failure)
     }
 
     /// A missing directory offers Forget only for a Suggested row that is not
@@ -675,43 +766,6 @@ impl Workspace {
         guard.as_ref().map(live_displays).unwrap_or_default()
     }
 
-    fn classify_learned_visit(
-        &self,
-        target: &FavoriteTarget,
-        origin: VisitOrigin,
-        tab: u64,
-    ) -> Option<QueuedVisit> {
-        let FavoriteTarget::Local { .. } = target else {
-            return None;
-        };
-        let vpath = crate::favorite_local_path(target).ok()?;
-        let kind = self.mounts.provider_kind_at(&vpath).ok()?;
-        if kind != ProviderKind::Local {
-            return None;
-        }
-        let favorite = self.folder_is_favorite(target);
-        let snapshot = self.drives.read_cached();
-        let class = class_inputs(&self.suggestions)?;
-        let classified = classify_visit(target, kind, &class.roots, snapshot.as_ref())?;
-        if classified.network && !class.probe.include_network() {
-            return None;
-        }
-        if classified.removable && !class.probe.include_removable() {
-            return None;
-        }
-        if lock_mutex(&class.exclusions).matches_suggestion(&classified.path) {
-            return None;
-        }
-        Some(QueuedVisit {
-            path: classified.path,
-            origin,
-            favorite,
-            day: class.day.utc_day(),
-            tab,
-            display: crate::favorite_target_display(target),
-        })
-    }
-
     fn folder_is_favorite(&self, target: &FavoriteTarget) -> bool {
         self.hotlist
             .entries()
@@ -724,6 +778,45 @@ impl Workspace {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+pub(super) fn learn_successful_folder_visit(
+    state: &SuggestionsState,
+    admission: Arc<VisitAdmission>,
+    target: &FavoriteTarget,
+    origin: VisitOrigin,
+    tab: u64,
+    kind: ProviderKind,
+    favorite: bool,
+) {
+    if !state.attached.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(class) = class_inputs(state) else {
+        return;
+    };
+    let snapshot = class.drives.read_cached();
+    let Some(classified) = classify_visit(target, kind, &class.roots, snapshot.as_ref()) else {
+        return;
+    };
+    if (classified.network && !class.probe.include_network())
+        || (classified.removable && !class.probe.include_removable())
+        || lock_mutex(&class.exclusions).matches_suggestion(&classified.path)
+    {
+        return;
+    }
+    accept_learned_visit(
+        state,
+        QueuedVisit {
+            admission,
+            path: classified.path,
+            origin,
+            favorite,
+            day: class.day.utc_day(),
+            tab,
+            display: crate::favorite_target_display(target),
+        },
+    );
 }
 
 fn install_store<P>(
@@ -749,14 +842,19 @@ where
     let shared: Arc<dyn SuggestionSettingsProbe> = Arc::new(probe);
     let class = Arc::new(ClassInputs {
         roots: CompiledRoots::compile(&roots),
-        exclusions: Mutex::new(ExclusionMatcher::none()),
+        drives: ws.drives.clone(),
+        exclusions: Arc::new(Mutex::new(ExclusionMatcher::none())),
         probe: Arc::clone(&shared),
         day: Arc::clone(&day),
     });
+    shared.set_exclusion_context(class.roots.home().to_owned(), Arc::clone(&class.exclusions));
     let park: Arc<dyn Fn(Duration) + Send + Sync> = Arc::new(std::thread::sleep);
     let mut writer = match SuggestionWriter::open(
         path,
-        SharedProbe(Arc::clone(&shared)),
+        SharedProbe {
+            probe: Arc::clone(&shared),
+            exclusions: Arc::clone(&class.exclusions),
+        },
         WriterParts { clock, day, park },
     ) {
         Ok(writer) => writer,
@@ -789,6 +887,7 @@ where
 
 fn spawn_suggestions_timer(
     state: &Arc<SuggestionsState>,
+    folders: Arc<super::folders::FolderState>,
     generation: u64,
     tick: Duration,
 ) -> Result<(), SuggestionStoreError> {
@@ -799,7 +898,7 @@ fn spawn_suggestions_timer(
         .name("helm-suggestions".into())
         .spawn(move || {
             let _done = TimerDone(alive);
-            suggestions_timer_loop(weak, generation, tick);
+            suggestions_timer_loop(weak, folders, generation, tick);
         })
         .map_err(|error| SuggestionStoreError::Io {
             path: "helm-suggestions".into(),
@@ -810,12 +909,18 @@ fn spawn_suggestions_timer(
 
 /// One thread per attach. It exits when the workspace is gone, the store is
 /// cleared, or `generation` no longer matches (a newer attach, or drop).
-fn suggestions_timer_loop(weak: Weak<SuggestionsState>, generation: u64, tick: Duration) {
+fn suggestions_timer_loop(
+    weak: Weak<SuggestionsState>,
+    folders: Arc<super::folders::FolderState>,
+    generation: u64,
+    tick: Duration,
+) {
     let tick = nonzero_tick(tick);
     loop {
         let Some(state) = weak.upgrade() else {
             return;
         };
+        folders.promote_successful_visits(&state);
         let Some(sleep_for) = timer_tick(&state, generation, tick) else {
             return;
         };
@@ -930,7 +1035,7 @@ fn apply_learned(inner: &mut SuggestionsInner, visit: &QueuedVisit) {
             &visit.display,
         );
     }
-    if inner.writer.is_recording() {
+    if inner.writer.is_recording() && visit.admission.valid.load(Ordering::SeqCst) {
         let _ = inner.writer.record_visit(visit.path.clone());
     }
 }
@@ -1065,7 +1170,7 @@ fn path_display(path: &SuggestionPath) -> String {
 }
 
 fn persist_trace(inner: &mut SuggestionsInner) -> Result<(), SuggestionStoreError> {
-    let Some(trace) = inner.trace.as_ref() else {
+    let Some(trace) = inner.trace.as_mut() else {
         return Ok(());
     };
     trace

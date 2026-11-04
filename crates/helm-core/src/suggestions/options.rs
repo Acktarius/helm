@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::clock::Clock;
@@ -75,6 +75,12 @@ pub struct SettingsSuggestionsProbe {
     network: AtomicBool,
     removable: AtomicBool,
     loads: AtomicU64,
+    exclusions: Mutex<SettingsExclusions>,
+}
+
+struct SettingsExclusions {
+    home: String,
+    matcher: Arc<Mutex<super::ExclusionMatcher>>,
 }
 
 impl SettingsSuggestionsProbe {
@@ -87,6 +93,10 @@ impl SettingsSuggestionsProbe {
             network: AtomicBool::new(false),
             removable: AtomicBool::new(false),
             loads: AtomicU64::new(0),
+            exclusions: Mutex::new(SettingsExclusions {
+                home: exclusion_home(),
+                matcher: Arc::new(Mutex::new(super::ExclusionMatcher::none())),
+            }),
         }
     }
 }
@@ -100,6 +110,20 @@ impl SuggestionSettingsProbe for SettingsSuggestionsProbe {
                 path: self.path.display().to_string(),
                 message: error.to_string(),
             })?;
+        {
+            let cache = self
+                .exclusions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let refs: Vec<_> = settings
+                .navigation
+                .suggestion_exclusions
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let matcher = super::compile_exclusions(&refs, &cache.home)?;
+            *cache.matcher.lock().unwrap_or_else(PoisonError::into_inner) = matcher;
+        }
         self.network.store(
             settings.navigation.suggest_network_folders,
             Ordering::SeqCst,
@@ -124,6 +148,26 @@ impl SuggestionSettingsProbe for SettingsSuggestionsProbe {
     fn cache_include_flags(&self, network: bool, removable: bool) {
         self.network.store(network, Ordering::SeqCst);
         self.removable.store(removable, Ordering::SeqCst);
+    }
+
+    fn exclusion_matcher(&self) -> Option<super::ExclusionMatcher> {
+        let cache = self
+            .exclusions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let matcher = cache
+            .matcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Some(matcher)
+    }
+
+    fn set_exclusion_context(&self, home: String, matcher: Arc<Mutex<super::ExclusionMatcher>>) {
+        *self
+            .exclusions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = SettingsExclusions { home, matcher };
     }
 
     fn settings_load_count(&self) -> u64 {

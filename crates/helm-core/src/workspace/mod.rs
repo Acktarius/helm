@@ -315,7 +315,7 @@ pub struct Workspace {
     active_side: PaneSide,
     hotlist: Hotlist,
     favorite_state: hotlist::FavoriteState,
-    folder_state: folders::FolderState,
+    folder_state: Arc<folders::FolderState>,
     folder_work: folder_navigation::FolderWork,
     /// The latest pair or group activation, for Undo open (favorite-places).
     /// Session memory only; never persisted.
@@ -795,11 +795,11 @@ impl Workspace {
             favorite_state: hotlist::FavoriteState::default(),
             folder_work: folder_navigation::FolderWork::default(),
             place_receipt: None,
-            folder_state: folders::FolderState::new(
+            folder_state: Arc::new(folders::FolderState::new(
                 configured_settings
                     .as_ref()
                     .is_none_or(|settings| settings.navigation.record_recent_folders),
-            ),
+            )),
             hotlist_store: None,
             suggestions: suggestions::empty_suggestions_state(),
             visit_origin_override: std::sync::Mutex::new(None),

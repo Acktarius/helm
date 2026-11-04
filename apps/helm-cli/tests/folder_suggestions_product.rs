@@ -853,3 +853,69 @@ fn fix_standalone_exclusion_under_held_lock_reports_pending_purge() {
     fixture.browse(TODAY, &navigate(&keep));
     fixture.assert_paths(&[&keep]);
 }
+
+#[cfg(windows)]
+#[test]
+fn never_suggest_cli_reports_pending_purge_and_saved_exclusion() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = Fixture::new();
+    let private = fixture.folder("private");
+    fixture.browse(TODAY, &navigate(&private));
+    let before = fs::read(fixture.path(FILE_NAME)).unwrap();
+    let blocker = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2)
+        .open(fixture.path(FILE_NAME))
+        .unwrap();
+    let rows = json_lines(&fixture.mutate(&["forget", private.to_str().unwrap(), "--exclude"]));
+    assert_eq!(
+        rows[0]["ForgetSuggestion"],
+        "forgotten_and_excluded_purge_pending"
+    );
+    assert_eq!(fs::read(fixture.path(FILE_NAME)).unwrap(), before);
+    let settings = helm_core::SettingsStore::at(fixture.path("settings.toml"))
+        .load()
+        .unwrap();
+    assert!(settings
+        .navigation
+        .suggestion_exclusions
+        .contains(&canonical(&private)));
+    assert_eq!(status(&fixture.list(TODAY))["record_count"], 0);
+    drop(blocker);
+    fixture.browse(TODAY, "query folder-suggestions\nquit\n");
+    fixture.assert_paths(&[]);
+}
+
+#[test]
+fn trace_appends_across_fresh_workspace_processes() {
+    let fixture = Fixture::new();
+    let first = fixture.folder("first");
+    let second = fixture.folder("second");
+    let trace = fixture.path("trace.jsonl");
+    let mut command = fixture.workspace(TODAY);
+    command.env("HELM_SUGGESTIONS_TRACE", &trace);
+    run(command, &navigate(&first));
+    let first_bytes = fs::read(&trace).unwrap();
+    let mut command = fixture.workspace(TODAY);
+    command.env("HELM_SUGGESTIONS_TRACE", &trace);
+    run(command, &navigate(&second));
+    let bytes = fs::read(&trace).unwrap();
+    assert!(bytes.starts_with(&first_bytes));
+    let rows: Vec<Value> = std::str::from_utf8(&bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["path"], canonical(&first));
+    assert_eq!(rows[1]["path"], canonical(&second));
+    assert_ne!(rows[0]["session"], rows[1]["session"]);
+    let mut evaluator = fixture.binary();
+    evaluator
+        .args(["suggestions", "evaluate", "--trace"])
+        .arg(&trace)
+        .arg("--json");
+    let output = run(evaluator, "");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["trace"]["status"], "insufficient");
+}

@@ -1094,11 +1094,12 @@ fn atomic_forget_exclude_reports_exclusion_when_purge_is_pending() {
         .expect("alpha")
         .target
         .clone();
+    let store_before = file_bytes(&suggestions);
     let lock = hold_store_lock(dir.path());
     assert_eq!(
         forget(&mut ws, &alpha, true).expect("exclusion saved despite busy purge"),
         Some(QueryResult::ForgetSuggestion(
-            ForgetSuggestionOutcome::ForgottenAndExcluded
+            ForgetSuggestionOutcome::ForgottenAndExcludedPurgePending
         ))
     );
     let pattern = exclusion_pattern(&suggestion_of(&alpha)).expect("pattern");
@@ -1115,6 +1116,11 @@ fn atomic_forget_exclude_reports_exclusion_when_purge_is_pending() {
     assert!(folder_rows(&mut ws, FolderSearchSource::Recent)
         .iter()
         .all(|row| row.target != alpha));
+    assert_eq!(
+        file_bytes(&suggestions),
+        store_before,
+        "pending means the disk has not changed"
+    );
     drop(lock);
     atomic_assert_purge_retries(&mut ws, &suggestions, &before);
 }
@@ -1250,4 +1256,111 @@ fn atomic_purge_read_io_stays_pending_across_failed_retry() {
     drop(blocker);
     assert_eq!(file_bytes(&suggestions), store_before);
     atomic_assert_purge_retries(&mut ws, &suggestions, &before);
+}
+
+fn foreign_exclusion_fixture(queued_before: bool) {
+    let dir = tempfile::tempdir().expect("dir");
+    let settings = write_settings(dir.path(), &enabled_settings(""));
+    let store = dir.path().join(FILE_NAME);
+    let mut a = open_ws(&["/alpha", "/beta"]);
+    a.set_settings_store(SettingsStore::at(settings.path()));
+    attach(&mut a, &store, settings.path());
+    visit(&mut a, "/beta");
+    if !queued_before {
+        visit(&mut a, "/alpha");
+    }
+    a.flush_suggestions().expect("seed records");
+    let mut b = open_ws(&["/alpha", "/beta"]);
+    b.set_settings_store(SettingsStore::at(settings.path()));
+    let clock = helm_testkit::TestClock::new(Duration::ZERO);
+    b.attach_suggestions_store(
+        store.clone(),
+        helm_core::suggestions::SuggestionsAttachOptions {
+            probe: SettingsSuggestionsProbe::new(settings.path(), false),
+            day: Arc::new(FixedUtcDay(TODAY)),
+            clock: Arc::new(clock.clone()),
+            trace: None,
+            roots: roots(),
+            background_tick: None,
+            timings: SuggestionTimings::default(),
+        },
+    )
+    .expect("attach B before exclusion");
+    let _ = b.drives().read();
+    if queued_before {
+        visit(&mut b, "/alpha");
+    }
+    let pattern = exclusion_pattern(&text_path(&["alpha"])).expect("pattern");
+    let result = atomic_update_settings(&mut a, json!({"suggestion_exclusions": [pattern]}))
+        .expect("save A exclusion");
+    assert!(matches!(
+        result,
+        Some(QueryResult::SuggestionSettingsUpdated {
+            purge: Some(helm_api::ExclusionPurgeOutcome::Completed),
+            ..
+        })
+    ));
+    if !queued_before {
+        clock.advance(Duration::from_secs(30));
+        b.poll_folder_work(); // existing process must refresh its matcher in the background
+        visit(&mut b, "/alpha");
+        assert!(
+            observe(&mut b, 0, 50)
+                .records
+                .iter()
+                .all(|row| !row.display_path.contains("alpha")),
+            "background refresh must install the saved matcher"
+        );
+    }
+    b.flush_suggestions().expect("B flush");
+    assert!(
+        ready(&store)
+            .records
+            .iter()
+            .all(|row| row.path != text_path(&["alpha"])),
+        "B must never persist a folder excluded by A"
+    );
+    assert!(observe(&mut b, 0, 50)
+        .records
+        .iter()
+        .all(|row| !row.display_path.contains("alpha")));
+}
+
+#[test]
+fn foreign_exclusion_blocks_later_visits_in_running_workspace() {
+    foreign_exclusion_fixture(false);
+}
+
+#[test]
+fn foreign_exclusion_filters_visits_queued_before_the_settings_save() {
+    foreign_exclusion_fixture(true);
+}
+
+#[test]
+fn atomic_never_suggest_retries_an_already_saved_pending_exclusion() {
+    let (dir, _settings, store, mut ws, before) = atomic_purge_fixture();
+    let alpha = before
+        .records
+        .iter()
+        .find(|row| row.display_path.contains("alpha"))
+        .expect("alpha")
+        .target
+        .clone();
+    let bytes = file_bytes(&store);
+    let lock = hold_store_lock(dir.path());
+    for _ in 0..2 {
+        assert_eq!(
+            forget(&mut ws, &alpha, true).expect("exclusion save"),
+            Some(QueryResult::ForgetSuggestion(
+                ForgetSuggestionOutcome::ForgottenAndExcludedPurgePending
+            ))
+        );
+        assert_eq!(file_bytes(&store), bytes);
+        assert!(observe(&mut ws, 0, 50)
+            .records
+            .iter()
+            .all(|row| row.target != alpha));
+    }
+    drop(lock);
+    atomic_assert_purge_retries(&mut ws, &store, &before);
 }

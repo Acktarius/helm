@@ -1,14 +1,13 @@
 //! Opt-in JSONL trace of eligible visits.
 //!
 //! Lines stay in memory until the suggestions store is flushed or a debounced
-//! write lands. Navigation never opens the file. The product never reads it.
+//! write lands. Navigation never opens the file. Only byte/line bounds and the
+//! terminal marker are inspected; trace records never drive product behavior.
 
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{recorded_gate, SuggestionDay};
-
-static NEXT_TRACE_SESSION: AtomicU64 = AtomicU64::new(1);
 
 /// Where eligible visits are appended when a frontend opts in.
 ///
@@ -90,18 +89,29 @@ pub(crate) struct TraceLog {
     stopped: bool,
     next_seq: u64,
     session: u64,
+    file_lines: u64,
+    file_bytes: u64,
 }
 
 impl TraceLog {
     pub(crate) fn open(path: PathBuf, limits: TraceLimits) -> Self {
+        let bounds = std::fs::File::open(&path)
+            .and_then(|mut file| inspect_bounds(&mut file, limits))
+            .unwrap_or_default();
+        // Reuse Helm's opaque time/sequence/pid identity. The evaluator treats
+        // sessions as keys, never as a chronology or a global sequence.
+        let id = super::new_instance_id();
+        let session = u64::from_str_radix(&id[1..], 16).unwrap_or(0);
         Self {
             path,
             limits,
             lines: Vec::new(),
             bytes: 0,
-            stopped: false,
+            stopped: bounds.stopped,
             next_seq: 1,
-            session: NEXT_TRACE_SESSION.fetch_add(1, Ordering::Relaxed),
+            session,
+            file_lines: bounds.lines,
+            file_bytes: bounds.bytes,
         }
     }
 
@@ -128,9 +138,13 @@ impl TraceLog {
         let marker = marker_line();
         let line_bytes = bytes_of(&line);
         let marker_bytes = bytes_of(&marker);
-        let next_lines = self.lines.len() as u64 + 2;
+        let next_lines = self
+            .file_lines
+            .saturating_add(self.lines.len() as u64)
+            .saturating_add(2);
         let next_bytes = self
             .bytes
+            .saturating_add(self.file_bytes)
             .saturating_add(line_bytes)
             .saturating_add(marker_bytes);
         if next_lines > self.limits.max_lines || next_bytes > self.limits.max_bytes {
@@ -144,12 +158,13 @@ impl TraceLog {
         self.next_seq = self.next_seq.saturating_add(1);
     }
 
-    /// Replace the trace file with the buffered lines. No lines means no file.
     pub(crate) fn path(&self) -> &std::path::Path {
         &self.path
     }
 
-    pub(crate) fn write_file(&self) -> std::io::Result<()> {
+    /// Append complete JSONL batches under an exclusive cooperating-process
+    /// lock. Recheck bounds under that same lock to include concurrent writers.
+    pub(crate) fn write_file(&mut self) -> std::io::Result<()> {
         if self.lines.is_empty() {
             return Ok(());
         }
@@ -158,10 +173,92 @@ impl TraceLog {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let mut text = self.lines.join("\n");
-        text.push('\n');
-        std::fs::write(&self.path, text)
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(&self.path)?;
+        file.lock()?;
+        let mut bounds = inspect_bounds(&mut file, self.limits)?;
+        let marker = marker_line();
+        let mut batch = String::new();
+        for line in &self.lines {
+            if bounds.stopped {
+                break;
+            }
+            let at_limit = line == &marker
+                || bounds.lines.saturating_add(2) > self.limits.max_lines
+                || bounds
+                    .bytes
+                    .saturating_add(bytes_of(line))
+                    .saturating_add(bytes_of(&marker))
+                    > self.limits.max_bytes;
+            let next = if at_limit { &marker } else { line };
+            if bounds.lines.saturating_add(1) <= self.limits.max_lines
+                && bounds.bytes.saturating_add(bytes_of(next)) <= self.limits.max_bytes
+            {
+                batch.push_str(next);
+                batch.push('\n');
+                bounds.lines += 1;
+                bounds.bytes += bytes_of(next);
+            }
+            bounds.stopped = at_limit;
+        }
+        file.write_all(batch.as_bytes())?;
+        self.file_lines = bounds.lines;
+        self.file_bytes = bounds.bytes;
+        self.stopped = bounds.stopped;
+        self.lines.clear();
+        self.bytes = 0;
+        Ok(()) // dropping the file releases its lock, including on error
     }
+}
+
+#[derive(Default)]
+struct TraceBounds {
+    lines: u64,
+    bytes: u64,
+    stopped: bool,
+}
+
+/// No JSON parsing or use of visit data: only newline count, byte length and
+/// an exact terminal-marker comparison. Scans are bounded by the trace cap.
+fn inspect_bounds(file: &mut std::fs::File, limits: TraceLimits) -> std::io::Result<TraceBounds> {
+    let bytes = file.metadata()?.len();
+    if bytes >= limits.max_bytes {
+        return Ok(TraceBounds {
+            bytes,
+            lines: 0,
+            stopped: true,
+        });
+    }
+    let marker = marker_line();
+    let mut tail = Vec::new();
+    let mut buffer = [0_u8; 8192];
+    let mut lines = 0_u64;
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        lines += buffer[..count]
+            .iter()
+            .filter(|byte| **byte == b'\n')
+            .count() as u64;
+        tail.extend_from_slice(&buffer[..count]);
+        if tail.len() > marker.len() + 2 {
+            tail.drain(..tail.len() - marker.len() - 2);
+        }
+    }
+    let last = tail.strip_suffix(b"\n").unwrap_or(&tail);
+    let terminal = last == marker.as_bytes()
+        || (last.ends_with(marker.as_bytes())
+            && last.get(last.len() - marker.len() - 1) == Some(&b'\n'));
+    Ok(TraceBounds {
+        lines,
+        bytes,
+        stopped: terminal || lines >= limits.max_lines,
+    })
 }
 
 fn bytes_of(line: &str) -> u64 {
@@ -220,5 +317,138 @@ pub(crate) fn format_trace_day(day: i64) -> String {
     match SuggestionDay::from_utc_day(day) {
         Some(date) => format!("{:04}-{:02}-{:02}", date.year, date.month, date.day),
         None => "0000-00-00".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits(lines: u64) -> TraceLimits {
+        TraceLimits {
+            max_lines: lines,
+            max_bytes: 1_000_000,
+        }
+    }
+    fn push(log: &mut TraceLog, path: &str) {
+        log.push("2026-11-04", 1, VisitOrigin::Jump, false, path);
+    }
+    fn lines(path: &std::path::Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn trace_append_fresh_sessions_preserve_lines_and_have_distinct_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        let mut first = TraceLog::open(path.clone(), limits(100));
+        push(&mut first, "/first");
+        first.write_file().unwrap();
+        first.write_file().unwrap(); // a second flush cannot duplicate records
+        let mut second = TraceLog::open(path.clone(), limits(100));
+        push(&mut second, "/second");
+        second.write_file().unwrap();
+        let rows = lines(&path);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["path"], "/first");
+        assert_eq!(rows[1]["path"], "/second");
+        assert_ne!(rows[0]["session"], rows[1]["session"]);
+    }
+
+    #[test]
+    fn trace_append_terminal_marker_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        let before = format!("{}\n", marker_line());
+        std::fs::write(&path, &before).unwrap();
+        let mut log = TraceLog::open(path.clone(), limits(100));
+        push(&mut log, "/later");
+        log.write_file().unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), before);
+    }
+
+    #[test]
+    fn trace_append_line_bound_is_file_wide_across_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        let mut first = TraceLog::open(path.clone(), limits(3));
+        let mut second = TraceLog::open(path.clone(), limits(3)); // opens before the first flush
+        push(&mut first, "/first");
+        first.write_file().unwrap();
+        for name in ["/second", "/third", "/fourth"] {
+            push(&mut second, name);
+        }
+        second.write_file().unwrap();
+        let rows = lines(&path);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["path"], "/first");
+        assert_eq!(rows[1]["path"], "/second");
+        assert_eq!(rows[2]["end"], "limit");
+    }
+
+    #[test]
+    fn trace_append_byte_bound_is_file_wide_and_preexisting_bounds_stop_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        let cap = TraceLimits {
+            max_lines: 100,
+            max_bytes: 220,
+        };
+        let mut first = TraceLog::open(path.clone(), cap);
+        push(&mut first, "/first");
+        first.write_file().unwrap();
+        let mut second = TraceLog::open(path.clone(), cap);
+        push(&mut second, "/second");
+        second.write_file().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.len() <= cap.max_bytes as usize);
+        let rows = lines(&path);
+        assert_eq!(rows[0]["path"], "/first");
+        assert_eq!(rows.last().unwrap()["end"], "limit");
+        // Even an existing file exactly at a bound without a marker is untouched.
+        let before = b"first\nsecond\n";
+        std::fs::write(&path, before).unwrap();
+        let mut capped = TraceLog::open(path.clone(), limits(2));
+        push(&mut capped, "/later");
+        capped.write_file().unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn trace_append_concurrent_writers_keep_whole_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.jsonl");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        std::thread::scope(|scope| {
+            for writer in 0..2 {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                scope.spawn(move || {
+                    let mut log = TraceLog::open(path, limits(1000));
+                    barrier.wait();
+                    for i in 0..50 {
+                        push(&mut log, &format!("/{writer}/{i}/{}", "x".repeat(1000)));
+                        log.write_file().unwrap();
+                    }
+                });
+            }
+        });
+        let rows = lines(&path); // parsing every line catches interleaved fragments
+        assert_eq!(rows.len(), 100);
+        let sessions: std::collections::HashSet<_> = rows
+            .iter()
+            .map(|row| row["session"].as_u64().unwrap())
+            .collect();
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["path"].as_str().unwrap().starts_with("/0/"))
+                .count(),
+            50
+        );
     }
 }

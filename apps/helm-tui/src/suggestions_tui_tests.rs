@@ -787,3 +787,35 @@ fn suggestions_tui_clear_outcome_stays_visible_with_a_long_exclusion_list() {
         "{text}"
     );
 }
+
+#[test]
+fn suggestions_tui_never_suggest_reports_pending_purge() {
+    let mut f = fixture(true, true, false, false);
+    open_picker(&mut f.app);
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(f.store.with_extension("toml.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let before = std::fs::read(&f.store).unwrap();
+    actions(&mut f.app);
+    key(&mut f.app, KeyCode::Char('n'));
+    let text = render(&mut f.app);
+    assert!(
+        text.contains("Matching suggestions are hidden and will be removed at the next save."),
+        "{text}"
+    );
+    assert_eq!(std::fs::read(&f.store).unwrap(), before);
+    assert_eq!(
+        f.app
+            .query_settings()
+            .unwrap()
+            .navigation
+            .suggestion_exclusions
+            .len(),
+        1
+    );
+    assert!(!text.contains("learned  Suggested"));
+    drop(lock);
+}

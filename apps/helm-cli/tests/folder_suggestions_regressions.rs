@@ -417,3 +417,53 @@ fn turning_suggestions_off_deletes_the_file() {
         failure_detail(&opened)
     );
 }
+
+/// 12.1 sweep regression (folder-suggestions spec, "Initial load failure
+/// leaves browsing usable"): when the default suggestions path cannot be
+/// resolved, `helm-cli workspace` opens, browses and exits cleanly, with a
+/// diagnostic. Before the fix the unresolved path aborted startup, which also
+/// broke `folder_retry` (its child runs with a cleared environment).
+#[test]
+fn workspace_opens_when_the_default_suggestions_path_cannot_be_resolved() {
+    let scratch = outside_temp("unresolved");
+    let root = child_dir(&scratch.root, "root");
+    let environment = child_dir(&scratch.root, "environment");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_helm-cli"));
+    command
+        .env_clear()
+        .envs(
+            ["SystemRoot", "TEMP", "TMP", "PATH"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+        )
+        .arg("workspace")
+        .arg("--root")
+        .arg(&root)
+        .arg("--queue")
+        .arg(child_dir(&environment, "queue"))
+        .arg("--settings-store")
+        .arg(environment.join("settings.toml"))
+        .arg("--hotlist-store")
+        .arg(environment.join("hotlist.toml"))
+        .arg("--session-store")
+        .arg(environment.join("session.toml"))
+        .arg("--connections-store")
+        .arg(environment.join("connections.toml"))
+        .arg("--saved-searches-store")
+        .arg(environment.join("saved-searches.json"))
+        .arg("--no-auto-reconnect")
+        .arg("--fake-credentials")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = run(command, "");
+    assert!(output.status.success(), "{}", failure_detail(&output));
+    if cfg!(windows) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("suggestions:") && stderr.contains("inactive for this process"),
+            "{}",
+            failure_detail(&output)
+        );
+    }
+}

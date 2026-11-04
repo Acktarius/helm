@@ -1,7 +1,7 @@
 //! Cached folder search and session-only navigation history.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use helm_api::{
     FavoriteQuickKey, FavoriteTarget, FolderExistingTab, FolderSearchArgs, FolderSearchMode,
@@ -40,10 +40,13 @@ struct FolderVisits {
 }
 
 struct PendingVisit {
+    admission: Arc<super::suggestions::VisitAdmission>,
     tab: TabId,
-    generation: u64,
+    completion: crate::session::EnumerationObserver,
     target: FavoriteTarget,
     origin: crate::suggestions::VisitOrigin,
+    kind: helm_vfs::ProviderKind,
+    favorite: bool,
 }
 
 impl Default for FolderState {
@@ -65,6 +68,46 @@ impl FolderState {
     }
     fn visits(&self) -> MutexGuard<'_, FolderVisits> {
         self.visits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl FolderState {
+    /// Both the frontend and the idle timer consume the same pending entries.
+    /// The lifecycle handle reads atomics only; no provider work runs here.
+    pub(super) fn promote_successful_visits(
+        &self,
+        suggestions: &super::suggestions::SuggestionsState,
+    ) {
+        let mut learned = Vec::new();
+        {
+            let mut visits = self.visits();
+            for pending in std::mem::take(&mut visits.pending) {
+                match pending.completion.phase() {
+                    crate::EnumerationPhase::Complete if visits.enabled => {
+                        visits.recent.retain(|saved| saved != &pending.target);
+                        visits.recent.push_front(pending.target.clone());
+                        visits.recent.truncate(MAX_RECENT_FOLDERS);
+                        visits.revision = visits.revision.wrapping_add(1);
+                        learned.push(pending);
+                    }
+                    crate::EnumerationPhase::Streaming
+                    | crate::EnumerationPhase::Slow
+                    | crate::EnumerationPhase::Stalled => visits.pending.push(pending),
+                    _ => {}
+                }
+            }
+        }
+        for pending in learned {
+            super::suggestions::learn_successful_folder_visit(
+                suggestions,
+                pending.admission,
+                &pending.target,
+                pending.origin,
+                pending.tab.get(),
+                pending.kind,
+                pending.favorite,
+            );
+        }
     }
 }
 
@@ -342,47 +385,8 @@ impl Workspace {
     /// Callers also observe before replacing/closing a route so a completed
     /// generation cannot be lost when its tab moves on.
     pub fn record_successful_folder_visits(&self) {
-        let learn = self.suggestions_attached();
-        let mut learned = Vec::new();
-        {
-            let mut visits = self.folder_state.visits();
-            let tabs: Vec<_> = [PaneSide::Left, PaneSide::Right]
-                .into_iter()
-                .flat_map(|side| self.column(side).tabs())
-                .collect();
-            for pending in std::mem::take(&mut visits.pending) {
-                let Some(tab) = tabs.iter().find(|tab| {
-                    tab.id() == pending.tab && tab.route_generation() == pending.generation
-                }) else {
-                    continue;
-                };
-                let Ok(file) = tab.file() else {
-                    continue;
-                };
-                match file.session().enumeration_phase() {
-                    crate::EnumerationPhase::Complete if visits.enabled => {
-                        visits.recent.retain(|saved| saved != &pending.target);
-                        if learn {
-                            learned.push((
-                                pending.target.clone(),
-                                pending.origin,
-                                pending.tab.get(),
-                            ));
-                        }
-                        visits.recent.push_front(pending.target);
-                        visits.recent.truncate(MAX_RECENT_FOLDERS);
-                        visits.revision = visits.revision.wrapping_add(1);
-                    }
-                    crate::EnumerationPhase::Streaming
-                    | crate::EnumerationPhase::Slow
-                    | crate::EnumerationPhase::Stalled => visits.pending.push(pending),
-                    _ => {}
-                }
-            }
-        }
-        for (target, origin, tab) in learned {
-            self.learn_successful_folder_visit(&target, origin, tab);
-        }
+        self.folder_state
+            .promote_successful_visits(&self.suggestions);
     }
 
     pub(super) fn note_folder_navigation(&self, side: PaneSide, index: usize) {
@@ -401,14 +405,28 @@ impl Workspace {
         let Some(target) = self.cached_folder_target(tab) else {
             return;
         };
+        let Ok(file) = tab.file() else {
+            return;
+        };
+        let Ok(kind) = self.mounts.provider_kind_at(file.path()) else {
+            return;
+        };
+        let favorite = self
+            .hotlist
+            .entries()
+            .iter()
+            .any(|record| record.place.targets().any(|place| place.target == target));
         let mut visits = self.folder_state.visits();
         visits.pending.retain(|pending| pending.tab != tab.id());
         if visits.enabled {
             visits.pending.push(PendingVisit {
+                admission: self.suggestions.begin_visit(&target),
                 tab: tab.id(),
-                generation: tab.route_generation(),
+                completion: file.session().enumeration_observer(),
                 target,
                 origin,
+                kind,
+                favorite,
             });
         }
     }

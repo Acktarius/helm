@@ -6368,13 +6368,20 @@ pub fn run_workspace_with_queue(
     let today = None;
     #[cfg(feature = "dev-fixtures")]
     let today = fixtures.today.or(today);
-    if suggestions::attach(
-        &mut ws,
-        suggestions::store_path(fixtures.suggestions_store.clone())?,
-        settings_store,
-        today,
-        true,
-    )? {
+    // An unresolvable default path is an initial load failure: browsing
+    // continues without suggestions (folder-suggestions spec). The standalone
+    // suggestions and settings commands still fail on it.
+    let learning = match suggestions::store_path(fixtures.suggestions_store.clone()) {
+        Ok(path) => suggestions::attach(&mut ws, path, settings_store, today, true)?,
+        Err(error) => {
+            eprintln!(
+                "suggestions: <platform data dir>/{}: {error}; inactive for this process, retry at next start",
+                helm_core::suggestions::FILE_NAME
+            );
+            false
+        }
+    };
+    if learning {
         // Hydrate once at open when learning is enabled. Visits only read the
         // cache; disabled suggestions keep the existing cold-cache behavior.
         let _ = ws.drives().read();

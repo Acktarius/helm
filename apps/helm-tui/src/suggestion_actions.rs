@@ -141,31 +141,38 @@ impl App {
                 }),
             )
         };
-        let result = self
-            .shell
-            .dispatch_command(Command::Execute {
-                binding_chord: None,
-                id: command.into(),
-                args,
-            })
-            .and_then(|answer| match answer {
-                Some(QueryResult::FavoriteMutation(_)) if action == 'a' => Ok(()),
-                Some(QueryResult::ForgetSuggestion(_)) if action != 'a' => Ok(()),
-                other => Err(api_internal(format!(
-                    "unexpected suggestion action result: {other:?}"
-                ))),
-            });
-        if let Err(error) = result {
-            let message = format_folder_error(&error);
-            if let Some(picker) = self.favorites.as_mut() {
-                picker.suggestion_notice(message.clone(), true);
+        let result =
+            self.shell
+                .dispatch_command(Command::Execute {
+                    binding_chord: None,
+                    id: command.into(),
+                    args,
+                })
+                .and_then(|answer| match answer {
+                    Some(QueryResult::FavoriteMutation(_)) if action == 'a' => Ok(false),
+                    Some(QueryResult::ForgetSuggestion(outcome)) if action != 'a' => Ok(outcome
+                        == helm_api::ForgetSuggestionOutcome::ForgottenAndExcludedPurgePending),
+                    other => Err(api_internal(format!(
+                        "unexpected suggestion action result: {other:?}"
+                    ))),
+                });
+        let pending = match result {
+            Ok(pending) => pending,
+            Err(error) => {
+                let message = format_folder_error(&error);
+                if let Some(picker) = self.favorites.as_mut() {
+                    picker.suggestion_notice(message.clone(), true);
+                }
+                return self.record_outcome(FeedOutcome::Failed { message });
             }
-            return self.record_outcome(FeedOutcome::Failed { message });
-        }
+        };
         if let Some(picker) = self.favorites.as_mut() {
             picker.clear_suggestion_selection();
             let message = match action {
                 'a' => format!("Saved favorite {}.", row.name),
+                'n' if pending => {
+                    "Matching suggestions are hidden and will be removed at the next save.".into()
+                }
                 'n' => format!("{} will not be suggested again.", row.name),
                 _ => format!("Forgot suggestion {}.", row.name),
             };

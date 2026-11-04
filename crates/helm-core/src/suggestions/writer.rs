@@ -51,6 +51,19 @@ pub trait SuggestionSettingsProbe: Send + Sync {
     /// calls [`Self::include_network`] and [`Self::include_removable`] only.
     fn cache_include_flags(&self, _network: bool, _removable: bool) {}
 
+    /// Cached matcher installed by settings reads, never by the query path.
+    fn exclusion_matcher(&self) -> Option<super::ExclusionMatcher> {
+        None
+    }
+
+    /// Bind saved patterns to the home and matcher fixed at workspace attach.
+    fn set_exclusion_context(
+        &self,
+        _home: String,
+        _matcher: Arc<std::sync::Mutex<super::ExclusionMatcher>>,
+    ) {
+    }
+
     /// How many times this probe loaded settings. The visit path stays at zero.
     fn settings_load_count(&self) -> u64 {
         0
@@ -72,6 +85,17 @@ impl SuggestionSettingsProbe for Box<dyn SuggestionSettingsProbe> {
 
     fn cache_include_flags(&self, network: bool, removable: bool) {
         (**self).cache_include_flags(network, removable);
+    }
+
+    fn exclusion_matcher(&self) -> Option<super::ExclusionMatcher> {
+        (**self).exclusion_matcher()
+    }
+    fn set_exclusion_context(
+        &self,
+        home: String,
+        matcher: Arc<std::sync::Mutex<super::ExclusionMatcher>>,
+    ) {
+        (**self).set_exclusion_context(home, matcher);
     }
 
     fn settings_load_count(&self) -> u64 {
@@ -268,6 +292,9 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         };
         writer.load_initial()?;
         writer.schedule = WriteSchedule::starting_at(writer.clock.now());
+        if !writer.pending_purges.is_empty() {
+            writer.schedule.note_change(writer.clock.now());
+        }
         Ok(writer)
     }
 
@@ -277,6 +304,9 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
     /// next re-check is one interval from now.
     pub(crate) fn set_timings(&mut self, timings: SuggestionTimings) {
         self.schedule = WriteSchedule::starting_with(self.clock.now(), timings);
+        if !self.pending_purges.is_empty() {
+            self.schedule.note_change(self.clock.now());
+        }
     }
 
     /// Records currently shown. This does not read the file.
@@ -548,6 +578,14 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         })
     }
 
+    /// Retry an already-saved exclusion through the same truthful purge path.
+    pub(crate) fn purge_exclusions(
+        &mut self,
+        matcher: super::ExclusionMatcher,
+    ) -> Result<TransitionReport, SuggestionStoreError> {
+        self.purge_matching(Arc::new(move |path| matcher.matches_suggestion(path)))
+    }
+
     fn purge_matching(
         &mut self,
         matches: PurgeFn,
@@ -635,16 +673,38 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
     /// Keep rows matched by a remembered purge out of live suggestions,
     /// whatever was just adopted from the file.
     fn hide_pending_purged(&mut self) {
-        if self.pending_purges.is_empty() {
-            return;
-        }
+        self.refresh_exclusion_purge();
+        let matcher = self.probe.exclusion_matcher();
         let purges = &self.pending_purges;
-        self.live
-            .retain(|record| !purges.iter().any(|matches| matches(&record.path)));
+        self.live.retain(|record| {
+            !purges.iter().any(|matches| matches(&record.path))
+                && !matcher
+                    .as_ref()
+                    .is_some_and(|m| m.matches_suggestion(&record.path))
+        });
     }
 
     fn matches_pending_purge(&self, path: &SuggestionPath) -> bool {
         self.pending_purges.iter().any(|matches| matches(path))
+            || self
+                .probe
+                .exclusion_matcher()
+                .is_some_and(|m| m.matches_suggestion(path))
+    }
+
+    fn strip_excluded(&self, records: &mut Vec<VisitRecord>) -> bool {
+        let before = records.len();
+        strip_purges(records, &self.pending_purges);
+        if let Some(matcher) = self.probe.exclusion_matcher() {
+            records.retain(|record| !matcher.matches_suggestion(&record.path));
+        }
+        records.len() != before
+    }
+
+    fn refresh_exclusion_purge(&mut self) {
+        if let Some(matcher) = self.probe.exclusion_matcher() {
+            self.defer_exclusion_purge(move |path| matcher.matches_suggestion(path));
+        }
     }
 
     fn remove_artifacts(&mut self) -> SuggestionSettingsTransition {
@@ -734,6 +794,7 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         let Ok(_lock) = self.acquire_lock() else {
             return Ok(false);
         };
+        self.refresh_exclusion_purge();
         let opened = open_store(&self.path, self.today());
         if self.can_merge(&opened) {
             // Same incarnation, or a file this process never saw at epoch 0.
@@ -775,6 +836,7 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
             self.drop_because_disabled();
             return Ok(WriteReport::Disabled);
         }
+        self.refresh_exclusion_purge();
         let opened = if self.pending_purges.is_empty() {
             open_store(&self.path, self.today())
         } else {
@@ -794,7 +856,7 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         } else {
             snapshot_from(&opened)
         };
-        let removed = strip_purges(&mut snapshot.records, &self.pending_purges);
+        let removed = self.strip_excluded(&mut snapshot.records);
         if removed {
             snapshot.epoch = snapshot.epoch.saturating_add(1);
         }
@@ -828,6 +890,7 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         let _lock = self.acquire_lock()?;
         let opened = open_store(&self.path, self.today());
         self.adopt_opened(&opened);
+        self.refresh_exclusion_purge();
         Ok(())
     }
 
@@ -839,13 +902,13 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         } else {
             snapshot_from(opened)
         };
-        strip_purges(&mut snapshot.records, &self.pending_purges);
+        self.strip_excluded(&mut snapshot.records);
         snapshot
     }
 
     fn merged_snapshot(&self, opened: &OpenedStore) -> StoreSnapshot {
         let mut records = opened.records().to_vec();
-        apply_pending(&mut records, &self.pending);
+        apply_pending(&mut records, &self.pending, self.today());
         StoreSnapshot {
             instance: instance_of(opened),
             epoch: opened.epoch(),
@@ -881,7 +944,7 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
             }
         }
         let mut live = opened.records().to_vec();
-        apply_pending(&mut live, &self.pending);
+        apply_pending(&mut live, &self.pending, self.today());
         self.live = live;
         self.hide_pending_purged();
         self.active = true;
@@ -1106,7 +1169,11 @@ fn strip_purges(records: &mut Vec<VisitRecord>, purges: &[PurgeFn]) -> bool {
     before != records.len()
 }
 
-fn apply_pending(records: &mut Vec<VisitRecord>, pending: &[PendingVisit]) {
+/// Merge unwritten visits into `records`, then evict the lowest-ranked
+/// records until at most [`RECORD_CAP`] remain. A pending visit that was
+/// rejected at the cap in memory is evicted again here, so it never makes the
+/// file exceed the cap.
+fn apply_pending(records: &mut Vec<VisitRecord>, pending: &[PendingVisit], today: i64) {
     for item in pending {
         let (base_visits, base_day) = records
             .iter()
@@ -1126,6 +1193,9 @@ fn apply_pending(records: &mut Vec<VisitRecord>, pending: &[PendingVisit]) {
                 last_visit: updated.last_visit,
             });
         }
+    }
+    while records.len() > RECORD_CAP {
+        records.swap_remove(worst_live(records, today));
     }
 }
 

@@ -246,7 +246,9 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     try {
       const outcome = await controller.forgetSuggestion(row, exclude);
       if (!alive) return;
-      setSuggestionNotice(outcome === "not_present" ? row.name + " is no longer suggested."
+      setSuggestionNotice(outcome === "forgotten_and_excluded_purge_pending"
+        ? "Matching suggestions are hidden and will be removed at the next save."
+        : outcome === "not_present" ? row.name + " is no longer suggested."
         : exclude ? row.name + " will not be suggested again." : "Forgot suggestion " + row.name + ".");
       await refreshSuggestions();
     } catch (error) {

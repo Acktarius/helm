@@ -232,3 +232,17 @@ it("forgetting the last Suggested result in the Suggested filter keeps Enter ine
   press(search, "Enter"); await settle();
   expect(executed("folders.open")).toEqual([]);
 });
+
+it("Never suggest announces a saved exclusion with pending disk removal", async () => {
+  forgetReply = () => {
+    rows = rows.filter(item => item.id !== suggestedA.id);
+    return { ForgetSuggestion: "forgotten_and_excluded_purge_pending" };
+  };
+  const { search } = await picker();
+  await selectByKeyboard(search, "helm");
+  press(search, "ContextMenu"); await settle();
+  document.querySelector<HTMLButtonElement>('[data-testid="never-suggest"]')!.click(); await settle();
+  expect(document.querySelector('[data-testid="suggestion-notice"]')?.textContent)
+    .toBe("Matching suggestions are hidden and will be removed at the next save. Choose another result to continue.");
+  expect(options().map(item => item.getAttribute("aria-label")!.split(",")[0])).not.toContain("helm");
+});

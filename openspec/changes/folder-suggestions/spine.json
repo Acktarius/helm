@@ -13,12 +13,12 @@
     },
     {
       "capability": "folder-suggestions: eligible visit recording (8b Complete-promotion branch; temp/trash/data roots, drive snapshot kind/media, include toggles, exclusion patterns; zero I/O)",
-      "library": "crates/helm-core/src/suggestions/ (SuggestionRoots, eligibility, exclude.rs ExclusionMatcher); crates/helm-core/src/workspace/folders.rs learn_successful_folder_visit",
-      "runtimeOwner": "Workspace::record_successful_folder_visits Complete branch -> Workspace::learn_successful_folder_visit (folders.rs:336); production_suggestions_probe",
+      "library": "crates/helm-core/src/suggestions/ (SuggestionRoots, eligibility, exclude.rs ExclusionMatcher); crates/helm-core/src/workspace/suggestions.rs learn_successful_folder_visit (promotion in workspace/folders.rs promote_successful_visits)",
+      "runtimeOwner": "Workspace::navigate queues the visit with an admission token; FolderState::promote_successful_visits (workspace/folders.rs) promotes Complete listing generations from either the foreground hook (Workspace::record_successful_folder_visits) or the attached store's background timer (workspace/suggestions.rs); admission under the writer lock drops tokens a later Forget, Clear, off or purge invalidated; production_suggestions_probe refreshes the include flags and saved exclusions",
       "writes": "in-memory suggestion records and pending deltas",
       "reads": "DriveCache::read_cached snapshot (kind, media), SuggestionRoots computed at attach, compiled ExclusionMatcher",
       "uiConsumer": "N/A (feeds the store)",
-      "evidence": "crates/helm-core/tests/folder_suggestions_visits.rs (tasks 4.1, 4.2: exclusion classes, zero-I/O counting probes); pending — 8.2; frontends hydrate the drive cache at open (CLI synchronously, desktop drive bar, TUI on a background thread: suggestions_tui_startup_hydrates_the_drive_cache_off_the_ui_thread), proven end to end by the TUI PTY loop"
+      "evidence": "crates/helm-core/tests/folder_suggestions_visits.rs (tasks 4.1, 4.2: exclusion classes, zero-I/O counting probes); frontends hydrate the drive cache at open (CLI synchronously, desktop drive bar, TUI on a background thread: suggestions_tui_startup_hydrates_the_drive_cache_off_the_ui_thread), proven end to end by the TUI PTY loop; task 12.4: timer_idle_completed_navigation_is_learned_without_frontend_promotion, the promotion_ interleaving regressions (Forget, Clear, off/on, purge, foreground) and foreign_exclusion_ tests (folder_suggestions_api.rs)"
     },
     {
       "capability": "platform-drives: removable-media classification cached on drive entries",

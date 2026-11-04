@@ -1263,3 +1263,55 @@ fn fix_a_later_purge_applies_earlier_pending_purges() {
     assert!(holds(&loaded, &beta));
     assert!(loaded.epoch > epoch);
 }
+
+/// 12.2 scale finding (folder-suggestions spec, "every one of 500 records
+/// scores above 1 and a new folder is visited once"): a newcomer rejected at
+/// the cap must not reach the file. The write used to merge every pending
+/// visit into the file's records, so a saturated store grew past the cap and
+/// the next load treated it as corrupt (TooManyRecords) and backed it up.
+#[test]
+fn writes_saturated_file_does_not_persist_rejected_newcomers() {
+    let dir = temp_dir();
+    let clock = Arc::new(TestClock::new(Duration::ZERO));
+    let store = dir.path().join(FILE_NAME);
+    let seeded: Vec<VisitRecord> = (0..RECORD_CAP)
+        .map(|index| VisitRecord {
+            path: text_path(&[&format!("kept-{index:04}")]),
+            visits: 2.0,
+            last_visit: TODAY,
+        })
+        .collect();
+    let mut snapshot = helm_core::suggestions::StoreSnapshot {
+        instance: "fs-saturated".into(),
+        epoch: 0,
+        records: seeded.clone(),
+    };
+    write_store(&store, &mut snapshot, TODAY).expect("seed");
+    let mut writer = open_at(dir.path(), flag(true), &clock);
+    let newcomers: Vec<SuggestionPath> = (0..3)
+        .map(|index| text_path(&[&format!("one-off-{index}")]))
+        .collect();
+    for path in &newcomers {
+        assert_eq!(
+            writer.record_visit(path.clone()).expect("record"),
+            AdmitOutcome::Rejected
+        );
+    }
+    writer.flush().expect("flush");
+
+    let loaded = ready(&store);
+    assert_eq!(loaded.records.len(), RECORD_CAP, "the cap holds on disk");
+    assert!(
+        loaded
+            .records
+            .iter()
+            .all(|record| !newcomers.contains(&record.path)),
+        "a rejected newcomer was persisted"
+    );
+    let reopened = open_at(dir.path(), flag(true), &clock);
+    assert_eq!(
+        reopened.records().len(),
+        RECORD_CAP,
+        "the next load is not corrupt"
+    );
+}

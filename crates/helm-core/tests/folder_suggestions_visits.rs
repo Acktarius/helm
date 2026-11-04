@@ -1655,6 +1655,284 @@ fn timer_idle_process_writes_a_learned_visit_without_any_poll_call() {
 }
 
 #[test]
+fn timer_idle_completed_navigation_is_learned_without_frontend_promotion() {
+    let (mut ws, _dir, store) = open_keep();
+    let (clock, shared) = clock();
+    ws.attach_suggestions_store(
+        store.clone(),
+        SuggestionsAttachOptions {
+            probe: Probe::enabled(),
+            day: Arc::new(FixedUtcDay(TODAY)),
+            clock: shared,
+            trace: None,
+            roots: roots_for("/tmp", "/data"),
+            background_tick: Some(Duration::from_millis(5)),
+            timings: fast_timings(Duration::from_secs(5), Duration::from_secs(30)),
+        },
+    )
+    .expect("attach");
+    ws.navigate(PaneSide::Left, path("/keep"))
+        .expect("navigate");
+    wait_listed(&ws, PaneSide::Left);
+    assert!(!on_disk(&store, "/keep"));
+    // Drive only the injected clock and inspect durable bytes. No frontend
+    // query, explicit promotion, poll or flush helps the idle timer.
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            clock.advance(Duration::from_secs(5));
+            on_disk(&store, "/keep")
+        }),
+        "the idle timer never wrote the completed navigation"
+    );
+    ws.record_successful_folder_visits();
+    ws.flush_suggestions().expect("flush");
+    assert_eq!(
+        records_on_disk(&store)[0].visits,
+        1.0,
+        "frontend must not count it twice"
+    );
+}
+
+/// Pause classification after a pending visit has left FolderState, before
+/// admission takes the writer. A second calendar read proves the timer has
+/// passed admission (either recording the visit or doing its due recheck).
+struct PromotionDay {
+    thread: &'static str,
+    armed: AtomicBool,
+    resumed: AtomicBool,
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    advanced: std::sync::mpsc::Sender<()>,
+}
+
+impl helm_core::suggestions::UtcDaySource for PromotionDay {
+    fn utc_day(&self) -> i64 {
+        if std::thread::current().name() == Some(self.thread) {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                self.entered.send(()).expect("promotion entered");
+                self.release
+                    .lock()
+                    .expect("release lock")
+                    .recv()
+                    .expect("release");
+                self.resumed.store(true, Ordering::SeqCst);
+            } else if self.resumed.load(Ordering::SeqCst) {
+                let _ = self.advanced.send(());
+            }
+        }
+        TODAY
+    }
+}
+
+struct PromotionRelease(std::sync::mpsc::Sender<()>);
+
+impl Drop for PromotionRelease {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PromotionMutation {
+    Forget,
+    Clear,
+    OffAndOn,
+    ExcludeAndRemove,
+    ForgetOther,
+    None,
+}
+
+fn enabled_navigation() -> helm_core::NavigationSettings {
+    helm_core::NavigationSettings {
+        record_recent_folders: true,
+        folder_suggestions: Some(true),
+        ..Default::default()
+    }
+}
+
+fn off_and_on(ws: &Workspace, probe: &Probe, store: &Path) {
+    let on = enabled_navigation();
+    let mut off = on.clone();
+    off.folder_suggestions = Some(false);
+    probe.effective.store(false, Ordering::SeqCst);
+    ws.apply_suggestion_settings(&on, &off).expect("off");
+    assert!(!store.exists(), "off must delete the learned data");
+    probe.effective.store(true, Ordering::SeqCst);
+    ws.apply_suggestion_settings(&off, &on).expect("on");
+    assert_only(store, &[]);
+}
+
+fn paused_promotion(mutation: PromotionMutation, foreground: bool) {
+    let dir = tempfile::tempdir().expect("dir");
+    let store = dir.path().join(FILE_NAME);
+    let (mut ws, _) = open_workspace(
+        &["/keep", "/other"],
+        vec![drive("/", VolumeKind::Local, MediaKind::Fixed)],
+        "/",
+        "/other",
+    );
+    ws.drives().read();
+    let (clock, shared) = clock();
+    let probe = Probe::enabled();
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let (advanced_tx, advanced) = std::sync::mpsc::channel();
+    let day = Arc::new(PromotionDay {
+        thread: if foreground {
+            "foreground-promotion"
+        } else {
+            "helm-suggestions"
+        },
+        armed: AtomicBool::new(false),
+        resumed: AtomicBool::new(false),
+        entered: entered_tx,
+        release: std::sync::Mutex::new(release_rx),
+        advanced: advanced_tx,
+    });
+    ws.attach_suggestions_store(
+        store.clone(),
+        SuggestionsAttachOptions {
+            probe: probe.clone(),
+            day: day.clone(),
+            clock: shared,
+            trace: None,
+            roots: roots_for("/scratch", "/helm-data"),
+            background_tick: if foreground {
+                None
+            } else {
+                Some(Duration::from_millis(1))
+            },
+            timings: SuggestionTimings::default(),
+        },
+    )
+    .expect("attach");
+    visit(&mut ws, "/other");
+    ws.flush_suggestions().expect("seed other");
+    visit(&mut ws, "/keep");
+    ws.flush_suggestions().expect("seed keep");
+    assert_visit_count(&store, "/keep", 1.0);
+
+    day.armed.store(!foreground, Ordering::SeqCst);
+    ws.navigate(PaneSide::Left, path("/keep"))
+        .expect("navigate again");
+    wait_listed(&ws, PaneSide::Left);
+    let release = PromotionRelease(release);
+    if foreground {
+        // Workspace is not Sync: foreground promotion cannot overlap a
+        // mutable command. Its completed pending visit must still be
+        // invalidated if off/on happens before foreground admission.
+        off_and_on(&ws, &probe, &store);
+        ws.record_successful_folder_visits();
+        drop(release);
+    } else {
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("timer paused before admission");
+        match mutation {
+            PromotionMutation::Forget | PromotionMutation::ForgetOther => {
+                let folder = if matches!(mutation, PromotionMutation::Forget) {
+                    "/keep"
+                } else {
+                    "/other"
+                };
+                let report = ws
+                    .forget_suggestion(&favorite_local_target(&path(folder)), false, &[])
+                    .expect("forget");
+                assert_eq!(report.outcome, helm_api::ForgetSuggestionOutcome::Forgotten);
+                assert!(
+                    !on_disk(&store, folder),
+                    "Forget must finish before admission resumes"
+                );
+            }
+            PromotionMutation::Clear => {
+                let registry = helm_core::build_registry().expect("registry");
+                let command = serde_json::from_value(serde_json::json!({"Execute": {
+                    "id": "folders.clear_suggestions", "args": {}
+                }}))
+                .expect("clear command");
+                let result = helm_core::handle_command(&mut ws, &registry, command).expect("clear");
+                assert!(
+                    matches!(result, Some(helm_api::QueryResult::ClearSuggestions(outcome)) if outcome.removed == 2)
+                );
+                assert_only(&store, &[]);
+            }
+            PromotionMutation::OffAndOn => off_and_on(&ws, &probe, &store),
+            PromotionMutation::ExcludeAndRemove => {
+                let on = enabled_navigation();
+                let mut excluded = on.clone();
+                excluded.suggestion_exclusions = vec!["/keep".into()];
+                ws.apply_suggestion_settings(&on, &excluded)
+                    .expect("exclude");
+                assert!(
+                    !on_disk(&store, "/keep"),
+                    "purge must finish before admission resumes"
+                );
+                ws.apply_suggestion_settings(&excluded, &on)
+                    .expect("remove exclusion");
+            }
+            PromotionMutation::None => {}
+        }
+        // Admission or the ensuing recheck must read the day. This observes
+        // progress without a sleep and makes flush wait behind that writer.
+        clock.advance(Duration::from_secs(60));
+        drop(release);
+        advanced
+            .recv_timeout(Duration::from_secs(5))
+            .expect("timer passed admission");
+    }
+    ws.flush_suggestions().expect("flush resumed handoff");
+    if matches!(
+        mutation,
+        PromotionMutation::None | PromotionMutation::ForgetOther
+    ) {
+        assert_visit_count(&store, "/keep", 2.0);
+        ws.record_successful_folder_visits();
+        ws.flush_suggestions().expect("second flush");
+        assert_visit_count(&store, "/keep", 2.0);
+    } else {
+        assert!(
+            !on_disk(&store, "/keep"),
+            "promotion resurrected a visit that completed before removal"
+        );
+    }
+}
+
+#[test]
+fn reviewer_timer_promotion_does_not_resurrect_a_forgotten_visit() {
+    paused_promotion(PromotionMutation::Forget, false);
+}
+
+#[test]
+fn timer_promotion_does_not_undo_clear() {
+    paused_promotion(PromotionMutation::Clear, false);
+}
+
+#[test]
+fn timer_promotion_does_not_survive_off_and_on() {
+    paused_promotion(PromotionMutation::OffAndOn, false);
+}
+
+#[test]
+fn foreground_promotion_does_not_survive_off_and_on() {
+    paused_promotion(PromotionMutation::OffAndOn, true);
+}
+
+#[test]
+fn timer_promotion_does_not_survive_an_exclusion_purge() {
+    paused_promotion(PromotionMutation::ExcludeAndRemove, false);
+}
+
+#[test]
+fn timer_promotion_without_mutation_is_learned_once() {
+    paused_promotion(PromotionMutation::None, false);
+}
+
+#[test]
+fn timer_promotion_survives_forget_of_another_path() {
+    paused_promotion(PromotionMutation::ForgetOther, false);
+}
+
+#[test]
 fn timer_idle_process_drops_data_another_process_cleared() {
     let (mut ws, _dir, store) = open_keep();
     attach_ticking(
@@ -1720,6 +1998,12 @@ fn timer_navigation_does_not_wait_while_the_timer_holds_the_store() {
         timer_blocked_on_store_lock(&ws),
         "the timer never blocked inside poll"
     );
+    // Idle completion now promotes the first visit before entering poll.
+    // Start a fresh generation while poll is actually blocked, so this still
+    // proves foreground promotion takes the side queue without waiting.
+    ws.navigate(PaneSide::Left, path("/keep"))
+        .expect("navigate while timer is blocked");
+    wait_listed(&ws, PaneSide::Left);
     let before = ws.suggestions_queued_learn_count_for_test();
     // `try_lock` returns while the timer still holds the writer mutex, so
     // this does not wait out the cross-process lock. The queue is the proof.

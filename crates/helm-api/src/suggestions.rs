@@ -78,6 +78,8 @@ pub enum ForgetSuggestionOutcome {
     Forgotten,
     NotPresent,
     ForgottenAndExcluded,
+    /// Exclusion saved and live matches hidden; disk removal awaits a retry.
+    ForgottenAndExcludedPurgePending,
 }
 
 /// How many records Clear removed.

@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 9918
 expression: rendered
 ---
 {
@@ -10621,11 +10620,22 @@ expression: rendered
     },
     "ForgetSuggestionOutcome": {
       "description": "What Forget did. An unknown folder is not an error.",
-      "type": "string",
-      "enum": [
-        "forgotten",
-        "not_present",
-        "forgotten_and_excluded"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "forgotten",
+            "not_present",
+            "forgotten_and_excluded"
+          ]
+        },
+        {
+          "description": "Exclusion saved and live matches hidden; disk removal awaits a retry.",
+          "type": "string",
+          "enum": [
+            "forgotten_and_excluded_purge_pending"
+          ]
+        }
       ]
     },
     "GroupEntryOutcome": {
