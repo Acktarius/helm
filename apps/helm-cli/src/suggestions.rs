@@ -1,4 +1,4 @@
-//! Measurement entry point. Visit/store management joins this group in task 8.1.
+//! Headless folder-suggestion management and measurement.
 use crate::CliError;
 use clap::Subcommand;
 use helm_core::suggestions::{
@@ -16,6 +16,37 @@ use std::{
 
 #[derive(Debug, Subcommand)]
 pub enum SuggestionsAction {
+    /// Print ranked records as JSON lines, followed by one status record.
+    List {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        settings_store: Option<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        #[arg(long, default_value_t = 50)]
+        len: u32,
+        #[cfg(feature = "dev-fixtures")]
+        #[arg(long, value_parser = parse_today)]
+        today: Option<i64>,
+    },
+    /// Forget an exact local path; --exclude also saves a Never suggest pattern.
+    Forget {
+        path: PathBuf,
+        #[arg(long)]
+        exclude: bool,
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        settings_store: Option<PathBuf>,
+    },
+    /// Remove all learned records while keeping suggestions enabled.
+    Clear {
+        #[arg(long)]
+        store: Option<PathBuf>,
+        #[arg(long)]
+        settings_store: Option<PathBuf>,
+    },
     /// Replay local scenarios or an opt-in trace; print aggregates only.
     Evaluate {
         /// Builtin seeded corpus (dev-fixtures) or a directory of JSONL files.
@@ -34,6 +65,282 @@ pub enum SuggestionsAction {
 
 fn invalid(message: &str) -> CliError {
     CliError::Msg(message.into())
+}
+
+pub(crate) fn store_error(error: helm_core::suggestions::SuggestionStoreError) -> CliError {
+    use helm_core::{suggestions::SuggestionStoreError as E, CoreError as C};
+    let error = match error {
+        E::LockBusy => C::SuggestionsLockBusy,
+        E::Inactive => C::SuggestionsStoreInactive,
+        E::InvalidPath => C::SuggestionsInvalidPath,
+        E::InvalidPattern { entry } => C::SuggestionsInvalidPattern { entry },
+        E::ExclusionLimit { max } => C::SuggestionsExclusionLimit { max },
+        E::Io { path, message } => C::SuggestionsIo { path, message },
+    };
+    CliError::Msg(crate::describe_api_error(&error.into()))
+}
+
+pub(crate) fn store_path(explicit: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    explicit
+        .map(Ok)
+        .unwrap_or_else(|| helm_core::suggestions::default_path().map_err(store_error))
+}
+
+#[cfg(feature = "dev-fixtures")]
+pub(crate) fn parse_today(text: &str) -> Result<i64, String> {
+    let invalid = || "expected a valid UTC date YYYY-MM-DD".to_owned();
+    let bytes = text.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    helm_core::suggestions::SuggestionDay {
+        year: text[..4].parse().map_err(|_| invalid())?,
+        month: text[5..7].parse().map_err(|_| invalid())?,
+        day: text[8..].parse().map_err(|_| invalid())?,
+    }
+    .to_utc_day()
+    .ok_or_else(invalid)
+}
+
+fn day_override(#[cfg(feature = "dev-fixtures")] today: Option<i64>) -> Option<i64> {
+    #[cfg(feature = "dev-fixtures")]
+    {
+        today
+    }
+    #[cfg(not(feature = "dev-fixtures"))]
+    {
+        None
+    }
+}
+
+pub(crate) fn attach(
+    ws: &mut helm_core::Workspace,
+    path: PathBuf,
+    settings: helm_core::SettingsStore,
+    today: Option<i64>,
+    allow_inactive: bool,
+) -> Result<bool, CliError> {
+    use helm_core::suggestions::*;
+    let navigation = settings
+        .load()
+        .map_err(helm_core::CoreError::from)?
+        .navigation;
+    let day: std::sync::Arc<dyn UtcDaySource> = match today {
+        Some(day) => std::sync::Arc::new(FixedUtcDay(day)),
+        None => std::sync::Arc::new(SystemUtcDaySource),
+    };
+    let diagnostic = ws.attach_suggestions_store_or_diagnose(
+        path,
+        SuggestionsAttachOptions {
+            probe: production_suggestions_probe(settings),
+            day,
+            clock: std::sync::Arc::new(helm_core::SystemClock),
+            trace: trace_path_from_env().map(TraceSink::from_path),
+            roots: SuggestionRoots::from_process(),
+            background_tick: Some(SUGGESTIONS_BACKGROUND_TICK),
+            timings: Default::default(),
+        },
+    );
+    if let Some(diagnostic) = diagnostic {
+        // Standalone mutations must still report their typed store failure.
+        // Workspace startup and list can expose the inactive observation.
+        if !allow_inactive {
+            return Err(store_error(diagnostic.reason));
+        }
+        eprintln!(
+            "suggestions: {}: {}; inactive for this process, retry at next start",
+            diagnostic.path.display(),
+            store_error(diagnostic.reason)
+        );
+    } else {
+        ws.set_suggestion_exclusions(&navigation.suggestion_exclusions)
+            .map_err(store_error)?;
+    }
+    Ok(navigation.suggestions_effective(DEFAULT_FOLDER_SUGGESTIONS))
+}
+
+fn management_workspace(
+    store: Option<PathBuf>,
+    settings: Option<PathBuf>,
+    today: Option<i64>,
+    allow_inactive: bool,
+) -> Result<
+    (
+        helm_core::Workspace,
+        crate::DispatchContext,
+        tempfile::TempDir,
+        bool,
+    ),
+    CliError,
+> {
+    let path = store_path(store)?;
+    let settings = crate::settings_store_from_flag(settings)?;
+    let (mut ws, ctx, root) = crate::open_settings_workspace(Some(settings.path().to_path_buf()))?;
+    let enabled = attach(&mut ws, path, settings, today, allow_inactive)?;
+    Ok((ws, ctx, root, enabled))
+}
+
+fn local_target(path: &Path) -> Result<helm_api::FavoriteTarget, CliError> {
+    if !path.is_absolute() {
+        return Err(store_error(
+            helm_core::suggestions::SuggestionStoreError::InvalidPath,
+        ));
+    }
+    let path = helm_vfs::VPath::from_os_path(path)
+        .map_err(|_| store_error(helm_core::suggestions::SuggestionStoreError::InvalidPath))?;
+    Ok(helm_core::favorite_local_target(&path))
+}
+
+fn mutate(
+    store: Option<PathBuf>,
+    settings: Option<PathBuf>,
+    id: &str,
+    args: Value,
+) -> Result<(), CliError> {
+    let (mut ws, ctx, _root, _enabled) = management_workspace(store, settings, None, false)?;
+    let result = crate::handle_command(
+        &mut ws,
+        &ctx.registry,
+        helm_api::Command::Execute {
+            id: id.into(),
+            args,
+            binding_chord: None,
+        },
+    )
+    .map_err(|error| CliError::Msg(crate::describe_api_error(&error)))?;
+    println!(
+        "{}",
+        serde_json::to_string(&result).map_err(|error| invalid(&error.to_string()))?
+    );
+    Ok(())
+}
+
+fn query(
+    ws: &mut helm_core::Workspace,
+    ctx: &crate::DispatchContext,
+    offset: u64,
+    len: u32,
+) -> Result<helm_api::FolderSuggestionsWindow, CliError> {
+    let result = crate::handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        helm_api::Query::FolderSuggestions { offset, len },
+    )
+    .map_err(|error| CliError::Msg(crate::describe_api_error(&error)))?;
+    let helm_api::QueryResult::FolderSuggestions(page) = result else {
+        unreachable!("folder suggestions query")
+    };
+    Ok(page)
+}
+
+/// A standalone settings save has no attached writer. Prepare a fresh enable
+/// before saving; apply destructive transitions only after settings are saved.
+pub(crate) struct SettingsChange {
+    change: Option<(
+        PathBuf,
+        helm_core::NavigationSettings,
+        helm_core::NavigationSettings,
+    )>,
+    before_save: Option<helm_core::suggestions::TransitionReport>,
+}
+
+impl SettingsChange {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare(
+        ws: &helm_core::Workspace,
+        path: Option<PathBuf>,
+        recents: Option<bool>,
+        enabled: Option<bool>,
+        network: Option<bool>,
+        removable: Option<bool>,
+        exclusions: Option<&[String]>,
+    ) -> Result<Self, CliError> {
+        let mut result = Self {
+            change: None,
+            before_save: None,
+        };
+        if recents.is_none()
+            && enabled.is_none()
+            && network.is_none()
+            && removable.is_none()
+            && exclusions.is_none()
+        {
+            return Ok(result);
+        }
+        let settings = ws
+            .settings_store()
+            .ok_or_else(|| invalid("settings store is not attached"))?
+            .load()
+            .map_err(helm_core::CoreError::from)?;
+        let old = settings.navigation;
+        let mut new = old.clone();
+        if let Some(value) = recents {
+            new.record_recent_folders = value;
+        }
+        if let Some(value) = enabled {
+            new.folder_suggestions = Some(value);
+        }
+        if let Some(value) = network {
+            new.suggest_network_folders = value;
+        }
+        if let Some(value) = removable {
+            new.suggest_removable_folders = value;
+        }
+        if let Some(value) = exclusions {
+            new.suggestion_exclusions = value.to_vec();
+        }
+        let default = helm_core::suggestions::DEFAULT_FOLDER_SUGGESTIONS;
+        if old.suggestions_effective(default) == new.suggestions_effective(default)
+            && old.suggestion_exclusions == new.suggestion_exclusions
+            && old.suggest_network_folders == new.suggest_network_folders
+            && old.suggest_removable_folders == new.suggest_removable_folders
+        {
+            return Ok(result);
+        }
+        let path = store_path(path)?;
+        if !old.suggestions_effective(default) && new.suggestions_effective(default) {
+            result.before_save = Some(
+                helm_core::suggestions::apply_suggestion_settings_transition(&path, &old, &new)
+                    .map_err(store_error)?,
+            );
+        }
+        result.change = Some((path, old, new));
+        Ok(result)
+    }
+
+    pub(crate) fn finish(
+        self,
+        saved: Result<Option<helm_api::QueryResult>, CliError>,
+    ) -> Result<Option<helm_api::QueryResult>, CliError> {
+        let Some((path, old, new)) = self.change else {
+            return saved;
+        };
+        if let Err(error) = saved {
+            if self.before_save.is_some() {
+                let _ =
+                    helm_core::suggestions::apply_suggestion_settings_transition(&path, &new, &old);
+            }
+            return Err(error);
+        }
+        let report = match self.before_save {
+            Some(report) => report,
+            None => helm_core::suggestions::apply_suggestion_settings_transition(&path, &old, &new)
+                .map_err(store_error)?,
+        };
+        Ok(Some(helm_api::QueryResult::SuggestionSettingsUpdated {
+            disabled: report.disabled,
+            purge: report.purge,
+            fresh: report.fresh,
+        }))
+    }
 }
 
 /// Bound reads before decoding, accept the writer's exact terminal marker,
@@ -104,12 +411,74 @@ fn scenarios(source: &str, gate: &GateRecord) -> Result<Vec<Scenario>, CliError>
 }
 
 pub fn run(action: SuggestionsAction) -> Result<(), CliError> {
+    match action {
+        SuggestionsAction::List {
+            store,
+            settings_store,
+            offset,
+            len,
+            #[cfg(feature = "dev-fixtures")]
+            today,
+        } => {
+            let (mut ws, ctx, _root, enabled) = management_workspace(
+                store,
+                settings_store,
+                day_override(
+                    #[cfg(feature = "dev-fixtures")]
+                    today,
+                ),
+                true,
+            )?;
+            let page = query(&mut ws, &ctx, offset, len)?;
+            for record in &page.records {
+                println!(
+                    "{}",
+                    json!({"type":"suggestion", "path":record.display_path,"target":record.target,"visits":record.visits,"last_visit":record.last_visit,"score":record.score})
+                );
+            }
+            println!(
+                "{}",
+                json!({"type":"status","enabled":enabled,"record_count":page.total,"epoch":page.epoch,"more":page.more,"status":page.status})
+            );
+            Ok(())
+        }
+        SuggestionsAction::Forget {
+            path,
+            exclude,
+            store,
+            settings_store,
+        } => {
+            let target = local_target(&path)?;
+            mutate(
+                store,
+                settings_store,
+                "folders.forget_suggestion",
+                json!({"path":target,"exclude":exclude}),
+            )
+        }
+        SuggestionsAction::Clear {
+            store,
+            settings_store,
+        } => mutate(
+            store,
+            settings_store,
+            "folders.clear_suggestions",
+            json!({}),
+        ),
+        action @ SuggestionsAction::Evaluate { .. } => run_evaluate(action),
+    }
+}
+
+fn run_evaluate(action: SuggestionsAction) -> Result<(), CliError> {
     let SuggestionsAction::Evaluate {
         scenarios: source,
         trace,
         half_life,
         json: as_json,
-    } = action;
+    } = action
+    else {
+        unreachable!("evaluate action")
+    };
     let gate = recorded_gate().map_err(|_| invalid("invalid compiled gate record"))?;
     let half_life = half_life.unwrap_or(gate.constants.half_life_days);
     let scripted = if source.is_some() || trace.is_none() {

@@ -609,6 +609,20 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         Ok(opened)
     }
 
+    /// Reconstruct unfinished purges from saved exclusions when a store attaches.
+    /// This only changes memory; the next scheduled write removes matching rows.
+    pub(crate) fn defer_exclusion_purge<M>(&mut self, matches: M)
+    where
+        M: Fn(&SuggestionPath) -> bool + Send + Sync + 'static,
+    {
+        if self.live.iter().any(|record| matches(&record.path))
+            || self.pending.iter().any(|item| matches(&item.path))
+        {
+            let matches: PurgeFn = Arc::new(matches);
+            self.remember_purge(&matches);
+        }
+    }
+
     fn remember_purge(&mut self, matches: &PurgeFn) {
         self.live.retain(|record| !matches(&record.path));
         self.pending.retain(|item| !matches(&item.path));
@@ -896,6 +910,14 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         self.recording = true;
         self.live = opened.records().to_vec();
         self.hide_pending_purged();
+        // Recovery moved the file aside. Its new instance is only in memory
+        // until the first write, so a later missing-file read is mergeable.
+        // Remembering that provisional id as a persisted incarnation would
+        // discard the first visits recorded after corruption recovery.
+        if matches!(opened.status(), StoreStatus::RecoveredFromCorruption { .. }) {
+            self.seen = Seen::NoFile;
+            return;
+        }
         self.seen = match opened.instance() {
             Some(instance) => Seen::File {
                 instance: instance.to_owned(),

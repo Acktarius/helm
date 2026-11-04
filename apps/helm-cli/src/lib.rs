@@ -86,6 +86,8 @@ use std::time::{Duration, Instant};
 mod alias_paths;
 mod suggestions;
 pub use suggestions::SuggestionsAction;
+#[cfg(test)]
+mod suggestions_cli_tests;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
@@ -1249,6 +1251,7 @@ Stdin grammar:
   query connection-attempt-subscribe <attempt>
   query hotlist [JSON paging fields]
   query folders [JSON text/source/paging fields]
+  query folder-suggestions [offset] [len]
   query folder-context [left|right]
   query place-availability [GROUP_ID]   # Add both panes / Open group (GROUP_ID) / Undo open: available or the reasons
   query find|view|quick-view|tab-history|session
@@ -1283,7 +1286,7 @@ Pane directives require the literal side `left` or `right`."
         /// enumeration. See [`load_drives_fixture`].
         #[arg(long, value_name = "FILE")]
         drives_fixture: Option<PathBuf>,
-        /// Injectable network seams — see [`WorkspaceFixtures`]. Boxed so two
+        /// Injectable stores and network seams — see [`WorkspaceFixtures`]. Boxed so two
         /// more optional paths do not push this already-wide variant past
         /// Clippy's enum-size budget.
         #[command(flatten)]
@@ -1368,6 +1371,10 @@ Pane directives require the literal side `left` or `right`."
         /// `data_dir()/saved-searches.json`).
         #[arg(long, value_name = "PATH")]
         saved_searches_store: Option<PathBuf>,
+        /// Suggestions TOML path affected by setting changes. Omitted uses
+        /// HELM_FOLDER_SUGGESTIONS_FILE or data_dir()/folder-suggestions.toml.
+        #[arg(long, global = true, value_name = "PATH")]
+        suggestions_store: Option<PathBuf>,
         #[command(subcommand)]
         action: Option<SettingsAction>,
     },
@@ -2126,8 +2133,9 @@ fn run_main_inner() -> Result<(), CliError> {
         Commands::Settings {
             store,
             saved_searches_store,
+            suggestions_store,
             action,
-        } => run_settings(store, saved_searches_store, action),
+        } => run_settings_with_suggestions(store, saved_searches_store, suggestions_store, action),
         Commands::SftpFixture => run_sftp_fixture(),
         Commands::Keymap { action } => match action {
             KeymapAction::Resolve {
@@ -4525,6 +4533,8 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
 /// One line of a `helm-cli workspace` scripted session — see [`run_workspace`].
 #[derive(Debug, Clone, PartialEq)]
 enum Directive {
+    /// Finish an interactive session and run the same flush as EOF.
+    Quit,
     /// `wait-file-tool <id>`: poll a file-tool request to a terminal state.
     WaitFileTool {
         request_id: u64,
@@ -5181,6 +5191,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
     let keyword = head.next().unwrap_or("");
     let rest = head.next().unwrap_or("").trim();
     match keyword {
+        "quit" if rest.is_empty() => Ok(Directive::Quit),
         "wait-file-tool" => rest.parse().map(|request_id| Directive::WaitFileTool { request_id }).map_err(|_| CliError::Msg("wait-file-tool requires a numeric request id".into())),
         "command" | "command-nowait" => serde_json::from_str(rest)
             .map(|command| Directive::Command { command, settle: keyword == "command" })
@@ -5286,6 +5297,17 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         serde_json::from_str(fields).map_err(|error| CliError::Msg(format!("query folders expects typed JSON fields: {error}")))?
                     };
                     Ok(Directive::QueryFolders { query: Query::FolderSearch { query } })
+                }
+                "folder-suggestions" => {
+                    let fields: Vec<_> = it.next().unwrap_or("").split_whitespace().collect();
+                    if fields.len() > 2 {
+                        return Err(CliError::Msg("query folder-suggestions accepts [offset] [len]".into()));
+                    }
+                    let offset = fields.first().map(|field| field.parse::<u64>()).transpose()
+                        .map_err(|_| CliError::Msg("folder-suggestions offset must be an unsigned integer".into()))?.unwrap_or(0);
+                    let len = fields.get(1).map(|field| field.parse::<u32>()).transpose()
+                        .map_err(|_| CliError::Msg("folder-suggestions len must be an unsigned integer".into()))?.unwrap_or(50);
+                    Ok(Directive::QueryFolders { query: Query::FolderSuggestions { offset, len } })
                 }
                 "folder-context" => {
                     let pane = match it.next().unwrap_or("").trim() {
@@ -6200,13 +6222,19 @@ pub fn run_workspace(
     )
 }
 
-/// Injectable network seams for a scripted workspace session.
+/// Injectable stores and fixture seams for a scripted workspace session.
 ///
-/// Both are fixture-only: omitting them leaves the native OS SMB service and
-/// the native multicast discovery probe in place, so a production run is
-/// unchanged by their existence.
+/// Omitting network fixtures leaves the native OS services in place.
+/// The suggestions store uses the shared core default when not overridden.
 #[derive(Debug, Clone, Default, Args)]
 pub struct WorkspaceFixtures {
+    /// Suggestions TOML path; defaults to the shared core resolver.
+    #[arg(long, value_name = "PATH")]
+    pub suggestions_store: Option<PathBuf>,
+    /// Inject the UTC calendar day for deterministic product loops.
+    #[cfg(feature = "dev-fixtures")]
+    #[arg(long, value_name = "YYYY-MM-DD", value_parser = suggestions::parse_today)]
+    pub today: Option<i64>,
     /// JSON SMB browse fixture (`{"host": ["Share", …]}`) injected as the
     /// workspace SMB service, so `locations.browse_shares` can be proven
     /// without a real server. Omitted → the native OS service. See
@@ -6337,6 +6365,20 @@ pub fn run_workspace_with_queue(
     ws.attach_saved_search_store(saved_searches_store_from_flag(
         connections.saved_searches_store.clone(),
     )?);
+    let today = None;
+    #[cfg(feature = "dev-fixtures")]
+    let today = fixtures.today.or(today);
+    if suggestions::attach(
+        &mut ws,
+        suggestions::store_path(fixtures.suggestions_store.clone())?,
+        settings_store,
+        today,
+        true,
+    )? {
+        // Hydrate once at open when learning is enabled. Visits only read the
+        // cache; disabled suggestions keep the existing cold-cache behavior.
+        let _ = ws.drives().read();
+    }
     let engine = open_engine(queue_dir, &ws, None)?;
     ws.attach_engine(Arc::new(engine));
     wait_workspace_ready(&mut ws, &ctx)?;
@@ -6352,6 +6394,7 @@ pub fn run_workspace_with_queue(
             continue;
         }
         match parse_directive(trimmed)? {
+            Directive::Quit => break,
             Directive::WaitFileTool { request_id } => {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
                 loop {
@@ -6822,6 +6865,9 @@ pub fn run_workspace_with_queue(
                 let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
                     .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
                 match result {
+                    QueryResult::FolderSuggestions(page) => {
+                        print!("{}", json_record("folder-suggestions", &page)?)
+                    }
                     QueryResult::FolderSearch(page) => print!("{}", json_record("folders", &page)?),
                     QueryResult::FolderContext(context) => {
                         print!("{}", json_record("folder-context", &context)?)
@@ -7048,6 +7094,7 @@ pub fn run_workspace_with_queue(
         // before sending the next directive.
         io::stdout().flush()?;
     }
+    ws.flush_suggestions().map_err(suggestions::store_error)?;
     // Flush on orderly workspace end so a clean exit does not rely solely on
     // Drop / debounce (session-store P2 headless contract). Surface I/O
     // failures — a silent Ok after a failed write is a false success.
@@ -7335,11 +7382,24 @@ pub fn run_settings(
     saved_searches_store: Option<PathBuf>,
     action: Option<SettingsAction>,
 ) -> Result<(), CliError> {
+    run_settings_with_suggestions(store, saved_searches_store, None, action)
+}
+
+fn run_settings_with_suggestions(
+    store: Option<PathBuf>,
+    saved_searches_store: Option<PathBuf>,
+    suggestions_store: Option<PathBuf>,
+    action: Option<SettingsAction>,
+) -> Result<(), CliError> {
     let out = match action {
         None => run_settings_show(store)?,
-        Some(SettingsAction::Set { field, value }) => {
-            run_settings_set_with(&field, &value, store, saved_searches_store)?
-        }
+        Some(SettingsAction::Set { field, value }) => run_settings_set_with_suggestions(
+            &field,
+            &value,
+            store,
+            saved_searches_store,
+            suggestions_store,
+        )?,
     };
     print!("{out}");
     Ok(())
@@ -7497,6 +7557,16 @@ pub fn run_settings_set_with(
     store: Option<PathBuf>,
     saved_searches_store: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    run_settings_set_with_suggestions(field, value, store, saved_searches_store, None)
+}
+
+fn run_settings_set_with_suggestions(
+    field: &str,
+    value: &str,
+    store: Option<PathBuf>,
+    saved_searches_store: Option<PathBuf>,
+    suggestions_store: Option<PathBuf>,
+) -> Result<String, CliError> {
     let mut theme = None;
     let mut first_run_seen = None;
     let mut pane_split_percent = None;
@@ -7579,7 +7649,16 @@ pub fn run_settings_set_with(
     } else if let Ok(saved_searches) = SavedSearchStore::open_default() {
         ws.attach_saved_search_store(saved_searches);
     }
-    handle_command(
+    let transition = suggestions::SettingsChange::prepare(
+        &ws,
+        suggestions_store,
+        record_recent_folders,
+        folder_suggestions,
+        suggest_network_folders,
+        suggest_removable_folders,
+        suggestion_exclusions.as_deref(),
+    )?;
+    let result = handle_command(
         &mut ws,
         &ctx.registry,
         Command::UpdateSettings {
@@ -7612,8 +7691,12 @@ pub fn run_settings_set_with(
             suggestion_exclusions,
         },
     )
-    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    .map_err(|e| CliError::Msg(describe_api_error(&e)));
+    let transition = transition.finish(result)?;
     let mut out = format!("set: {field}={value}\n");
+    if let Some(transition) = transition {
+        out.push_str(&json_record("suggestions", &transition)?);
+    }
     if record_recent_searches == Some(false) {
         out.push_str("note: recent searches cleared\n");
     }

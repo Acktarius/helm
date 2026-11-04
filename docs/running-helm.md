@@ -933,6 +933,55 @@ These queries submit no job and perform no writes. Confirm through
 only after reviewing the returned validation, substituting the actual capture,
 destination and interpretation. A refusal returns no job.
 
+### Durable folder suggestions
+
+Suggestions are opt-in while the measurement gate keeps their compiled default
+off. They also require `navigation.record_recent_folders = true`.
+
+```sh
+helm-cli settings --store settings.toml --suggestions-store folder-suggestions.toml set navigation.folder_suggestions true
+helm-cli suggestions list --store folder-suggestions.toml --settings-store settings.toml --offset 0 --len 50
+helm-cli suggestions forget /absolute/folder --exclude --store folder-suggestions.toml --settings-store settings.toml
+helm-cli suggestions clear --store folder-suggestions.toml --settings-store settings.toml
+```
+
+`list` prints one JSON line per ranked suggestion (`type: "suggestion"`, `path`,
+typed `target`, decimal `visits`, `last_visit`, and decimal `score`), followed by
+exactly one `type: "status"` line with `enabled`, `record_count`, `epoch`, `more`,
+and the typed `status` diagnostic. `enabled` reflects the effective setting;
+the diagnostic separately reports an inactive newer or unbackable store.
+Pages default to 50 records and reject lengths above 200 with `WindowLenExceeded`.
+Forget and Clear print their shared typed command outcome. Failures exit 1 with
+the typed reason, including `SuggestionsLockBusy`, `SuggestionsInvalidPath`, and
+`SuggestionsExclusionLimit`. Paths are absolute local OS paths; Forget also
+accepts folders that no longer exist. `--exclude` saves a Never suggest pattern.
+
+All three commands accept `--settings-store`; omission uses the same platform
+`settings.toml` as `settings --store` does when its flag is omitted. Suggestion
+paths resolve in this order: an explicit `--store` / `--suggestions-store`,
+`HELM_FOLDER_SUGGESTIONS_FILE` (a complete file path), then
+`data_dir()/folder-suggestions.toml`. **`settings set` applies deletion and purge
+to that default path even without `--suggestions-store`.** Disabling either
+suggestions or recent folders deletes learned data, its corrupt backup, and its
+temporary siblings; re-enabling starts empty. Accepted exclusions are purged
+retroactively. Saved exclusions are reapplied on every attachment, hiding matches
+and retrying a failed purge on the next write, including after a process restart.
+Settings output includes `SuggestionSettingsUpdated`, with a
+pending purge or remaining deletion paths when the side effect cannot finish.
+
+`workspace --suggestions-store PATH` attaches the same core store, settings-backed
+probe, privacy roots, and opt-in `HELM_SUGGESTIONS_TRACE` path as other frontends.
+If the initial load fails because of a busy lock or I/O error, the workspace
+prints the typed reason and store path and continues browsing. Suggestions stay
+inactive (`NotAttached`) for that process, without recording or writing; the next
+start retries attachment. The core helper is also the startup entry point for
+the planned desktop and TUI wiring.
+The drive snapshot is hydrated at open; visits and queries use cached data.
+`query folder-suggestions [offset] [len]` prints a `folder-suggestions: <json>`
+observation. EOF and `quit` explicitly flush pending visits. Dev-fixture builds
+also accept `workspace --today YYYY-MM-DD` and `suggestions list --today YYYY-MM-DD`
+to control UTC dates; production builds without `dev-fixtures` reject that flag.
+
 ### Favorite places: pairs, presets, group tabs and Undo open
 
 A favorite is a folder or a **pair** (a left folder plus a right folder, each

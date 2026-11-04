@@ -28,8 +28,9 @@ use super::Workspace;
 use crate::suggestions::{
     classify_visit, cmp_rank, compile_exclusions, format_trace_day, format_visits, score,
     CompiledRoots, ExclusionMatcher, PollAction, SuggestionDay, SuggestionPath,
-    SuggestionSettingsProbe, SuggestionStoreError, SuggestionWriter, SuggestionsAttachOptions,
-    TraceLog, UtcDaySource, VisitOrigin, VisitRecord, WriterParts, RECORD_CAP,
+    SuggestionSettingsProbe, SuggestionStoreError, SuggestionWriter, SuggestionsAttachDiagnostic,
+    SuggestionsAttachOptions, TraceLog, UtcDaySource, VisitOrigin, VisitRecord, WriterParts,
+    RECORD_CAP,
 };
 
 struct SharedProbe(Arc<dyn SuggestionSettingsProbe>);
@@ -145,9 +146,41 @@ impl Workspace {
         Ok(())
     }
 
-    /// Replace the in-memory exclusion matcher. A bad list leaves the previous
-    /// one in place. This does not write settings or purge the file; that
-    /// transition stays with task 6.1.
+    /// Attach without letting a suggestion-store failure prevent workspace open.
+    /// CLI uses this shared startup helper. Desktop (9.1) and TUI (10.1)
+    /// must use it when their startup wiring is added.
+    /// On failure, suggestions are inactive for this process (`NotAttached`),
+    /// with no recording or writes. The next process start retries attachment.
+    /// The caller displays the diagnostic, then continues opening the workspace.
+    /// After a successful attach, install saved exclusions with
+    /// [`Self::set_suggestion_exclusions`] before exposing suggestions.
+    pub fn attach_suggestions_store_or_diagnose<P>(
+        &mut self,
+        path: PathBuf,
+        options: SuggestionsAttachOptions<P>,
+    ) -> Option<SuggestionsAttachDiagnostic>
+    where
+        P: SuggestionSettingsProbe + 'static,
+    {
+        let Err(reason) = self.attach_suggestions_store(path.clone(), options) else {
+            return None;
+        };
+        self.suggestions.attached.store(false, Ordering::SeqCst);
+        let mut held = hold_writer(&self.suggestions);
+        *held.guard = None;
+        *self
+            .suggestions
+            .class
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        lock_mutex(&self.suggestions.queue).clear();
+        Some(SuggestionsAttachDiagnostic { path, reason })
+    }
+
+    /// Replace the matcher and hide matching live and pending records at once.
+    /// A bad list leaves the previous matcher in place. Matches are remembered
+    /// for purge on the next write, including a failed purge from a prior process.
+    /// This does not write settings or perform store I/O.
     pub fn set_suggestion_exclusions(
         &mut self,
         patterns: &[String],
@@ -156,8 +189,13 @@ impl Workspace {
         let home = class.roots.home().to_owned();
         let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
         let matcher = compile_exclusions(&refs, &home)?;
-        *lock_mutex(&class.exclusions) = matcher;
-        let _guard = lock_and_drain(&self.suggestions);
+        *lock_mutex(&class.exclusions) = matcher.clone();
+        let mut held = lock_and_drain(&self.suggestions);
+        if let Some(inner) = held.as_mut() {
+            inner
+                .writer
+                .defer_exclusion_purge(move |candidate| matcher.matches_suggestion(candidate));
+        }
         Ok(())
     }
 

@@ -64,6 +64,10 @@ An empty, relative (other than `~`-prefixed), over-long or malformed pattern, or
 - **WHEN** records exist for `~/Clients/acme` and `~/Clients/acme/src` and the pattern `~/Clients/acme` is saved
 - **THEN** both records disappear from live suggestions, and a fresh load of the suggestions file contains neither
 
+#### Scenario: Failed purge is retried after restart
+- **WHEN** an accepted exclusion list is saved but publishing its purge fails, and a fresh process attaches the store
+- **THEN** saved exclusions immediately hide matching records, matching pending visits are dropped, and the next successful store write removes the matches without another settings command
+
 #### Scenario: Globstar excludes nested folders by name
 - **WHEN** the pattern `**/node_modules` is saved and the user visits `~/work/app/node_modules/pkg`
 - **THEN** that folder is not recorded, because its ancestor `node_modules` matches
@@ -159,6 +163,10 @@ If the backup cannot be created, core SHALL leave the original untouched, keep s
 #### Scenario: Backup failure keeps the original
 - **WHEN** a corrupt file cannot be moved to the backup name
 - **THEN** the original remains, suggestions are inactive for this process, and browsing continues with a diagnostic
+
+#### Scenario: Initial load failure leaves browsing usable
+- **WHEN** the initial suggestions load fails with a lock timeout or I/O error
+- **THEN** the workspace opens and processes navigation, suggestions report `NotAttached` with no recording or writes for that process, and a typed diagnostic names the store path and reason; the next process start retries attachment
 
 ### Requirement: Forget, Clear all and turning suggestions off remove learned data
 Forget SHALL remove one folder's record by exact path identity and increment `epoch`. When the folder had no record, Forget SHALL return a typed not-present outcome. Forget with the exclude option SHALL also append an exclusion pattern for exactly that folder, validated and applied like any other exclusion. Clear all SHALL remove every record, increment `epoch`, keep a valid empty file and report the number of removed records.

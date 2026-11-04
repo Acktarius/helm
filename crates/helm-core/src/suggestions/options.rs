@@ -143,8 +143,11 @@ pub fn apply_suggestion_settings_transition(
     let old_effective = old.suggestions_effective(DEFAULT_FOLDER_SUGGESTIONS);
     let new_effective = new.suggestions_effective(DEFAULT_FOLDER_SUGGESTIONS);
     let home = exclusion_home();
-    let probe = FixedSuggestionsProbe::new(old_effective, false, false);
-    let mut writer = super::SuggestionWriter::open(
+    // Disable follows a successful settings save. Open with the new off state
+    // so lock/I/O failures become Remaining paths instead of aborting the report.
+    // Enable still opens with the old off state and must succeed before saving.
+    let probe = FixedSuggestionsProbe::new(old_effective && new_effective, false, false);
+    let opened = super::SuggestionWriter::open(
         suggestions_path.to_path_buf(),
         probe,
         super::WriterParts {
@@ -152,7 +155,29 @@ pub fn apply_suggestion_settings_transition(
             day: Arc::new(super::SystemUtcDaySource),
             park: Arc::new(std::thread::sleep),
         },
-    )?;
+    );
+    let mut writer = match opened {
+        Ok(writer) => writer,
+        // Suggestions stay on and the settings are already saved: a store that
+        // cannot be opened now (busy lock, I/O) leaves added exclusions as a
+        // pending purge. Every later attach re-applies the saved exclusions,
+        // hiding and purging the matches. A failed enable still refuses before
+        // its save (`Workspace::update_settings` runs it first).
+        Err(super::SuggestionStoreError::LockBusy | super::SuggestionStoreError::Io { .. })
+            if old_effective && new_effective =>
+        {
+            let added = new
+                .suggestion_exclusions
+                .iter()
+                .any(|pattern| !old.suggestion_exclusions.contains(pattern));
+            return Ok(super::TransitionReport {
+                disabled: None,
+                purge: added.then_some(helm_api::ExclusionPurgeOutcome::Pending),
+                fresh: false,
+            });
+        }
+        Err(error) => return Err(error),
+    };
     let refs: Vec<&str> = new
         .suggestion_exclusions
         .iter()
@@ -176,6 +201,14 @@ fn exclusion_home() -> String {
     } else {
         text.into_owned()
     }
+}
+
+/// A non-fatal startup failure. The workspace remains `NotAttached` and retries
+/// at the next process start; every frontend can display the same typed reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuggestionsAttachDiagnostic {
+    pub path: PathBuf,
+    pub reason: super::SuggestionStoreError,
 }
 
 /// Store path plus the injected clock, calendar, roots, and optional trace.

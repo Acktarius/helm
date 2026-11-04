@@ -63,14 +63,29 @@
 
 ## 8. Prove it through helm-cli
 
-- [ ] 8.1 Add `helm-cli suggestions list|forget|clear` with `--store`, `helm-cli settings --suggestions-store`, and `workspace --suggestions-store` with dev-fixtures `--today` and the `query folder-suggestions` directive. Verify with CLI unit tests for grammar, bounds and typed failures.
-- [ ] 8.2 Write product-loop tests. Each asserts domain state (the file on disk plus fresh-process queries), not printed success:
+- [x] 8.1 Add `helm-cli suggestions list|forget|clear` with `--store`, `helm-cli settings --suggestions-store`, and `workspace --suggestions-store` with dev-fixtures `--today` and the `query folder-suggestions` directive. Verify with CLI unit tests for grammar, bounds and typed failures.
+- [x] 8.2 Write product-loop tests. Each asserts domain state (the file on disk plus fresh-process queries), not printed success:
   - visits across fresh processes and days produce the ranked list and the Suggested section after unchanged favorites;
   - drive-fixture network, removable and unknown roots, temp folders and patterns are excluded, and are included once the include setting is on;
   - Forget, Never suggest and Clear;
   - disable deletes the file, backup and temp siblings;
   - corrupt, newer-version and backup-failure starts;
   - two concurrent workspaces with Clear.
+
+  Product-loop outcome (2026-11-04): eight real-binary loops pass in under four
+  seconds, with isolated stores, fresh-process reads, file-content assertions,
+  and a stdin/query handshake proving a pending visit before concurrent Clear.
+  The five task-1.2 CLI regressions pass unchanged. Forge receipts and the
+  scoped verification report are in
+  `.forge/sessions/20261103T123630Z-folder-suggestions-694ba5/tasks/group-08-cli/report.md`
+  (task receipts: `tasks/8.1`, `tasks/8.2`, and `tasks/1.2`).
+
+  Review fixes: saved exclusions hide matches and reconstruct pending purges on
+  attachment; failed initial loads leave the workspace usable with `NotAttached`
+  and a typed diagnostic; standalone disable reports remaining paths after saving
+  off. Three `fix_` product loops cover restart recovery, busy/I/O startup,
+  and busy-lock disable. Fix evidence and final checks are recorded in
+  `.forge/sessions/20261103T123630Z-folder-suggestions-694ba5/tasks/group-08-cli/fix-report.md`.
 
 ## 9. Wire the desktop
 

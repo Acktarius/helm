@@ -28,7 +28,7 @@ pub use gate::{parse_gate, recorded_gate, GateError, GateRecord, GateVerdict};
 pub use options::{
     apply_suggestion_settings_transition, fixed_default_suggestions_probe,
     production_suggestions_probe, FixedSuggestionsProbe, SettingsSuggestionsProbe,
-    SuggestionsAttachOptions,
+    SuggestionsAttachDiagnostic, SuggestionsAttachOptions,
 };
 pub(crate) use rank::format_visits;
 pub use rank::{
@@ -107,6 +107,19 @@ pub const CORRUPT_FILE_NAME: &str = "folder-suggestions.corrupt.toml";
 pub const LOCK_FILE_NAME: &str = "folder-suggestions.toml.lock";
 /// Desktop and TUI override: a complete path to the suggestions file.
 pub const ENV_FILE: &str = "HELM_FOLDER_SUGGESTIONS_FILE";
+/// Shared frontend resolution: a complete environment override, otherwise
+/// `data_dir()/folder-suggestions.toml`. Explicit caller flags take precedence.
+pub fn default_path() -> Result<std::path::PathBuf, SuggestionStoreError> {
+    if let Some(path) = std::env::var_os(ENV_FILE).filter(|path| !path.is_empty()) {
+        return Ok(path.into());
+    }
+    helm_platform::paths::data_dir()
+        .map(|directory| directory.join(FILE_NAME))
+        .map_err(|error| SuggestionStoreError::Io {
+            path: "<platform data dir>".into(),
+            message: error.to_string(),
+        })
+}
 /// Why suggestion commands are unavailable until a store is attached.
 pub const STORE_INACTIVE_REASON: &str = "folder suggestions store is inactive";
 /// Why suggestion commands are unavailable when the setting turns them off.
