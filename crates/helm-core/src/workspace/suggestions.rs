@@ -26,16 +26,16 @@ use helm_vfs::ProviderKind;
 
 use super::Workspace;
 use crate::suggestions::{
-    classify_visit, cmp_rank, compile_exclusions, format_trace_day, CompiledRoots,
-    ExclusionMatcher, PollAction, SuggestionPath, SuggestionSettingsProbe, SuggestionStoreError,
-    SuggestionWriter, SuggestionsAttachOptions, TraceLog, UtcDaySource, VisitOrigin, VisitRecord,
-    WriterParts, RECORD_CAP,
+    classify_visit, cmp_rank, compile_exclusions, format_trace_day, format_visits, score,
+    CompiledRoots, ExclusionMatcher, PollAction, SuggestionDay, SuggestionPath,
+    SuggestionSettingsProbe, SuggestionStoreError, SuggestionWriter, SuggestionsAttachOptions,
+    TraceLog, UtcDaySource, VisitOrigin, VisitRecord, WriterParts, RECORD_CAP,
 };
 
 struct SharedProbe(Arc<dyn SuggestionSettingsProbe>);
 
 impl SuggestionSettingsProbe for SharedProbe {
-    fn suggestions_effective(&self) -> bool {
+    fn suggestions_effective(&self) -> Result<bool, SuggestionStoreError> {
         self.0.suggestions_effective()
     }
 
@@ -45,6 +45,14 @@ impl SuggestionSettingsProbe for SharedProbe {
 
     fn include_removable(&self) -> bool {
         self.0.include_removable()
+    }
+
+    fn cache_include_flags(&self, network: bool, removable: bool) {
+        self.0.cache_include_flags(network, removable);
+    }
+
+    fn settings_load_count(&self) -> u64 {
+        self.0.settings_load_count()
     }
 }
 
@@ -79,9 +87,10 @@ struct QueuedVisit {
 
 pub(crate) struct SuggestionsState {
     inner: Mutex<Option<SuggestionsInner>>,
-    /// Ranked records for the folder query. The query clones this `Arc` and
-    /// never takes `inner`, so a timer blocked on the file lock cannot stall it.
-    published: Mutex<Arc<[VisitRecord]>>,
+    /// Ranked records, status, and epoch for the folder query. The query
+    /// clones this and never takes `inner`, so a timer blocked on the file
+    /// lock cannot stall it.
+    published: Mutex<PublishedSuggestions>,
     class: RwLock<Option<Arc<ClassInputs>>>,
     queue: Mutex<VecDeque<QueuedVisit>>,
     generation: AtomicU64,
@@ -94,7 +103,7 @@ pub(crate) struct SuggestionsState {
 pub(crate) fn empty_suggestions_state() -> Arc<SuggestionsState> {
     Arc::new(SuggestionsState {
         inner: Mutex::new(None),
-        published: Mutex::new(Arc::from(Vec::<VisitRecord>::new())),
+        published: Mutex::new(unpublished_suggestions()),
         class: RwLock::new(None),
         queue: Mutex::new(VecDeque::new()),
         generation: AtomicU64::new(0),
@@ -150,6 +159,70 @@ impl Workspace {
         *lock_mutex(&class.exclusions) = matcher;
         let _guard = lock_and_drain(&self.suggestions);
         Ok(())
+    }
+
+    /// Apply one suggestion-settings change on the attached writer.
+    ///
+    /// Effective means `record_recent_folders && folder_suggestions`. The
+    /// compiled matcher is the purge predicate. Include flags are cached for
+    /// the next visit; that cache is not a settings-file read.
+    ///
+    /// No store attached: nothing is purged or deleted, and the report is empty.
+    /// The settings file is the caller's to save. Dispatch returns this
+    /// report through `QueryResult::SuggestionSettingsUpdated`.
+    pub fn apply_suggestion_settings(
+        &self,
+        old: &crate::NavigationSettings,
+        new: &crate::NavigationSettings,
+    ) -> Result<crate::suggestions::TransitionReport, SuggestionStoreError> {
+        let default = crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS;
+        let old_effective = old.suggestions_effective(default);
+        let new_effective = new.suggestions_effective(default);
+        let Some(class) = class_inputs(&self.suggestions) else {
+            return Ok(crate::suggestions::TransitionReport {
+                disabled: None,
+                purge: None,
+                fresh: false,
+            });
+        };
+        let home = class.roots.home().to_owned();
+        let refs: Vec<&str> = new
+            .suggestion_exclusions
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let matcher = compile_exclusions(&refs, &home)?;
+        let report = {
+            let mut held = lock_and_drain(&self.suggestions);
+            let Some(inner) = held.as_mut() else {
+                return Ok(crate::suggestions::TransitionReport {
+                    disabled: None,
+                    purge: None,
+                    fresh: false,
+                });
+            };
+            let purge = matcher.clone();
+            inner.writer.apply_settings_transition(
+                old_effective,
+                new_effective,
+                &old.suggestion_exclusions,
+                &new.suggestion_exclusions,
+                move |candidate| purge.matches_suggestion(candidate),
+            )
+        };
+        *lock_mutex(&class.exclusions) = matcher;
+        class
+            .probe
+            .cache_include_flags(new.suggest_network_folders, new.suggest_removable_folders);
+        report
+    }
+
+    /// Settings loads performed by the suggestions probe. Visits do not add to it.
+    #[doc(hidden)]
+    pub fn suggestion_settings_loads_for_test(&self) -> u64 {
+        class_inputs(&self.suggestions)
+            .map(|class| class.probe.settings_load_count())
+            .unwrap_or(0)
     }
 
     /// Promote a completed visit, then write it. A missing store does nothing.
@@ -289,6 +362,173 @@ impl Workspace {
         Ok(report)
     }
 
+    /// One page of the published snapshot. Today comes from the attach
+    /// calendar. This does not take the writer mutex or read settings.
+    pub(crate) fn folder_suggestions_window(
+        &self,
+        offset: u64,
+        len: u32,
+    ) -> helm_api::FolderSuggestionsWindow {
+        let published = lock_mutex(&self.suggestions.published).clone();
+        let today = class_inputs(&self.suggestions)
+            .map(|class| class.day.utc_day())
+            .unwrap_or(0);
+        let mut records = published.records.to_vec();
+        records.sort_by(|left, right| cmp_rank(left, right, today));
+        let ranked: Vec<helm_api::FolderSuggestionRecord> = records
+            .iter()
+            .filter_map(|record| suggestion_wire(record, today))
+            .collect();
+        let total = u64::try_from(ranked.len()).unwrap_or(u64::MAX);
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(ranked.len());
+        let end = start
+            .saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
+            .min(ranked.len());
+        let shown = u64::try_from(end).unwrap_or(u64::MAX);
+        helm_api::FolderSuggestionsWindow {
+            records: ranked[start..end].to_vec(),
+            total,
+            more: shown < total,
+            epoch: published.epoch,
+            status: published.status,
+        }
+    }
+
+    /// Availability of the two suggestion commands from the published status.
+    pub(crate) fn suggestion_command_unavailable_reason(&self) -> Option<&'static str> {
+        let published = lock_mutex(&self.suggestions.published);
+        match &published.status {
+            helm_api::FolderSuggestionsStatus::DisabledBySetting {} => {
+                Some(crate::suggestions::SUGGESTIONS_OFF_REASON)
+            }
+            helm_api::FolderSuggestionsStatus::NotAttached {}
+            | helm_api::FolderSuggestionsStatus::InactiveNewerVersion {}
+            | helm_api::FolderSuggestionsStatus::InactiveBackupFailed {} => {
+                Some(crate::suggestions::STORE_INACTIVE_REASON)
+            }
+            helm_api::FolderSuggestionsStatus::Enabled {}
+            | helm_api::FolderSuggestionsStatus::RecoveredFromCorruption { .. } => None,
+        }
+    }
+
+    /// The published snapshot says the writer will accept a forget.
+    fn suggestion_store_is_mutable(&self) -> bool {
+        let published = lock_mutex(&self.suggestions.published);
+        matches!(
+            &published.status,
+            helm_api::FolderSuggestionsStatus::Enabled {}
+                | helm_api::FolderSuggestionsStatus::RecoveredFromCorruption { .. }
+        )
+    }
+
+    /// `folders.forget_suggestion`. Save an exclusion before purging its
+    /// records, and remove recents only after that settings save succeeds.
+    pub(crate) fn execute_forget_suggestion(
+        &mut self,
+        args: helm_api::ForgetSuggestionArgs,
+    ) -> crate::Result<helm_api::ForgetSuggestionOutcome> {
+        let FavoriteTarget::Local { segments } = &args.path else {
+            return Err(crate::CoreError::SuggestionsInvalidPath);
+        };
+        let exclude = args.exclude.unwrap_or(false);
+        let pattern = if exclude {
+            Some(
+                crate::suggestions::exclusion_pattern(&SuggestionPath::Local {
+                    segments: segments.clone(),
+                })
+                .map_err(crate::error::suggestion_failure)?,
+            )
+        } else {
+            None
+        };
+        // A store that cannot forget answers that fact before any settings
+        // read. An exclusion is only loaded when the writer can record it,
+        // so a missing settings file cannot replace "store is inactive".
+        if !self.suggestion_store_is_mutable() {
+            return Err(crate::CoreError::SuggestionsStoreInactive);
+        }
+        if let Some(pattern) = pattern {
+            let current = self.suggestion_exclusion_list()?;
+            crate::suggestions::ensure_exclusion_room(&pattern, &current)
+                .map_err(crate::error::suggestion_failure)?;
+            let path = SuggestionPath::Local {
+                segments: segments.clone(),
+            };
+            let present = lock_mutex(&self.suggestions.published)
+                .records
+                .iter()
+                .any(|record| record.path == path);
+            self.save_suggestion_exclusion(&current, &pattern)?;
+            self.forget_recent_folder(&args.path);
+            return Ok(if present {
+                helm_api::ForgetSuggestionOutcome::ForgottenAndExcluded
+            } else {
+                helm_api::ForgetSuggestionOutcome::NotPresent
+            });
+        }
+        self.forget_suggestion(&args.path, false, &[])
+            .map(|report| report.outcome)
+            .map_err(crate::error::suggestion_failure)
+    }
+
+    /// `folders.clear_suggestions`. A busy file lock leaves both copies as they were.
+    pub(crate) fn execute_clear_suggestions(
+        &mut self,
+    ) -> crate::Result<helm_api::ClearSuggestionsOutcome> {
+        let mut held = lock_and_drain(&self.suggestions);
+        let Some(inner) = held.as_mut() else {
+            return Err(crate::CoreError::SuggestionsStoreInactive);
+        };
+        inner
+            .writer
+            .clear()
+            .map_err(crate::error::suggestion_failure)
+    }
+
+    fn suggestion_exclusion_list(&self) -> crate::Result<Vec<String>> {
+        let store = crate::dispatch::settings_store(self)?;
+        Ok(store
+            .load()
+            .map_err(crate::CoreError::from)?
+            .navigation
+            .suggestion_exclusions)
+    }
+
+    fn save_suggestion_exclusion(&self, current: &[String], pattern: &str) -> crate::Result<()> {
+        let mut exclusions = current.to_vec();
+        if !exclusions.iter().any(|existing| existing == pattern) {
+            exclusions.push(pattern.to_owned());
+        }
+        self.update_settings(
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(exclusions),
+        )?;
+        Ok(())
+    }
+
     /// A missing directory offers Forget only for a Suggested row that is not
     /// also a saved favorite. Reads the published snapshot, not the writer.
     pub(super) fn suggestion_offers_forget(&self, target: &FavoriteTarget) -> bool {
@@ -301,7 +541,7 @@ impl Workspace {
         let path = SuggestionPath::Local {
             segments: segments.clone(),
         };
-        let records = Arc::clone(&*lock_mutex(&self.suggestions.published));
+        let records = Arc::clone(&lock_mutex(&self.suggestions.published).records);
         records.iter().any(|record| record.path == path)
     }
 
@@ -313,7 +553,7 @@ impl Workspace {
     /// snapshot returns today `0` and no records, so a disabled or inactive
     /// store adds nothing for the query to hash.
     pub(super) fn ranked_suggestion_records(&self) -> (Vec<VisitRecord>, i64) {
-        let records = Arc::clone(&*lock_mutex(&self.suggestions.published));
+        let records = Arc::clone(&lock_mutex(&self.suggestions.published).records);
         if records.is_empty() {
             return (Vec::new(), 0);
         }
@@ -686,11 +926,32 @@ fn hold_writer(state: &SuggestionsState) -> HeldSuggestions<'_> {
 }
 
 fn publish_suggestions(state: &SuggestionsState, guard: &MutexGuard<'_, Option<SuggestionsInner>>) {
-    let snapshot: Arc<[VisitRecord]> = match guard.as_ref() {
-        Some(inner) => Arc::from(inner.writer.records().to_vec()),
-        None => Arc::from(Vec::new()),
+    let snapshot = match guard.as_ref() {
+        Some(inner) => PublishedSuggestions {
+            records: Arc::from(inner.writer.records().to_vec()),
+            status: inner.writer.wire_status(),
+            epoch: inner.writer.epoch(),
+        },
+        None => unpublished_suggestions(),
     };
     *lock_mutex(&state.published) = snapshot;
+}
+
+/// What the folder-suggestions query reads. Status and epoch are copied out
+/// of the writer when the guard drops, so the query never takes that mutex.
+#[derive(Clone)]
+struct PublishedSuggestions {
+    records: Arc<[VisitRecord]>,
+    status: helm_api::FolderSuggestionsStatus,
+    epoch: u64,
+}
+
+fn unpublished_suggestions() -> PublishedSuggestions {
+    PublishedSuggestions {
+        records: Arc::from(Vec::<VisitRecord>::new()),
+        status: helm_api::FolderSuggestionsStatus::NotAttached {},
+        epoch: 0,
+    }
 }
 
 fn lock_and_drain(state: &SuggestionsState) -> HeldSuggestions<'_> {
@@ -723,6 +984,24 @@ fn live_displays(inner: &SuggestionsInner) -> Vec<String> {
         .iter()
         .map(|record| path_display(&record.path))
         .collect()
+}
+
+fn suggestion_wire(record: &VisitRecord, today: i64) -> Option<helm_api::FolderSuggestionRecord> {
+    let visits = format_visits(record.visits)?;
+    let scored = format_visits(score(record.visits, record.last_visit, today)?)?;
+    let day = SuggestionDay::from_utc_day(record.last_visit)?;
+    let SuggestionPath::Local { segments } = &record.path;
+    let target = FavoriteTarget::Local {
+        segments: segments.clone(),
+    };
+    Some(helm_api::FolderSuggestionRecord {
+        id: super::folders::suggestion_result_id(&target),
+        display_path: crate::favorite_target_display(&target),
+        visits: helm_api::SuggestionDecimal(visits),
+        last_visit: format!("{:04}-{:02}-{:02}", day.year, day.month, day.day),
+        score: helm_api::SuggestionDecimal(scored),
+        target,
+    })
 }
 
 fn path_display(path: &SuggestionPath) -> String {

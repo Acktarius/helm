@@ -1063,6 +1063,10 @@ fn empty_recent_section(
     kept
 }
 
+pub(crate) fn suggestion_result_id(target: &FavoriteTarget) -> String {
+    target_id("recent", target)
+}
+
 fn target_id(prefix: &str, target: &FavoriteTarget) -> String {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     target.hash(&mut hash);

@@ -41,11 +41,11 @@
     {
       "capability": "folder-suggestions: Forget / Never suggest / Clear all / settings transition (delete on off, purge on new exclusions)",
       "library": "crates/helm-core/src/suggestions/ mutations + settings transition routine",
-      "runtimeOwner": "folders.forget_suggestion, folders.clear_suggestions commands; settings update dispatch; helm-cli suggestions forget|clear and settings set --suggestions-store",
+      "runtimeOwner": "handle_command -> folders.forget_suggestion (Workspace::execute_forget_suggestion), folders.clear_suggestions (execute_clear_suggestions); Command::UpdateSettings -> Workspace::update_settings / apply_suggestion_settings (QueryResult::SuggestionSettingsUpdated); standalone apply_suggestion_settings_transition for helm-cli settings set",
       "writes": "folder-suggestions.toml (epoch++), deletion of file/backup/temp siblings, settings.toml suggestion_exclusions",
       "reads": "folder-suggestions.toml, settings.toml",
       "uiConsumer": "Desktop picker row menu and Settings, TUI row actions and Settings, helm-cli",
-      "evidence": "pending — tasks 3.5, 6.1, 6.2, 8.2, 9.3, 9.4, 10.1"
+      "evidence": "crates/helm-core/tests/folder_suggestions_api.rs (api_, fix_, atomic_), folder_suggestions_settings.rs (settings_, fix_), folder_suggestions_writes.rs (maintain_); group-06 approved by coordinator after round 2; pending — 8.2, 9.3, 9.4, 10.1"
     },
     {
       "capability": "folder-suggestions: measurement gate (pre-registered record, scripted corpus, replay evaluator, default tie) and opt-in trace",

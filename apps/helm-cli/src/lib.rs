@@ -4773,6 +4773,10 @@ enum Directive {
 #[path = "command_refused_tests.rs"]
 mod command_refused_tests;
 
+#[cfg(test)]
+#[path = "settings_suggestions_tests.rs"]
+mod settings_suggestions_tests;
+
 fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
     match text {
         "left" => Ok(PaneSide::Left),
@@ -7357,7 +7361,9 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
          panel.sort_direction={} safety.confirm_permanent_delete={} \
-         find.record_recent_searches={} navigation.record_recent_folders={}\n",
+         find.record_recent_searches={} navigation.record_recent_folders={} \
+         navigation.folder_suggestions={} navigation.suggest_network_folders={} \
+         navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -7376,6 +7382,10 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.safety.confirm_permanent_delete,
         snapshot.find.record_recent_searches,
         snapshot.navigation.record_recent_folders,
+        snapshot.navigation.folder_suggestions,
+        snapshot.navigation.suggest_network_folders,
+        snapshot.navigation.suggest_removable_folders,
+        snapshot.navigation.suggestion_exclusions,
     ))
 }
 
@@ -7387,11 +7397,59 @@ const SETTINGS_FIELD_NAMES: &str =
      keymap.preset, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
-     find.record_recent_searches, navigation.record_recent_folders";
+     find.record_recent_searches, navigation.record_recent_folders, \
+     navigation.folder_suggestions, navigation.suggest_network_folders, \
+     navigation.suggest_removable_folders, navigation.suggestion_exclusions";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
 /// the same parse at each key.
+fn parse_suggestion_exclusions_value(value: &str) -> Result<Vec<String>, CliError> {
+    let parsed: serde_json::Value = serde_json::from_str(value).map_err(|_| {
+        CliError::Msg(format!(
+            "invalid value `{value}` for navigation.suggestion_exclusions: expected a JSON array of strings"
+        ))
+    })?;
+    let serde_json::Value::Array(items) = parsed else {
+        return Err(CliError::Msg(format!(
+            "invalid value `{value}` for navigation.suggestion_exclusions: expected a JSON array of strings"
+        )));
+    };
+    let mut patterns = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            serde_json::Value::String(pattern) => patterns.push(pattern),
+            other => {
+                return Err(CliError::Msg(format!(
+                    "invalid entry `{other}` for navigation.suggestion_exclusions: expected a string"
+                )));
+            }
+        }
+    }
+    let home = {
+        let path = helm_core::suggestions::SuggestionRoots::from_process().home;
+        let text = path.to_string_lossy();
+        if text.is_empty() {
+            "/".to_owned()
+        } else {
+            text.into_owned()
+        }
+    };
+    let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    if let Err(err) = helm_core::suggestions::compile_exclusions(&refs, &home) {
+        return Err(CliError::Msg(match err {
+            helm_core::suggestions::SuggestionStoreError::InvalidPattern { entry } => format!(
+                "invalid value `{entry}` for navigation.suggestion_exclusions: pattern is not valid"
+            ),
+            helm_core::suggestions::SuggestionStoreError::ExclusionLimit { max } => format!(
+                "invalid value for navigation.suggestion_exclusions: at most {max} patterns"
+            ),
+            other => format!("invalid value for navigation.suggestion_exclusions: {other}"),
+        }));
+    }
+    Ok(patterns)
+}
+
 fn parse_settings_bool(field: &str, value: &str) -> Result<bool, CliError> {
     match value {
         "true" => Ok(true),
@@ -7450,6 +7508,10 @@ pub fn run_settings_set_with(
     let mut icon_size = None;
     let mut record_recent_searches = None;
     let mut record_recent_folders = None;
+    let mut folder_suggestions = None;
+    let mut suggest_network_folders = None;
+    let mut suggest_removable_folders = None;
+    let mut suggestion_exclusions = None;
 
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
@@ -7481,6 +7543,18 @@ pub fn run_settings_set_with(
         }
         "navigation.record_recent_folders" => {
             record_recent_folders = Some(parse_settings_bool(field, value)?)
+        }
+        "navigation.folder_suggestions" => {
+            folder_suggestions = Some(parse_settings_bool(field, value)?)
+        }
+        "navigation.suggest_network_folders" => {
+            suggest_network_folders = Some(parse_settings_bool(field, value)?)
+        }
+        "navigation.suggest_removable_folders" => {
+            suggest_removable_folders = Some(parse_settings_bool(field, value)?)
+        }
+        "navigation.suggestion_exclusions" => {
+            suggestion_exclusions = Some(parse_suggestion_exclusions_value(value)?)
         }
         other => {
             return Err(CliError::Msg(format!(
@@ -7524,6 +7598,10 @@ pub fn run_settings_set_with(
             icon_size,
             record_recent_searches,
             record_recent_folders,
+            folder_suggestions,
+            suggest_network_folders,
+            suggest_removable_folders,
+            suggestion_exclusions,
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
@@ -11367,6 +11445,10 @@ mod tests {
                 icon_size: None,
                 record_recent_searches: None,
                 record_recent_folders: None,
+                folder_suggestions: None,
+                suggest_network_folders: None,
+                suggest_removable_folders: None,
+                suggestion_exclusions: None,
             },
         )
         .expect("settings update must succeed");

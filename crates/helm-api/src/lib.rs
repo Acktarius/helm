@@ -444,8 +444,12 @@
 //! [`Query::FolderSuggestions`], the `Suggested` folder source, the
 //! suggestion command arguments and outcomes, and the suggestion error kinds
 //! extend API v2 / crate 0.2.0. There is no protocol version constant.
-//! Until a suggestions store is attached, the observation reports an inactive
-//! status and the suggestion commands fail closed.
+//! `folders.forget_suggestion` answers [`QueryResult::ForgetSuggestion`] and
+//! `folders.clear_suggestions` answers [`QueryResult::ClearSuggestions`].
+//! Suggestion-control changes through `UpdateSettings` answer
+//! [`QueryResult::SuggestionSettingsUpdated`]; unrelated updates keep no payload.
+//! Until a suggestions store is attached, the observation is `not_attached`
+//! and those commands answer [`ApiErrorKind::SuggestionsStoreInactive`].
 
 mod bindings;
 mod suggestions;
@@ -960,6 +964,19 @@ pub enum Command {
         /// `[navigation] record_recent_folders`; disabling clears session recents.
         #[serde(default)]
         record_recent_folders: Option<bool>,
+        /// `[navigation] folder_suggestions`. Absent leaves the stored value
+        /// untouched. Effective only together with `record_recent_folders`.
+        #[serde(default)]
+        folder_suggestions: Option<bool>,
+        /// `[navigation] suggest_network_folders`.
+        #[serde(default)]
+        suggest_network_folders: Option<bool>,
+        /// `[navigation] suggest_removable_folders`.
+        #[serde(default)]
+        suggest_removable_folders: Option<bool>,
+        /// `[navigation] suggestion_exclusions`, a list of patterns.
+        #[serde(default)]
+        suggestion_exclusions: Option<Vec<String>>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -2070,6 +2087,16 @@ pub enum QueryResult {
     FolderSearch(FolderSearchWindow),
     /// Answers [`Query::FolderSuggestions`].
     FolderSuggestions(FolderSuggestionsWindow),
+    /// Answers `folders.forget_suggestion`.
+    ForgetSuggestion(ForgetSuggestionOutcome),
+    /// Answers `folders.clear_suggestions`.
+    ClearSuggestions(ClearSuggestionsOutcome),
+    /// Suggestion side effects of an effective settings change.
+    SuggestionSettingsUpdated {
+        disabled: Option<SuggestionSettingsTransition>,
+        purge: Option<ExclusionPurgeOutcome>,
+        fresh: bool,
+    },
     FolderQuickMenu(FolderQuickMenu),
     FolderContext(FolderOpenContext),
     /// Answers [`Query::PlaceAvailability`].
@@ -6007,12 +6034,26 @@ pub struct FindSettingsSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NavigationSettingsSnapshot {
     pub record_recent_folders: bool,
+    /// Resolved `folder_suggestions`. Old payloads omit it and read as false,
+    /// which matches the compiled default until the gate passes.
+    #[serde(default)]
+    pub folder_suggestions: bool,
+    #[serde(default)]
+    pub suggest_network_folders: bool,
+    #[serde(default)]
+    pub suggest_removable_folders: bool,
+    #[serde(default)]
+    pub suggestion_exclusions: Vec<String>,
 }
 
 impl Default for NavigationSettingsSnapshot {
     fn default() -> Self {
         Self {
             record_recent_folders: true,
+            folder_suggestions: false,
+            suggest_network_folders: false,
+            suggest_removable_folders: false,
+            suggestion_exclusions: Vec::new(),
         }
     }
 }
@@ -6651,6 +6692,10 @@ pub struct PublicApiSurface {
     /// Suggestion command arguments and outcomes, so the schema lists them
     /// before any command returns one.
     pub suggestion_contracts: FolderSuggestionContracts,
+    /// `folders.forget_suggestion` result.
+    pub query_result_forget_suggestion: QueryResult,
+    /// `folders.clear_suggestions` result.
+    pub query_result_clear_suggestions: QueryResult,
 }
 
 /// Cached network controls. Reading this never enumerates SMB shares.
@@ -8014,6 +8059,12 @@ mod tests {
                     status: FolderSuggestionsStatus::InactiveBackupFailed {},
                 },
             },
+            query_result_forget_suggestion: QueryResult::ForgetSuggestion(
+                ForgetSuggestionOutcome::ForgottenAndExcluded,
+            ),
+            query_result_clear_suggestions: QueryResult::ClearSuggestions(
+                ClearSuggestionsOutcome { removed: 2 },
+            ),
             query: Query::ListWindow {
                 tab: TabId::new(7),
                 offset: 0,
@@ -9223,6 +9274,10 @@ mod tests {
                 icon_size: None,
                 record_recent_searches: None,
                 record_recent_folders: None,
+                folder_suggestions: None,
+                suggest_network_folders: None,
+                suggest_removable_folders: None,
+                suggestion_exclusions: None,
             }
         );
 
@@ -9246,6 +9301,10 @@ mod tests {
             icon_size: None,
             record_recent_searches: None,
             record_recent_folders: None,
+            folder_suggestions: None,
+            suggest_network_folders: None,
+            suggest_removable_folders: None,
+            suggestion_exclusions: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -9316,6 +9375,10 @@ mod tests {
             icon_size: None,
             record_recent_searches: None,
             record_recent_folders: None,
+            folder_suggestions: None,
+            suggest_network_folders: None,
+            suggest_removable_folders: None,
+            suggestion_exclusions: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -9425,6 +9488,10 @@ mod tests {
             icon_size: None,
             record_recent_searches: None,
             record_recent_folders: None,
+            folder_suggestions: None,
+            suggest_network_folders: None,
+            suggest_removable_folders: None,
+            suggestion_exclusions: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(

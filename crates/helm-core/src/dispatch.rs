@@ -452,6 +452,26 @@ fn handle_command_core(
             // terminal outcome if core names the job. `None` is the one
             // submission that queues nothing — an unchanged name, which the
             // spec closes without a job.
+            if id == "folders.forget_suggestion" || id == "folders.clear_suggestions" {
+                registry.validate_args(&id, &args)?;
+                let parse_error = |error: serde_json::Error| CoreError::InvalidArguments {
+                    id: id.clone(),
+                    message: error.to_string(),
+                };
+                return if id == "folders.forget_suggestion" {
+                    let parsed: helm_api::ForgetSuggestionArgs =
+                        serde_json::from_value(args).map_err(parse_error)?;
+                    workspace
+                        .execute_forget_suggestion(parsed)
+                        .map(|outcome| Some(QueryResult::ForgetSuggestion(outcome)))
+                } else {
+                    let _: helm_api::ClearSuggestionsArgs =
+                        serde_json::from_value(args).map_err(parse_error)?;
+                    workspace
+                        .execute_clear_suggestions()
+                        .map(|outcome| Some(QueryResult::ClearSuggestions(outcome)))
+                };
+            }
             if id.as_str() == "file.rename" {
                 registry.validate_args(&id, &args)?;
                 let parsed: crate::command::RenameArgs =
@@ -638,8 +658,12 @@ fn handle_command_core(
             icon_size,
             record_recent_searches,
             record_recent_folders,
+            folder_suggestions,
+            suggest_network_folders,
+            suggest_removable_folders,
+            suggestion_exclusions,
         } => {
-            workspace.update_settings(
+            let report = workspace.update_settings(
                 theme,
                 first_run_seen,
                 pane_split_percent,
@@ -659,8 +683,16 @@ fn handle_command_core(
                 confirm_trash,
                 record_recent_searches,
                 record_recent_folders,
+                folder_suggestions,
+                suggest_network_folders,
+                suggest_removable_folders,
+                suggestion_exclusions,
             )?;
-            Ok(None)
+            Ok(report.map(|report| QueryResult::SuggestionSettingsUpdated {
+                disabled: report.disabled,
+                purge: report.purge,
+                fresh: report.fresh,
+            }))
         }
 
         Command::SessionFlush => {
@@ -1021,25 +1053,16 @@ fn handle_query_core(
             }
             Ok(QueryResult::FolderSearch(window))
         }
-        Query::FolderSuggestions { offset: _, len } => {
-            let _workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+        Query::FolderSuggestions { offset, len } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             if len > crate::suggestions::MAX_OBSERVATION_WINDOW {
                 return Err(CoreError::WindowLenExceeded {
                     requested: len,
                     max: crate::suggestions::MAX_OBSERVATION_WINDOW,
                 });
             }
-            // No store is attached (tasks 3.x / 6.2). Enabled would claim
-            // suggestions are on, DisabledBySetting would claim the setting
-            // is off, and InactiveBackupFailed would claim a backup failed.
             Ok(QueryResult::FolderSuggestions(
-                helm_api::FolderSuggestionsWindow {
-                    records: Vec::new(),
-                    total: 0,
-                    more: false,
-                    epoch: 0,
-                    status: helm_api::FolderSuggestionsStatus::NotAttached {},
-                },
+                workspace.folder_suggestions_window(offset, len),
             ))
         }
         Query::FolderQuickMenu { context } => workspace
@@ -1247,21 +1270,30 @@ fn handle_query_core(
                 .clone(),
         )),
         Query::Commands { query } => {
-            let favorites = workspace.map_or_else(
-                || {
-                    Err(crate::FavoriteError::Io {
-                        path: "<hotlist cache>".into(),
-                        reason: "no favorite cache supplied".into(),
-                    })
-                },
-                |workspace| workspace.favorite_binding_cache(),
-            );
-            Ok(QueryResult::Commands(commands_snapshot(
+            let favorites = match &workspace {
+                None => Err(crate::FavoriteError::Io {
+                    path: "<hotlist cache>".into(),
+                    reason: "no favorite cache supplied".into(),
+                }),
+                Some(workspace) => workspace.favorite_binding_cache(),
+            };
+            let mut commands = commands_snapshot(
                 registry,
                 keymap,
                 favorites.as_ref().copied(),
                 query.as_deref(),
-            )))
+            );
+            if let Some(workspace) = workspace {
+                let reason = workspace.suggestion_command_unavailable_reason();
+                for command in &mut commands {
+                    if command.id == "folders.forget_suggestion"
+                        || command.id == "folders.clear_suggestions"
+                    {
+                        command.unavailable_reason = reason.map(str::to_owned);
+                    }
+                }
+            }
+            Ok(QueryResult::Commands(commands))
         }
         Query::Hotlist {
             offset,
@@ -1872,7 +1904,7 @@ fn to_api_multi_rename_preview_status(
 /// types the snapshot side carries.
 fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
     helm_api::SettingsSnapshot {
-        navigation: settings.navigation.clone(),
+        navigation: settings.navigation.snapshot(),
         ui: helm_api::UiSettingsSnapshot {
             theme: to_api_theme(settings.ui.theme),
             first_run_seen: settings.ui.first_run_seen,
@@ -7363,6 +7395,10 @@ mod dispatch_tests {
             icon_size: None,
             record_recent_searches: None,
             record_recent_folders: None,
+            folder_suggestions: None,
+            suggest_network_folders: None,
+            suggest_removable_folders: None,
+            suggestion_exclusions: None,
         }
     }
 
@@ -7594,6 +7630,10 @@ mod dispatch_tests {
                 icon_size: None,
                 record_recent_searches: None,
                 record_recent_folders: None,
+                folder_suggestions: None,
+                suggest_network_folders: None,
+                suggest_removable_folders: None,
+                suggestion_exclusions: None,
             },
         )
         .expect("valid pane split must update");
@@ -7688,6 +7728,10 @@ mod dispatch_tests {
                 icon_size: None,
                 record_recent_searches: None,
                 record_recent_folders: None,
+                folder_suggestions: None,
+                suggest_network_folders: None,
+                suggest_removable_folders: None,
+                suggestion_exclusions: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -7775,6 +7819,10 @@ mod dispatch_tests {
                 icon_size: None,
                 record_recent_searches: None,
                 record_recent_folders: None,
+                folder_suggestions: None,
+                suggest_network_folders: None,
+                suggest_removable_folders: None,
+                suggestion_exclusions: None,
             },
         )
         .expect("update quick-view wrap only");
@@ -7813,6 +7861,10 @@ mod dispatch_tests {
                 icon_size: None,
                 record_recent_searches: None,
                 record_recent_folders: None,
+                folder_suggestions: None,
+                suggest_network_folders: None,
+                suggest_removable_folders: None,
+                suggestion_exclusions: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -7873,6 +7925,10 @@ mod dispatch_tests {
                 icon_size: None,
                 record_recent_searches: None,
                 record_recent_folders: None,
+                folder_suggestions: None,
+                suggest_network_folders: None,
+                suggest_removable_folders: None,
+                suggestion_exclusions: None,
             },
         )
         .expect("update maximized_f3 only");
@@ -7914,6 +7970,10 @@ mod dispatch_tests {
                 icon_size: None,
                 record_recent_searches: None,
                 record_recent_folders: None,
+                folder_suggestions: None,
+                suggest_network_folders: None,
+                suggest_removable_folders: None,
+                suggestion_exclusions: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -7976,6 +8036,10 @@ mod dispatch_tests {
                 icon_size: None,
                 record_recent_searches: None,
                 record_recent_folders: None,
+                folder_suggestions: None,
+                suggest_network_folders: None,
+                suggest_removable_folders: None,
+                suggestion_exclusions: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -8023,6 +8087,10 @@ mod dispatch_tests {
                     icon_size: None,
                     record_recent_searches: None,
                     record_recent_folders: None,
+                    folder_suggestions: None,
+                    suggest_network_folders: None,
+                    suggest_removable_folders: None,
+                    suggestion_exclusions: None,
                 },
                 "keymap.preset",
             ),
@@ -8047,6 +8115,10 @@ mod dispatch_tests {
                     icon_size: None,
                     record_recent_searches: None,
                     record_recent_folders: None,
+                    folder_suggestions: None,
+                    suggest_network_folders: None,
+                    suggest_removable_folders: None,
+                    suggestion_exclusions: None,
                 },
                 "viewer.default_mode",
             ),
@@ -8071,6 +8143,10 @@ mod dispatch_tests {
                     icon_size: None,
                     record_recent_searches: None,
                     record_recent_folders: None,
+                    folder_suggestions: None,
+                    suggest_network_folders: None,
+                    suggest_removable_folders: None,
+                    suggestion_exclusions: None,
                 },
                 "panel.sort_key",
             ),
@@ -8095,6 +8171,10 @@ mod dispatch_tests {
                     icon_size: None,
                     record_recent_searches: None,
                     record_recent_folders: None,
+                    folder_suggestions: None,
+                    suggest_network_folders: None,
+                    suggest_removable_folders: None,
+                    suggestion_exclusions: None,
                 },
                 "panel.sort_direction",
             ),

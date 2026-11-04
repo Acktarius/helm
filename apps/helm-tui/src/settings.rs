@@ -797,6 +797,10 @@ impl SettingsScreen {
             icon_size: None,
             record_recent_searches: None,
             record_recent_folders: None,
+            folder_suggestions: None,
+            suggest_network_folders: None,
+            suggest_removable_folders: None,
+            suggestion_exclusions: None,
         })
     }
 

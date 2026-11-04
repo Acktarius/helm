@@ -12,7 +12,7 @@ use helm_api::{
 };
 use helm_core::suggestions::{
     compile_exclusions, compile_exclusions_with_case, exclusion_case_folds,
-    production_suggestions_probe, read_store, trace_path_from_env, trace_path_from_value,
+    fixed_default_suggestions_probe, read_store, trace_path_from_env, trace_path_from_value,
     ExclusionMatcher, FixedSuggestionsProbe, FixedUtcDay, ReadStore, SuggestionDay, SuggestionPath,
     SuggestionRoots, SuggestionSettingsProbe, SuggestionStoreError, SuggestionTimings,
     SuggestionWriter, SuggestionsAttachOptions, TraceLimits, TraceSink, VisitRecord, WriterParts,
@@ -51,8 +51,8 @@ impl Probe {
 }
 
 impl SuggestionSettingsProbe for Probe {
-    fn suggestions_effective(&self) -> bool {
-        self.effective.load(Ordering::SeqCst)
+    fn suggestions_effective(&self) -> Result<bool, helm_core::suggestions::SuggestionStoreError> {
+        Ok(self.effective.load(Ordering::SeqCst))
     }
     fn include_network(&self) -> bool {
         self.network.load(Ordering::SeqCst)
@@ -720,8 +720,8 @@ fn visit_writes_nothing_when_suggestions_are_effectively_off() {
     ws.flush_suggestions().expect("flush");
     assert_only(&store, &[]);
 
-    let production = production_suggestions_probe(true);
-    assert!(!production.suggestions_effective());
+    let production = fixed_default_suggestions_probe(true);
+    assert!(!production.suggestions_effective().expect("fixed setting"));
     assert!(!production.include_network());
     assert!(!production.include_removable());
     let _typed: FixedSuggestionsProbe = production;

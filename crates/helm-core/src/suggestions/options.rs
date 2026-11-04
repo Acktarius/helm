@@ -1,9 +1,12 @@
 //! What a workspace needs to attach the suggestions store.
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::clock::Clock;
+use crate::settings::SettingsStore;
 
 use super::day::UtcDaySource;
 use super::roots::SuggestionRoots;
@@ -12,11 +15,7 @@ use super::trace::TraceSink;
 use super::writer::SuggestionSettingsProbe;
 use super::DEFAULT_FOLDER_SUGGESTIONS;
 
-/// Settings answer used until task 6.1 reads `settings.toml`.
-///
-/// [`production_suggestions_probe`] is the process default: effective only
-/// when session recents are on and the compiled gate default is on. Both
-/// include flags stay false.
+/// Fixed settings for tests and headless defaults; ignores `settings.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixedSuggestionsProbe {
     effective: bool,
@@ -35,8 +34,8 @@ impl FixedSuggestionsProbe {
 }
 
 impl SuggestionSettingsProbe for FixedSuggestionsProbe {
-    fn suggestions_effective(&self) -> bool {
-        self.effective
+    fn suggestions_effective(&self) -> Result<bool, super::SuggestionStoreError> {
+        Ok(self.effective)
     }
 
     fn include_network(&self) -> bool {
@@ -48,13 +47,135 @@ impl SuggestionSettingsProbe for FixedSuggestionsProbe {
     }
 }
 
-/// The probe a frontend attaches before settings exist for the four fields.
-pub fn production_suggestions_probe(record_recent_folders: bool) -> FixedSuggestionsProbe {
+/// Fixed compiled defaults for tests and headless callers without settings.
+/// This ignores `settings.toml`; frontends use [`production_suggestions_probe`].
+pub fn fixed_default_suggestions_probe(record_recent_folders: bool) -> FixedSuggestionsProbe {
     FixedSuggestionsProbe::new(
         record_recent_folders && DEFAULT_FOLDER_SUGGESTIONS,
         false,
         false,
     )
+}
+
+/// Settings-backed probe for CLI, desktop and TUI store attachment.
+pub fn production_suggestions_probe(settings: SettingsStore) -> SettingsSuggestionsProbe {
+    SettingsSuggestionsProbe::new(settings.path(), DEFAULT_FOLDER_SUGGESTIONS)
+}
+
+/// Reads suggestion settings from `settings.toml`.
+///
+/// [`SuggestionSettingsProbe::suggestions_effective`] re-reads the file. That
+/// runs on the write path, which already does file I/O. [`Self::include_network`]
+/// and [`Self::include_removable`] return the in-memory cache. The cache is
+/// filled by that re-read and by [`SuggestionSettingsProbe::cache_include_flags`]
+/// when the workspace saves settings, so a visit does not open the file.
+pub struct SettingsSuggestionsProbe {
+    path: PathBuf,
+    default_folder_suggestions: bool,
+    network: AtomicBool,
+    removable: AtomicBool,
+    loads: AtomicU64,
+}
+
+impl SettingsSuggestionsProbe {
+    /// `default_folder_suggestions` is used only when the key is absent.
+    /// Production passes [`DEFAULT_FOLDER_SUGGESTIONS`].
+    pub fn new(path: impl Into<PathBuf>, default_folder_suggestions: bool) -> Self {
+        Self {
+            path: path.into(),
+            default_folder_suggestions,
+            network: AtomicBool::new(false),
+            removable: AtomicBool::new(false),
+            loads: AtomicU64::new(0),
+        }
+    }
+}
+
+impl SuggestionSettingsProbe for SettingsSuggestionsProbe {
+    fn suggestions_effective(&self) -> Result<bool, super::SuggestionStoreError> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        let settings = SettingsStore::at(self.path.as_path())
+            .load()
+            .map_err(|error| super::SuggestionStoreError::Io {
+                path: self.path.display().to_string(),
+                message: error.to_string(),
+            })?;
+        self.network.store(
+            settings.navigation.suggest_network_folders,
+            Ordering::SeqCst,
+        );
+        self.removable.store(
+            settings.navigation.suggest_removable_folders,
+            Ordering::SeqCst,
+        );
+        Ok(settings
+            .navigation
+            .suggestions_effective(self.default_folder_suggestions))
+    }
+
+    fn include_network(&self) -> bool {
+        self.network.load(Ordering::SeqCst)
+    }
+
+    fn include_removable(&self) -> bool {
+        self.removable.load(Ordering::SeqCst)
+    }
+
+    fn cache_include_flags(&self, network: bool, removable: bool) {
+        self.network.store(network, Ordering::SeqCst);
+        self.removable.store(removable, Ordering::SeqCst);
+    }
+
+    fn settings_load_count(&self) -> u64 {
+        self.loads.load(Ordering::SeqCst)
+    }
+}
+
+/// Settings transition with no workspace. Task 8.1's `settings set` calls this
+/// so a standalone save deletes or purges the same way dispatch does.
+///
+/// `suggestions_path` is the suggestions file, not `settings.toml`.
+pub fn apply_suggestion_settings_transition(
+    suggestions_path: &Path,
+    old: &crate::NavigationSettings,
+    new: &crate::NavigationSettings,
+) -> Result<super::TransitionReport, super::SuggestionStoreError> {
+    let old_effective = old.suggestions_effective(DEFAULT_FOLDER_SUGGESTIONS);
+    let new_effective = new.suggestions_effective(DEFAULT_FOLDER_SUGGESTIONS);
+    let home = exclusion_home();
+    let probe = FixedSuggestionsProbe::new(old_effective, false, false);
+    let mut writer = super::SuggestionWriter::open(
+        suggestions_path.to_path_buf(),
+        probe,
+        super::WriterParts {
+            clock: Arc::new(crate::SystemClock),
+            day: Arc::new(super::SystemUtcDaySource),
+            park: Arc::new(std::thread::sleep),
+        },
+    )?;
+    let refs: Vec<&str> = new
+        .suggestion_exclusions
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let matcher = super::compile_exclusions(&refs, &home)?;
+    writer.apply_settings_transition(
+        old_effective,
+        new_effective,
+        &old.suggestion_exclusions,
+        &new.suggestion_exclusions,
+        move |candidate| matcher.matches_suggestion(candidate),
+    )
+}
+
+fn exclusion_home() -> String {
+    let home = SuggestionRoots::from_process().home;
+    let text = home.to_string_lossy();
+    if text.is_empty() {
+        "/".to_owned()
+    } else {
+        text.into_owned()
+    }
 }
 
 /// Store path plus the injected clock, calendar, roots, and optional trace.

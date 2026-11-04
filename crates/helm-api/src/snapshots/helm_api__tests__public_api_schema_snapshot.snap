@@ -1,6 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 9851
+assertion_line: 9918
 expression: rendered
 ---
 {
@@ -23,6 +23,7 @@ expression: rendered
     "query",
     "query_result_binding_preview",
     "query_result_chord_resolution",
+    "query_result_clear_suggestions",
     "query_result_commands",
     "query_result_connection_attempt",
     "query_result_connection_attempt_subscribers",
@@ -45,6 +46,7 @@ expression: rendered
     "query_result_folder_open",
     "query_result_folder_quick_menu",
     "query_result_folder_search",
+    "query_result_forget_suggestion",
     "query_result_group_open",
     "query_result_hotlist",
     "query_result_job",
@@ -130,6 +132,14 @@ expression: rendered
     "query_result_chord_resolution": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_clear_suggestions": {
+      "description": "`folders.clear_suggestions` result.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/QueryResult"
+        }
+      ]
+    },
     "query_result_commands": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -195,6 +205,14 @@ expression: rendered
     },
     "query_result_folder_search": {
       "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_forget_suggestion": {
+      "description": "`folders.forget_suggestion` result.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/QueryResult"
+        }
+      ]
     },
     "query_result_group_open": {
       "$ref": "#/definitions/QueryResult"
@@ -3548,6 +3566,14 @@ expression: rendered
                     "null"
                   ]
                 },
+                "folder_suggestions": {
+                  "description": "`[navigation] folder_suggestions`. Absent leaves the stored value untouched. Effective only together with `record_recent_folders`.",
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "icon_size": {
                   "description": "`[ui] icon_size` — `small | medium | large`. `String`, not [`IconSizeChoice`] — see `preset`'s doc comment. Independent of `density`: naming one never changes the other.",
                   "default": null,
@@ -3620,6 +3646,33 @@ expression: rendered
                     "string",
                     "null"
                   ]
+                },
+                "suggest_network_folders": {
+                  "description": "`[navigation] suggest_network_folders`.",
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "suggest_removable_folders": {
+                  "description": "`[navigation] suggest_removable_folders`.",
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "suggestion_exclusions": {
+                  "description": "`[navigation] suggestion_exclusions`, a list of patterns.",
+                  "default": null,
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "theme": {
                   "default": null,
@@ -11846,8 +11899,28 @@ expression: rendered
         "record_recent_folders"
       ],
       "properties": {
+        "folder_suggestions": {
+          "description": "Resolved `folder_suggestions`. Old payloads omit it and read as false, which matches the compiled default until the gate passes.",
+          "default": false,
+          "type": "boolean"
+        },
         "record_recent_folders": {
           "type": "boolean"
+        },
+        "suggest_network_folders": {
+          "default": false,
+          "type": "boolean"
+        },
+        "suggest_removable_folders": {
+          "default": false,
+          "type": "boolean"
+        },
+        "suggestion_exclusions": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -14879,6 +14952,73 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Answers `folders.forget_suggestion`.",
+          "type": "object",
+          "required": [
+            "ForgetSuggestion"
+          ],
+          "properties": {
+            "ForgetSuggestion": {
+              "$ref": "#/definitions/ForgetSuggestionOutcome"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers `folders.clear_suggestions`.",
+          "type": "object",
+          "required": [
+            "ClearSuggestions"
+          ],
+          "properties": {
+            "ClearSuggestions": {
+              "$ref": "#/definitions/ClearSuggestionsOutcome"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Suggestion side effects of an effective settings change.",
+          "type": "object",
+          "required": [
+            "SuggestionSettingsUpdated"
+          ],
+          "properties": {
+            "SuggestionSettingsUpdated": {
+              "type": "object",
+              "required": [
+                "fresh"
+              ],
+              "properties": {
+                "disabled": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/SuggestionSettingsTransition"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "fresh": {
+                  "type": "boolean"
+                },
+                "purge": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/ExclusionPurgeOutcome"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "type": "object",
           "required": [
             "FolderQuickMenu"
@@ -17105,7 +17245,11 @@ expression: rendered
         },
         "navigation": {
           "default": {
-            "record_recent_folders": true
+            "folder_suggestions": false,
+            "record_recent_folders": true,
+            "suggest_network_folders": false,
+            "suggest_removable_folders": false,
+            "suggestion_exclusions": []
           },
           "allOf": [
             {

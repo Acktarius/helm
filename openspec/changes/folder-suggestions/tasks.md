@@ -51,8 +51,8 @@
 
 ## 6. Expose the API, commands and settings
 
-- [ ] 6.1 Add the suggestion fields to the settings schema, typed query/update, `settings.toml.example` and CLI parsing (the exclusion list as a JSON array). Verify with settings-store tests for legacy defaults, independent round trips, bad-list refusal with nothing written, and explicit false surviving a default change.
-- [ ] 6.2 Add `Query::FolderSuggestions`, the Suggested source value, the Forget/Clear commands with availability reasons, typed outcomes and errors, `NoWorkspace`, and the invalid-limit error. Update the insta schema snapshots, generated desktop TypeScript and exhaustive TUI matches deliberately. Verify with `cargo test -p helm-api` and `-p helm-core`, reviewed snapshots and the frontend type check.
+- [x] 6.1 Add the suggestion fields to the settings schema, typed query/update, `settings.toml.example` and CLI parsing (the exclusion list as a JSON array). Verify with settings-store tests for legacy defaults, independent round trips, bad-list refusal with nothing written, and explicit false surviving a default change.
+- [x] 6.2 Add `Query::FolderSuggestions`, the Suggested source value, the Forget/Clear commands with availability reasons, typed outcomes and errors, `NoWorkspace`, and the invalid-limit error. Update the insta schema snapshots, generated desktop TypeScript and exhaustive TUI matches deliberately. Verify with `cargo test -p helm-api` and `-p helm-core`, reviewed snapshots and the frontend type check.
 
 ## 7. Run the measurement gate
 

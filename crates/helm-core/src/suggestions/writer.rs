@@ -21,8 +21,8 @@ use crate::store_lock::{acquire_store_lock, StoreLockError};
 use super::rank::{prune_expired, round_visits, score};
 use super::schedule::{SuggestionTimings, WriteSchedule};
 use super::store::{
-    encoded_path_len, new_instance_id, open_store, read_store, OpenedStore, ReadStore,
-    StoreSnapshot, StoreStatus,
+    encoded_path_len, new_instance_id, open_store, read_store, CorruptReason, OpenedStore,
+    ReadStore, StoreSnapshot, StoreStatus,
 };
 use super::{
     cmp_rank, StoreWriteError, SuggestionPath, UpdatedVisit, UtcDaySource, VisitRecord,
@@ -34,23 +34,31 @@ use super::{
 /// reader that loads `settings.toml`. Tests and callers until then pass
 /// their own answer.
 pub trait SuggestionSettingsProbe: Send + Sync {
-    fn suggestions_effective(&self) -> bool;
+    /// Read the effective setting; a read error must retain pending work.
+    fn suggestions_effective(&self) -> Result<bool, SuggestionStoreError>;
 
-    /// Network volumes are skipped unless this is true. The production
-    /// value stays false until settings grow the field (task 6.1).
+    /// Network volumes are skipped unless this cached setting is true.
     fn include_network(&self) -> bool {
         false
     }
 
-    /// Removable volumes are skipped unless this is true. The production
-    /// value stays false until settings grow the field (task 6.1).
+    /// Removable volumes are skipped unless this cached setting is true.
     fn include_removable(&self) -> bool {
         false
+    }
+
+    /// Remember include flags without reading settings. The navigation path
+    /// calls [`Self::include_network`] and [`Self::include_removable`] only.
+    fn cache_include_flags(&self, _network: bool, _removable: bool) {}
+
+    /// How many times this probe loaded settings. The visit path stays at zero.
+    fn settings_load_count(&self) -> u64 {
+        0
     }
 }
 
 impl SuggestionSettingsProbe for Box<dyn SuggestionSettingsProbe> {
-    fn suggestions_effective(&self) -> bool {
+    fn suggestions_effective(&self) -> Result<bool, SuggestionStoreError> {
         (**self).suggestions_effective()
     }
 
@@ -60,6 +68,14 @@ impl SuggestionSettingsProbe for Box<dyn SuggestionSettingsProbe> {
 
     fn include_removable(&self) -> bool {
         (**self).include_removable()
+    }
+
+    fn cache_include_flags(&self, network: bool, removable: bool) {
+        (**self).cache_include_flags(network, removable);
+    }
+
+    fn settings_load_count(&self) -> u64 {
+        (**self).settings_load_count()
     }
 }
 
@@ -284,7 +300,7 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
     }
 
     /// Live answer from the probe, including a flip since open.
-    pub fn suggestions_effective(&self) -> bool {
+    pub fn suggestions_effective(&self) -> Result<bool, SuggestionStoreError> {
         self.probe.suggestions_effective()
     }
 
@@ -536,40 +552,61 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         &mut self,
         matches: PurgeFn,
     ) -> Result<TransitionReport, SuggestionStoreError> {
-        let _lock = match self.acquire_lock() {
-            Ok(file) => file,
-            Err(SuggestionStoreError::LockBusy) => {
-                self.remember_purge(&matches);
-                return Ok(purge_report(ExclusionPurgeOutcome::Pending));
-            }
-            Err(error) => return Err(error),
-        };
-        let opened = open_store(&self.path, self.today());
+        // Settings are already saved. Every failure must keep this predicate
+        // dirty and its matches hidden until a later write can finish it.
+        self.remember_purge(&matches);
+        Ok(purge_report(match self.try_purge_matching() {
+            Ok(()) => ExclusionPurgeOutcome::Completed,
+            Err(_) => ExclusionPurgeOutcome::Pending,
+        }))
+    }
+
+    fn try_purge_matching(&mut self) -> Result<(), SuggestionStoreError> {
+        let _lock = self.acquire_lock()?;
+        let opened = self.open_for_purge()?;
         if !opened.is_active() {
             self.adopt_opened(&opened);
-            return Ok(purge_report(ExclusionPurgeOutcome::Completed));
+            return Ok(());
         }
-        self.live.retain(|record| !matches(&record.path));
-        self.pending.retain(|item| !matches(&item.path));
         let file_matches = opened
             .records()
             .iter()
-            .any(|record| matches(&record.path) || self.matches_pending_purge(&record.path));
+            .any(|record| self.matches_pending_purge(&record.path));
         if !file_matches {
             // Under the lock the file holds nothing any purge matches, so
             // every remembered purge is complete too.
             self.pending_purges.clear();
-            return Ok(purge_report(ExclusionPurgeOutcome::Completed));
+            return Ok(());
         }
         let mut snapshot = self.snapshot_for_write(&opened);
-        snapshot.records.retain(|record| !matches(&record.path));
         snapshot.epoch = snapshot.epoch.saturating_add(1);
         self.publish_snapshot(&mut snapshot)?;
         self.adopt_snapshot(&snapshot);
         self.pending.clear();
         self.pending_purges.clear();
         self.schedule.note_persisted();
-        Ok(purge_report(ExclusionPurgeOutcome::Completed))
+        Ok(())
+    }
+
+    fn open_for_purge(&self) -> Result<OpenedStore, SuggestionStoreError> {
+        // A transient read failure is not evidence that a remembered purge
+        // has finished. Keep it for retry without attempting corrupt recovery.
+        if let ReadStore::Corrupt(CorruptReason::Unreadable { message }) =
+            read_store(&self.path, self.today())
+        {
+            return Err(SuggestionStoreError::Io {
+                path: self.path.display().to_string(),
+                message,
+            });
+        }
+        let opened = open_store(&self.path, self.today());
+        if let StoreStatus::InactiveBackupFailed { reason } = opened.status() {
+            return Err(SuggestionStoreError::Io {
+                path: self.path.display().to_string(),
+                message: reason.to_string(),
+            });
+        }
+        Ok(opened)
     }
 
     fn remember_purge(&mut self, matches: &PurgeFn) {
@@ -663,29 +700,35 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
 
     fn poll_recheck(&mut self, now: Instant) -> PollReport {
         self.schedule.note_rechecked(now);
-        let dropped = self.recheck();
+        let action = match self.recheck() {
+            Ok(dropped) => PollAction::Rechecked { dropped },
+            Err(error) => {
+                self.schedule.note_retry(now);
+                PollAction::Deferred(error)
+            }
+        };
         PollReport {
-            action: PollAction::Rechecked { dropped },
+            action,
             wake_at: self.schedule.wake_at(self.clock.now()),
         }
     }
 
-    fn recheck(&mut self) -> bool {
-        if !self.probe.suggestions_effective() {
-            return self.drop_because_disabled();
+    fn recheck(&mut self) -> Result<bool, SuggestionStoreError> {
+        if !self.probe.suggestions_effective()? {
+            return Ok(self.drop_because_disabled());
         }
         let Ok(_lock) = self.acquire_lock() else {
-            return false;
+            return Ok(false);
         };
         let opened = open_store(&self.path, self.today());
         if self.can_merge(&opened) {
             // Same incarnation, or a file this process never saw at epoch 0.
             // Keep the unwritten visits; the next write merges them.
             self.adopt_mergeable(&opened);
-            return false;
+            return Ok(false);
         }
         if !opened.is_active() && !self.active && self.pending.is_empty() && self.live.is_empty() {
-            return false;
+            return Ok(false);
         }
         self.adopt_opened(&opened);
         self.pending.clear();
@@ -695,7 +738,7 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
             // to reach it, so the next poll writes.
             self.schedule.note_change(self.clock.now());
         }
-        true
+        Ok(true)
     }
 
     fn drop_because_disabled(&mut self) -> bool {
@@ -714,11 +757,15 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
             return Ok(WriteReport::Clean);
         }
         let _lock = self.acquire_lock()?;
-        if !self.probe.suggestions_effective() {
+        if !self.probe.suggestions_effective()? {
             self.drop_because_disabled();
             return Ok(WriteReport::Disabled);
         }
-        let opened = open_store(&self.path, self.today());
+        let opened = if self.pending_purges.is_empty() {
+            open_store(&self.path, self.today())
+        } else {
+            self.open_for_purge()?
+        };
         let had_visits = !self.pending.is_empty();
         let merge = self.can_merge(&opened);
         if !merge {
@@ -759,7 +806,7 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
     }
 
     fn load_initial(&mut self) -> Result<(), SuggestionStoreError> {
-        if !self.probe.suggestions_effective() {
+        if !self.probe.suggestions_effective()? {
             let transition = self.remove_artifacts();
             self.finish_disabled(transition);
             return Ok(());
@@ -824,7 +871,8 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
         self.live = live;
         self.hide_pending_purged();
         self.active = true;
-        self.recording = self.probe.suggestions_effective();
+        // The transaction checked the setting before adopting any file data.
+        self.recording = true;
         self.seen = match opened.instance() {
             Some(instance) => Seen::File {
                 instance: instance.to_owned(),
@@ -844,7 +892,8 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
             return;
         }
         self.active = true;
-        self.recording = self.probe.suggestions_effective();
+        // The transaction checked the setting before adopting any file data.
+        self.recording = true;
         self.live = opened.records().to_vec();
         self.hide_pending_purged();
         self.seen = match opened.instance() {
@@ -1011,7 +1060,7 @@ impl<P: SuggestionSettingsProbe> SuggestionWriter<P> {
     /// Clear and Forget re-read the setting inside the lock and write nothing
     /// when suggestions are off or this process is inactive.
     fn refuse_unless_mutable(&mut self) -> Result<(), SuggestionStoreError> {
-        if self.probe.suggestions_effective() && self.active {
+        if self.probe.suggestions_effective()? && self.active {
             return Ok(());
         }
         self.recording = false;
@@ -1224,7 +1273,10 @@ pub fn exclusion_pattern(path: &SuggestionPath) -> Result<String, SuggestionStor
     Ok(pattern)
 }
 
-fn ensure_exclusion_room(pattern: &str, exclusions: &[String]) -> Result<(), SuggestionStoreError> {
+pub(crate) fn ensure_exclusion_room(
+    pattern: &str,
+    exclusions: &[String],
+) -> Result<(), SuggestionStoreError> {
     if exclusions.iter().any(|existing| existing == pattern) {
         return Ok(());
     }

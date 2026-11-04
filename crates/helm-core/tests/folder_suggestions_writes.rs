@@ -29,8 +29,8 @@ const TODAY: i64 = 20_000;
 struct Flag(Arc<AtomicBool>);
 
 impl SuggestionSettingsProbe for Flag {
-    fn suggestions_effective(&self) -> bool {
-        self.0.load(AtomicOrdering::SeqCst)
+    fn suggestions_effective(&self) -> Result<bool, helm_core::suggestions::SuggestionStoreError> {
+        Ok(self.0.load(AtomicOrdering::SeqCst))
     }
 }
 

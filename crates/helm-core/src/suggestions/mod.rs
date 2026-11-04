@@ -24,7 +24,12 @@ pub use day::{FixedUtcDay, SystemUtcDaySource, UtcDaySource};
 pub(crate) use eligibility::classify_visit;
 pub use exclude::{compile_exclusions, compile_exclusions_with_case, ExclusionMatcher};
 pub use gate::{parse_gate, recorded_gate, GateError, GateRecord, GateVerdict};
-pub use options::{production_suggestions_probe, FixedSuggestionsProbe, SuggestionsAttachOptions};
+pub use options::{
+    apply_suggestion_settings_transition, fixed_default_suggestions_probe,
+    production_suggestions_probe, FixedSuggestionsProbe, SettingsSuggestionsProbe,
+    SuggestionsAttachOptions,
+};
+pub(crate) use rank::format_visits;
 pub use rank::{
     admit_visit, cmp_rank, prune_expired, record_visit, round_visits, score, AdmitOutcome,
     UpdatedVisit, VisitRecord,
@@ -38,6 +43,7 @@ pub use store::{
 };
 pub(crate) use trace::{format_trace_day, TraceLog, VisitOrigin};
 pub use trace::{trace_path_from_env, trace_path_from_value, TraceLimits, TraceSink};
+pub(crate) use writer::ensure_exclusion_room;
 pub use writer::{
     exclusion_pattern, normalize_exclusion_separators, ForgetReport, PollAction, PollReport,
     SuggestionSettingsProbe, SuggestionStoreError, SuggestionWriter, TransitionReport, WriteReport,
@@ -102,6 +108,8 @@ pub const LOCK_FILE_NAME: &str = "folder-suggestions.toml.lock";
 pub const ENV_FILE: &str = "HELM_FOLDER_SUGGESTIONS_FILE";
 /// Why suggestion commands are unavailable until a store is attached.
 pub const STORE_INACTIVE_REASON: &str = "folder suggestions store is inactive";
+/// Why suggestion commands are unavailable when the setting turns them off.
+pub const SUGGESTIONS_OFF_REASON: &str = "suggestions are turned off";
 
 /// A v1 suggestions file: identity, epoch, and folder records.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

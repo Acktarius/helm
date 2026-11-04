@@ -525,14 +525,15 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             Ok(())
         },
     )?;
-    // No store yet (tasks 3.5 / 6.2). Fail closed: never a success outcome.
+    // Outcomes travel back from the dispatch arms. These handlers are the
+    // registry path if a caller dispatches without that arm.
     registry.attach_handler::<helm_api::ForgetSuggestionArgs, _>(
         CommandId::new("folders.forget_suggestion"),
-        |_ws, _args| Err(CoreError::SuggestionsStoreInactive),
+        |ws, args| ws.execute_forget_suggestion(args).map(|_| ()),
     )?;
     registry.attach_handler::<helm_api::ClearSuggestionsArgs, _>(
         CommandId::new("folders.clear_suggestions"),
-        |_ws, _args| Err(CoreError::SuggestionsStoreInactive),
+        |ws, _args| ws.execute_clear_suggestions().map(|_| ()),
     )?;
     registry.attach_handler::<helm_api::FolderResolveArgs, _>(
         CommandId::new("folders.resolve"),
@@ -1694,9 +1695,14 @@ impl Workspace {
         confirm_trash: Option<bool>,
         record_recent_searches: Option<bool>,
         record_recent_folders: Option<bool>,
-    ) -> Result<()> {
+        folder_suggestions: Option<bool>,
+        suggest_network_folders: Option<bool>,
+        suggest_removable_folders: Option<bool>,
+        suggestion_exclusions: Option<Vec<String>>,
+    ) -> Result<Option<crate::suggestions::TransitionReport>> {
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
+        let previous_navigation = settings.navigation.clone();
         let pane_split_percent = pane_split_percent
             .map(crate::settings::validate_pane_split_percent)
             .transpose()
@@ -1771,11 +1777,69 @@ impl Workspace {
         if let Some(enabled) = record_recent_folders {
             settings.navigation.record_recent_folders = enabled;
         }
-        store.save(&settings).map_err(CoreError::from)?;
+        if let Some(enabled) = folder_suggestions {
+            settings.navigation.folder_suggestions = Some(enabled);
+        }
+        if let Some(enabled) = suggest_network_folders {
+            settings.navigation.suggest_network_folders = enabled;
+        }
+        if let Some(enabled) = suggest_removable_folders {
+            settings.navigation.suggest_removable_folders = enabled;
+        }
+        if let Some(patterns) = suggestion_exclusions {
+            settings.navigation.suggestion_exclusions = patterns;
+        }
+        let changed = Self::suggestion_controls_changed(&previous_navigation, &settings.navigation);
+        let default = crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS;
+        let enabling = !previous_navigation.suggestions_effective(default)
+            && settings.navigation.suggestions_effective(default);
+        // A failed fresh-store transition must not leave settings enabled
+        // over the old learned data. Validate before any store mutation.
+        let before_save = if enabling {
+            crate::settings::validate_suggestion_exclusions(
+                &settings.navigation.suggestion_exclusions,
+            )
+            .map_err(CoreError::from)?;
+            Some(
+                self.apply_suggestion_settings(&previous_navigation, &settings.navigation)
+                    .map_err(crate::error::suggestion_failure)?,
+            )
+        } else {
+            None
+        };
+        if let Err(error) = store.save(&settings) {
+            if enabling {
+                // Persisted settings are still off. Undo the fresh enable so
+                // the writer stops recording and removes its new artifacts.
+                let _ = self.apply_suggestion_settings(&settings.navigation, &previous_navigation);
+            }
+            return Err(CoreError::from(error));
+        }
         if let Some(enabled) = record_recent_folders {
             self.set_record_recent_folders(enabled);
         }
-        Ok(())
+        if !changed {
+            return Ok(None);
+        }
+        if let Some(report) = before_save {
+            return Ok(Some(report));
+        }
+        // Disable is saved even if deletion remains incomplete; exclusions
+        // are saved before their purge, which can report Pending.
+        self.apply_suggestion_settings(&previous_navigation, &settings.navigation)
+            .map(Some)
+            .map_err(crate::error::suggestion_failure)
+    }
+
+    fn suggestion_controls_changed(
+        old: &crate::NavigationSettings,
+        new: &crate::NavigationSettings,
+    ) -> bool {
+        let default = crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS;
+        old.suggestions_effective(default) != new.suggestions_effective(default)
+            || old.suggestion_exclusions != new.suggestion_exclusions
+            || old.suggest_network_folders != new.suggest_network_folders
+            || old.suggest_removable_folders != new.suggest_removable_folders
     }
 
     /// `ui.theme_cycle`: advance the persisted theme one step (system → dark
@@ -1809,7 +1873,12 @@ impl Workspace {
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
         )
+        .map(|_| ())
     }
 }
 
