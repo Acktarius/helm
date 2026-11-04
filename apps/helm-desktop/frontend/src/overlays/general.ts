@@ -29,6 +29,7 @@
  * lowercase spelling.
  */
 import type { SettingsSnapshot, SortDirection, SortKey } from "../generated/api";
+import { writeSuggestionSettings } from "./suggestionSettings";
 import {
   SettingChoiceController,
   SettingToggleController,
@@ -108,9 +109,11 @@ export async function loadGeneralSettings(): Promise<GeneralSettings> {
   return generalSettingsFrom(await loadSettingsSnapshot());
 }
 
+/** Turning recent folders off also turns suggestions off effectively; the write goes
+ *  through the suggestion path so its deletion outcome reaches the suggestion group. */
 export async function writeRecordRecentFolders(enabled: boolean): Promise<boolean> {
-  const snapshot = await updateSettings({ record_recent_folders: enabled });
-  return snapshot.navigation?.record_recent_folders ?? true;
+  const written = await writeSuggestionSettings({ record_recent_folders: enabled });
+  return written.settings.recentFolders;
 }
 
 export function createRecordRecentFoldersController(

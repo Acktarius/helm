@@ -952,9 +952,27 @@ fn order_folder_candidates(
         path_input,
         recency_only,
     );
+    // The `suggested` flag is what frontends draw as a suggestion: a favorite
+    // never is one, and in the empty All view only the Suggested band is (a
+    // learned folder in the Recent band, such as the invoking folder or a
+    // rank past the band, is drawn as Recent).
+    let empty_all = query.source == FolderSearchSource::All && query.text.trim().is_empty();
+    let band = if empty_all {
+        let refs: Vec<_> = candidates.iter().collect();
+        empty_suggested_section_refs(&refs, invoking)
+    } else {
+        HashSet::new()
+    };
     let mut rows: Vec<_> = candidates
         .into_iter()
-        .map(|candidate| Some(candidate.row))
+        .map(|mut candidate| {
+            if candidate.row.favorite_id.is_some()
+                || (empty_all && !band.contains(&candidate.row.target))
+            {
+                candidate.row.suggested = false;
+            }
+            Some(candidate.row)
+        })
         .collect();
     (
         ranked

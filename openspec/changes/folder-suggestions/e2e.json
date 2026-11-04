@@ -1,0 +1,24 @@
+{
+  "change": "folder-suggestions",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Core: eligible visits learned through the real workspace (FakeVfs + drive fixtures, zero-I/O counters), Suggested bands and search order, typed API/commands and settings transitions with files on disk",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c 'CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0 cargo test -p helm-core --test folder_suggestions_visits --test folder_suggestions_query --test folder_suggestions_api --test folder_suggestions_settings --test folder_suggestions_regressions'",
+      "expect": "test result: ok",
+      "timeoutMs": 1800000
+    },
+    {
+      "name": "CLI product loop: the real helm-cli binary across fresh processes and days; store file on disk + fresh-process list (ranking, exclusions, Forget/Never suggest/Clear, disable deletes, corrupt/newer/backup-failure starts, concurrent Clear, held-lock fixes) and the task-1.2 regressions",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c 'CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0 cargo test -p helm-cli --test folder_suggestions_product --test folder_suggestions_regressions'",
+      "expect": "test result: ok",
+      "timeoutMs": 1800000
+    },
+    {
+      "name": "Desktop native (Windows WebView2 over CDP): real release binary learns from real navigation, Suggested band after restart, keyboard Forget and promote change the files on disk, Settings off deletes the store, refused pattern keeps its draft, corrupt store recovered",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c 'node openspec/changes/folder-suggestions/acceptance/suggestions-native.mjs --bin target/release/helm-desktop.exe --out design/workspace-refresh/evidence/folder-suggestions/native-e2e'",
+      "expect": "\\n(\\d+)/\\1 passed",
+      "timeoutMs": 1500000
+    }
+  ]
+}

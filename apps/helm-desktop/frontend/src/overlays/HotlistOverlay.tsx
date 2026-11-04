@@ -10,7 +10,7 @@ import { FavoritesManagerOverlay } from "./FavoritesManagerOverlay";
 import type { FavoriteDraft } from "./favoritesManager";
 import { closeShellDialog } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
-import { FolderPickerController, FOLDER_SOURCES, folderDisplayPath, folderRowAction, folderRowSources, type FolderPickerState } from "./folderPicker";
+import { FolderPickerController, folderSources, folderDisplayPath, folderRowAction, folderRowSources, isSuggestion, suggestedHeadId, suggestionsVisible, type FolderPickerState } from "./folderPicker";
 import { aliasErrorText } from "./aliasPath";
 import { captureFolderContext } from "./hotlist";
 import { pickerBindings } from "./pickerHint";
@@ -38,6 +38,8 @@ export interface HotlistOverlayProps {
   onConfirm: (transferPane?: PaneSide) => void;
   onCancel: () => void;
   onLocations?: (pane: PaneSide) => void;
+  /** "Why suggested?": closes the picker and opens the suggestion settings. */
+  onSuggestionSettings?: () => void;
 }
 const EMPTY: FolderPickerState = { text: "", source: "all", page: null, selectedId: null, selectionMissing: false, loading: true, opening: false, error: null, refusal: null, progress: null };
 function Glyph(props: { path: string }) {
@@ -74,6 +76,10 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   const [binding, setBinding] = createSignal("");
   const [failure, setFailure] = createSignal<PlaceFeedbackModel | null>(null);
   const [availability, setAvailability] = createSignal<PlaceAvailability | null>(null);
+  // The core suggestions observation decides whether any Suggested UI exists at all.
+  const [suggestions, setSuggestions] = createSignal(false);
+  const [suggestionNotice, setSuggestionNotice] = createSignal<string | null>(null);
+  const [rowError, setRowError] = createSignal<{ id: string; message: string } | null>(null);
   const completionIntent = "favorite-complete-" + crypto.randomUUID();
   let completionIssued = false, pathRead = 0, confirmed = false, alive = true, composing = false;
   let controller: FolderPickerController | undefined;
@@ -163,7 +169,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     if (!captured || controller) return;
     controller = new FolderPickerController(captured, setState);
     void controller.search("", "all"); position(); queueMicrotask(() => search?.focus());
-    void refreshCurrent();
+    void refreshCurrent(); void refreshSuggestions();
     if (props.initialAdd) void addCurrent();
   });
   function position() {
@@ -206,6 +212,62 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   });
   function close() { closeShellDialog(dialog); }
   function onClose() { controller?.dispose(); if (confirmed) props.onConfirm(transferConfirmedPane); else props.onCancel(); }
+  async function refreshSuggestions() {
+    try {
+      const result = await query({ FolderSuggestions: { offset: 0, len: 1 } });
+      if (!alive || !("FolderSuggestions" in result)) return;
+      const visible = suggestionsVisible(result.FolderSuggestions.status, Number(result.FolderSuggestions.total));
+      setSuggestions(visible);
+      if (!visible && state().source === "suggested") void controller?.search(text(), "all", 0, true);
+    } catch { if (alive) setSuggestions(false); } // No observation: show no Suggested UI.
+  }
+  /** Section heads for the empty All view, only while a Suggested band exists (the 8b view is unchanged otherwise). */
+  function sectionHead(id: string): string | null {
+    const page = state().page, head = suggestedHeadId(page);
+    if (!page || !head) return null;
+    if (id === head) return "Suggested";
+    const after = page.rows.slice(page.rows.findIndex(row => row.id === head));
+    const recent = after.find(row => !row.favorite_id && !isSuggestion(row));
+    return recent?.id === id ? "Recent" : null;
+  }
+  function whySuggested() {
+    close(); props.onSuggestionSettings?.();
+  }
+  function openRowMenu() {
+    const row = controller?.selected();
+    if (!row || busy() || !context()) return;
+    setMenu(true);
+    queueMicrotask(() => menuElement?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus());
+  }
+  async function forgetSelected(exclude: boolean) {
+    const row = controller?.selected();
+    if (!row || !isSuggestion(row) || busy() || !controller) return;
+    setMenu(false); setRowError(null); setSuggestionNotice(null); setSaving(true);
+    try {
+      const outcome = await controller.forgetSuggestion(row, exclude);
+      if (!alive) return;
+      setSuggestionNotice(outcome === "not_present" ? row.name + " is no longer suggested."
+        : exclude ? row.name + " will not be suggested again." : "Forgot suggestion " + row.name + ".");
+      await refreshSuggestions();
+    } catch (error) {
+      if (alive) setRowError({ id: row.id, message: error instanceof Error ? error.message : String(error) });
+    } finally { if (alive) { setSaving(false); search?.focus(); } }
+  }
+  async function promoteSelected() {
+    const row = controller?.selected();
+    if (!row || !isSuggestion(row) || busy() || row.target.kind !== "local") return;
+    setMenu(false); setRowError(null); setSuggestionNotice(null); setSaving(true);
+    try {
+      const record: FavoriteRecord = { id: "", name: row.name, target: { kind: "local", segments: row.target.segments } };
+      const result = await execute("hotlist.add", { record, expected_revision: state().page?.store_revision });
+      if (!result || !("FavoriteMutation" in result)) throw new Error("expected a persisted favorite result");
+      if (!alive) return;
+      setFeedback(result.FavoriteMutation);
+      await controller?.refresh(); await refreshCurrent(); await refreshSuggestions();
+    } catch (error) {
+      if (alive) setRowError({ id: row.id, message: error instanceof Error ? error.message : String(error) });
+    } finally { if (alive) { setSaving(false); search?.focus(); } }
+  }
   async function refreshCurrent() {
     const captured = context(); if (!captured) return;
     try {
@@ -427,6 +489,9 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d" && binding().includes("Ctrl+D")) {
       event.preventDefault(); close(); return;
     }
+    if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && !explicit()) {
+      event.preventDefault(); openRowMenu(); return;
+    }
     if (event.key === "Escape" && state().truncation) { event.preventDefault(); controller?.cancelGroupTruncation(); search?.focus(); return; }
     if (event.key === "Escape") { transferKeys.reset(); event.preventDefault(); if (menu()) { setMenu(false); search?.focus(); } else close(); return; }
     const chord = chordFromEvent(event) ?? "";
@@ -468,7 +533,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="favorites-results" aria-activedescendant={selectedOption()}
           aria-label="Search favorites or enter a folder path" placeholder="Search favorites, enter a path or @alias/sub" value={text()} disabled={!context()} readOnly={state().opening}
           onInput={event => { if (!state().opening) void input(event.currentTarget.value); }} onCompositionStart={() => { composing = true; }} onCompositionEnd={() => { composing = false; }} />
-        <div class="favorites-picker__sources" aria-label="Folder sources"><For each={FOLDER_SOURCES}>{source =>
+        <div class="favorites-picker__sources" aria-label="Folder sources"><For each={folderSources(suggestions())}>{source =>
           <button type="button" aria-pressed={state().source === source.id} disabled={busy()}
             onClick={() => { void controller?.search(text(), source.id); search?.focus(); }}>{source.label}</button>
         }</For></div>
@@ -477,18 +542,25 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
         <Show when={context.error}><p class="shell-overlay__error" role="alert">{String(context.error)}</p></Show>
         <Show when={state().page?.diagnostic}><p class="shell-overlay__error" role="alert">{state().page?.diagnostic}</p></Show>
         <ul id="favorites-results" role="listbox" aria-label="Folder results">
-          <Show when={explicit()} fallback={<><For each={state().page?.rows ?? []}>{row =>
+          <Show when={explicit()} fallback={<><For each={state().page?.rows ?? []}>{row => <>
+            <Show when={sectionHead(row.id)}>{head => <li role="presentation" class="favorites-picker__section" data-testid={"favorites-section-" + head().toLowerCase()}>
+              <span class="favorites-picker__section-label">{head()}</span>
+              <Show when={head() === "Suggested"}><button type="button" class="favorites-picker__link" data-testid="why-suggested"
+                aria-label="Why suggested? Opens the folder suggestion settings" onClick={whySuggested}>Why suggested?</button></Show></li>}</Show>
             <li id={optionId(row.id)} role="option" aria-selected={row.id === state().selectedId} class="favorites-picker__row"
-              classList={{ "favorites-picker__row--selected": row.id === state().selectedId }} title={row.path}
+              classList={{ "favorites-picker__row--selected": row.id === state().selectedId, "favorites-picker__row--suggested": isSuggestion(row) }} title={row.path}
+              data-suggested={isSuggestion(row) ? "true" : undefined}
               aria-label={[row.name, row.path, folderRowSources(row), folderRowAction(row, context()?.source.pane), presetSummary(row.view)].filter(Boolean).join(", ")}
-              onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(row.id); void activate(); }}>
-              <Glyph path={row.favorite_id ? phosphorPaths.star : phosphorPaths.dir} />
+              onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(row.id); void activate(); }}
+              onContextMenu={event => { event.preventDefault(); controller?.select(row.id); openRowMenu(); }}>
+              <Glyph path={row.favorite_id ? phosphorPaths.star : isSuggestion(row) ? phosphorPaths.compass : phosphorPaths.dir} />
               <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path">{folderDisplayPath(row.path)}</span>
-                <Show when={presetSummary(row.view)}>{summary => <span class="favorites-picker__preset">{summary()}</span>}</Show></span>
+                <Show when={presetSummary(row.view)}>{summary => <span class="favorites-picker__preset">{summary()}</span>}</Show>
+                <Show when={rowError()?.id === row.id ? rowError() : null}>{failure => <span class="favorites-picker__row-error" role="alert" data-testid="suggestion-row-error">{failure().message}</span>}</Show></span>
               <span class="favorites-picker__badges">{row.group ? row.group + " · " : ""}{folderRowSources(row)}
                 <Show when={row.quick_key}><kbd>{bindings()?.quick_key_modifier}+{row.quick_key}</kbd></Show><Show when={row.switch_tab}><span>{folderRowAction(row)}</span></Show></span>
             </li>
-          }</For>
+          </>}</For>
           <For each={state().page?.pairs ?? []}>{pair =>
             <li id={optionId(pair.id)} role="option" aria-selected={pair.id === state().selectedId} class="favorites-picker__row favorites-picker__row--pair"
               classList={{ "favorites-picker__row--selected": pair.id === state().selectedId }} title={pairDestinations(pair, false)} aria-label={pairRowLabel(pair)}
@@ -537,8 +609,9 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           <button type="button" class="shell-overlay__btn" onClick={() => { controller?.cancelGroupTruncation(); search?.focus(); }}>Cancel</button>
         </div>}</Show>
         <Show when={!explicit() && !state().loading && (state().page?.rows.length ?? 0) + (state().page?.pairs?.length ?? 0) === 0}><p class="favorites-picker__empty">
-          {text() ? "No matching folders. Try another search or enter a full path." : state().source === "recent" ? "No recent folders this session." : state().source === "open_tabs" ? "No folder tabs are open." : "No favorites yet. Add this folder, or enter a path above."}</p></Show>
-        <Show when={state().selectionMissing}><p class="favorites-picker__status" role="status">The selected folder is no longer available. Choose another result.</p></Show>
+          {text() ? "No matching folders. Try another search or enter a full path." : state().source === "recent" ? "No recent folders this session." : state().source === "suggested" ? "No suggested folders." : state().source === "open_tabs" ? "No folder tabs are open." : "No favorites yet. Add this folder, or enter a path above."}</p></Show>
+        <Show when={suggestionNotice()}>{notice => <p class="favorites-picker__status" role="status" data-testid="suggestion-notice">{notice()} Choose another result to continue.</p>}</Show>
+        <Show when={state().selectionMissing && !suggestionNotice()}><p class="favorites-picker__status" role="status">The selected folder is no longer available. Choose another result.</p></Show>
         <Show when={completion()?.incomplete}><p class="favorites-picker__status" role="status">More folders may match. Type more of the name to narrow completion.</p></Show>
         <Show when={aliasCompletions()?.more}><p class="favorites-picker__status" role="status">More aliases match. Type more of the name to narrow completion.</p></Show>
         <Show when={completion()?.error}><p class="favorites-picker__status">{completion()?.error?.reason}</p></Show>
@@ -546,6 +619,8 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           {actionError() ?? pathError() ?? state().error}<Show when={pendingFavorite()}><button type="button" class="favorites-picker__link" disabled={busy()}
             onClick={() => void saveFavorite(pendingFavorite()!)}>Retry saving favorite</button></Show>
           <Show when={unsavedFavorite()}><button type="button" class="favorites-picker__link" onClick={() => setManager({ draft: unsavedFavorite()! })}>Choose saved connection</button></Show>
+          <Show when={state().progress?.offer_forget && selectedRow() && isSuggestion(selectedRow()!)}><button type="button" class="favorites-picker__link" disabled={busy()}
+            data-testid="missing-forget" onClick={() => void forgetSelected(false)}>Forget suggestion</button></Show>
           <Show when={state().progress?.connection_attempt != null}><button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void signIn()}>Connection options…</button></Show>
           <Show when={state().refusal}><Show when={!state().failedPair}><button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void retryOpen()}>Retry opening</button></Show>
             <Show when={state().failedPair ?? selectedRow()?.favorite_id}>{id => <button type="button" class="favorites-picker__link" onClick={() => void manage(id())}>Repair favorite…</button>}</Show>
@@ -586,6 +661,11 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
               onClick={() => void transferHere(operation)}>{label} ({context()?.source.pane} pane)
               <Show when={operation === "Copy" ? bindings()?.copy_here : bindings()?.move_here}>{key => <> <kbd>{key()}</kbd></>}</Show></button>}</For>
           <Show when={transferReason()}><p id="picker-transfer-reason" class="favorites-picker__status" role="status">{transferReason()}</p></Show>
+          <Show when={!explicit() && selectedRow() && isSuggestion(selectedRow()!)}><div class="favorites-picker__menu-group" role="group" aria-label="Suggestion actions">
+            <button type="button" disabled={busy()} data-testid="forget-suggestion" onClick={() => void forgetSelected(false)}>Forget suggestion</button>
+            <button type="button" disabled={busy()} data-testid="never-suggest" onClick={() => void forgetSelected(true)}>Never suggest this folder</button>
+            <button type="button" disabled={busy() || !store()?.mutations_available} data-testid="promote-suggestion" onClick={() => void promoteSelected()}>Add to favorites</button>
+          </div></Show>
           <Show when={selectedPair()} fallback={<>
             <For each={[["new_tab", "New tab"], ["other", "Other pane"], ["other_new_tab", "New tab in other pane"]] as const}>{([mode, label]) =>
               <button type="button" disabled={!canOpen()} onClick={() => void activate(mode)}>{label}</button>}</For>

@@ -255,6 +255,18 @@ impl Workspace {
         report
     }
 
+    /// Paths retained by the last off-state cleanup, if any could not be deleted.
+    /// Reads only published metadata: no file I/O or writer mutex.
+    pub fn suggestion_pending_deletion(&self) -> Option<Vec<PathBuf>> {
+        let published = lock_mutex(&self.suggestions.published);
+        match published.cleanup.as_ref() {
+            Some(helm_api::SuggestionSettingsTransition::Remaining { paths }) => {
+                Some(paths.iter().map(PathBuf::from).collect())
+            }
+            _ => None,
+        }
+    }
+
     /// Settings loads performed by the suggestions probe. Visits do not add to it.
     #[doc(hidden)]
     pub fn suggestion_settings_loads_for_test(&self) -> u64 {
@@ -969,19 +981,21 @@ fn publish_suggestions(state: &SuggestionsState, guard: &MutexGuard<'_, Option<S
             records: Arc::from(inner.writer.records().to_vec()),
             status: inner.writer.wire_status(),
             epoch: inner.writer.epoch(),
+            cleanup: inner.writer.cleanup().cloned(),
         },
         None => unpublished_suggestions(),
     };
     *lock_mutex(&state.published) = snapshot;
 }
 
-/// What the folder-suggestions query reads. Status and epoch are copied out
+/// What the folder-suggestions query reads. Status, epoch, and cleanup are copied out
 /// of the writer when the guard drops, so the query never takes that mutex.
 #[derive(Clone)]
 struct PublishedSuggestions {
     records: Arc<[VisitRecord]>,
     status: helm_api::FolderSuggestionsStatus,
     epoch: u64,
+    cleanup: Option<helm_api::SuggestionSettingsTransition>,
 }
 
 fn unpublished_suggestions() -> PublishedSuggestions {
@@ -989,6 +1003,7 @@ fn unpublished_suggestions() -> PublishedSuggestions {
         records: Arc::from(Vec::<VisitRecord>::new()),
         status: helm_api::FolderSuggestionsStatus::NotAttached {},
         epoch: 0,
+        cleanup: None,
     }
 }
 

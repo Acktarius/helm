@@ -105,6 +105,8 @@ pub struct ConfigDiagnostics {
     /// was malformed, unsupported, or unreadable. Browsing remains available
     /// while hotlist mutation fails closed.
     pub hotlist_error: Option<String>,
+    /// Suggestions recovery, inactive-store, or attachment diagnostic.
+    pub suggestions_error: Option<String>,
     /// Actionable reason the saved find searches path could not be resolved.
     /// The Find dialog's Saved page shows it; saved-search commands fail
     /// closed with a typed error meanwhile.
@@ -130,6 +132,7 @@ impl ConfigDiagnostics {
             connections_error: state.connections_error().map(str::to_owned),
             keymap_error: state.keymap_error().map(str::to_owned),
             hotlist_error: state.hotlist_error().map(str::to_owned),
+            suggestions_error: state.suggestions_error().map(str::to_owned),
             saved_searches_error: state.saved_searches_error().map(str::to_owned),
             discovery_error: state.discovery_error().map(str::to_owned),
         }
@@ -850,6 +853,7 @@ mod tests {
             connections_error: None,
             keymap_error: None,
             hotlist_error: Some("hotlist file is malformed".to_owned()),
+            suggestions_error: None,
             saved_searches_error: Some("no data directory".to_owned()),
             discovery_error: None,
         };

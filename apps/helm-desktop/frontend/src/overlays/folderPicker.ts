@@ -3,7 +3,7 @@ import { execute } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
 import type {
   ApiError, ResolvedAliasPath, FolderExistingTab, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderResolveArgs,
-  FolderSearchPairRow, FolderSearchRow, FolderSearchSource, FolderSearchWindow, GroupNothingOpened, GroupOpenResult, PairOpenResult, PaneSide,
+  FolderSearchPairRow, FolderSearchRow, FolderSearchSource, FolderSearchWindow, FolderSuggestionsStatus, ForgetSuggestionOutcome, GroupNothingOpened, GroupOpenResult, PairOpenResult, PaneSide,
 } from "../generated/api";
 import { openFolder } from "./hotlist";
 import { aliasError, aliasErrorText, aliasExpectation } from "./aliasPath";
@@ -13,6 +13,28 @@ export const FOLDER_SOURCES: readonly { id: FolderSearchSource; label: string }[
   { id: "all", label: "All" }, { id: "favorites", label: "Favorites" },
   { id: "recent", label: "Recent" }, { id: "open_tabs", label: "Open tabs" },
 ];
+
+/** The Suggested filter exists only while core reports usable, non-empty suggestions. */
+export function folderSources(suggestions: boolean): readonly { id: FolderSearchSource; label: string }[] {
+  if (!suggestions) return FOLDER_SOURCES;
+  return [...FOLDER_SOURCES.slice(0, 2), { id: "suggested", label: "Suggested" }, ...FOLDER_SOURCES.slice(2)];
+}
+
+/** A learned row that is not a saved favorite (favorites never show as Suggested). */
+export function isSuggestion(row: FolderSearchRow): boolean {
+  return !!row.suggested && !row.favorite_id;
+}
+
+/** Core's observation says suggestions are on and there is something to show. */
+export function suggestionsVisible(status: FolderSuggestionsStatus | undefined, total: number): boolean {
+  return !!status && (status.kind === "enabled" || status.kind === "recovered_from_corruption") && total > 0;
+}
+
+/** The empty All view's Suggested band: the first learned non-favorite row heads it. */
+export function suggestedHeadId(page: FolderSearchWindow | null): string | null {
+  if (!page || page.text.trim() || page.source !== "all") return null;
+  return page.rows.find(isSuggestion)?.id ?? null;
+}
 
 /** Classification only. Rust resolves and validates every address. */
 export function isExplicitFolderPath(text: string): boolean {
@@ -30,7 +52,7 @@ export function folderDisplayPath(path: string): string {
 }
 
 export function folderRowSources(row: FolderSearchRow): string {
-  return [row.favorite_id ? "Favorite" : null, row.recent ? "Recent" : null,
+  return [row.favorite_id ? "Favorite" : null, isSuggestion(row) ? "Suggested" : null, row.recent ? "Recent" : null,
     ...row.existing_tabs.map(tab => `Open in ${tab.pane} tab`),
     row.availability.kind === "connection_required" ? "Connect on Open" : null,
     row.availability.kind === "repair" ? "Needs repair" : null,
@@ -105,11 +127,14 @@ export class FolderPickerController {
       const page = result.FolderSearch;
       const oldId = this.#state.selectedId;
       const retain = preserveSelection && oldId !== null;
+      // A removed selection stays removed across a preserving refresh, even when the
+      // source changes: Enter must not open a row the user never chose.
+      const keepMissing = preserveSelection && oldId === null && this.#state.selectionMissing;
       const ids = this.#ids(page);
-      const selectedId = retain
+      const selectedId = keepMissing ? null : retain
         ? (ids.includes(oldId) ? oldId : null)
         : ids[0] ?? null;
-      this.#change({ page, selectedId, selectionMissing: retain && selectedId === null, loading: false });
+      this.#change({ page, selectedId, selectionMissing: keepMissing || (retain && selectedId === null), loading: false });
     } catch (error) {
       if (read === this.#read) this.#change({ loading: false, error: error instanceof Error ? error.message : String(error) });
     }
@@ -213,6 +238,14 @@ export class FolderPickerController {
   }
   async retry(): Promise<FolderOpenResult | null> {
     return this.#retry ? this.activate(this.#retry.mode, this.#retry.destination, this.#retry.existingTab, this.#retry.alias) : null;
+  }
+  /** Forget (or never suggest) a learned row. A refresh that loses the row leaves
+   *  nothing selected, so Enter stays inert until the user selects again. */
+  async forgetSuggestion(row: FolderSearchRow, exclude: boolean): Promise<ForgetSuggestionOutcome> {
+    const result = await execute("folders.forget_suggestion", { path: row.target, exclude });
+    if (!result || !("ForgetSuggestion" in result)) throw new Error("expected a Forget suggestion outcome");
+    await this.refresh();
+    return result.ForgetSuggestion;
   }
   async clearRecent(): Promise<void> {
     try { await execute("folders.recent_clear"); await this.refresh(); }

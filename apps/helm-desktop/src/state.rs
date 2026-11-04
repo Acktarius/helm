@@ -29,6 +29,7 @@ use crate::queue_dir::prepare_queue_dir;
 use crate::saved_searches_file::resolve_saved_searches_store;
 use crate::session_file::resolve_session_store;
 use crate::settings_file::resolve_settings_store;
+use crate::suggestions_file::{attach_suggestions_store, suggestions_status_reason};
 
 /// Everything the shell owns, behind one lock.
 ///
@@ -54,6 +55,8 @@ pub struct ShellState {
     /// Non-fatal: directory browsing still opens. The store stays detached,
     /// so hotlist mutations fail closed instead of reporting a false success.
     hotlist_error: Option<String>,
+    /// Non-fatal suggestions path, attachment, or recovery diagnostic.
+    suggestions_error: Option<String>,
     /// Actionable reason the saved-searches store could not be resolved.
     ///
     /// Non-fatal: browsing and searching still work. The store stays
@@ -352,6 +355,8 @@ impl ShellState {
             eprintln!("helm-desktop: hotlist: {reason}");
         }
 
+        let suggestions_error = attach_suggestions_store(&mut workspace, settings_store.clone());
+
         // Saved find searches: attaching reads nothing (every operation reads
         // the file it uses), so only an unresolvable platform data directory
         // can fail here — reported, and `find.saved.*` then fail closed with a
@@ -479,6 +484,23 @@ impl ShellState {
             )
             .map_err(|err| ShellError::Startup(err.to_string()))?;
 
+        let suggestions_error = suggestions_error.or_else(|| {
+            match helm_core::handle_query(
+                Some(&mut workspace),
+                &registry,
+                &composed.keymap,
+                helm_api::Query::FolderSuggestions { offset: 0, len: 0 },
+            ) {
+                Ok(helm_api::QueryResult::FolderSuggestions(window)) => {
+                    suggestions_status_reason(&window.status)
+                }
+                _ => None,
+            }
+        });
+        if let Some(reason) = &suggestions_error {
+            eprintln!("helm-desktop: folder suggestions: {reason}");
+        }
+
         Ok(Self {
             favorites_notifier: Mutex::new(None),
             inner: Mutex::new(Inner {
@@ -491,6 +513,7 @@ impl ShellState {
             queue_dir,
             queue_error,
             hotlist_error,
+            suggestions_error,
             saved_searches_error,
             settings_error,
             session_error,
@@ -524,6 +547,11 @@ impl ShellState {
     /// Non-fatal hotlist resolution/load failure from startup, if any.
     pub fn hotlist_error(&self) -> Option<&str> {
         self.hotlist_error.as_deref()
+    }
+
+    /// Non-fatal suggestions startup diagnostic, retained for Config.
+    pub fn suggestions_error(&self) -> Option<&str> {
+        self.suggestions_error.as_deref()
     }
 
     /// Non-fatal saved-searches resolution failure from startup, if any.

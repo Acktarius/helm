@@ -163,6 +163,46 @@ fn attach(ws: &mut Workspace, suggestions: &Path, settings: &Path) {
     let _ = ws.drives().read();
 }
 
+#[test]
+fn fix_pending_delete_publishes_retained_paths_without_rechecking_disk() {
+    let dir = tempfile::tempdir().expect("dir");
+    let settings = write_settings(dir.path(), &disabled_settings());
+    let suggestions = dir.path().join(FILE_NAME);
+    let remaining = dir.path().join(format!("{FILE_NAME}.123-1.tmp"));
+    std::fs::create_dir(&remaining).expect("temp sibling directory");
+    let mut ws = open_ws(&["/alpha"]);
+    assert_eq!(ws.suggestion_pending_deletion(), None);
+
+    attach(&mut ws, &suggestions, settings.path());
+    assert!(remaining.is_dir(), "cleanup must never delete directories");
+    assert_eq!(
+        ws.suggestion_pending_deletion(),
+        Some(vec![remaining.clone()])
+    );
+    std::fs::remove_dir(&remaining).expect("repair deletion blocker");
+    assert_eq!(ws.suggestion_pending_deletion(), Some(vec![remaining]));
+
+    attach(&mut ws, &suggestions, settings.path());
+    assert_eq!(ws.suggestion_pending_deletion(), None);
+}
+
+#[test]
+fn fix_pending_delete_settings_transition_publishes_remaining_paths() {
+    let dir = tempfile::tempdir().expect("dir");
+    let settings = write_settings(dir.path(), &enabled_settings(""));
+    let suggestions = dir.path().join(FILE_NAME);
+    let mut ws = open_ws(&["/alpha"]);
+    attach(&mut ws, &suggestions, settings.path());
+    assert_eq!(ws.suggestion_pending_deletion(), None);
+    let remaining = dir.path().join(format!("{FILE_NAME}.123-1.tmp"));
+    std::fs::create_dir(&remaining).expect("temp sibling directory");
+    let old = settings.load().expect("settings").navigation;
+    let mut off = old.clone();
+    off.folder_suggestions = Some(false);
+    ws.apply_suggestion_settings(&old, &off).expect("disable");
+    assert_eq!(ws.suggestion_pending_deletion(), Some(vec![remaining]));
+}
+
 fn seed_store(path: &Path, epoch: u64, records: Vec<VisitRecord>) {
     let mut snapshot = StoreSnapshot {
         instance: "api-seed".to_owned(),

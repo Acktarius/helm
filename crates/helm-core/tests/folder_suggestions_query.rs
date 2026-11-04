@@ -314,9 +314,13 @@ fn query_empty_all_orders_favorites_then_suggested_then_unseen_recents() {
             .collect::<Vec<_>>(),
         ["fav-a", "fav-b", "fav-c"]
     );
+    // folder-navigation: a favorite target "appears only as the favorite" and
+    // Suggested results "never ... relabel favorites", so a learned favorite
+    // keeps its row without the Suggested flag (coordinator ruling, group 9
+    // native check; the merged-result badge is for suggested recents).
     assert!(
-        suggested_flag(by_path("/fava")),
-        "a favorite keeps its row and gains the badge"
+        !suggested_flag(by_path("/fava")),
+        "a favorite keeps its row and is never relabeled as a suggestion"
     );
     assert!(!suggested_flag(by_path("/favb")));
     assert!(by_path("/s1").recent && suggested_flag(by_path("/s1")));
@@ -929,5 +933,33 @@ fn review_quick_menu_never_suggests_a_favorite_past_the_cap() {
     assert!(
         suggested.is_empty(),
         "a favorite target is never a Suggested row, even past the 12-row cap: {suggested:?}"
+    );
+}
+
+#[test]
+fn review_empty_all_flags_only_the_suggested_band() {
+    // Coordinator native check (group 9): in the empty All view a learned
+    // folder outside the Suggested band (the invoking folder, or rank 6+)
+    // is a Recent row; flagging it `suggested` drew it as a suggestion.
+    let built = section_fixture();
+    let page = built
+        .workspace
+        .folder_search(FolderSearchArgs::default())
+        .expect("empty All");
+    let flagged: Vec<String> = page
+        .rows
+        .iter()
+        .filter(|row| suggested_flag(row))
+        .map(|row| row.path.as_str().to_owned())
+        .collect();
+    let expected: Vec<String> = (1..=SECTION).map(|n| format!("/s{n}")).collect();
+    assert_eq!(
+        flagged, expected,
+        "only the Suggested band carries the flag"
+    );
+    let invoking = page.rows.iter().find(|row| row.path.as_str() == "/invoke");
+    assert!(
+        invoking.is_none_or(|row| !suggested_flag(row)),
+        "the invoking folder is never flagged as a suggestion"
     );
 }

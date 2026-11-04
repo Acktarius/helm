@@ -36,7 +36,7 @@
       "writes": "FolderSearchRow.suggested badge, FolderQuickMenuSection::Suggested rows, FolderOpenResult.offer_forget",
       "reads": "in-memory suggestion records",
       "uiConsumer": "Desktop Favorites & folders picker, TUI FavoritesPicker, helm-cli workspace query",
-      "evidence": "crates/helm-core/tests/folder_suggestions_query.rs (tasks 5.1, 5.2 incl. byte-equality and review_ ordering tests), folder_suggestions_regressions.rs (task 1.2 green); group-05 APPROVED round 2; pending — 9.2 desktop, 10.1 TUI"
+      "evidence": "crates/helm-core/tests/folder_suggestions_query.rs (5.1, 5.2, band-only flag fix); desktop HotlistOverlay.suggestions.dom.test.ts (9.2, 9.3); native-final results.json 31/31 (desktop picker after restart); pending — 10.1 TUI"
     },
     {
       "capability": "folder-suggestions: Forget / Never suggest / Clear all / settings transition (delete on off, purge on new exclusions)",
@@ -45,7 +45,7 @@
       "writes": "folder-suggestions.toml (epoch++), deletion of file/backup/temp siblings, settings.toml suggestion_exclusions",
       "reads": "folder-suggestions.toml, settings.toml",
       "uiConsumer": "Desktop picker row menu and Settings, TUI row actions and Settings, helm-cli",
-      "evidence": "crates/helm-core/tests/folder_suggestions_api.rs (api_, fix_, atomic_), folder_suggestions_settings.rs (settings_, fix_), folder_suggestions_writes.rs (maintain_); group-06 approved by coordinator after round 2; pending — 8.2, 9.3, 9.4, 10.1"
+      "evidence": "crates/helm-core/tests/folder_suggestions_api.rs (api_, fix_, atomic_), folder_suggestions_settings.rs (settings_, fix_), folder_suggestions_writes.rs (maintain_); group-06 approved by coordinator after round 2; apps/helm-cli/tests/folder_suggestions_product.rs (8.2); desktop SuggestionSettingsGroup.dom.test.ts (9.4) and native-final 31/31 (9.3/9.4 disk effects); pending — 10.1 TUI"
     },
     {
       "capability": "folder-suggestions: measurement gate (pre-registered record, scripted corpus, replay evaluator, default tie) and opt-in trace",

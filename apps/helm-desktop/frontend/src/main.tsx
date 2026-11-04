@@ -5586,6 +5586,10 @@ function App(props: AppProps) {
           initialAdd={hotlistAdd()}
           initialMode={hotlistMode()}
           onLocations={(pane) => void driveMenuFor(pane).catch(error => setMessage(String(error)))}
+          onSuggestionSettings={() => {
+            setSettingsEntrySection("general");
+            setSettingsOpen(true);
+          }}
           onConfirm={(transferPane) => {
             setHotlistOpen(false);
             setHotlistFeedback(undefined);
