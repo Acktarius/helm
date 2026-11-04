@@ -97,11 +97,11 @@
 
 ## 10. Update the TUI consumer
 
-- [ ] 10.1 Resolve and attach the store in `helm-tui` with non-fatal diagnostics. Render Suggested in order 9's picker with the row actions and hints, and add the Settings rows through the shared paths. Verify with TUI unit and cell snapshots, and with a PTY loop in which a restart shows Suggested, Forget changes the file, and a corrupt store keeps browsing.
+- [x] 10.1 Resolve and attach the store in `helm-tui` with non-fatal diagnostics. Render Suggested in order 9's picker with the row actions and hints, and add the Settings rows through the shared paths. Verify with TUI unit and cell snapshots, and with a PTY loop in which a restart shows Suggested, Forget changes the file, and a corrupt store keeps browsing.
 
 ## 11. Update docs, examples and help
 
-- [ ] 11.1 Add the user-guide privacy section, the running-helm CLI, flag and environment-variable reference, the TC migration note, the `settings.toml.example` and `folder-suggestions.toml.example` defaults, and the FAVORITES.md F5 status. Update Keyboard Help and palette discoverability for the unbound commands. Verify with an example-parse test, a docs link check, and a keymap audit showing no new chord or conflict.
+- [x] 11.1 Add the user-guide privacy section, the running-helm CLI, flag and environment-variable reference, the TC migration note, the `settings.toml.example` and `folder-suggestions.toml.example` defaults, and the FAVORITES.md F5 status. Update Keyboard Help and palette discoverability for the unbound commands. Verify with an example-parse test, a docs link check, and a keymap audit showing no new chord or conflict.
 
 ## 12. Verify, measure and finish
 

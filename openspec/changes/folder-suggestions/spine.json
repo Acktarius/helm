@@ -18,7 +18,7 @@
       "writes": "in-memory suggestion records and pending deltas",
       "reads": "DriveCache::read_cached snapshot (kind, media), SuggestionRoots computed at attach, compiled ExclusionMatcher",
       "uiConsumer": "N/A (feeds the store)",
-      "evidence": "crates/helm-core/tests/folder_suggestions_visits.rs (tasks 4.1, 4.2: exclusion classes, zero-I/O counting probes); pending — 8.2"
+      "evidence": "crates/helm-core/tests/folder_suggestions_visits.rs (tasks 4.1, 4.2: exclusion classes, zero-I/O counting probes); pending — 8.2; frontends hydrate the drive cache at open (CLI synchronously, desktop drive bar, TUI on a background thread: suggestions_tui_startup_hydrates_the_drive_cache_off_the_ui_thread), proven end to end by the TUI PTY loop"
     },
     {
       "capability": "platform-drives: removable-media classification cached on drive entries",
@@ -36,7 +36,7 @@
       "writes": "FolderSearchRow.suggested badge, FolderQuickMenuSection::Suggested rows, FolderOpenResult.offer_forget",
       "reads": "in-memory suggestion records",
       "uiConsumer": "Desktop Favorites & folders picker, TUI FavoritesPicker, helm-cli workspace query",
-      "evidence": "crates/helm-core/tests/folder_suggestions_query.rs (5.1, 5.2, band-only flag fix); desktop HotlistOverlay.suggestions.dom.test.ts (9.2, 9.3); native-final results.json 31/31 (desktop picker after restart); pending — 10.1 TUI"
+      "evidence": "crates/helm-core/tests/folder_suggestions_query.rs (5.1, 5.2, band-only flag fix); desktop HotlistOverlay.suggestions.dom.test.ts (9.2, 9.3); native-final results.json 31/31 (desktop picker after restart); pending — 10.1 TUI; TUI 10.1: apps/helm-tui/src/suggestions_tui_tests.rs (suggestions_tui_*) and the Linux PTY loop design/workspace-refresh/evidence/folder-suggestions/tui-pty/result.json"
     },
     {
       "capability": "folder-suggestions: Forget / Never suggest / Clear all / settings transition (delete on off, purge on new exclusions)",
@@ -45,7 +45,7 @@
       "writes": "folder-suggestions.toml (epoch++), deletion of file/backup/temp siblings, settings.toml suggestion_exclusions",
       "reads": "folder-suggestions.toml, settings.toml",
       "uiConsumer": "Desktop picker row menu and Settings, TUI row actions and Settings, helm-cli",
-      "evidence": "crates/helm-core/tests/folder_suggestions_api.rs (api_, fix_, atomic_), folder_suggestions_settings.rs (settings_, fix_), folder_suggestions_writes.rs (maintain_); group-06 approved by coordinator after round 2; apps/helm-cli/tests/folder_suggestions_product.rs (8.2); desktop SuggestionSettingsGroup.dom.test.ts (9.4) and native-final 31/31 (9.3/9.4 disk effects); pending — 10.1 TUI"
+      "evidence": "crates/helm-core/tests/folder_suggestions_api.rs (api_, fix_, atomic_), folder_suggestions_settings.rs (settings_, fix_), folder_suggestions_writes.rs (maintain_); group-06 approved by coordinator after round 2; apps/helm-cli/tests/folder_suggestions_product.rs (8.2); desktop SuggestionSettingsGroup.dom.test.ts (9.4) and native-final 31/31 (9.3/9.4 disk effects); pending — 10.1 TUI; TUI 10.1: apps/helm-tui/src/suggestions_tui_tests.rs (suggestions_tui_*) and the Linux PTY loop design/workspace-refresh/evidence/folder-suggestions/tui-pty/result.json"
     },
     {
       "capability": "folder-suggestions: measurement gate (pre-registered record, scripted corpus, replay evaluator, default tie) and opt-in trace",

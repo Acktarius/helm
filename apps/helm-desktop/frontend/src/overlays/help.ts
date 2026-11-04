@@ -225,7 +225,8 @@ function searchTokens(query: string): string[] {
 }
 
 function searchableFields(command: CommandInfo, visible: string): string[] {
-  return [command.title, command.id, command.category, visible, ...command.bindings, ...favoriteBindings(command).map(bindingDescription)].map(
+  // The description carries the words a command is found under (command-registry spec).
+  return [command.title, command.id, command.category, command.description ?? "", visible, ...command.bindings, ...favoriteBindings(command).map(bindingDescription)].map(
     (field) => normalizeChordSpacing(field).toLocaleLowerCase(),
   );
 }

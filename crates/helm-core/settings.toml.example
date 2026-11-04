@@ -3,14 +3,17 @@ version = 1
 # Recent folders live only in this process; disabling also clears them.
 # Suggestions are effective only when record_recent_folders and
 # folder_suggestions are both true. Leave folder_suggestions unset to follow
-# the compiled default (false until the gate passes). An explicit false stays
-# false if that default later changes.
+# the compiled default: false, because the recorded measurement gate failed
+# (H = 7 days). Suggestions ship opt-in; no default-on follow-up is planned.
+# An explicit false stays false if that default ever changes.
 [navigation]
 record_recent_folders = true
 # folder_suggestions = false
 suggest_network_folders = false
 suggest_removable_folders = false
 suggestion_exclusions = []
+# At most 64 patterns, each at most 512 UTF-8 bytes. A match excludes the folder
+# and all descendants. Examples: ['~/Private', '**/secrets', '~/work/client-*'].
 
 [ui]
 theme = "system"

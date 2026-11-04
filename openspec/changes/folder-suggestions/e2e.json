@@ -19,6 +19,12 @@
       "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c 'node openspec/changes/folder-suggestions/acceptance/suggestions-native.mjs --bin target/release/helm-desktop.exe --out design/workspace-refresh/evidence/folder-suggestions/native-e2e'",
       "expect": "\\n(\\d+)/\\1 passed",
       "timeoutMs": 1500000
+    },
+    {
+      "name": "TUI Linux PTY loop (WSL Ubuntu): the real helm-tui binary learns from real visits, Suggested band after restart in rank order, Shift+F10 Forget changes the store file and Enter stays inert, corrupt store recovered with backup and browsing continues",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c 'MSYS_NO_PATHCONV=1 wsl.exe -e bash /mnt/s/Projects/helm/openspec/changes/folder-suggestions/acceptance/suggestions-tui-wsl.sh'",
+      "expect": "FOLDER_SUGGESTIONS_TUI_ACCEPTANCE_OK",
+      "timeoutMs": 1800000
     }
   ]
 }

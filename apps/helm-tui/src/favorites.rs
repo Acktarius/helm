@@ -211,8 +211,7 @@ pub(crate) fn source_label(source: FolderSearchSource) -> &'static str {
         FolderSearchSource::Favorites => "Favorites",
         FolderSearchSource::Recent => "Recent",
         FolderSearchSource::OpenTabs => "Open",
-        // No suggestion styling. A Suggested row is an ordinary folder.
-        FolderSearchSource::Suggested => "Folder",
+        FolderSearchSource::Suggested => "Suggested",
     }
 }
 
@@ -251,6 +250,14 @@ pub(crate) struct FavoritesPicker {
     detail_scroll: usize,
     detail_view: std::cell::Cell<(usize, usize)>,
     accepted_child: Option<helm_api::ResolvedFolderDestination>,
+    suggestions_visible: bool,
+    /// Epoch, total and status of the last suggestions observation, so an
+    /// open picker notices when the published snapshot changes under it.
+    suggestions_seen: Option<(u64, u64, helm_api::FolderSuggestionsStatus)>,
+    selection_missing: bool,
+    suggestion_actions: bool,
+    forget_offer: Option<FolderSearchRow>,
+    suggestion_feedback: Option<StyledLine>,
 }
 
 impl FavoritesPicker {
@@ -274,6 +281,12 @@ impl FavoritesPicker {
             detail_scroll: 0,
             detail_view: std::cell::Cell::new((0, 0)),
             accepted_child: None,
+            suggestions_visible: false,
+            suggestions_seen: None,
+            selection_missing: false,
+            suggestion_actions: false,
+            forget_offer: None,
+            suggestion_feedback: None,
         }
     }
 
@@ -514,7 +527,7 @@ impl FavoritesPicker {
             .selected
             .as_ref()
             .is_some_and(|selected| entries.contains(selected));
-        if !kept {
+        if !kept && !self.selection_missing {
             self.selected = entries.into_iter().next();
             self.detail_scroll = 0;
         }
@@ -678,6 +691,9 @@ impl FavoritesPicker {
         self.accepted_child = None;
         self.completion = None;
         self.feedback = None;
+        self.selection_missing = false;
+        self.forget_offer = None;
+        self.suggestion_feedback = None;
     }
 
     pub(crate) fn pop_char(&mut self) {
@@ -685,11 +701,20 @@ impl FavoritesPicker {
         self.accepted_child = None;
         self.completion = None;
         self.feedback = None;
+        self.selection_missing = false;
+        self.forget_offer = None;
+        self.suggestion_feedback = None;
     }
 
     pub(crate) fn move_selection(&mut self, delta: isize) {
         let entries = self.entries();
         if entries.is_empty() {
+            return;
+        }
+        self.selection_missing = false;
+        self.forget_offer = None;
+        if self.selected.is_none() {
+            self.selected = entries.into_iter().next();
             return;
         }
         let current = self
@@ -711,15 +736,86 @@ impl FavoritesPicker {
     }
 
     pub(crate) fn cycle_source(&mut self) {
+        self.selection_missing = false;
+        self.forget_offer = None;
         self.source = match self.source {
             FolderSearchSource::All => FolderSearchSource::Favorites,
+            FolderSearchSource::Favorites if self.suggestions_visible => {
+                FolderSearchSource::Suggested
+            }
             FolderSearchSource::Favorites => FolderSearchSource::Recent,
             FolderSearchSource::Recent => FolderSearchSource::OpenTabs,
             FolderSearchSource::OpenTabs => FolderSearchSource::All,
-            // Not a chip. If a row arrives with this source, the next cycle
-            // returns to All rather than opening a Suggested filter.
-            FolderSearchSource::Suggested => FolderSearchSource::All,
+            FolderSearchSource::Suggested => FolderSearchSource::Recent,
         };
+    }
+
+    /// Cached only at picker open and after mutations; never read from disk here.
+    /// True when `window` differs from the last observation applied.
+    pub(crate) fn suggestions_changed(&self, window: &helm_api::FolderSuggestionsWindow) -> bool {
+        self.suggestions_seen
+            .as_ref()
+            .is_none_or(|(epoch, total, status)| {
+                *epoch != window.epoch || *total != window.total || *status != window.status
+            })
+    }
+
+    pub(crate) fn apply_suggestions_status(&mut self, window: &helm_api::FolderSuggestionsWindow) {
+        self.suggestions_seen = Some((window.epoch, window.total, window.status.clone()));
+        self.suggestions_visible = window.total > 0
+            && matches!(
+                window.status,
+                helm_api::FolderSuggestionsStatus::Enabled {}
+                    | helm_api::FolderSuggestionsStatus::RecoveredFromCorruption { .. }
+            );
+        if !self.suggestions_visible && self.source == FolderSearchSource::Suggested {
+            self.source = FolderSearchSource::All;
+            self.clear_suggestion_selection();
+        }
+    }
+
+    pub(crate) fn suggestion_row(&self) -> Option<&FolderSearchRow> {
+        self.selected_row().filter(|row| is_suggestion(row))
+    }
+
+    pub(crate) fn suggestion_actions(&self) -> bool {
+        self.suggestion_actions
+    }
+
+    pub(crate) fn ask_suggestion_actions(&mut self, open: bool) {
+        self.suggestion_actions = open && self.suggestion_row().is_some();
+    }
+
+    pub(crate) fn store_revision(&self) -> Option<&str> {
+        self.window
+            .as_ref()
+            .map(|window| window.store_revision.as_str())
+    }
+
+    pub(crate) fn forget_offer(&self) -> Option<&FolderSearchRow> {
+        self.forget_offer.as_ref()
+    }
+
+    pub(crate) fn offer_forget(&mut self) {
+        self.forget_offer = self.suggestion_row().cloned();
+    }
+
+    pub(crate) fn suggestion_notice(&mut self, text: String, failed: bool) {
+        self.suggestion_feedback = Some(styled(
+            text,
+            if failed {
+                LineKind::Failure
+            } else {
+                LineKind::Plain
+            },
+        ));
+    }
+
+    pub(crate) fn clear_suggestion_selection(&mut self) {
+        self.selected = None;
+        self.selection_missing = true;
+        self.suggestion_actions = false;
+        self.forget_offer = None;
     }
 
     pub(crate) fn quick_favorite_id(&self, slot: u8) -> Option<String> {
@@ -819,12 +915,8 @@ impl FavoritesPicker {
                 | Selected::AliasCompletion(_)
                 | Selected::Child(_),
             ) => None,
-            Some(Selected::Row(id)) => window
-                .rows
-                .iter()
-                .find(|row| &row.id == id)
-                .or_else(|| window.rows.first()),
-            None => window.rows.first(),
+            Some(Selected::Row(id)) => window.rows.iter().find(|row| &row.id == id),
+            None => None,
         }
     }
 
@@ -891,6 +983,9 @@ impl FavoritesPicker {
             return vec!["Esc".into()];
         };
         let mut hints = Vec::new();
+        if self.suggestion_row().is_some() {
+            hints.push("Shift+F10 Suggestion actions".into());
+        }
         if let Some(key) = &keys.copy_here {
             hints.push(format!("{key} Copy here"));
         }
@@ -1041,7 +1136,23 @@ impl FavoritesPicker {
                 blocks.push(block);
             }
         }
+        let show_band = self.query.trim().is_empty()
+            && self.source == FolderSearchSource::All
+            && window.rows.iter().any(is_suggestion);
+        let mut in_band = false;
+        let mut recent_header = false;
         for row in &window.rows {
+            if show_band && is_suggestion(row) && !in_band {
+                blocks.push(Block::single(
+                    false,
+                    styled("Suggested · learned on this device", LineKind::Muted),
+                ));
+                in_band = true;
+            } else if in_band && !recent_header && row.favorite_id.is_none() && !is_suggestion(row)
+            {
+                blocks.push(Block::single(false, styled("Recent", LineKind::Muted)));
+                recent_header = true;
+            }
             let selected = self.selected == Some(Selected::Row(row.id.clone()));
             let path = if selected {
                 format!(" {}", row.path.as_str())
@@ -1051,7 +1162,16 @@ impl FavoritesPicker {
             blocks.push(Block::single(
                 selected,
                 styled(
-                    format!("Id:{} {}{path}", row.id, row.name),
+                    format!(
+                        "Id:{} {}{}{path}",
+                        row.id,
+                        row.name,
+                        if is_suggestion(row) {
+                            "  Suggested"
+                        } else {
+                            ""
+                        }
+                    ),
                     if selected {
                         LineKind::Selected
                     } else {
@@ -1200,6 +1320,28 @@ impl FavoritesPicker {
                     .map(|part| styled(part, LineKind::Warning)),
             );
         }
+        if self.suggestion_actions {
+            if let Some(row) = self.suggestion_row() {
+                lines.extend(
+                    presentation::wrap(
+                        &format!(
+                    "Suggested: {} — f Forget · n Never suggest · a Add to favorites · Esc Cancel",
+                    row.name,
+                ),
+                        cells,
+                    )
+                    .into_iter()
+                    .map(|text| styled(text, LineKind::Warning)),
+                );
+            }
+        }
+        if let Some(notice) = &self.suggestion_feedback {
+            lines.extend(
+                presentation::wrap(&notice.text, cells)
+                    .into_iter()
+                    .map(|text| styled(text, notice.kind)),
+            );
+        }
         let feedback = self
             .feedback
             .as_ref()
@@ -1237,6 +1379,10 @@ impl FavoritesPicker {
         lines.truncate(height);
         lines
     }
+}
+
+fn is_suggestion(row: &FolderSearchRow) -> bool {
+    row.suggested && row.favorite_id.is_none()
 }
 
 pub(crate) fn alias_expectation(

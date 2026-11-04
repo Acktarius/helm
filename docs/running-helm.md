@@ -584,10 +584,10 @@ executable path/name and is not shell-parsed,
 | `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). **Not yet exposed by `helm-cli settings set`/`settings`** — set it through the desktop Config UI's General section, or by editing `settings.toml` directly |
 | `find.record_recent_searches` | `true` \| `false` | `false` | Record each successful `find.start` in the recent-searches history (≤ 10, newest first — "Recent searches" under Find files). Off by default because criteria can hold private content text; setting it to `false` clears the history first (pass `settings --saved-searches-store PATH` when the saved searches are not at the default path) |
 | `navigation.record_recent_folders` | `true` \| `false` | `true` | Record at most 200 successful explicit folder visits in this workspace session. Disabling clears recents; favorites and per-tab navigation history are unchanged. Also turns folder suggestions off and deletes their file |
-| `navigation.folder_suggestions` | `true` \| `false`, or omit the key | compiled default (`false` until the suggestions gate passes) | Learn folders into `folder-suggestions.toml`. Omitted means the compiled default, so a later default change applies. An explicit `false` stays false. Effective only when `record_recent_folders` is also true; turning either off deletes the suggestions file |
+| `navigation.folder_suggestions` | `true` \| `false`, or omit the key | compiled default `false` (measurement gate failed; opt-in) | Learn folders into `folder-suggestions.toml`. Omitted means the compiled default; an explicit `false` stays false if the default ever changes. Effective only when `record_recent_folders` is also true; turning either off deletes the suggestions file, its backup and temporary siblings |
 | `navigation.suggest_network_folders` | `true` \| `false` | `false` | Offer suggestions for folders on network volumes. Read from memory on each visit |
 | `navigation.suggest_removable_folders` | `true` \| `false` | `false` | Offer suggestions for folders on removable volumes. Read from memory on each visit |
-| `navigation.suggestion_exclusions` | JSON array of patterns, at most 64, each at most 512 bytes | `[]` | Skip and purge matching learned folders. `helm-cli settings set` takes the list as a JSON array, for example `["/secret/**","**/tmp"]` |
+| `navigation.suggestion_exclusions` | JSON array of patterns, at most 64, each at most 512 UTF-8 bytes | `[]` | Skip and purge matching learned folders and their descendants. `helm-cli settings set` takes the list as a JSON array, for example `["/secret/**","**/tmp"]`; see [pattern syntax](user-guide.md#suggested-folders) |
 
 ```bash
 helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63
@@ -935,14 +935,31 @@ destination and interpretation. A refusal returns no job.
 
 ### Durable folder suggestions
 
-Suggestions are opt-in while the measurement gate keeps their compiled default
-off. They also require `navigation.record_recent_folders = true`.
+Suggestions are opt-in: the measurement gate failed, so their compiled default
+is `false`. The selected half-life is **H = 7 days**; there is no default-on
+follow-up. They also require `navigation.record_recent_folders = true`. See the
+[privacy guide](user-guide.md#suggested-folders) and
+[gate evidence](../design/workspace-refresh/evidence/folder-suggestions/README.md).
+
+Grammar (square brackets mean optional arguments):
+
+```text
+helm-cli suggestions list [--store PATH] [--settings-store PATH] [--offset N] [--len N] [--today YYYY-MM-DD]
+helm-cli suggestions forget <PATH> [--exclude] [--store PATH] [--settings-store PATH]
+helm-cli suggestions clear [--store PATH] [--settings-store PATH]
+helm-cli suggestions evaluate [--scenarios builtin|DIR] [--trace FILE] [--half-life D] [--json]
+helm-cli settings [--store PATH] [--suggestions-store PATH] set <FIELD> <VALUE>
+helm-cli workspace <ROOT> [--settings-store PATH] [--suggestions-store PATH] [--today YYYY-MM-DD]
+```
+
+`--today` is available only in `dev-fixtures` builds. Examples:
 
 ```sh
 helm-cli settings --store settings.toml --suggestions-store folder-suggestions.toml set navigation.folder_suggestions true
 helm-cli suggestions list --store folder-suggestions.toml --settings-store settings.toml --offset 0 --len 50
 helm-cli suggestions forget /absolute/folder --exclude --store folder-suggestions.toml --settings-store settings.toml
 helm-cli suggestions clear --store folder-suggestions.toml --settings-store settings.toml
+helm-cli suggestions evaluate --scenarios builtin --half-life 7 --json
 ```
 
 `list` prints one JSON line per ranked suggestion (`type: "suggestion"`, `path`,
@@ -956,7 +973,7 @@ the typed reason, including `SuggestionsLockBusy`, `SuggestionsInvalidPath`, and
 `SuggestionsExclusionLimit`. Paths are absolute local OS paths; Forget also
 accepts folders that no longer exist. `--exclude` saves a Never suggest pattern.
 
-All three commands accept `--settings-store`; omission uses the same platform
+`list`, `forget` and `clear` accept `--settings-store`; omission uses the same platform
 `settings.toml` as `settings --store` does when its flag is omitted. Suggestion
 paths resolve in this order: an explicit `--store` / `--suggestions-store`,
 `HELM_FOLDER_SUGGESTIONS_FILE` (a complete file path), then
@@ -969,18 +986,50 @@ and retrying a failed purge on the next write, including after a process restart
 Settings output includes `SuggestionSettingsUpdated`, with a
 pending purge or remaining deletion paths when the side effect cannot finish.
 
+`evaluate` reads a directory of scenario JSONL files (`--scenarios DIR`), the
+seeded built-in corpus (`--scenarios builtin`, requires `dev-fixtures`), or a
+private local trace (`--trace FILE`). With only `--trace`, it evaluates only the
+trace; with neither input flag it uses the built-in corpus. To inspect a trace:
+
+```sh
+helm-cli suggestions evaluate --trace /private/suggestions-trace.jsonl --half-life 7 --json
+```
+
+`--half-life D` takes a positive whole number of days and defaults to the
+registered value, 7. `--json` emits aggregate JSON; without it the report is
+human-readable. Neither report includes folder paths. Verdicts, including
+`fail` and an insufficient trace, exit zero; invalid input and I/O failures exit
+non-zero. A trace needs 14 distinct days and 300 qualifying jump tasks for a
+conclusive trace verdict. A passing trace cannot overturn this change's scripted
+failure. `evaluate` accepts no store flags and does not modify learned folders.
+
 `workspace --suggestions-store PATH` attaches the same core store, settings-backed
 probe, privacy roots, and opt-in `HELM_SUGGESTIONS_TRACE` path as other frontends.
 If the initial load fails because of a busy lock or I/O error, the workspace
 prints the typed reason and store path and continues browsing. Suggestions stay
 inactive (`NotAttached`) for that process, without recording or writing; the next
-start retries attachment. The core helper is also the startup entry point for
-the planned desktop and TUI wiring.
+start retries attachment. Desktop and TUI use the same core startup helper.
 The drive snapshot is hydrated at open; visits and queries use cached data.
 `query folder-suggestions [offset] [len]` prints a `folder-suggestions: <json>`
 observation. EOF and `quit` explicitly flush pending visits. Dev-fixture builds
 also accept `workspace --today YYYY-MM-DD` and `suggestions list --today YYYY-MM-DD`
 to control UTC dates; production builds without `dev-fixtures` reject that flag.
+
+Suggestion store flags are complete file paths: `suggestions list|forget|clear`
+use `--store`; `settings` and `workspace` use `--suggestions-store`. Relative paths
+resolve from the process working directory. Choose the same store when changing
+settings as when browsing, so deletion and exclusion purges affect that store.
+
+#### Suggestion environment variables
+
+These variables are read by the CLI, desktop and TUI. The
+[desktop example](../apps/helm-desktop/.env.example) and
+[terminal example](../apps/helm-tui/.env.example) document the same contract.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HELM_FOLDER_SUGGESTIONS_FILE` | `<data-dir>/folder-suggestions.toml` | Non-empty value replaces the complete file path; explicit CLI store flags take precedence. Relative paths use the process working directory. A missing file starts empty. Disabling suggestions deletes this exact file, its `.corrupt.toml` backup and temporary siblings, never directories |
+| `HELM_SUGGESTIONS_TRACE` | unset (off) | Opt-in local JSONL trace path, read once at startup. Records eligible visits only while suggestions are enabled; stops at 200,000 lines or 64 MiB. **Contains folder paths: never commit or share.** Unset to stop tracing; delete the separate trace file yourself when finished |
 
 ### Favorite places: pairs, presets, group tabs and Undo open
 

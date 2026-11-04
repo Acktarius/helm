@@ -42,6 +42,7 @@ pub struct ShellState {
     /// loaded. Non-fatal: panes remain available and the broken store stays
     /// detached so a later add cannot claim persistence.
     hotlist_error: Option<helm_core::CoreError>,
+    suggestions_error: Option<crate::suggestions_file::SuggestionsStartupDiagnostic>,
     known_hosts_path: Option<PathBuf>,
     fake_credentials: Option<Arc<helm_platform::credentials::FakeCredentialStore>>,
 }
@@ -117,6 +118,10 @@ impl ShellState {
             Ok(store) => workspace.attach_hotlist_store(store).err(),
             Err(error) => Some(error.into()),
         };
+        let suggestions_error = crate::suggestions_file::attach_suggestions_store(
+            &mut workspace,
+            settings_store.clone(),
+        );
         // Attaching reads nothing: a malformed or newer saved-searches file
         // is reported by the operation that uses it. Without a resolvable
         // data dir no store is attached and every saved-search operation is
@@ -177,10 +182,24 @@ impl ShellState {
             Some(joined)
         };
 
+        let registry = build_registry().map_err(|err| ShellError::Startup(err.to_string()))?;
+        let suggestions_error = suggestions_error.or_else(|| {
+            match helm_core::handle_query(
+                Some(&mut workspace),
+                &registry,
+                &composed.keymap,
+                helm_api::Query::FolderSuggestions { offset: 0, len: 0 },
+            ) {
+                Ok(helm_api::QueryResult::FolderSuggestions(window)) => {
+                    crate::suggestions_file::status_diagnostic(window.status)
+                }
+                _ => None,
+            }
+        });
         Ok(Self {
             inner: Mutex::new(Inner {
                 workspace,
-                registry: build_registry().map_err(|err| ShellError::Startup(err.to_string()))?,
+                registry,
                 keymap: composed.keymap,
             }),
             queue_dir,
@@ -189,6 +208,7 @@ impl ShellState {
             settings_error,
             connections_error,
             hotlist_error,
+            suggestions_error,
             known_hosts_path,
             fake_credentials,
         })
@@ -229,6 +249,12 @@ impl ShellState {
     /// and therefore represents an empty hotlist.
     pub fn hotlist_error(&self) -> Option<&helm_core::CoreError> {
         self.hotlist_error.as_ref()
+    }
+
+    pub fn suggestions_error(
+        &self,
+    ) -> Option<&crate::suggestions_file::SuggestionsStartupDiagnostic> {
+        self.suggestions_error.as_ref()
     }
 
     pub fn known_hosts_path(&self) -> Option<&Path> {

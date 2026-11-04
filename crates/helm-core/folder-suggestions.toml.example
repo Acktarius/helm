@@ -1,4 +1,6 @@
 # Helm folder suggestions. This file is not hotlist.toml.
+# Learning is off by default; opt in with navigation.folder_suggestions.
+# The recorded gate failed; the selected visit-count half-life is 7 days.
 #
 # `path` is the favorites local identity: a `local` target whose segments are
 # `text` or `native`, serialized the same way favorites stores a local folder.

@@ -337,16 +337,17 @@ folder.
    never starts an operation without the usual pre-flight confirmation. 8b's
    folder query therefore supports a **pick-only** mode that returns a typed
    destination without navigating (recorded in 8b).
-4. **Learned suggestions are on by default for local folders, with guardrails.**
-   Opt-in would leave the feature effectively unused, and the data is no more
-   sensitive than shell history or Explorer's recent folders. Guardrails: folders
-   only, never files; a visit count and last-visit day, not a visit log; about
+4. **Learned suggestions have a measurement-gated default, with guardrails.**
+   The original default-on intent was conditional on beating plain recency.
+   Guardrails: folders only, never files; a visit count and last-visit day,
+   not a visit log; about
    500 entries with decay-based pruning; removable, network and temp locations
    excluded by default plus user exclusions; its own file, never exported,
    shared or imported with favorites; Clear all and per-entry Forget; turning it
    off deletes the file; shown as "Suggested" and never reorders saved
-   favorites. 8b keeps session-only recents. Durable suggestions ship only after
-   measurement shows they beat plain recency.
+   favorites. 8b keeps session-only recents. **Amendment, November 4:** the gate
+   failed, so F5 ships opt-in (default off), with H = 7 days and no default-on
+   follow-up. See the [measurement evidence](evidence/folder-suggestions/README.md).
 5. **Groups: one optional level.** Search finds favorites; groups help scanning
    and acting on a set. Search crosses groups and matches group names
    (`work src`); groups render as sections in the picker and quick menu; a group
@@ -365,7 +366,7 @@ core, CLI, desktop and TUI consumers together; each change names any further
 dependency. Suggested order is F1–F4, then F5–F9 as the earlier ones prove their
 value. F2 technical suites and the [formal four-step product loop](evidence/favorites-quick-access/execution-receipts/final-native-20261028T233404Z/e2e-results.json)
 are verified. Independent whole-session technical review is complete with no
-findings; the user accepted the visuals on 2026-10-30 and all 29 tasks are complete. F3 is implemented and verified: Windows desktop acceptance (15 of 15 native checks), the `helm-cli` product loops and the Linux PTY terminal loop pass; the Linux desktop lane was not run and macOS has no lane ([coverage](evidence/favorite-places/native-coverage.md)). The remaining rows retain their recorded scope.
+findings; the user accepted the visuals on 2026-10-30 and all 29 tasks are complete. F3 is implemented and verified: Windows desktop acceptance (15 of 15 native checks), the `helm-cli` product loops and the Linux PTY terminal loop pass; the Linux desktop lane was not run and macOS has no lane ([coverage](evidence/favorite-places/native-coverage.md)). F5 is implemented and verified, with H = 7 days. Its measurement gate failed, so it ships opt-in (default off); no default-on follow-up is planned ([evidence and verification limits](evidence/folder-suggestions/README.md)). The remaining rows retain their recorded scope.
 
 | Order | OpenSpec change | Outcome | Extra dependencies |
 | --- | --- | --- | --- |
@@ -373,7 +374,7 @@ findings; the user accepted the visuals on 2026-10-30 and all 29 tasks are compl
 | F2 | [favorites-quick-access](../../openspec/changes/archive/2026-10-30-favorites-quick-access/proposal.md) · [tasks](../../openspec/changes/archive/2026-10-30-favorites-quick-access/tasks.md) · [status](PLAN.md#favorites-quick-access-f2) | **Complete (29/29): technical suites/formal e2e verified, independent review with no findings, visuals accepted 2026-10-30.** Toolbar body keeps the picker; chevron opens the bounded saved-order menu; saved-folder star/label; stable-ID favorite shortcuts in the shared keymap. | — |
 | F3 | [favorite-places](../../openspec/changes/archive/2026-11-01-favorite-places/proposal.md) | **Archived 2026-11-01 ([ADR-0126](../../docs/adr/0126-favorites-store-writes-the-lowest-schema-version-its-contents-need.md), [ADR-0127](../../docs/adr/0127-place-activations-are-captured-two-phase-and-undoable.md)). Implemented and verified (Windows desktop, `helm-cli`, Linux PTY terminal; Linux desktop lane not run).** Entries that restore a left/right pair (Open, Open in current tabs, Open swapped), a group opened as tabs (at most 16), or per-entry view (sort, filter, hidden files, newest-file cursor); Undo open; `hotlist.toml` version 3 written only when a pair or preset exists. [Evidence](evidence/favorite-places/native-coverage.md) · [contract](evidence/favorite-places/contract-freeze.md) · [user guide](../../docs/user-guide.md#favorite-places-pairs-group-tabs-and-view-presets) | — |
 | F4 | [favorite-alias-paths](../../openspec/changes/archive/2026-11-02-favorite-alias-paths/proposal.md) — implemented, verified and archived | `@alias/sub/path` in Favorites & folders / Go to folder, Find roots, F5/F6 destinations, TUI and `helm-cli`; [scenario evidence](evidence/favorite-alias-paths/scenario-map.md) | F1 for the F5/F6 field |
-| F5 | [folder-suggestions](../../openspec/changes/folder-suggestions/proposal.md) | Durable, decayed visit ranking shown as Suggested, default on with the guardrails above | Measurement gate against recency |
+| F5 | [folder-suggestions](../../openspec/changes/folder-suggestions/proposal.md) — implemented and verified | Durable, decayed visit ranking shown as Suggested; **H = 7 days, gate failed, shipped opt-in (default off)**. No default-on follow-up. [Evidence](evidence/folder-suggestions/README.md) | Measurement gate against recency (recorded fail) |
 | F6 | [favorite-dynamic-targets](../../openspec/changes/favorite-dynamic-targets/proposal.md) | Targets resolved at open: date templates, known folders and environment variables, newest matching child, project root | F4 token grammar where shared |
 | F7 | [favorite-durable-identity](../../openspec/changes/favorite-durable-identity/proposal.md) | Favorites follow renamed or moved folders through file-system IDs; health from recorded outcomes, never probing | — |
 | F8 | [project-places](../../openspec/changes/project-places/proposal.md) | `.helm/places.toml` inside a folder contributes scoped, navigation-only entries while you work under it | — |

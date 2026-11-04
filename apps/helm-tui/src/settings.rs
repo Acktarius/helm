@@ -53,6 +53,8 @@ enum Focus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
     Normal,
+    Muted,
+    Warning,
     Selected,
     Error,
     SampleCursor,
@@ -77,6 +79,8 @@ pub(crate) enum SettingsAction {
     Close,
     Save,
     Retry,
+    AskClearSuggestions,
+    ClearSuggestions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +91,12 @@ enum FieldId {
     Capture,
     Command,
     Display,
+    Suggestions,
+    SuggestNetwork,
+    SuggestRemovable,
+    Exclusions,
+    Exclusion(usize),
+    ClearSuggestions,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -94,6 +104,10 @@ struct Edits {
     theme: Option<ThemeChoice>,
     preset: Option<KeymapPreset>,
     editor: Option<String>,
+    folder_suggestions: Option<bool>,
+    suggest_network_folders: Option<bool>,
+    suggest_removable_folders: Option<bool>,
+    suggestion_exclusions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +133,10 @@ pub(crate) struct SettingsScreen {
     save_error: Option<String>,
     saved: bool,
     io_failed: bool,
+    exclusion_draft: Option<String>,
+    clear_count: Option<u64>,
+    suggestion_status: Option<String>,
+    suggestions_diagnostic: Option<String>,
 }
 
 impl SettingsScreen {
@@ -146,10 +164,59 @@ impl SettingsScreen {
             save_error: None,
             saved: false,
             io_failed: false,
+            exclusion_draft: None,
+            clear_count: None,
+            suggestion_status: None,
+            suggestions_diagnostic: None,
         }
     }
 
     pub(crate) fn handle_key(&mut self, event: KeyEvent) -> SettingsAction {
+        if self.clear_count.is_some() {
+            return match event.code {
+                KeyCode::Char('y') => SettingsAction::ClearSuggestions,
+                KeyCode::Char('n') | KeyCode::Esc => {
+                    self.clear_count = None;
+                    SettingsAction::Stay
+                }
+                _ => SettingsAction::Stay,
+            };
+        }
+        if self.exclusion_draft.is_some() {
+            match event.code {
+                KeyCode::Esc => {
+                    self.exclusion_draft = None;
+                    self.edits.suggestion_exclusions = None;
+                }
+                KeyCode::Backspace => {
+                    self.exclusion_draft.as_mut().map(|draft| draft.pop());
+                }
+                KeyCode::Enter => {
+                    let draft = self.exclusion_draft.as_deref().unwrap_or_default().trim();
+                    if !draft.is_empty() {
+                        let mut patterns = self
+                            .loaded
+                            .as_ref()
+                            .map(|snapshot| snapshot.navigation.suggestion_exclusions.clone())
+                            .unwrap_or_default();
+                        patterns.push(draft.to_string());
+                        self.edits.suggestion_exclusions = Some(patterns);
+                        return SettingsAction::Save;
+                    }
+                }
+                KeyCode::Char(ch)
+                    if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
+                {
+                    if let Some(draft) = self.exclusion_draft.as_mut() {
+                        if draft.len() + ch.len_utf8() <= 4096 {
+                            draft.push(ch);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return SettingsAction::Stay;
+        }
         if event.code == KeyCode::Esc && matches!(self.capture, Capture::Armed | Capture::Held) {
             self.capture = Capture::Idle;
             self.captured = None;
@@ -172,7 +239,20 @@ impl SettingsScreen {
             KeyCode::Right => self.cycle_section(1),
             KeyCode::Up => self.move_focus(-1),
             KeyCode::Down => self.move_focus(1),
-            KeyCode::Enter => self.activate_field(),
+            KeyCode::Enter => return self.activate_field(),
+            KeyCode::Char('x') if matches!(self.focused_id(), Some(FieldId::Exclusion(_))) => {
+                if let Some(FieldId::Exclusion(index)) = self.focused_id() {
+                    if self.suggestions_on() {
+                        let Some(snapshot) = self.loaded.as_ref() else {
+                            return SettingsAction::Stay;
+                        };
+                        let mut patterns = snapshot.navigation.suggestion_exclusions.clone();
+                        patterns.remove(index);
+                        self.edits.suggestion_exclusions = Some(patterns);
+                        return SettingsAction::Save;
+                    }
+                }
+            }
             KeyCode::Backspace => self.backspace(),
             KeyCode::Char(ch) if event.modifiers.is_empty() => self.type_char(ch),
             _ => {}
@@ -261,7 +341,7 @@ impl SettingsScreen {
         SettingsAction::Stay
     }
 
-    fn activate_field(&mut self) {
+    fn activate_field(&mut self) -> SettingsAction {
         match self.focused_id() {
             Some(FieldId::Theme) => self.cycle_theme(),
             Some(FieldId::Preset) => self.cycle_preset(),
@@ -269,8 +349,60 @@ impl SettingsScreen {
                 self.capture = Capture::Armed;
                 self.saved = false;
             }
+            Some(FieldId::Suggestions) => {
+                if let Some(snapshot) = &self.loaded {
+                    if snapshot.navigation.record_recent_folders {
+                        self.edits.folder_suggestions =
+                            Some(!snapshot.navigation.folder_suggestions);
+                        return SettingsAction::Save;
+                    }
+                }
+            }
+            Some(FieldId::SuggestNetwork) if self.suggestions_on() => {
+                self.edits.suggest_network_folders = self
+                    .loaded
+                    .as_ref()
+                    .map(|snapshot| !snapshot.navigation.suggest_network_folders);
+                return SettingsAction::Save;
+            }
+            Some(FieldId::SuggestRemovable) if self.suggestions_on() => {
+                self.edits.suggest_removable_folders = self
+                    .loaded
+                    .as_ref()
+                    .map(|snapshot| !snapshot.navigation.suggest_removable_folders);
+                return SettingsAction::Save;
+            }
+            Some(FieldId::Exclusions) if self.suggestions_on() => {
+                self.exclusion_draft = Some(String::new());
+                self.save_error = None;
+            }
+            Some(FieldId::ClearSuggestions) if self.suggestions_on() => {
+                return SettingsAction::AskClearSuggestions
+            }
             _ => {}
         }
+        SettingsAction::Stay
+    }
+
+    fn suggestions_on(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|snapshot| {
+            snapshot.navigation.record_recent_folders && snapshot.navigation.folder_suggestions
+        })
+    }
+
+    pub(crate) fn ask_clear_suggestions(&mut self, count: u64) {
+        self.clear_count = Some(count);
+        self.suggestion_status = None;
+        self.save_error = None;
+    }
+
+    pub(crate) fn suggestion_status(&mut self, message: Option<String>) {
+        self.suggestion_status = message;
+        self.clear_count = None;
+    }
+
+    pub(crate) fn suggestions_diagnostic(&mut self, diagnostic: Option<String>) {
+        self.suggestions_diagnostic = diagnostic;
     }
 
     fn cycle_theme(&mut self) {
@@ -360,7 +492,24 @@ fn matches_query(field: &Field, query: &str) -> bool {
         return true;
     }
     let haystack = format!("{} {} {}", field.label, field.value, field.note).to_lowercase();
-    haystack.contains(&query.to_lowercase())
+    let query = query.to_lowercase();
+    haystack.contains(&query)
+        || (is_suggestion_field(field.id)
+            && ["suggestions", "frequent", "history", "exclude"]
+                .iter()
+                .any(|word| word.contains(&query)))
+}
+
+fn is_suggestion_field(id: FieldId) -> bool {
+    matches!(
+        id,
+        FieldId::Suggestions
+            | FieldId::SuggestNetwork
+            | FieldId::SuggestRemovable
+            | FieldId::Exclusions
+            | FieldId::Exclusion(_)
+            | FieldId::ClearSuggestions
+    )
 }
 
 fn appearance_fields(snapshot: &SettingsSnapshot, theme: Option<ThemeChoice>) -> Vec<Field> {
@@ -484,7 +633,14 @@ fn tools_fields(snapshot: &SettingsSnapshot, editor: Option<&str>) -> Vec<Field>
 }
 
 fn general_fields(snapshot: &SettingsSnapshot) -> Vec<Field> {
-    vec![
+    let navigation = &snapshot.navigation;
+    let enabled = navigation.record_recent_folders && navigation.folder_suggestions;
+    let note = if enabled {
+        ""
+    } else {
+        "(needs suggestions on)"
+    };
+    let mut fields = vec![
         Field {
             id: FieldId::Display,
             label: "Show hidden",
@@ -527,7 +683,50 @@ fn general_fields(snapshot: &SettingsSnapshot) -> Vec<Field> {
             value: on_off(snapshot.navigation.record_recent_folders),
             note: "",
         },
-    ]
+        Field {
+            id: FieldId::Suggestions,
+            label: "Suggest frequently used folders",
+            value: on_off(enabled),
+            note: if navigation.record_recent_folders {
+                ""
+            } else {
+                "(needs recent folders on)"
+            },
+        },
+        Field {
+            id: FieldId::SuggestNetwork,
+            label: "  Include network folders",
+            value: on_off(enabled && navigation.suggest_network_folders),
+            note,
+        },
+        Field {
+            id: FieldId::SuggestRemovable,
+            label: "  Include removable drives",
+            value: on_off(enabled && navigation.suggest_removable_folders),
+            note,
+        },
+        Field {
+            id: FieldId::Exclusions,
+            label: "  Excluded folders",
+            value: format!("({} of 64)", navigation.suggestion_exclusions.len()),
+            note,
+        },
+    ];
+    for (index, pattern) in navigation.suggestion_exclusions.iter().enumerate() {
+        fields.push(Field {
+            id: FieldId::Exclusion(index),
+            label: "    ",
+            value: pattern.clone(),
+            note: if enabled { "x Remove" } else { note },
+        });
+    }
+    fields.push(Field {
+        id: FieldId::ClearSuggestions,
+        label: "  Clear suggestions…",
+        value: String::new(),
+        note,
+    });
+    fields
 }
 
 fn on_off(value: bool) -> String {
@@ -627,7 +826,12 @@ fn field_line(field: &Field, selected: bool) -> String {
     } else {
         format!("  {}", field.note)
     };
-    format!("{marker} {}  {}{note}", field.label, field.value)
+    let gap = if field.id == FieldId::Exclusions {
+        " "
+    } else {
+        "  "
+    };
+    format!("{marker} {}{gap}{}{note}", field.label, field.value)
 }
 
 impl SettingsScreen {
@@ -652,8 +856,28 @@ impl SettingsScreen {
         }
     }
 
-    fn body(&self) -> Vec<Row> {
+    /// Body rows, and how many leading rows are notices (outcomes, prompts,
+    /// errors). Notices stay pinned while the fields below them scroll.
+    fn body(&self) -> (Vec<Row>, usize) {
         let mut rows = Vec::new();
+        if let Some(message) = &self.suggestion_status {
+            rows.push(Row {
+                text: message.clone(),
+                role: Role::Normal,
+            });
+        }
+        if let Some(count) = self.clear_count {
+            rows.push(Row {
+                text: format!("Clear {count} learned folders? y clears · n cancels"),
+                role: Role::Warning,
+            });
+        }
+        if let Some(draft) = &self.exclusion_draft {
+            rows.push(Row {
+                text: format!("Excluded folder pattern: {draft}_  Enter Add · Esc Cancel"),
+                role: Role::Warning,
+            });
+        }
         if let Some(error) = &self.save_error {
             rows.push(Row {
                 text: error.clone(),
@@ -692,6 +916,15 @@ impl SettingsScreen {
                 }
             }
         }
+        if self.section == Section::General {
+            if let Some(diagnostic) = &self.suggestions_diagnostic {
+                rows.push(Row {
+                    text: diagnostic.clone(),
+                    role: Role::Warning,
+                });
+            }
+        }
+        let notices = rows.len();
         let fields = self.filtered_fields();
         if fields.is_empty() && !self.query.is_empty() {
             rows.push(Row {
@@ -705,6 +938,8 @@ impl SettingsScreen {
                 text: field_line(field, selected),
                 role: if selected {
                     Role::Selected
+                } else if field.note.starts_with("(needs") {
+                    Role::Muted
                 } else {
                     Role::Normal
                 },
@@ -724,7 +959,7 @@ impl SettingsScreen {
                 role: Role::SamplePlain,
             });
         }
-        rows
+        (rows, notices)
     }
 
     pub(crate) fn open_from_help(&mut self, command_id: Option<String>) {
@@ -770,8 +1005,7 @@ impl SettingsScreen {
     }
 
     pub(crate) fn patch(&self) -> Option<Command> {
-        if self.edits.theme.is_none() && self.edits.preset.is_none() && self.edits.editor.is_none()
-        {
+        if !self.has_edits() {
             return None;
         }
         Some(Command::UpdateSettings {
@@ -797,10 +1031,10 @@ impl SettingsScreen {
             icon_size: None,
             record_recent_searches: None,
             record_recent_folders: None,
-            folder_suggestions: None,
-            suggest_network_folders: None,
-            suggest_removable_folders: None,
-            suggestion_exclusions: None,
+            folder_suggestions: self.edits.folder_suggestions,
+            suggest_network_folders: self.edits.suggest_network_folders,
+            suggest_removable_folders: self.edits.suggest_removable_folders,
+            suggestion_exclusions: self.edits.suggestion_exclusions.clone(),
         })
     }
 
@@ -827,6 +1061,8 @@ impl SettingsScreen {
         }
         self.loaded = Some(snapshot);
         self.edits = Edits::default();
+        self.exclusion_draft = None;
+        self.clamp_focus();
         self.save_error = None;
         self.io_failed = false;
         self.saved = true;
@@ -850,10 +1086,36 @@ impl SettingsScreen {
     }
 
     fn has_edits(&self) -> bool {
-        self.edits.theme.is_some() || self.edits.preset.is_some() || self.edits.editor.is_some()
+        self.edits.theme.is_some()
+            || self.edits.preset.is_some()
+            || self.edits.editor.is_some()
+            || self.edits.folder_suggestions.is_some()
+            || self.edits.suggest_network_folders.is_some()
+            || self.edits.suggest_removable_folders.is_some()
+            || self.edits.suggestion_exclusions.is_some()
     }
 
     fn edits_match(&self, snapshot: &SettingsSnapshot) -> bool {
+        if self
+            .edits
+            .folder_suggestions
+            .is_some_and(|value| value != snapshot.navigation.folder_suggestions)
+            || self
+                .edits
+                .suggest_network_folders
+                .is_some_and(|value| value != snapshot.navigation.suggest_network_folders)
+            || self
+                .edits
+                .suggest_removable_folders
+                .is_some_and(|value| value != snapshot.navigation.suggest_removable_folders)
+            || self
+                .edits
+                .suggestion_exclusions
+                .as_ref()
+                .is_some_and(|value| value != &snapshot.navigation.suggestion_exclusions)
+        {
+            return false;
+        }
         if self
             .edits
             .theme
@@ -905,7 +1167,20 @@ pub(crate) fn draw_settings(
     }
     let action_y = area.height - 1;
     let body_rows = usize::from(area.height.saturating_sub(3));
-    for (offset, row) in screen.body().into_iter().take(body_rows).enumerate() {
+    let (body, notices) = screen.body();
+    let pinned = notices.min(body_rows);
+    let field_rows = body_rows - pinned;
+    let selected = body
+        .iter()
+        .skip(notices)
+        .position(|row| row.role == Role::Selected)
+        .unwrap_or(0);
+    let start = notices + (selected + 1).saturating_sub(field_rows);
+    let shown = body
+        .iter()
+        .take(pinned)
+        .chain(body.iter().skip(start).take(field_rows));
+    for (offset, row) in shown.enumerate() {
         paint(
             frame,
             area,
@@ -920,6 +1195,8 @@ pub(crate) fn draw_settings(
 fn role_style(role: Role, theme: &TuiTheme) -> ratatui::style::Style {
     match role {
         Role::Normal => theme.primary,
+        Role::Muted => theme.muted,
+        Role::Warning => theme.warning,
         Role::Selected | Role::SampleCursor => theme.cursor,
         Role::SampleSelected => theme.selection,
         Role::SamplePlain => theme.primary,

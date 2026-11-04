@@ -371,10 +371,12 @@ fn query_matches(command: &CommandInfo, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
+    // The description carries the words a command is found under (command-registry spec).
     let haystack = format!(
-        "{} {} {:?} {}",
+        "{} {} {} {:?} {}",
         command.id,
         command.title,
+        command.description.as_deref().unwrap_or_default(),
         command.category,
         binding_text(command)
     )
@@ -573,4 +575,45 @@ fn paint(frame: &mut Frame, area: Rect, row: u16, text: &str, style: ratatui::st
         Paragraph::new(text).style(style),
         Rect::new(area.x, y, area.width, 1),
     );
+}
+
+#[cfg(test)]
+mod suggestions_help_tests {
+    // folder-suggestions (command-registry spec, finding F89): Keyboard Help
+    // finds the unbound suggestion commands under the words their catalog
+    // description carries.
+    use super::query_matches;
+    use helm_api::{Category, CommandInfo};
+
+    fn command(id: &str, title: &str, description: &str) -> CommandInfo {
+        CommandInfo {
+            id: id.into(),
+            title: title.into(),
+            description: Some(description.into()),
+            category: Category::Hotlist,
+            bindings: Vec::new(),
+            binding_details: Vec::new(),
+            args_schema: serde_json::json!({}),
+            binding_args_schema: None,
+            unavailable_reason: None,
+        }
+    }
+
+    #[test]
+    fn suggestions_help_finds_both_commands_under_every_required_word() {
+        let forget = command(
+            "folders.forget_suggestion",
+            "Forget Suggested Folder",
+            "Forget a suggested folder kept from frequent recent history.",
+        );
+        let clear = command(
+            "folders.clear_suggestions",
+            "Clear Folder Suggestions",
+            "Clear suggested folders from frequent recent history, the forget-all for suggestions.",
+        );
+        for word in ["suggested", "frequent", "recent", "history", "forget"] {
+            assert!(query_matches(&forget, word), "forget under {word}");
+            assert!(query_matches(&clear, word), "clear under {word}");
+        }
+    }
 }

@@ -141,7 +141,8 @@ focus to the entrance; **Tab** closes and continues the focus order. An outside
 press closes without clicking through. Menu keys do not run workspace commands.
 
 In the full picker, type a name, alias, group or part of a path. **All**, **Favorites**, **Recent**
-and **Open tabs** select the source. Arrow keys choose a result; its full path
+and **Open tabs** select the source; **Suggested** also appears when enabled and
+there are learned folders. Arrow keys choose a result; its full path
 appears below the list. **Enter**, a row click or **Open** opens in the captured
 pane. **Ctrl+Enter** opens a new tab, and **Alt+Enter** opens in the other pane
 while preserving source focus and marks. The Open menu also offers a new tab
@@ -294,6 +295,92 @@ in that record; macOS remains unverified.
 
 The window's own titlebar, minimise, maximise and close remain the ones your
 operating system draws. Helm does not paint its own.
+
+#### Suggested folders
+
+Suggested folders learn from local folders you successfully open. They are
+**off by default**: the measurement did not show that learned ranking beats
+plain recency by the required margin. To try them, turn on **Suggest frequently
+used folders** in **Settings → General → Navigation**, or set
+`navigation.folder_suggestions` to `true`. Recent-folder recording
+(`navigation.record_recent_folders`) must also stay on.
+
+With suggestions enabled, the empty **All** view shows up to five Suggested
+folders after favorites and before recents. **Suggested** lists all learned
+folders. Favorites keep their saved order and are never duplicated as
+suggestions. Suggestions are never exported, imported or synced, and are never
+stored with favorites.
+
+For each of at most 500 folders, Helm stores only its path, a fading visit count
+and its last-visit UTC date. The count has a seven-day half-life. There are no
+times of day, files or visit log in this store. Highlights, failed opens and
+cancelled navigation do not count as visits.
+
+The file is `folder-suggestions.toml` in Helm's data folder:
+
+| Platform | Default file |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\helm\folder-suggestions.toml` |
+| Linux | `$XDG_DATA_HOME/helm/folder-suggestions.toml`, or `~/.local/share/helm/folder-suggestions.toml` when unset |
+| macOS | `~/Library/Application Support/helm/folder-suggestions.toml` |
+
+`HELM_FOLDER_SUGGESTIONS_FILE` overrides the complete file path. Relative
+overrides resolve from the process working directory.
+
+Helm never learns temporary folders, recycle bin or trash folders, its own data
+folder, archive contents, remote or virtual locations, or folders whose volume
+it cannot identify. Network volumes and removable drives are excluded by
+default; **Include network folders** (`navigation.suggest_network_folders`) and
+**Include removable drives** (`navigation.suggest_removable_folders`) allow
+those filesystem folders. They do not enable remote connections or archives.
+
+Add your own exclusions in the same Settings group, or in
+`navigation.suggestion_exclusions`. A pattern excludes the matching folder
+**and everything below it**, and purges existing learned matches. Use an
+absolute path, a home path starting with `~`, or a pattern starting with `**`.
+`/` works everywhere; Windows also accepts `\`. Comparisons ignore case on
+Windows and macOS. The limit is 64 patterns, each at most 512 UTF-8 bytes.
+
+| Pattern | Excludes |
+| --- | --- |
+| `~/Private` | Private in your home folder and all its children; `~` means your home folder |
+| `~/work/client-*` | Folders whose names start with `client-` directly under `~/work`; `*` matches within one path segment |
+| `~/work/client-?/private` | The private folder under a client name with one character after `client-`; `?` matches one character |
+| `**/secrets` | Any folder named secrets, at any depth; `**` spans zero or more path segments |
+
+For example, the settings file can contain
+`suggestion_exclusions = ['~/Private', '**/secrets']` under `[navigation]`.
+
+Open a Suggested row's action menu with the pointer, **Menu** key or
+**Shift+F10**:
+
+- **Forget suggestion** removes that learned folder and its entry in this session's recents.
+  Opening it again can learn it again.
+- **Never suggest this folder** forgets it and saves an exclusion for that
+  folder and its children.
+- **Add to favorites** saves an explicit favorite; learned ranking never moves it.
+
+**Clear suggestions…** in Settings asks for confirmation and clears every
+learned folder, while leaving suggestions enabled so new visits can be learned. **Forget
+Suggested Folder** (`folders.forget_suggestion`) and **Clear Folder Suggestions**
+(`folders.clear_suggestions`) have no default shortcut. Find them in **Commands**
+or **Keyboard Help** by name. **Shift+Delete** keeps its permanent-file-delete
+meaning and never forgets a suggestion.
+
+Turning suggestions off, or turning off recent-folder recording, deletes the
+suggestions file, its corrupt backup and its temporary files. If deletion fails,
+Helm stops learning and reports the remaining paths; it retries deletion at the
+next start. Turning suggestions back on starts empty. Turn them off **before
+downgrading Helm**: older versions leave the suggestions file unused on disk.
+
+`HELM_SUGGESTIONS_TRACE` is a separate, opt-in developer measurement trace. Set
+it to a local JSONL file path before starting Helm only if you want to record
+eligible visits for measurement. **It contains folder paths: never commit or
+share it.** It stops at 200,000 lines or 64 MiB. Unset the variable to stop
+tracing and delete the trace yourself when finished; turning suggestions off
+deletes the suggestions store, not this separate trace. See the
+[CLI reference](running-helm.md#durable-folder-suggestions) and
+[measurement evidence](../design/workspace-refresh/evidence/folder-suggestions/README.md).
 
 ### Favorite places: pairs, group tabs and view presets
 
