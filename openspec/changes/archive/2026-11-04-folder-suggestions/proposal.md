@@ -48,3 +48,7 @@
 - A visit log. The opt-in measurement trace is a separate developer toggle, not product storage.
 - Changing 8b's session-recent accounting or its 200-entry list.
 - Specifying F2's quick menu layout.
+
+## Decision record
+
+This change is recorded as ADR-0130 (docs/adr/0130-learned-folders-live-in-a-separate-core-owned-decayed-store.md) and ADR-0131 (docs/adr/0131-a-learned-feature-default-is-bound-to-a-pre-registered-gate.md).
