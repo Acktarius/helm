@@ -159,6 +159,26 @@ Honor [`docs/tech-stack.md`](docs/tech-stack.md) and existing ADRs. Direction ch
 
 ## Tests
 
+### Keep the development host responsive
+
+On Windows, run builds, tests, and lint natively. Do not switch to WSL to bypass a
+slow, blocked, or failing native command. Use WSL only when the user explicitly
+requests Linux verification; report missing Linux evidence otherwise.
+
+- Run one Cargo build/test/lint command at a time per checkout, including across
+  agents. A build-directory lock wait is a reason to inspect the existing command,
+  not to start another retry or create another target directory.
+- On a shared development VM, use at most two Cargo build workers (`--jobs 2`) and
+  two test threads (`-- --test-threads=2`, for test binaries). Explicitly requested
+  stress/parallelism checks may override these limits.
+- Track each command until it exits. A tool timeout or yielded session does not
+  mean its child processes stopped. Inspect and resolve the old process tree
+  before retrying; stop only work owned by the current task.
+- WSL verification requires active CPU/RAM/swap limits first. See
+  [local VM safeguards](docs/monorepo.md#local-vm-safeguards) for the shared WSL
+  budget and activation checks. Do not shut down other tasks' WSL/Docker workloads
+  without user approval.
+
 When you **add** behavior or **materially change** existing logic (not typo-only,
 comment-only, or purely cosmetic edits), **add or update tests** in the same change.
 Refactors should keep tests green; update tests when behavior or contracts change.

@@ -85,6 +85,53 @@ those apps land their frontend toolchains in-tree.
 `-D warnings`, `cargo test --workspace`, and per-crate coverage gates. Empty UI shells
 are intentionally exempt from coverage floors until they gain real logic.
 
+### Local VM safeguards
+
+On Windows development VMs, use native Windows Cargo for routine verification.
+Only run Linux verification through WSL when the user explicitly requests it.
+Run Cargo commands sequentially per checkout; inspect an existing build or lock
+wait before starting a retry. A yielded or timed-out tool call can leave its
+process tree running. Keep local builds to two workers and tests to two threads:
+
+```powershell
+cargo test -p helm-core --jobs 2 -- --test-threads=2
+cargo clippy -p helm-core --jobs 2 --all-targets -- -D warnings
+```
+
+For persistent machine-local defaults, merge the following into the user's
+`.cargo/config.toml` on each operating system used for verification. Preserve
+existing settings. Cargo flags and explicit environment variables can override
+these defaults when a stress check is requested; test-runner arguments belong
+after `--` and are not Clippy arguments.
+
+```toml
+[build]
+jobs = 2
+
+[env]
+RUST_TEST_THREADS = "2"
+```
+
+For the 20 GB / 12-CPU Windows VM, [wslconfig.example](wslconfig.example) limits
+the shared WSL 2 VM to four CPUs, 6 GB RAM, and 1 GB swap, with gradual cache
+reclamation. Merge it into `%USERPROFILE%\.wslconfig`; it affects Ubuntu and
+Docker Desktop together. Other hosts should choose a budget that leaves Windows
+enough capacity. These settings bound resources, not execution time or disk I/O.
+
+The limits apply only after WSL fully stops and restarts. Before `wsl --shutdown`,
+inspect `wsl --list --verbose` and active Windows `wsl.exe` command lines, obtain
+approval to interrupt other tasks, and stop Docker Desktop cleanly if it is
+running. After restarting Ubuntu, verify `nproc` reports `4` and `free -m` shows
+approximately 6 GB RAM / 1 GB swap. Do not claim the limits are active merely
+because the file exists. See Microsoft's [WSL configuration reference](https://learn.microsoft.com/en-us/windows/wsl/wsl-config).
+
+These safeguards follow the 2026-11-05 host investigation: overlapping Helm test
+and Clippy commands in WSL traced to the Codex app server inside T3 Code, working
+on `favorite-dynamic-targets`. WSL exposed all twelve CPUs, while Windows CPU
+samples reached 88–98%; there was no observed Linux swap use or OOM event. Cargo
+logs showed build-lock waits lasting tens of minutes. This identified unsafe
+verification concurrency, but did not establish the cause of the earlier freeze.
+
 ---
 
 ## 3. Environment and secrets

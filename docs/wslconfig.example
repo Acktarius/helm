@@ -1,0 +1,10 @@
+# Example budget for a 20 GB / 12-CPU Windows development VM.
+# Merge into %USERPROFILE%\.wslconfig; applies to all WSL 2 distributions.
+# Activate only after coordinating shutdown of Ubuntu/Docker workloads.
+[wsl2]
+processors=4
+memory=6GB
+swap=1GB
+
+[experimental]
+autoMemoryReclaim=gradual
