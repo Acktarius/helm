@@ -16,6 +16,7 @@ mod hotlist_store;
 mod keymap;
 mod listing;
 mod listing_deadline;
+mod local_calendar;
 mod locations;
 mod multi_rename;
 mod name_filter;
@@ -78,6 +79,9 @@ pub use find::{
     FindQuery, FindSession, FindSummary, FindTarget, OsLocalZone, ResolvedModified, ZoneRules,
     EXTENSION_GROUPS_SCHEMA_VERSION, LOCAL_TIMEZONE,
 };
+pub use helm_platform::known_folders::{
+    KnownFolder as NativeKnownFolder, KnownFolderError, KnownFolders, OsKnownFolders,
+};
 pub use hotlist_store::{
     default_path as hotlist_default_path, HotlistError, HotlistStore,
     SCHEMA_VERSION as HOTLIST_SCHEMA_VERSION,
@@ -91,6 +95,7 @@ pub use keymap::{
     Modifiers, Resolution, Resolver, UserKeymapStore, UserOverrides,
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
+pub use local_calendar::{LocalCalendar, LocalDate, LocalDateError, SystemLocalCalendar};
 pub use selection::{summarize_selection_entries, SelectionEntryInput};
 pub use workspace::{DroppedFavoriteOutcome, PreparedDroppedFavorite};
 pub use workspace::{FavoriteWrite, FavoriteWriteFailure, FavoriteWriteOutcome};

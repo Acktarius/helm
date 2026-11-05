@@ -6,6 +6,7 @@ description = "Helm test harness: fake VFS, fault injection, fixtures"
 
 [dependencies]
 helm-core = { path = "../helm-core" }
+helm-platform = { path = "../helm-platform" }
 helm-vfs = { path = "../helm-vfs" }
 serde = { workspace = true }
 toml = "0.8"

@@ -15,9 +15,9 @@
 
 ## 3. Platform seams
 
-- [ ] 3.1 Add `helm_platform::known_folders`: Windows `SHGetKnownFolderPath` with `KF_FLAG_DONT_VERIFY`; Linux `$HOME` plus a 64 KiB-capped `user-dirs.dirs` parse with fallbacks; macOS `$HOME` subfolders. Verify with unit tests for parsed, quoted `$HOME`, absolute, missing and oversized files, a Windows test that finds the profile folder, and coverage staying at or above 80%.
-- [ ] 3.2 Add the local calendar date (or adopt 8a's seam) with a typed failure and no UTC fallback. Verify with a Unix `TZ` test showing local-versus-UTC day differences, and a Windows test asserting a valid date.
-- [ ] 3.3 Add `EnvLookup`, `KnownFolders` and `LocalCalendar` injection in core with native defaults, and counting fakes in `helm-testkit`. Verify that core tests run without touching the host environment or clock.
+- [x] 3.1 Add `helm_platform::known_folders`: Windows `SHGetKnownFolderPath` with `KF_FLAG_DONT_VERIFY`; Linux `$HOME` plus a 64 KiB-capped `user-dirs.dirs` parse with fallbacks; macOS `$HOME` subfolders. Verify with unit tests for parsed, quoted `$HOME`, absolute, missing and oversized files, a Windows test that finds the profile folder, and coverage staying at or above 80%.
+- [x] 3.2 Add the local calendar date (or adopt 8a's seam) with a typed failure and no UTC fallback. Verify with a Unix `TZ` test showing local-versus-UTC day differences, and a Windows test asserting a valid date.
+- [x] 3.3 Add `EnvLookup`, `KnownFolders` and `LocalCalendar` injection in core with native defaults, and counting fakes in `helm-testkit`. Verify that core tests run without touching the host environment or clock.
 
 ## 4. Resolution service
 

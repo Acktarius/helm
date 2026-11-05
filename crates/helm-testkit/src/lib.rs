@@ -2,6 +2,7 @@
 
 mod clock;
 pub mod conformance;
+mod dynamic_inputs;
 pub mod env;
 mod fake_vfs;
 mod hostile;
@@ -11,6 +12,7 @@ mod stress;
 pub mod suggestions_corpus;
 
 pub use clock::TestClock;
+pub use dynamic_inputs::{FakeEnvLookup, FakeKnownFolders, FakeLocalCalendar};
 pub use fake_vfs::{
     FakeVfs, FakeVfsBuilder, FakeVfsError, Fault, FaultReport, FaultRule, HangGate, MediumSnapshot,
     OpKind, StagedWrite, WatchScript,

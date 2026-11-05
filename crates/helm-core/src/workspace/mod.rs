@@ -303,6 +303,11 @@ fn side_label(side: PaneSide) -> &'static str {
 /// side is active. The dispatch context navigation/tab/history/hotlist/
 /// filter commands run against (see [`commands::build_registry`]).
 pub struct Workspace {
+    /// Lazy resolution inputs. Configuration and cached queries never read them;
+    /// explicit resolution workers clone the handles before releasing the lock.
+    environment: Arc<dyn crate::EnvLookup>,
+    known_folders: Arc<dyn crate::KnownFolders>,
+    local_calendar: Arc<dyn crate::LocalCalendar>,
     dropped_favorite: Option<dropped_favorites::PendingDroppedFavorite>,
     dropped_inspection: Arc<std::sync::atomic::AtomicBool>,
     transfer: transfer::TransferState,
@@ -784,6 +789,9 @@ impl Workspace {
         let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
 
         Ok(Self {
+            environment: Arc::new(crate::SystemEnvLookup),
+            known_folders: Arc::new(crate::OsKnownFolders),
+            local_calendar: Arc::new(crate::SystemLocalCalendar::default()),
             dropped_favorite: None,
             dropped_inspection: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             transfer: transfer::TransferState::default(),
@@ -864,6 +872,36 @@ impl Workspace {
             restore_tab_failures: Vec::new(),
             live_retry_notice: HashMap::new(),
         })
+    }
+
+    /// Configure environment lookup without reading any variables.
+    pub fn set_env_lookup(&mut self, environment: Arc<dyn crate::EnvLookup>) {
+        self.environment = environment;
+    }
+
+    /// Clone the retained service for an explicit off-lock lookup; does no lookup.
+    pub fn env_lookup(&self) -> Arc<dyn crate::EnvLookup> {
+        Arc::clone(&self.environment)
+    }
+
+    /// Configure native known-folder lookup without resolving any folder.
+    pub fn set_known_folders(&mut self, folders: Arc<dyn crate::KnownFolders>) {
+        self.known_folders = folders;
+    }
+
+    /// Clone the retained service; does not read OS or user-directory configuration.
+    pub fn known_folders(&self) -> Arc<dyn crate::KnownFolders> {
+        Arc::clone(&self.known_folders)
+    }
+
+    /// Configure the local calendar without taking a clock/date snapshot.
+    pub fn set_local_calendar(&mut self, calendar: Arc<dyn crate::LocalCalendar>) {
+        self.local_calendar = calendar;
+    }
+
+    /// Clone the retained calendar for an explicit off-lock snapshot; reads no clock.
+    pub fn local_calendar(&self) -> Arc<dyn crate::LocalCalendar> {
+        Arc::clone(&self.local_calendar)
     }
 
     /// Replace the credential store (tests inject [`helm_platform::credentials::FakeCredentialStore`]).
