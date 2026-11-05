@@ -1,0 +1,12 @@
+{
+  "change": "favorite-dynamic-targets",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Save, restart, resolve and activate through helm-cli; assert pane state, real folder creation, Undo, refusal side effects and remote pick-only",
+      "cmd": "cargo test -p helm-cli --test favorite_dynamic_targets -- --nocapture",
+      "expect": "test result: ok",
+      "timeoutMs": 600000
+    }
+  ]
+}

@@ -544,6 +544,14 @@ impl Workspace {
             }
         };
         validate_target(&target)?;
+        if matches!(
+            target,
+            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. }
+        ) {
+            return Err(CoreError::CommandNotWired(
+                "dynamic favorite resolution".into(),
+            ));
+        }
         if let FavoriteTarget::SavedConnection { connection_id, .. } = &target {
             self.cached_saved_folder_connection(connection_id)?;
         }

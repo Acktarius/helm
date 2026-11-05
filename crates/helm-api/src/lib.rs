@@ -472,6 +472,12 @@ pub use catalogue::{
     CatalogueRow, CatalogueWindow, DiscoveryCompletion, DiscoveryObservation, DiscoveryStatus,
     DiscoveryStatusSnapshot, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
 };
+mod dynamic_targets;
+pub use dynamic_targets::{
+    DynamicDraftWarning, DynamicTargetClass, DynamicTargetError, NativeVariablePolicy,
+    TemplateProblem,
+};
+
 pub use favorites::{
     AliasCompletion, AliasCompletionWindow, AliasPathError, AliasPathExpectation,
     AliasPathInvalidReason, AliasPathOutcome, AliasSuggestion, AliasTokenObservation,
@@ -6217,6 +6223,9 @@ pub enum ApiErrorKind {
     },
     FavoriteNotFound,
     FavoriteAmbiguous,
+    DynamicTarget {
+        error: Box<DynamicTargetError>,
+    },
     FolderTargetStale,
     /// Pair activation refused before any pane changed: each listed side
     /// failed its synchronous checks. `reason` carries each side's cause.

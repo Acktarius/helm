@@ -159,6 +159,10 @@ pub enum CoreError {
     },
     #[error(transparent)]
     Favorite(crate::FavoriteError),
+    #[error("Dynamic favorite target: {error:?}")]
+    DynamicTarget {
+        error: Box<helm_api::DynamicTargetError>,
+    },
     #[error("Alias path refused: {0:?}")]
     AliasPath(Box<helm_api::AliasPathError>),
     #[error("The captured folder tab closed, moved, or navigated. Open Favorites again.")]
@@ -1125,6 +1129,7 @@ impl From<crate::HotlistError> for CoreError {
                 CoreError::HotlistUnsupportedVersion { found, supported }
             }
             crate::HotlistError::Io { path, reason } => CoreError::HotlistIo { path, reason },
+            crate::HotlistError::DynamicTarget { error } => CoreError::DynamicTarget { error },
             other => CoreError::Favorite(other),
         }
     }
@@ -1434,7 +1439,21 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("repair or remove the listed entries, then open the group again"),
         ),
         CoreError::NothingToUndoOpen => (Kind::NothingToUndoOpen, None, None),
+        CoreError::DynamicTarget { error } => (
+            Kind::DynamicTarget {
+                error: error.clone(),
+            },
+            None,
+            Some("correct the template and retry"),
+        ),
         CoreError::Favorite(inner) => match inner {
+            crate::FavoriteError::DynamicTarget { error } => (
+                Kind::DynamicTarget {
+                    error: error.clone(),
+                },
+                None,
+                Some("correct the template and retry"),
+            ),
             crate::FavoriteError::Busy => (Kind::FavoriteBusy, None, Some("retry in a moment")),
             crate::FavoriteError::Conflict => (
                 Kind::FavoriteConflict,

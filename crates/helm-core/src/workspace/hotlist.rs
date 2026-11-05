@@ -173,8 +173,11 @@ impl FavoriteWrite {
             FavoriteWriteAction::Undo { expected, previous } => {
                 let snapshot = self
                     .store
-                    .restore(&expected, &previous)
-                    .map_err(|error| FavoriteWriteFailure::new(error, false))?;
+                    .restore_transaction(&expected, &previous)
+                    .map_err(|failure| FavoriteWriteFailure {
+                        error: failure.error,
+                        store_invalid: failure.store_invalid,
+                    })?;
                 let result = FavoriteMutationResult {
                     revision: snapshot.revision(),
                     record_id: None,
@@ -419,7 +422,9 @@ impl Workspace {
     /// Cache-only checks that a target can be saved: a saved connection must
     /// be known, and a local path must not sit on a runtime-only route.
     fn check_add_target(&self, place: &helm_api::FavoritePlaceTarget) -> Result<()> {
-        if let helm_api::FavoriteTarget::SavedConnection { connection_id, .. } = &place.target {
+        if let helm_api::FavoriteTarget::SavedConnection { connection_id, .. }
+        | helm_api::FavoriteTarget::RemoteTemplate { connection_id, .. } = &place.target
+        {
             self.cached_saved_folder_connection(connection_id)?;
         }
         if matches!(&place.target, helm_api::FavoriteTarget::Local { .. }) {
@@ -554,7 +559,7 @@ impl Workspace {
         };
         // Every side and preset is checked before the cache lookups below, so
         // the first problem is reported against its own field (`left`, `right`).
-        validate_place(&record.place)?;
+        validate_place(&record.place).map_err(|error| error.with_record_id(&record.id))?;
         match &record.place {
             helm_api::FavoritePlace::Folder(folder) => self.check_add_target(folder)?,
             // An unusable side rejects the whole pair and is named, like the

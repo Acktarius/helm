@@ -1,5 +1,5 @@
 //! Validated favorite identities; presentation never substitutes for an exact path.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use helm_api::{
@@ -9,6 +9,8 @@ use helm_api::{
 use helm_vfs::{VPath, VfsName};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::dynamic_targets::{parse_dynamic_template, ParsedTemplate, TemplateScope};
 
 pub const MAX_FAVORITES: usize = 10_000;
 pub const MAX_FAVORITE_GROUPS: usize = 256;
@@ -37,6 +39,24 @@ pub enum FavoriteError {
     NotFound { id: String },
     #[error("More than one favorite is named `{name}`; select its stable ID")]
     Ambiguous { name: String },
+    #[error("Dynamic favorite target: {error:?}")]
+    DynamicTarget {
+        error: Box<helm_api::DynamicTargetError>,
+    },
+}
+
+impl FavoriteError {
+    pub(crate) fn with_record_id(mut self, id: &str) -> Self {
+        if let Self::DynamicTarget { error } = &mut self {
+            match error.as_mut() {
+                helm_api::DynamicTargetError::InvalidTemplate { record_id, .. }
+                | helm_api::DynamicTargetError::LocalOnlyToken { record_id, .. } => {
+                    *record_id = Some(id.into());
+                }
+            }
+        }
+        self
+    }
 }
 
 pub(crate) fn invalid(field: &str, reason: impl Into<String>) -> FavoriteError {
@@ -64,6 +84,9 @@ pub struct FavoriteSnapshot {
     pub(crate) group: Vec<FavoriteGroup>,
     #[serde(default)]
     pub(crate) favorite: Vec<FavoriteRecord>,
+    /// Validated syntax only; no environment values or resolved paths.
+    #[serde(skip)]
+    pub(crate) parsed_templates: HashMap<FavoriteTarget, ParsedTemplate>,
 }
 
 impl Default for FavoriteSnapshot {
@@ -73,6 +96,7 @@ impl Default for FavoriteSnapshot {
             revision: 0,
             group: Vec::new(),
             favorite: Vec::new(),
+            parsed_templates: HashMap::new(),
         }
     }
 }
@@ -86,6 +110,11 @@ impl FavoriteSnapshot {
     }
     pub fn groups(&self) -> &[FavoriteGroup] {
         &self.group
+    }
+    /// Cached syntax for an exact stored target, available after a validated load
+    /// or mutation. Looking up syntax never resolves the target.
+    pub fn parsed_template(&self, target: &FavoriteTarget) -> Option<&ParsedTemplate> {
+        self.parsed_templates.get(target)
     }
     pub fn revision(&self) -> String {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -133,8 +162,8 @@ impl FavoriteSnapshot {
         Ok(first)
     }
 
-    pub(crate) fn validate(&self) -> Result<(), FavoriteError> {
-        if !matches!(self.version, 2 | 3) {
+    pub(crate) fn validate(&mut self) -> Result<(), FavoriteError> {
+        if !(2..=crate::hotlist_store::SCHEMA_VERSION).contains(&self.version) {
             return Err(FavoriteError::UnsupportedVersion {
                 found: self.version.into(),
                 supported: crate::hotlist_store::SCHEMA_VERSION,
@@ -158,13 +187,15 @@ impl FavoriteSnapshot {
                 return Err(invalid("group", "This group name is already assigned"));
             }
         }
+        let mut parsed_templates = HashMap::new();
         let mut ids = HashSet::new();
         let mut aliases = HashSet::new();
         let mut slots = HashSet::new();
         for record in &self.favorite {
             validate_id(&record.id)?;
             validate_name("name", &record.name, MAX_FAVORITE_NAME_BYTES)?;
-            validate_place(&record.place)?;
+            validate_place_cached(&record.place, Some(&mut parsed_templates))
+                .map_err(|error| error.with_record_id(&record.id))?;
             if !ids.insert(record.id.as_str()) {
                 return Err(invalid("id", "Duplicate favorite ID"));
             }
@@ -190,6 +221,7 @@ impl FavoriteSnapshot {
                 }
             }
         }
+        self.parsed_templates = parsed_templates;
         Ok(())
     }
 }
@@ -204,26 +236,37 @@ pub const MAX_FAVORITE_FILTER_BYTES: usize = 256;
 /// the field. The document version is not checked here; see
 /// [`FavoriteSnapshot::required_version`].
 pub(crate) fn validate_place(place: &FavoritePlace) -> Result<(), FavoriteError> {
+    validate_place_cached(place, None)
+}
+
+fn validate_place_cached(
+    place: &FavoritePlace,
+    mut cache: Option<&mut HashMap<FavoriteTarget, ParsedTemplate>>,
+) -> Result<(), FavoriteError> {
     match place {
         FavoritePlace::Folder(folder) => {
-            validate_target(&folder.target)?;
+            validate_target_cached(&folder.target, cache)?;
             validate_view(folder.view.as_ref(), "view")
         }
         FavoritePlace::Pair { left, right } => {
-            validate_side("left", left)?;
-            validate_side("right", right)
+            validate_side("left", left, cache.as_deref_mut())?;
+            validate_side("right", right, cache)
         }
     }
 }
 
-fn validate_side(side: &str, place: &FavoritePlaceTarget) -> Result<(), FavoriteError> {
+fn validate_side(
+    side: &str,
+    place: &FavoritePlaceTarget,
+    cache: Option<&mut HashMap<FavoriteTarget, ParsedTemplate>>,
+) -> Result<(), FavoriteError> {
     if matches!(place.target, FavoriteTarget::UnresolvedLegacy { .. }) {
         return Err(invalid(
             side,
             "Choose a durable local folder or saved connection; unresolved targets are retained only by migration",
         ));
     }
-    validate_target(&place.target).map_err(|error| match error {
+    validate_target_cached(&place.target, cache).map_err(|error| match error {
         FavoriteError::Validation { reason, .. } => invalid(side, reason),
         FavoriteError::Limit { max, .. } => FavoriteError::Limit {
             field: side.into(),
@@ -269,6 +312,17 @@ pub(crate) fn normalize_place(place: &mut FavoritePlace) {
 }
 
 impl FavoriteSnapshot {
+    pub(crate) fn has_dynamic_targets(&self) -> bool {
+        self.favorite.iter().any(|record| {
+            record.place.targets().any(|place| {
+                matches!(
+                    place.target,
+                    FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. }
+                )
+            })
+        })
+    }
+
     /// True when any record is a pair or any target carries a view preset:
     /// content schema v2 cannot represent.
     pub(crate) fn has_places(&self) -> bool {
@@ -278,10 +332,12 @@ impl FavoriteSnapshot {
         })
     }
 
-    /// The lowest document version that can hold this content: 3 while any
-    /// pair or preset exists, otherwise 2. Every write publishes this version.
+    /// The lowest document version that can hold this content: 4 for dynamic
+    /// targets, 3 for pairs/presets, otherwise 2. Every write uses this version.
     pub(crate) fn required_version(&self) -> u32 {
-        if self.has_places() {
+        if self.has_dynamic_targets() {
+            4
+        } else if self.has_places() {
             3
         } else {
             2
@@ -366,6 +422,16 @@ pub fn favorite_local_path(target: &FavoriteTarget) -> Result<VPath, FavoriteErr
 }
 
 pub(crate) fn validate_target(target: &FavoriteTarget) -> Result<(), FavoriteError> {
+    validate_target_cached(target, None)
+}
+
+fn validate_target_cached(
+    target: &FavoriteTarget,
+    cache: Option<&mut HashMap<FavoriteTarget, ParsedTemplate>>,
+) -> Result<(), FavoriteError> {
+    // Template bounds carry a record and byte offset at the store boundary,
+    // even when the text also exceeds the general target bound.
+    let parsed = parse_target_template(target)?;
     let size = serde_json::to_vec(target)
         .map_err(|error| invalid("target", error.to_string()))?
         .len();
@@ -403,8 +469,34 @@ pub(crate) fn validate_target(target: &FavoriteTarget) -> Result<(), FavoriteErr
                 ));
             }
         }
+        FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. } => {
+            if let Some(parsed) = parsed {
+                if let Some(cache) = cache {
+                    cache.insert(target.clone(), parsed);
+                }
+            }
+        }
     }
     Ok(())
+}
+
+fn parse_target_template(target: &FavoriteTarget) -> Result<Option<ParsedTemplate>, FavoriteError> {
+    let (template, scope) = match target {
+        FavoriteTarget::Template { template } => (template, TemplateScope::Local),
+        FavoriteTarget::RemoteTemplate {
+            connection_id,
+            template,
+        } => {
+            validate_id(connection_id)?;
+            (template, TemplateScope::Remote)
+        }
+        _ => return Ok(None),
+    };
+    parse_dynamic_template(template, scope)
+        .map(Some)
+        .map_err(|error| FavoriteError::DynamicTarget {
+            error: Box::new(error),
+        })
 }
 
 /// Pick-only target of a record: a folder's target, or the named side of a
@@ -440,6 +532,13 @@ pub fn favorite_target_display(target: &FavoriteTarget) -> String {
             relative_path,
         } => format!("connection:{connection_id}/{relative_path}"),
         FavoriteTarget::UnresolvedLegacy { path, .. } => path.clone(),
+        FavoriteTarget::Template { template } => template.clone(),
+        FavoriteTarget::RemoteTemplate {
+            connection_id,
+            template,
+        } => {
+            format!("connection:{connection_id}/{template}")
+        }
     }
 }
 

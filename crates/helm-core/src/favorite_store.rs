@@ -1,8 +1,8 @@
-//! V2/V3 favorites transactions, v1 migration and exclusive rollback backups.
+//! V2/V3/V4 favorites transactions, v1 migration and exclusive rollback backups.
 //!
-//! Every write publishes the lowest version its content needs: v3 while any
-//! pair or preset exists, otherwise v2. The first v3 publish over a v2
-//! document backs that document up as `<file>.v2.bak` first.
+//! Every write publishes the lowest version its content needs: v4 for dynamic
+//! targets, v3 for pairs/presets, otherwise v2. Before raising the version,
+//! preserve the prior document exclusively as `<file>.vN.bak`.
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -205,10 +205,24 @@ impl FavoriteStore {
         expected_revision: &str,
         previous: &FavoriteSnapshot,
     ) -> Result<FavoriteSnapshot, FavoriteError> {
+        self.restore_transaction(expected_revision, previous)
+            .map_err(|failure| failure.error)
+    }
+
+    pub(crate) fn restore_transaction(
+        &self,
+        expected_revision: &str,
+        previous: &FavoriteSnapshot,
+    ) -> Result<FavoriteSnapshot, FavoriteTransactionFailure> {
         let _lock = self.lock()?;
-        let current = self.load_locked()?;
+        let current = self
+            .load_locked()
+            .map_err(|error| FavoriteTransactionFailure {
+                error,
+                store_invalid: true,
+            })?;
         if current.revision() != expected_revision {
-            return Err(FavoriteError::Conflict);
+            return Err(FavoriteError::Conflict.into());
         }
         let mut restored = previous.clone();
         restored.revision = current
@@ -235,7 +249,8 @@ impl FavoriteStore {
                 }
                 // Validate before the duplicate reveal, so an invalid preset or
                 // side on an already saved target is never "unchanged".
-                crate::favorites::validate_place(&record.place)?;
+                crate::favorites::validate_place(&record.place)
+                    .map_err(|error| error.with_record_id(&record.id))?;
                 // Same kind and the same typed targets (presets and metadata
                 // never take part); the first saved match wins. A pair and a
                 // folder that share a target stay independent records.
@@ -384,7 +399,7 @@ impl FavoriteStore {
                 .and_then(|value| u64::try_from(value).ok())
                 .ok_or_else(|| self.syntax("version must be a nonnegative integer".into()))?,
         };
-        if !matches!(version, 1..=3) {
+        if !(1..=u64::from(crate::hotlist_store::SCHEMA_VERSION)).contains(&version) {
             return Err(FavoriteError::UnsupportedVersion {
                 found: version,
                 supported: crate::hotlist_store::SCHEMA_VERSION,
@@ -393,7 +408,7 @@ impl FavoriteStore {
         Ok(version)
     }
 
-    /// Parses a v2 or v3 document. Only v3 may hold pairs and presets.
+    /// Parses v2 through v4: places need v3, dynamic targets need v4.
     fn parse_current(&self, body: &str) -> Result<FavoriteSnapshot, FavoriteError> {
         let mut snapshot: FavoriteSnapshot =
             toml::from_str(body).map_err(|error| self.syntax(error.to_string()))?;
@@ -406,6 +421,12 @@ impl FavoriteStore {
             crate::favorites::normalize_place(&mut record.place);
         }
         snapshot.validate()?;
+        if snapshot.version < 4 && snapshot.has_dynamic_targets() {
+            return Err(self.syntax(format!(
+                "a version {} document cannot hold dynamic favorites; version 4 is required",
+                snapshot.version
+            )));
+        }
         Ok(snapshot)
     }
 
@@ -494,9 +515,9 @@ impl FavoriteStore {
     }
 
     /// Publishes `snapshot` as the lowest version its content needs. The
-    /// first v3 publish over a v2 document backs that document up first,
-    /// under the caller's lock; if the backup cannot be created nothing is
-    /// published. A backup kept from an earlier upgrade is left untouched.
+    /// first raise backs the prior document up under the caller's lock; if
+    /// the backup fails nothing is published. A regular backup kept from an
+    /// earlier upgrade is left untouched.
     /// `on_disk` is the version of the document the caller loaded.
     fn publish_lowest_version(
         &self,
@@ -504,11 +525,11 @@ impl FavoriteStore {
         on_disk: u32,
     ) -> Result<(), FavoriteError> {
         snapshot.version = snapshot.required_version();
-        if snapshot.version == 3 && on_disk == 2 {
-            // No file means no v2 document to keep.
+        if snapshot.version > on_disk {
+            // No file means no prior document to keep.
             if let Some(body) = self.read()? {
                 self.write_backup(
-                    &sibling(&self.path, ".v2.bak"),
+                    &sibling(&self.path, &format!(".v{on_disk}.bak")),
                     body.as_bytes(),
                     ExistingBackup::Keep,
                 )?;
@@ -643,7 +664,7 @@ fn same_place_identity(saved: &FavoritePlace, requested: &FavoritePlace) -> bool
 enum ExistingBackup {
     /// v1 migration: the existing backup must hold the same bytes.
     MustMatch,
-    /// v2 before an upgrade: any existing backup is kept as it is.
+    /// v2/v3 before an upgrade: any existing regular backup is kept as it is.
     Keep,
 }
 

@@ -316,6 +316,11 @@ impl AliasIndex {
                 }
             }
             FavoriteTarget::UnresolvedLegacy { reason, .. } => return Err(repair(reason.clone())),
+            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. } => {
+                return Err(repair(
+                    "Dynamic favorite resolution is not available yet".into(),
+                ));
+            }
         }
         crate::favorites::validate_target(&target).map_err(|_| {
             AliasPathError::InvalidAliasPath {

@@ -474,6 +474,12 @@ impl Workspace {
                 }))
             };
             let (path, remote) = match &alias.target {
+                helm_api::FavoriteTarget::Template { .. }
+                | helm_api::FavoriteTarget::RemoteTemplate { .. } => {
+                    return Err(CoreError::CommandNotWired(
+                        "dynamic favorite resolution".into(),
+                    ));
+                }
                 helm_api::FavoriteTarget::Local { .. } => {
                     let path = crate::favorites::favorite_local_path(&alias.target)?;
                     if self

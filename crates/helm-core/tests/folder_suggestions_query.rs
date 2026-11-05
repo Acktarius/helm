@@ -52,6 +52,8 @@ fn suggestion_path(display: &str) -> SuggestionPath {
     match favorite_local_target(&path(display)) {
         helm_api::FavoriteTarget::Local { segments } => SuggestionPath::Local { segments },
         helm_api::FavoriteTarget::SavedConnection { .. }
+        | helm_api::FavoriteTarget::Template { .. }
+        | helm_api::FavoriteTarget::RemoteTemplate { .. }
         | helm_api::FavoriteTarget::UnresolvedLegacy { .. } => SuggestionPath::Local {
             segments: Vec::new(),
         },

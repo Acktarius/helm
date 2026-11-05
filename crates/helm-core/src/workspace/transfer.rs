@@ -153,6 +153,10 @@ impl Workspace {
             }
         }
         match &alias.target {
+            helm_api::FavoriteTarget::Template { .. }
+            | helm_api::FavoriteTarget::RemoteTemplate { .. } => Err(CoreError::CommandNotWired(
+                "dynamic favorite resolution".into(),
+            )),
             helm_api::FavoriteTarget::Local { .. } => {
                 Ok(crate::favorites::favorite_local_path(&alias.target)?)
             }

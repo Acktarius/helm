@@ -7,6 +7,7 @@ mod clock;
 mod command;
 mod connections;
 mod dispatch;
+mod dynamic_targets;
 mod error;
 mod favorite_store;
 mod favorites;
@@ -57,6 +58,12 @@ pub use connections::{
 pub use dispatch::{
     commands_snapshot, handle_command, handle_command_with_keymap, handle_query,
     normalize_binding_chord, to_api_event,
+};
+pub use dynamic_targets::{
+    parse_dynamic_template, prepare_dynamic_template_input, EnvLookup, ParsedTemplate,
+    PreparedTemplateInput, SystemEnvLookup, TemplatePart, TemplatePartKind, TemplateScope,
+    TemplateSegment, TemplateToken, MAX_TEMPLATE_BYTES, MAX_TEMPLATE_ENV_NAME_BYTES,
+    MAX_TEMPLATE_PATTERN_BYTES, MAX_TEMPLATE_TOKENS,
 };
 pub use error::{ConfirmationSubject, CoreError, Result};
 pub use favorite_store::FavoriteStore;

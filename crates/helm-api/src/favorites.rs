@@ -193,6 +193,13 @@ pub enum FavoriteTarget {
         connection_id: String,
         relative_path: String,
     },
+    Template {
+        template: String,
+    },
+    RemoteTemplate {
+        connection_id: String,
+        template: String,
+    },
     UnresolvedLegacy {
         path: String,
         reason: String,
@@ -534,6 +541,17 @@ enum FavoritePlaceTargetWire {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<FavoriteViewPreset>,
     },
+    Template {
+        template: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<FavoriteViewPreset>,
+    },
+    RemoteTemplate {
+        connection_id: String,
+        template: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<FavoriteViewPreset>,
+    },
     UnresolvedLegacy {
         path: String,
         reason: String,
@@ -564,6 +582,21 @@ impl From<FavoritePlaceTargetWire> for FavoritePlaceTarget {
                 target: FavoriteTarget::UnresolvedLegacy { path, reason },
                 view,
             },
+            FavoritePlaceTargetWire::Template { template, view } => Self {
+                target: FavoriteTarget::Template { template },
+                view,
+            },
+            FavoritePlaceTargetWire::RemoteTemplate {
+                connection_id,
+                template,
+                view,
+            } => Self {
+                target: FavoriteTarget::RemoteTemplate {
+                    connection_id,
+                    template,
+                },
+                view,
+            },
         }
     }
 }
@@ -584,6 +617,15 @@ impl From<FavoritePlaceTarget> for FavoritePlaceTargetWire {
             FavoriteTarget::UnresolvedLegacy { path, reason } => {
                 Self::UnresolvedLegacy { path, reason, view }
             }
+            FavoriteTarget::Template { template } => Self::Template { template, view },
+            FavoriteTarget::RemoteTemplate {
+                connection_id,
+                template,
+            } => Self::RemoteTemplate {
+                connection_id,
+                template,
+                view,
+            },
         }
     }
 }
