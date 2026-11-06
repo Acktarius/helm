@@ -3619,7 +3619,13 @@ fn open_workspace_at(os_path: &Path) -> Result<(Workspace, DispatchContext, TabI
 /// 7.5) is that a dispatch failure is actionable, not an opaque string; this
 /// is the first production caller that surfaces all four fields to a human.
 fn describe_api_error(err: &ApiError) -> String {
-    let mut msg = format!("{:?}", err.kind);
+    let mut msg = match &err.kind {
+        helm_api::ApiErrorKind::PairSideInvalid {
+            sides,
+            dynamic_errors,
+        } if dynamic_errors.is_empty() => format!("PairSideInvalid {{ sides: {sides:?} }}"),
+        kind => format!("{kind:?}"),
+    };
     if let Some(target) = &err.target {
         msg.push_str(&format!(" `{target}`"));
     }
@@ -5847,6 +5853,9 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
         QueryResult::FolderDestination(result) => json_record("folder-destination", result),
         QueryResult::TransferDestination(result) => json_record("transfer-destination", result),
         QueryResult::FolderOpen(result) => json_record("folder-open", result),
+        QueryResult::MissingFolderCreation(result) => {
+            json_record("missing-folder-creation", result)
+        }
         QueryResult::FolderCompletion(result) => json_record("folder-completion", result),
         QueryResult::FolderQuickMenu(result) => json_record("folder-quick-menu", result),
         // Place answers carry per-side and per-entry outcomes (a pending remote
@@ -5854,6 +5863,7 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
         // not-attempted count and the Undo-open receipt flag.
         QueryResult::PairOpen(result) => json_record("pair-open", result),
         QueryResult::GroupOpen(result) => json_record("group-open", result),
+        QueryResult::GroupOpenStatus(result) => json_record("group-open-status", result),
         QueryResult::UndoOpen(result) => json_record("undo-open", result),
         _ => Ok(String::new()),
     }
@@ -10438,11 +10448,15 @@ fn execute_workspace_command_inner(
     wait_folders: bool,
     context: Option<&DispatchContext>,
 ) -> Result<Option<QueryResult>, CliError> {
-    let result = if let Some(ctx) = context {
-        helm_core::handle_command_with_keymap(workspace, &ctx.registry, &ctx.keymap, command)
-    } else {
-        handle_command(workspace, &build_registry()?, command)
-    };
+    let prepared = workspace.prepare_pick_command(&command)?;
+    let outcome = prepared.map(|p| p.perform());
+    let result = workspace.finish_pick(outcome, |workspace| {
+        if let Some(ctx) = context {
+            helm_core::handle_command_with_keymap(workspace, &ctx.registry, &ctx.keymap, command)
+        } else {
+            handle_command(workspace, &build_registry()?, command)
+        }
+    })?;
     let pending = workspace.take_pending_executable_launch();
     let outcome = helm_core::merge_pending_executable_launch(result, pending)
         .map_err(|e| CliError::Msg(describe_api_error(&e)));
@@ -10492,7 +10506,12 @@ pub fn query_workspace(workspace: &mut Workspace, query: Query) -> Result<QueryR
         workspace.settle_share_browses(SHARE_BROWSE_SETTLE);
     }
     let ctx = DispatchContext::new()?;
-    handle_query(Some(workspace), &ctx.registry, &ctx.keymap, query)
+    let prepared = workspace.prepare_pick_query(&query)?;
+    let outcome = prepared.map(|p| p.perform());
+    workspace
+        .finish_pick(outcome, |workspace| {
+            handle_query(Some(workspace), &ctx.registry, &ctx.keymap, query)
+        })?
         .map_err(|e| CliError::Msg(describe_api_error(&e)))
 }
 

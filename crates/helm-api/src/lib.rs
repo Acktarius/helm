@@ -474,9 +474,18 @@ pub use catalogue::{
 };
 mod dynamic_targets;
 pub use dynamic_targets::{
-    DynamicDraftWarning, DynamicTargetClass, DynamicTargetError, NativeVariablePolicy,
-    TemplateProblem,
+    CreatedMissingFolder, DynamicDraftWarning, DynamicPairExpectation, DynamicPairResolutions,
+    DynamicPairSideError, DynamicResolutionFacts, DynamicResolutionOutcome,
+    DynamicResolutionProgress, DynamicResolutionStatus, DynamicResolveArgs, DynamicResolveSource,
+    DynamicTargetClass, DynamicTargetError, DynamicTargetResolution,
+    HotlistCreateMissingFolderArgs, InvalidResolvedPathCause, KnownFolder, MissingFolderBlockedBy,
+    MissingFolderCreationResult, MissingFolderCreationStatus, MissingFolderPlan,
+    NativeVariablePolicy, NewestResolutionFact, TemplateProblem, UnsupportedLocationCause,
 };
+
+fn dynamic_pair_errors_empty(errors: &[DynamicPairSideError]) -> bool {
+    errors.is_empty()
+}
 
 pub use favorites::{
     AliasCompletion, AliasCompletionWindow, AliasPathError, AliasPathExpectation,
@@ -498,7 +507,7 @@ pub use favorites::{
     FavoriteGroupSummary, FavoriteHiddenEntries, FavoriteLanding, FavoritePairKind,
     FavoritePairSideRow, FavoritePairSides, FavoritePlace, FavoritePlaceTarget, FavoriteRecordKind,
     FavoriteSortDirection, FavoriteSortKey, FavoriteViewPreset, FavoriteViewSort,
-    FolderSearchPairRow, GroupEntryOutcome, GroupNothingOpened, GroupOpenResult,
+    FolderSearchPairRow, GroupEntryOutcome, GroupNothingOpened, GroupOpenResult, GroupOpenStatus,
     HotlistOpenGroupArgs, PairOpenMode, PairOpenResult, PairSide, PairSideOutcome,
     PlaceAvailability, PlaceCommandState, PlaceOpenOutcome, PlaceSkipReason, PlaceUnavailable,
     UndoOpenResult, UndoOpenTab, UndoOpenTabOutcome, PLACE_GROUP_TAB_LIMIT,
@@ -1358,6 +1367,20 @@ pub struct TransferValidation {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    GroupOpenStatus {
+        intent: String,
+        generation: u64,
+    },
+    MissingFolderCreation {
+        intent: String,
+    },
+    ResolveFavoriteTarget {
+        query: DynamicResolveArgs,
+    },
+    FavoriteTargetResolution {
+        intent: String,
+        generation: u64,
+    },
     /// Read-only conflict audit over both attached-store keymap compositions.
     BindingPreview {
         chord: String,
@@ -2062,6 +2085,9 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    GroupOpenStatus(Box<GroupOpenStatus>),
+    MissingFolderCreation(Box<MissingFolderCreationResult>),
+    FavoriteTargetResolution(DynamicTargetResolution),
     BindingPreview(BindingPreview),
     FolderPickerBindings(FolderPickerBindings),
     TransferDraft(TransferDraft),
@@ -6231,6 +6257,11 @@ pub enum ApiErrorKind {
     /// failed its synchronous checks. `reason` carries each side's cause.
     PairSideInvalid {
         sides: Vec<PairSide>,
+        #[serde(default, skip_serializing_if = "dynamic_pair_errors_empty")]
+        dynamic_errors: Box<[DynamicPairSideError]>,
+    },
+    PairResolutionChanged {
+        resolutions: Box<DynamicPairResolutions>,
     },
     /// Pick-only resolution of a pair without `side`; both display forms
     /// let the caller ask which one. Boxed like the host-key kinds so
@@ -7627,6 +7658,7 @@ mod tests {
             },
         };
         let destination = FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: Some("favorite-projects".into()),
             target: None,
             path: None,
@@ -7637,7 +7669,7 @@ mod tests {
         let surface = PublicApiSurface {
             find_alias_expectation: FindAliasExpectation {
                 root_index: 0,
-                expectation: AliasPathExpectation {
+                expectation: AliasPathExpectation { dynamic_resolution: None,
                     text: "@projects/".into(),
                     store_revision: "1:content".into(),
                     target: favorite_entry("projects", "/home/me/projects").target,
@@ -7730,6 +7762,8 @@ mod tests {
                     side: None,
                 }),
                 open_group: HotlistOpenGroupArgs {
+                    intent: None,
+                    generation: 0,
                     group_id: "group-work".into(),
                     context: Some(context.clone()),
                     accept_truncation: true,
@@ -7767,7 +7801,7 @@ mod tests {
                     },
                 },
                 resolve: destination.clone(),
-                complete: FolderCompletionArgs {
+                complete: FolderCompletionArgs { dynamic_resolution: None,
                     intent: "complete-projects".into(),
                     generation: 1,
                     text: "/home/me/pro".into(),
@@ -9957,3 +9991,5 @@ mod tests {
         assert_eq!(round_tripped, info);
     }
 }
+
+pub use dynamic_targets::DynamicResolutionRef;

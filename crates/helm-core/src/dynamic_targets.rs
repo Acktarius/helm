@@ -41,28 +41,7 @@ pub fn prepare_dynamic_template_input(
     policy: NativeVariablePolicy,
     environment: &dyn EnvLookup,
 ) -> Result<PreparedTemplateInput, DynamicTargetError> {
-    let text = if scope == TemplateScope::Remote {
-        // A single editor slash denotes the saved connection's root. Canonical
-        // API/store text goes directly to parse_dynamic_template instead.
-        if text.starts_with("//") {
-            return Err(invalid(0, TemplateProblem::InvalidRemotePath, None));
-        }
-        text.strip_prefix('/').unwrap_or(text)
-    } else {
-        text
-    };
-    if text.len() > MAX_TEMPLATE_BYTES {
-        return Err(invalid(
-            MAX_TEMPLATE_BYTES,
-            TemplateProblem::LimitExceeded,
-            None,
-        ));
-    }
-    let canonical = match policy {
-        NativeVariablePolicy::Convert => convert_native_variables(text),
-        NativeVariablePolicy::Literal => text.to_owned(),
-    };
-    let template = parse_dynamic_template(&canonical, scope)?;
+    let template = canonicalize_dynamic_input(text, scope, policy)?;
     let mut seen: Vec<&str> = Vec::new();
     let mut warnings = Vec::new();
     for part in template
@@ -84,6 +63,36 @@ pub fn prepare_dynamic_template_input(
         }
     }
     Ok(PreparedTemplateInput { template, warnings })
+}
+
+/// Pure syntax conversion: safe during workspace capture; never reads native inputs.
+pub(crate) fn canonicalize_dynamic_input(
+    text: &str,
+    scope: TemplateScope,
+    policy: NativeVariablePolicy,
+) -> Result<ParsedTemplate, DynamicTargetError> {
+    let text = if scope == TemplateScope::Remote {
+        // A single editor slash denotes the saved connection's root. Canonical
+        // API/store text goes directly to parse_dynamic_template instead.
+        if text.starts_with("//") {
+            return Err(invalid(0, TemplateProblem::InvalidRemotePath, None));
+        }
+        text.strip_prefix('/').unwrap_or(text)
+    } else {
+        text
+    };
+    if text.len() > MAX_TEMPLATE_BYTES {
+        return Err(invalid(
+            MAX_TEMPLATE_BYTES,
+            TemplateProblem::LimitExceeded,
+            None,
+        ));
+    }
+    let canonical = match policy {
+        NativeVariablePolicy::Convert => convert_native_variables(text),
+        NativeVariablePolicy::Literal => text.to_owned(),
+    };
+    parse_dynamic_template(&canonical, scope)
 }
 
 fn convert_native_variables(text: &str) -> String {

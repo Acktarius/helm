@@ -167,6 +167,7 @@ fn shared_resolve(index: &AliasIndex, text: &str) -> Result<ResolvedAliasPath, A
 
 fn workspace_resolve(ws: &Workspace, text: &str) -> Result<ResolvedAliasPath, AliasPathError> {
     match ws.resolve_folder_destination(FolderResolveArgs {
+        dynamic_resolution: None,
         path: Some(text.into()),
         favorite_id: None,
         target: None,

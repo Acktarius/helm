@@ -101,6 +101,7 @@ fn alias_existing_tabs_native_child_and_stale_current_use_their_own_typed_target
     ws.navigate(PaneSide::Right, path("/base")).unwrap();
     let context = ws.capture_folder_context(Some(PaneSide::Left));
     ws.begin_folder_completion(helm_api::FolderCompletionArgs {
+        dynamic_resolution: None,
         intent: "existing-child".into(),
         generation: 1,
         text: "@proj/n".into(),
@@ -129,6 +130,7 @@ fn alias_existing_tabs_native_child_and_stale_current_use_their_own_typed_target
         &ws,
         &alias.text,
         Some(AliasPathExpectation {
+            dynamic_resolution: None,
             text: alias.text.clone(),
             store_revision: alias.store_revision.clone(),
             target: alias.target.clone(),
@@ -164,6 +166,7 @@ fn alias_existing_tabs_native_child_and_stale_current_use_their_own_typed_target
     open.intent = "switch-current-child".into();
     open.destination.target = Some(resolution.target.clone());
     open.alias_expectation = Some(AliasPathExpectation {
+        dynamic_resolution: None,
         text: resolution.text,
         store_revision: resolution.store_revision,
         target: resolution.target,
@@ -186,6 +189,7 @@ fn alias_existing_tabs_native_child_and_stale_current_use_their_own_typed_target
 }
 fn destination(text: &str) -> FolderResolveArgs {
     FolderResolveArgs {
+        dynamic_resolution: None,
         path: Some(text.into()),
         favorite_id: None,
         target: None,
@@ -201,6 +205,7 @@ fn expectation(ws: &Workspace, text: &str) -> AliasPathExpectation {
         .alias
         .unwrap();
     AliasPathExpectation {
+        dynamic_resolution: None,
         text: a.text,
         store_revision: a.store_revision,
         target: a.target,
@@ -215,6 +220,8 @@ fn args(
     mode: FolderOpenMode,
 ) -> FolderOpenArgs {
     FolderOpenArgs {
+        expected: None,
+        generation: 0,
         destination: destination(text),
         alias_expectation: expected,
         context: ws.capture_folder_context(Some(PaneSide::Left)),
@@ -399,6 +406,7 @@ fn commit_typed_native_completion_keeps_identity_and_rechecks_parent() {
     for change in ["unchanged", "repoint", "superseded", "expired"] {
         let (mut ws, _, _temp, store) = fixture();
         let completion = helm_api::FolderCompletionArgs {
+            dynamic_resolution: None,
             intent: "children".into(),
             generation: 1,
             text: if cfg!(windows) { "@proj\\n" } else { "@proj/n" }.into(),
@@ -416,6 +424,7 @@ fn commit_typed_native_completion_keeps_identity_and_rechecks_parent() {
         let row = page.rows.first().unwrap();
         let a = row.destination.alias.as_ref().unwrap();
         let expected = AliasPathExpectation {
+            dynamic_resolution: None,
             text: a.text.clone(),
             store_revision: a.store_revision.clone(),
             target: a.target.clone(),
@@ -605,6 +614,7 @@ fn commit_stale_remote_target_refuses_before_connection_admission() {
 fn commit_typed_utf8_child_completion_opens_the_returned_destination() {
     let (mut ws, _, _temp, _) = fixture();
     ws.begin_folder_completion(helm_api::FolderCompletionArgs {
+        dynamic_resolution: None,
         intent: "utf8-child".into(),
         generation: 1,
         text: "@proj/s".into(),
@@ -622,6 +632,7 @@ fn commit_typed_utf8_child_completion_opens_the_returned_destination() {
     let row = page.rows.first().unwrap();
     let alias = row.destination.alias.as_ref().unwrap();
     let expected = AliasPathExpectation {
+        dynamic_resolution: None,
         text: alias.text.clone(),
         store_revision: alias.store_revision.clone(),
         target: alias.target.clone(),

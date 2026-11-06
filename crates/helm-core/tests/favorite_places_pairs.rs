@@ -414,6 +414,7 @@ fn assert_side_invalid(error: &helm_api::ApiError, id: &str, sides: &[PairSide])
     assert_eq!(
         error.kind,
         ApiErrorKind::PairSideInvalid {
+            dynamic_errors: Vec::new().into(),
             sides: sides.to_vec()
         },
         "{error:?}"

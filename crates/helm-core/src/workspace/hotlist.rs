@@ -974,8 +974,24 @@ impl Workspace {
         &self,
         args: HotlistGoArgs,
     ) -> Result<helm_api::ResolvedFolderDestination> {
+        self.validate_favorite_side(&args)?;
+        let id = self.favorite_for_go(&args)?.id.clone();
+        self.resolve_folder_destination(helm_api::FolderResolveArgs {
+            dynamic_resolution: None,
+            favorite_id: Some(id),
+            target: None,
+            path: None,
+            source: helm_api::FolderSearchSource::Favorites,
+            context: args.context,
+            side: args.side,
+        })
+    }
+
+    pub(super) fn validate_favorite_side(&self, args: &HotlistGoArgs) -> Result<()> {
         for (field, conflict) in [
             ("pair_mode", args.pair_mode.is_some()),
+            ("expected", args.expected.is_some()),
+            ("expected_pair", args.expected_pair.is_some()),
             ("swap", args.swap),
             ("mode", args.mode != helm_api::FolderOpenMode::Current),
         ] {
@@ -987,15 +1003,7 @@ impl Workspace {
                 .into());
             }
         }
-        let id = self.favorite_for_go(&args)?.id.clone();
-        self.resolve_folder_destination(helm_api::FolderResolveArgs {
-            favorite_id: Some(id),
-            target: None,
-            path: None,
-            source: helm_api::FolderSearchSource::Favorites,
-            context: args.context,
-            side: args.side,
-        })
+        Ok(())
     }
 
     /// The record `hotlist.go` names by stable ID or unambiguous name.
@@ -1046,7 +1054,11 @@ impl Workspace {
             )
             .into());
         }
-        for (field, present) in [("pair_mode", args.pair_mode.is_some()), ("swap", args.swap)] {
+        for (field, present) in [
+            ("pair_mode", args.pair_mode.is_some()),
+            ("swap", args.swap),
+            ("expected_pair", args.expected_pair.is_some()),
+        ] {
             if present {
                 return Err(invalid(field, "Only a pair favorite accepts this argument").into());
             }
@@ -1056,8 +1068,11 @@ impl Workspace {
             .context
             .unwrap_or_else(|| self.capture_folder_context(None));
         self.begin_folder_open(helm_api::FolderOpenArgs {
+            expected: args.expected,
+            generation: args.generation,
             alias_expectation: None,
             destination: helm_api::FolderResolveArgs {
+                dynamic_resolution: None,
                 favorite_id: Some(id),
                 target: None,
                 path: None,
@@ -1068,7 +1083,9 @@ impl Workspace {
             context,
             mode: args.mode,
             existing_tab: None,
-            intent: crate::connections::generate_record_id(&std::collections::HashSet::new()),
+            intent: args.intent.unwrap_or_else(|| {
+                crate::connections::generate_record_id(&std::collections::HashSet::new())
+            }),
         })
     }
 }

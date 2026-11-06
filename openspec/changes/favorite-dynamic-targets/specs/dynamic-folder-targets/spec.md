@@ -198,3 +198,13 @@ Pick-only resolution of a dynamic favorite SHALL return the resolved typed desti
 #### Scenario: Local-only token on a remote target is rejected
 - **WHEN** a user saves a remote dynamic target containing `{home}` or `{env:USER}`
 - **THEN** the save fails with a typed local-only-token error and the store is unchanged
+
+
+#### Scenario: Filesystem alias commits retain explicit resolution ownership
+- **WHEN** an explicit filesystem favorite resolve completes and its intent/generation reference is used to compose an alias destination
+- **THEN** core binds the reference to the same favorite and original capture, appends the literal suffix without another base traversal, and carries the reference in the final expectation
+- **AND** folder, transfer and Find commits freshly resolve using that original capture before comparing the complete final destination, with no effects on change or stale capture
+
+#### Scenario: A concrete alias target alone does not permit filesystem work
+- **WHEN** a filesystem alias is picked or committed without a matching current completed explicit-resolution reference
+- **THEN** no implicit filesystem base resolution starts, and needs-resolution or the appropriate typed invalid, cancelled, expired or stale reference error is returned

@@ -42,8 +42,11 @@ fn fixture() -> (Workspace, Arc<FakeVfs>) {
 }
 fn args(ws: &Workspace, intent: &str, mode: FolderOpenMode, value: &str) -> FolderOpenArgs {
     FolderOpenArgs {
+        expected: None,
+        generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: None,
             target: Some(favorite_local_target(&path(value))),
             path: None,
@@ -146,6 +149,7 @@ fn pick_only_relative_path_uses_captured_source_without_io_or_any_state_change()
     let before_calls = vfs.fault_reports();
     let resolved = ws
         .resolve_folder_destination(FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: None,
             target: None,
             path: Some("../design".into()),
@@ -168,6 +172,7 @@ fn pick_only_relative_path_uses_captured_source_without_io_or_any_state_change()
     ] {
         assert!(ws
             .resolve_folder_destination(FolderResolveArgs {
+                dynamic_resolution: None,
                 favorite_id: None,
                 target: None,
                 path: Some(value.into()),
@@ -230,6 +235,7 @@ fn blocked_completion_does_not_block_dispatched_copy_cached_search_or_other_pane
     let (rule, gate) = FaultRule::hang(OpKind::List);
     vfs.schedule(rule.on_path(&path("/destination")));
     ws.begin_folder_completion(FolderCompletionArgs {
+        dynamic_resolution: None,
         intent: "blocked-parent".into(),
         generation: 1,
         text: "/destination/".into(),
@@ -294,6 +300,7 @@ fn completion_is_bounded_reports_incomplete_and_old_generation_cannot_replace_ne
     let mut ws = Workspace::new(mounts, path("/source"), path("/other")).expect("workspace");
     let context = ws.capture_folder_context(None);
     let request = FolderCompletionArgs {
+        dynamic_resolution: None,
         intent: "completion".into(),
         generation: 1,
         text: "/source/".into(),
@@ -318,6 +325,7 @@ fn completion_is_bounded_reports_incomplete_and_old_generation_cannot_replace_ne
     }
     assert!(ws.folder_completion_window("completion", 1).is_err());
     ws.begin_folder_completion(FolderCompletionArgs {
+        dynamic_resolution: None,
         intent: "huge".into(),
         generation: 1,
         text: "/source/".into(),
@@ -477,6 +485,7 @@ fn explicit_paths_refuse_root_escape_and_smb_ports_including_bracketed_ipv6() {
         assert!(
             matches!(
                 ws.resolve_folder_destination(FolderResolveArgs {
+                    dynamic_resolution: None,
                     favorite_id: None,
                     target: None,
                     source: Default::default(),
@@ -494,6 +503,7 @@ fn explicit_paths_refuse_root_escape_and_smb_ports_including_bracketed_ipv6() {
     #[cfg(windows)]
     assert!(ws
         .resolve_folder_destination(FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: None,
             target: None,
             source: Default::default(),

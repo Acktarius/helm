@@ -149,7 +149,35 @@ impl ConfigDiagnostics {
 /// the job it queued ([`QueryResult::JobQueued`]) and every other command
 /// answers nothing. The value is forwarded rather than discarded: a bridge
 /// typed `BridgeResult<()>` would say the shell can never learn a job id.
+fn with_pick_paths<T>(
+    state: &ShellState,
+    capture: u64,
+    paths: &[(String, Option<Box<helm_api::DynamicResolutionRef>>)],
+    action: impl FnOnce(&mut helm_core::Workspace) -> BridgeResult<T>,
+) -> BridgeResult<T> {
+    let prepared = state.with_workspace(|ws, _, _| {
+        ws.prepare_transfer_picks(capture, paths)
+            .map_err(ApiError::from)
+    })?;
+    let outcome = prepared.map(|p| p.perform());
+    state.with_workspace(|ws, _, _| ws.finish_pick(outcome, action).map_err(ApiError::from)?)
+}
+
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
+    let pick = state
+        .with_workspace(|ws, _, _| ws.prepare_pick_command(&command).map_err(ApiError::from))?;
+    if let Some(pick) = pick {
+        let outcome = pick.perform();
+        return state.with_workspace_mut_keymap(
+            command.clone(),
+            |ws, registry, keymap, command| {
+                ws.finish_pick(Some(outcome), |ws| {
+                    dispatch_in_workspace(ws, registry, keymap, command.clone())
+                })
+                .map_err(ApiError::from)?
+            },
+        );
+    }
     if let Command::ConfirmTransfer {
         alias_expectation,
         capture,
@@ -157,22 +185,40 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
         interpretation,
     } = &command
     {
-        let prepared = state.with_workspace(|workspace, _, _| {
-            workspace
-                .prepare_transfer_confirmation(
-                    *capture,
-                    destination.clone(),
-                    alias_expectation.clone(),
-                )
-                .map_err(ApiError::from)
-        })?;
+        let prepared = with_pick_paths(
+            state,
+            *capture,
+            &[(
+                destination.clone(),
+                alias_expectation
+                    .as_ref()
+                    .and_then(|e| e.dynamic_resolution.clone()),
+            )],
+            |workspace| {
+                workspace
+                    .prepare_transfer_confirmation(
+                        *capture,
+                        destination.clone(),
+                        alias_expectation.clone(),
+                    )
+                    .map_err(ApiError::from)
+            },
+        )?;
         let outcome = prepared.perform();
-        return state.with_workspace(|workspace, _, _| {
-            workspace
-                .finish_transfer_confirmation(outcome, *interpretation)
-                .map(|result| Some(QueryResult::TransferConfirmation(result)))
-                .map_err(ApiError::from)
-        });
+        return with_pick_paths(
+            state,
+            outcome.capture(),
+            &[(
+                outcome.destination_text().to_owned(),
+                outcome.dynamic_resolution(),
+            )],
+            |workspace| {
+                workspace
+                    .finish_transfer_confirmation(outcome, *interpretation)
+                    .map(|result| Some(QueryResult::TransferConfirmation(result)))
+                    .map_err(ApiError::from)
+            },
+        );
     }
     if let Command::Execute {
         id,
@@ -182,6 +228,37 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
     {
         if id.starts_with("hotlist.") {
             helm_core::normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?;
+            let missing = state.with_workspace_mut(command.clone(), |workspace, registry, _| {
+                workspace
+                    .prepare_missing_folder_command(registry, id, args)
+                    .map_err(ApiError::from)
+            })?;
+            if let Some(missing) = missing {
+                let outcome = missing.perform();
+                return state.with_workspace_mut(command, |workspace, _, _| {
+                    workspace
+                        .finish_missing_folder_preparation(outcome)
+                        .map(|r| Some(QueryResult::MissingFolderCreation(Box::new(r))))
+                        .map_err(ApiError::from)
+                });
+            }
+            let activation =
+                state.with_workspace_mut(command.clone(), |workspace, registry, _| {
+                    workspace
+                        .prepare_favorite_activation_command(registry, id, args)
+                        .map_err(ApiError::from)
+                })?;
+            if let Some(activation) = activation {
+                // Native inputs and pair/group preflight may block; no workspace
+                // guard survives this boundary. Finish checks the original capture.
+                let outcome = activation.perform();
+                return state.with_workspace_mut(command, |workspace, _, _| {
+                    workspace
+                        .finish_favorite_activation(outcome)
+                        .map(Some)
+                        .map_err(ApiError::from)
+                });
+            }
             let prepared =
                 state.with_workspace_mut(command.clone(), |workspace, registry, _| {
                     workspace
@@ -290,6 +367,17 @@ pub(crate) fn capture_drag(
 
 /// Answer one [`Query`] against the workspace.
 pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult> {
+    let pick =
+        state.with_workspace(|ws, _, _| ws.prepare_pick_query(&query).map_err(ApiError::from))?;
+    if let Some(pick) = pick {
+        let outcome = pick.perform();
+        return state.with_workspace(|ws, registry, keymap| {
+            ws.finish_pick(Some(outcome), |ws| {
+                ask_in_workspace(ws, registry, keymap, query)
+            })
+            .map_err(ApiError::from)?
+        });
+    }
     if let Query::PrepareDroppedFavorite { source, intent } = query {
         let prepared = state.with_workspace(|workspace, _, _| {
             workspace
@@ -310,19 +398,53 @@ pub(crate) fn ask(state: &ShellState, query: Query) -> BridgeResult<QueryResult>
         alias_expectation,
     } = query
     {
-        let prepared = state.with_workspace(|workspace, _, _| {
-            workspace
-                .prepare_transfer_preview(capture, destination, alias_expectation.as_ref())
-                .map_err(ApiError::from)
-        })?;
+        let prepared = with_pick_paths(
+            state,
+            capture,
+            &[(
+                destination.clone(),
+                alias_expectation
+                    .as_ref()
+                    .and_then(|e| e.dynamic_resolution.clone()),
+            )],
+            |workspace| {
+                workspace
+                    .prepare_transfer_preview(
+                        capture,
+                        destination.clone(),
+                        alias_expectation.as_ref(),
+                    )
+                    .map_err(ApiError::from)
+            },
+        )?;
         let outcome = prepared.perform();
-        return Ok(QueryResult::TransferValidation(state.with_workspace(
-            |workspace, _, _| workspace.finish_transfer_validation(outcome),
-        )));
+        return with_pick_paths(
+            state,
+            outcome.capture(),
+            &[(
+                outcome.destination_text().to_owned(),
+                outcome.dynamic_resolution(),
+            )],
+            |workspace| {
+                workspace
+                    .finish_transfer_validation_checked(outcome)
+                    .map(QueryResult::TransferValidation)
+                    .map_err(ApiError::from)
+            },
+        );
     }
     state.with_workspace(|workspace, registry, keymap| {
-        helm_core::handle_query(Some(workspace), registry, keymap, query)
+        ask_in_workspace(workspace, registry, keymap, query)
     })
+}
+
+fn ask_in_workspace(
+    workspace: &mut helm_core::Workspace,
+    registry: &helm_core::Registry<helm_core::Workspace>,
+    keymap: &helm_core::Keymap,
+    query: Query,
+) -> BridgeResult<QueryResult> {
+    helm_core::handle_query(Some(workspace), registry, keymap, query)
 }
 
 // Tauri runs async commands on its runtime, away from GTK. The bounded OS
@@ -347,11 +469,21 @@ pub(crate) async fn dispatch_async(
         interpretation,
     } = command
     {
-        let prepared = state.with_workspace(|workspace, _, _| {
-            workspace
-                .prepare_transfer_confirmation(capture, destination, alias_expectation)
-                .map_err(ApiError::from)
-        })?;
+        let prepared = with_pick_paths(
+            state,
+            capture,
+            &[(
+                destination.clone(),
+                alias_expectation
+                    .as_ref()
+                    .and_then(|e| e.dynamic_resolution.clone()),
+            )],
+            |workspace| {
+                workspace
+                    .prepare_transfer_confirmation(capture, destination.clone(), alias_expectation)
+                    .map_err(ApiError::from)
+            },
+        )?;
         let outcome = if prepared.requires_provider_work() {
             tauri::async_runtime::spawn_blocking(move || prepared.perform())
                 .await
@@ -364,12 +496,20 @@ pub(crate) async fn dispatch_async(
         } else {
             prepared.perform()
         };
-        return state.with_workspace(|workspace, _, _| {
-            workspace
-                .finish_transfer_confirmation(outcome, interpretation)
-                .map(|result| Some(QueryResult::TransferConfirmation(result)))
-                .map_err(ApiError::from)
-        });
+        return with_pick_paths(
+            state,
+            outcome.capture(),
+            &[(
+                outcome.destination_text().to_owned(),
+                outcome.dynamic_resolution(),
+            )],
+            |workspace| {
+                workspace
+                    .finish_transfer_confirmation(outcome, interpretation)
+                    .map(|result| Some(QueryResult::TransferConfirmation(result)))
+                    .map_err(ApiError::from)
+            },
+        );
     }
     dispatch(state, command)
 }
@@ -421,11 +561,25 @@ pub(crate) async fn ask_async(state: &ShellState, query: Query) -> BridgeResult<
         alias_expectation,
     } = query
     {
-        let prepared = state.with_workspace(|workspace, _, _| {
-            workspace
-                .prepare_transfer_preview(capture, destination, alias_expectation.as_ref())
-                .map_err(ApiError::from)
-        })?;
+        let prepared = with_pick_paths(
+            state,
+            capture,
+            &[(
+                destination.clone(),
+                alias_expectation
+                    .as_ref()
+                    .and_then(|e| e.dynamic_resolution.clone()),
+            )],
+            |workspace| {
+                workspace
+                    .prepare_transfer_preview(
+                        capture,
+                        destination.clone(),
+                        alias_expectation.as_ref(),
+                    )
+                    .map_err(ApiError::from)
+            },
+        )?;
         let outcome = if prepared.requires_provider_work() {
             tauri::async_runtime::spawn_blocking(move || prepared.perform())
                 .await
@@ -438,9 +592,20 @@ pub(crate) async fn ask_async(state: &ShellState, query: Query) -> BridgeResult<
         } else {
             prepared.perform()
         };
-        return Ok(QueryResult::TransferValidation(state.with_workspace(
-            |workspace, _, _| workspace.finish_transfer_validation(outcome),
-        )));
+        return with_pick_paths(
+            state,
+            outcome.capture(),
+            &[(
+                outcome.destination_text().to_owned(),
+                outcome.dynamic_resolution(),
+            )],
+            |workspace| {
+                workspace
+                    .finish_transfer_validation_checked(outcome)
+                    .map(QueryResult::TransferValidation)
+                    .map_err(ApiError::from)
+            },
+        );
     }
     ask(state, query)
 }
@@ -886,3 +1051,15 @@ mod network_thread_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "dynamic_activation_tests.rs"]
+mod dynamic_activation_tests;
+
+#[cfg(test)]
+#[path = "dynamic_pick_tests.rs"]
+mod dynamic_pick_tests;
+
+#[cfg(test)]
+#[path = "dynamic_missing_tests.rs"]
+mod dynamic_missing_tests;

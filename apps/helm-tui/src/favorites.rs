@@ -331,6 +331,7 @@ impl FavoritesPicker {
         if matches!(self.selected, Some(Selected::Path)) {
             return Some(helm_api::FolderDestinationArgs {
                 input: helm_api::FolderDestinationInput::Path {
+                    dynamic_resolution: None,
                     text: self.query.clone(),
                 },
                 context: Some(self.context.clone()),
@@ -922,6 +923,9 @@ impl FavoritesPicker {
 
     pub(crate) fn to_resolve(&self, activation: &FolderActivation) -> FolderResolveArgs {
         FolderResolveArgs {
+            dynamic_resolution: self
+                .displayed_alias()
+                .and_then(|a| a.dynamic_resolution.clone()),
             favorite_id: activation.favorite_id.clone(),
             target: activation.target.clone(),
             path: activation.path.clone(),
@@ -1389,6 +1393,7 @@ pub(crate) fn alias_expectation(
     alias: &helm_api::ResolvedAliasPath,
 ) -> helm_api::AliasPathExpectation {
     helm_api::AliasPathExpectation {
+        dynamic_resolution: alias.dynamic_resolution.clone(),
         text: alias.text.clone(),
         store_revision: alias.store_revision.clone(),
         target: alias.target.clone(),
@@ -1413,6 +1418,9 @@ pub(crate) fn alias_summary(alias: &helm_api::ResolvedAliasPath) -> String {
 
 pub(crate) fn alias_error(error: &helm_api::AliasPathError) -> String {
     match error {
+        helm_api::AliasPathError::DynamicTarget { error, .. } => {
+            format!("Dynamic destination: {error:?}")
+        }
         helm_api::AliasPathError::UnknownAlias {
             entered_name,
             suggestions,

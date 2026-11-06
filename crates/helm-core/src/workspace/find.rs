@@ -328,6 +328,22 @@ impl Workspace {
     /// Native custom roots that cannot be stored losslessly report the
     /// recording limitation through `Query::RecentSearches`.
     pub fn start_find(&mut self, args: FindStartArgs) -> Result<()> {
+        if !self.has_prepared_picks()
+            && args
+                .alias_expectations
+                .iter()
+                .any(|e| e.expectation.dynamic_resolution.is_some())
+        {
+            let command = helm_api::Command::Execute {
+                id: "find.start".into(),
+                binding_chord: None,
+                args: serde_json::to_value(&args)
+                    .map_err(|e| crate::favorites::invalid("alias_expectations", e.to_string()))?,
+            };
+            let prepared = self.prepare_pick_command(&command)?;
+            let outcome = prepared.map(|p| p.perform());
+            return self.finish_pick(outcome, |ws| ws.start_find(args))?;
+        }
         let mut args = args;
         let aliases = self.resolve_find_alias_entries(&mut args)?;
         let mut criteria = args.criteria()?;
@@ -459,7 +475,12 @@ impl Workspace {
             .filter(|(_, text)| text.starts_with('@'))
         {
             let alias = self
-                .check_alias_expectation(text, expected.get(&index).copied(), "alias_expectations")?
+                .check_alias_commit(
+                    text,
+                    expected.get(&index).copied(),
+                    "alias_expectations",
+                    true,
+                )?
                 .ok_or_else(|| {
                     crate::favorites::invalid(
                         "alias_expectations",

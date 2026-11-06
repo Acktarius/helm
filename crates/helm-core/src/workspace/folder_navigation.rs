@@ -18,6 +18,11 @@ use std::sync::{
     Arc,
 };
 
+#[path = "dynamic_resolution_work.rs"]
+pub(super) mod dynamic;
+#[path = "group_open.rs"]
+pub(super) mod group;
+
 const MAX_PENDING: usize = 8;
 const MAX_RETAINED: usize = 32;
 const MAX_SCAN: u32 = 4096;
@@ -55,9 +60,20 @@ pub(super) fn normalize_folder_components(
 }
 
 pub(super) struct FolderWork {
+    pub(super) missing: super::missing_creation::MissingState,
+    original_records: std::collections::HashMap<String, Option<helm_api::FavoriteRecord>>,
     pub(super) connections: std::sync::Mutex<Vec<crate::SavedConnection>>,
     remote_options: super::AutoReconnectOptions,
     pending: Vec<Pending>,
+    resolutions: dynamic::ResolutionState,
+    pub(super) pick_results: Option<super::pick::PickResults>,
+    dynamic_opens:
+        std::collections::HashMap<String, (FolderOpenArgs, Option<helm_api::FavoriteViewPreset>)>,
+    resolved_opens: std::collections::HashMap<String, helm_api::DynamicTargetResolution>,
+    dynamic_arrivals:
+        std::collections::HashMap<String, (Option<helm_api::FavoriteRecord>, u64, FolderOpenArgs)>,
+    activation_ready: VecDeque<(helm_api::DynamicTargetResolution, Option<CoreError>)>,
+    pub(super) prepared_latest: std::collections::HashMap<String, u64>,
     opens: VecDeque<(FolderOpenArgs, FolderOpenResult, Option<CoreError>)>,
     completions: VecDeque<FolderCompletionWindow>,
     /// Arrival view presets of pending favorite intents, applied to the
@@ -83,6 +99,7 @@ pub(super) struct FolderWork {
     connected: VecDeque<(String, ConnectionOutcome)>,
     tx: SyncSender<Finished>,
     rx: Receiver<Finished>,
+    ready: VecDeque<Finished>,
 }
 /// How a remote intent's connection attempt ended: connected, or the attempt
 /// and its failure.
@@ -111,6 +128,11 @@ struct Pending {
     action: Action,
 }
 enum Action {
+    Prepared {
+        finished: Arc<AtomicBool>,
+        group: Option<Box<group::GroupWork>>,
+    },
+    Resolve(Box<dynamic::Capture>),
     Open {
         args: FolderOpenArgs,
         target: VPath,
@@ -126,6 +148,12 @@ enum Action {
     Complete(FolderCompletionArgs),
 }
 enum Finished {
+    Resolve {
+        id: u64,
+        intent: String,
+        generation: u64,
+        result: Box<helm_api::DynamicTargetResolution>,
+    },
     Open {
         intent: String,
         result: Result<ListingSession>,
@@ -136,9 +164,18 @@ impl Default for FolderWork {
     fn default() -> Self {
         let (tx, rx) = mpsc::sync_channel(MAX_PENDING);
         Self {
+            missing: Default::default(),
+            original_records: Default::default(),
             connections: std::sync::Mutex::new(Vec::new()),
             remote_options: Default::default(),
             pending: Vec::new(),
+            resolutions: Default::default(),
+            pick_results: None,
+            dynamic_opens: Default::default(),
+            resolved_opens: Default::default(),
+            dynamic_arrivals: Default::default(),
+            activation_ready: Default::default(),
+            prepared_latest: Default::default(),
             opens: VecDeque::new(),
             completions: VecDeque::new(),
             presets: std::collections::HashMap::new(),
@@ -148,7 +185,449 @@ impl Default for FolderWork {
             connected: VecDeque::new(),
             tx,
             rx,
+            ready: VecDeque::new(),
         }
+    }
+}
+
+impl Workspace {
+    pub(super) fn reserve_missing_validation(
+        &mut self,
+        intent: &str,
+    ) -> Result<(Arc<AtomicBool>, Arc<AtomicBool>)> {
+        self.retire_prepared_activations();
+        if self.folder_work.pending.len() >= MAX_PENDING {
+            return Err(crate::FavoriteError::Busy.into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        self.folder_work.pending.push(Pending {
+            intent: intent.into(),
+            generation: 0,
+            cancel: cancel.clone(),
+            action: Action::Prepared {
+                finished: finished.clone(),
+                group: None,
+            },
+        });
+        Ok((cancel, finished))
+    }
+    pub(super) fn resume_missing_single(
+        &mut self,
+        original: FolderOpenArgs,
+        resolution: helm_api::DynamicTargetResolution,
+    ) -> Result<FolderOpenResult> {
+        self.folder_work
+            .opens
+            .retain(|(_, r, _)| r.intent != original.intent);
+        let preset = self.folder_favorite_preset(original.destination.favorite_id.as_deref());
+        self.folder_work
+            .dynamic_opens
+            .insert(original.intent.clone(), (original.clone(), preset));
+        self.finish_dynamic_open(&resolution, None);
+        self.folder_open_result(&original.intent)
+    }
+    pub(super) fn retain_place_resolution(
+        &mut self,
+        intent: &str,
+        resolution: helm_api::DynamicTargetResolution,
+    ) {
+        self.folder_work
+            .resolved_opens
+            .insert(intent.into(), resolution);
+    }
+    pub(super) fn reserve_activation(
+        &mut self,
+        intent: &str,
+        generation: u64,
+    ) -> Result<(Arc<AtomicBool>, Arc<AtomicBool>)> {
+        check_intent(intent)?;
+        if self
+            .folder_work
+            .prepared_latest
+            .get(intent)
+            .is_some_and(|latest| generation <= *latest)
+        {
+            return Err(CoreError::InvalidArguments {
+                id: "hotlist.go".into(),
+                message: "Use an increasing activation generation".into(),
+            });
+        }
+        self.poll_folder_work();
+        if self
+            .folder_work
+            .pending
+            .iter()
+            .any(|p| p.intent == intent && !matches!(p.action, Action::Prepared { .. }))
+        {
+            return Err(crate::FavoriteError::Busy.into());
+        }
+        self.cancel_group_preparation(intent);
+        for p in &self.folder_work.pending {
+            if p.intent == intent {
+                p.cancel.store(true, Ordering::Release);
+            }
+        }
+        if self.folder_work.pending.len() >= MAX_PENDING {
+            return Err(crate::FavoriteError::Busy.into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        self.folder_work.pending.push(Pending {
+            intent: intent.into(),
+            generation,
+            cancel: cancel.clone(),
+            action: Action::Prepared {
+                finished: finished.clone(),
+                group: None,
+            },
+        });
+        self.folder_work
+            .prepared_latest
+            .insert(intent.into(), generation);
+        Ok((cancel, finished))
+    }
+    pub(super) fn retire_prepared_activations(&mut self) {
+        let mut index = 0;
+        while index < self.folder_work.pending.len() {
+            if matches!(&self.folder_work.pending[index].action, Action::Prepared { finished, .. } if finished.load(Ordering::Acquire))
+            {
+                let pending = self.folder_work.pending.remove(index);
+                if let Action::Prepared {
+                    group: Some(group), ..
+                } = pending.action
+                {
+                    self.folder_work.resolutions.retain_group(*group);
+                }
+            } else {
+                index += 1;
+            }
+        }
+    }
+    pub(super) fn release_activation(&mut self, cancel: &Arc<AtomicBool>) -> bool {
+        if let Some(i) = self
+            .folder_work
+            .pending
+            .iter()
+            .position(|p| Arc::ptr_eq(&p.cancel, cancel))
+        {
+            self.folder_work.pending.remove(i);
+            return !cancel.load(Ordering::Acquire);
+        }
+        false
+    }
+    fn begin_dynamic_open(&mut self, args: &FolderOpenArgs) -> Result<Option<FolderOpenResult>> {
+        let target = if let Some(id) = &args.destination.favorite_id {
+            let record = self
+                .hotlist
+                .get_id(id)
+                .ok_or_else(|| crate::FavoriteError::NotFound { id: id.clone() })?;
+            crate::favorites::pick_only_target(record, args.destination.side)?
+        } else if let Some(target) = &args.destination.target {
+            target.clone()
+        } else {
+            return Ok(None);
+        };
+        if !matches!(
+            target,
+            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. }
+        ) {
+            return Ok(None);
+        }
+        check_intent(&args.intent)?;
+        if args.alias_expectation.is_some()
+            || args.destination.path.is_some()
+            || (args.destination.favorite_id.is_some() && args.destination.target.is_some())
+        {
+            return Err(invalid(
+                "destination",
+                "Choose exactly one destination without an alias expectation",
+            )
+            .into());
+        }
+        self.captured_folder_context_index(&args.context)?;
+        let previous = self
+            .folder_work
+            .dynamic_opens
+            .get(&args.intent)
+            .map(|(a, _)| a)
+            .or_else(|| {
+                self.folder_work
+                    .dynamic_arrivals
+                    .get(&args.intent)
+                    .map(|(_, _, a)| a)
+            })
+            .cloned();
+        if let Some(previous) = previous {
+            if args.generation < previous.generation
+                || (args.generation == previous.generation && args != &previous)
+            {
+                return Err(CoreError::InvalidArguments {
+                    id: "folders.open".into(),
+                    message: "Use an increasing activation generation for changed arguments".into(),
+                });
+            }
+            if args == &previous {
+                return self.folder_open_result(&args.intent).map(Some);
+            }
+            let handed_off = self.folder_work.dynamic_arrivals.contains_key(&args.intent);
+            self.cancel_folder_work(&args.intent)?;
+            // Ordinary listing completions use the intent identity. Do not
+            // reuse it while that cancelled physical worker can still return.
+            if handed_off
+                || self
+                    .folder_work
+                    .pending
+                    .iter()
+                    .any(|p| p.intent == args.intent)
+            {
+                return Err(crate::FavoriteError::Busy.into());
+            }
+        }
+        // Commands/open-status own navigation publication. Draining completed
+        // activations here also bounds results staged by resolution-only polls.
+        self.poll_folder_work();
+        let source = match &args.destination.favorite_id {
+            Some(id) => helm_api::DynamicResolveSource::Favorite {
+                id: id.clone(),
+                side: args.destination.side,
+            },
+            None => helm_api::DynamicResolveSource::Draft { target },
+        };
+        if let Some((previous, result, _)) = self
+            .folder_work
+            .opens
+            .iter()
+            .find(|(_, r, _)| r.intent == args.intent)
+        {
+            if previous == args {
+                return Ok(Some(result.clone()));
+            }
+            if args.generation <= previous.generation {
+                return Err(CoreError::InvalidArguments {
+                    id: "folders.open".into(),
+                    message: "Use an increasing activation generation".into(),
+                });
+            }
+            self.folder_work
+                .opens
+                .retain(|(_, r, _)| r.intent != args.intent);
+            self.folder_work.resolved_opens.remove(&args.intent);
+        }
+        if self
+            .folder_work
+            .pending
+            .iter()
+            .any(|p| p.intent == args.intent && p.cancel.load(Ordering::Acquire))
+        {
+            return Err(crate::FavoriteError::Busy.into());
+        }
+        let record = args
+            .destination
+            .favorite_id
+            .as_ref()
+            .and_then(|id| self.hotlist.get_id(id))
+            .cloned();
+        let resolution = self.begin_activation_resolution(
+            helm_api::DynamicResolveArgs {
+                source,
+                context: args.context.clone(),
+                intent: args.intent.clone(),
+                generation: args.generation,
+                allow_filesystem: true,
+                native_variables: helm_api::NativeVariablePolicy::Literal,
+                current_folder: None,
+            },
+            args.expected.clone(),
+        )?;
+        self.folder_work
+            .original_records
+            .insert(args.intent.clone(), record);
+        let preset = self.folder_favorite_preset(args.destination.favorite_id.as_deref());
+        self.folder_work
+            .dynamic_opens
+            .insert(args.intent.clone(), (args.clone(), preset));
+        let mut result = opened(args, FolderWorkStatus::Pending, None, None);
+        result.resolution = Some(Box::new(resolution));
+        if result
+            .resolution
+            .as_ref()
+            .is_some_and(|r| r.status != helm_api::DynamicResolutionStatus::Pending)
+        {
+            if let Some(resolution) = result.resolution.clone() {
+                self.finish_dynamic_open(&resolution, None);
+            }
+            return self.folder_open_result(&args.intent).map(Some);
+        }
+        Ok(Some(result))
+    }
+
+    pub(super) fn queue_dynamic_open(
+        &mut self,
+        resolution: helm_api::DynamicTargetResolution,
+        failure: Option<CoreError>,
+    ) {
+        if self
+            .folder_work
+            .dynamic_opens
+            .get(&resolution.intent)
+            .is_some_and(|(a, _)| a.generation == resolution.generation)
+        {
+            self.folder_work
+                .activation_ready
+                .push_back((resolution, failure));
+        }
+    }
+
+    pub(super) fn finish_dynamic_open(
+        &mut self,
+        resolution: &helm_api::DynamicTargetResolution,
+        failure: Option<CoreError>,
+    ) {
+        let Some((original, preset)) = self.folder_work.dynamic_opens.remove(&resolution.intent)
+        else {
+            return;
+        };
+        if original.generation != resolution.generation {
+            self.folder_work
+                .dynamic_opens
+                .insert(original.intent.clone(), (original, preset));
+            return;
+        }
+        self.folder_work
+            .resolved_opens
+            .insert(original.intent.clone(), resolution.clone());
+        let failure = failure.or_else(|| match resolution.outcome.as_ref() {
+            Some(helm_api::DynamicResolutionOutcome::Error { error }) => match &error.kind {
+                helm_api::ApiErrorKind::DynamicTarget { error } => Some(CoreError::DynamicTarget {
+                    error: error.clone(),
+                }),
+                helm_api::ApiErrorKind::FolderTargetStale => Some(CoreError::FolderTargetStale),
+                _ => None,
+            },
+            _ => None,
+        });
+        let outcome = (|| -> Result<FolderOpenResult> {
+            self.captured_folder_context_index(&original.context)?;
+            if self
+                .folder_work
+                .original_records
+                .get(&original.intent)
+                .and_then(|r| r.as_ref())
+                .is_some_and(|r| self.hotlist.get_id(&r.id) != Some(r))
+            {
+                return Err(CoreError::FolderTargetStale);
+            }
+            if let Some(existing) = &original.existing_tab {
+                self.captured_folder_index(&CapturedFolderPane {
+                    pane: existing.pane,
+                    tab: existing.tab,
+                    route_generation: existing.route_generation,
+                })?;
+            }
+            if self.folder_favorite_preset(original.destination.favorite_id.as_deref()) != preset {
+                return Err(CoreError::FolderTargetStale);
+            }
+            let destination = match resolution.outcome.as_ref() {
+                Some(helm_api::DynamicResolutionOutcome::Resolved { destination }) => destination,
+                Some(helm_api::DynamicResolutionOutcome::Error { error }) => {
+                    let missing = matches!(&error.kind, helm_api::ApiErrorKind::DynamicTarget { error } if matches!(error.as_ref(), helm_api::DynamicTargetError::MissingFolder { .. }));
+                    if missing {
+                        self.retain_missing_single(original.clone(), resolution.clone())?;
+                    }
+                    let mut r = opened(
+                        &original,
+                        if error.kind == helm_api::ApiErrorKind::FolderTargetStale {
+                            FolderWorkStatus::Stale
+                        } else if missing {
+                            FolderWorkStatus::MissingFolder
+                        } else {
+                            FolderWorkStatus::Failed
+                        },
+                        None,
+                        None,
+                    );
+                    r.error = Some(error.clone());
+                    return Ok(r);
+                }
+                None => return Err(CoreError::FolderTargetStale),
+            };
+            if original
+                .expected
+                .as_ref()
+                .is_some_and(|e| e != &destination.target)
+            {
+                return Ok(opened(
+                    &original,
+                    FolderWorkStatus::ResolutionChanged,
+                    None,
+                    None,
+                ));
+            }
+            let mut concrete = original.clone();
+            concrete.destination.favorite_id = None;
+            concrete.destination.target = Some(destination.target.clone());
+            concrete.destination.side = None;
+            concrete.expected = None;
+            let source = original
+                .destination
+                .favorite_id
+                .as_ref()
+                .and_then(|id| self.hotlist.get_id(id))
+                .cloned();
+            self.folder_work.dynamic_arrivals.insert(
+                original.intent.clone(),
+                (source, self.mounts.routing_revision(), original.clone()),
+            );
+            let mut result =
+                self.begin_checked_folder_open(concrete, Some(destination.target.clone()))?;
+            if let Some(preset) = preset {
+                if result.status == FolderWorkStatus::Pending {
+                    self.folder_work
+                        .presets
+                        .insert(original.intent.clone(), preset);
+                } else if let Some(tab) = result.tab {
+                    self.reapply_arrival_preset(tab, Some(&preset));
+                }
+            }
+            result.resolution = Some(Box::new(resolution.clone()));
+            Ok(result)
+        })();
+        match outcome {
+            Ok(mut result) if result.status != FolderWorkStatus::Pending => {
+                result.resolution = Some(Box::new(resolution.clone()));
+                self.folder_work
+                    .opens
+                    .retain(|(_, r, _)| r.intent != original.intent);
+                self.retain_folder_open(original, result, failure);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let status = if error == CoreError::FolderTargetStale {
+                    FolderWorkStatus::Stale
+                } else {
+                    FolderWorkStatus::Failed
+                };
+                let result = opened(&original, status, None, Some(error.clone()));
+                self.retain_folder_open(original, result, Some(error));
+            }
+        }
+    }
+
+    fn check_dynamic_arrival(&self, args: &FolderOpenArgs) -> Result<()> {
+        if let Some((record, routing, _)) = self.folder_work.dynamic_arrivals.get(&args.intent) {
+            if record
+                .as_ref()
+                .is_some_and(|r| self.hotlist.get_id(&r.id) != Some(r))
+                || (!matches!(
+                    args.destination.target,
+                    Some(FavoriteTarget::SavedConnection { .. })
+                ) && *routing != self.mounts.routing_revision())
+            {
+                return Err(CoreError::FolderTargetStale);
+            }
+        }
+        Ok(())
     }
 }
 impl Drop for FolderWork {
@@ -187,6 +666,7 @@ fn opened(
         error: error.map(Into::into),
         connection_attempt: None,
         offer_forget: false,
+        resolution: None,
     }
 }
 
@@ -222,7 +702,8 @@ impl Workspace {
         typed_completion: bool,
     ) -> Result<Option<helm_api::ResolvedAliasPath>> {
         use helm_api::{AliasPathError, AliasPathOutcome};
-        let fresh = self.resolve_alias_entry(text);
+        let reference = expectation.and_then(|e| e.dynamic_resolution.as_deref());
+        let fresh = self.resolve_alias_entry_with_ref(text, reference);
         let native_completion = typed_completion
             && expectation.is_some_and(|expected| {
                 let native_tail = match &expected.target {
@@ -259,6 +740,7 @@ impl Workspace {
                     _ => false,
                 };
                 alias.text == expected.text
+                    && alias.dynamic_resolution == expected.dynamic_resolution
                     && same_native_child
                     && alias.directory_intent == expected.directory_intent
                     && alias.bare == expected.bare
@@ -286,7 +768,7 @@ impl Workspace {
             let mut native_text = std::ffi::OsString::from(&page.text[..=cut]);
             native_text.push(name.as_os_str());
             native_text.push(&page.text[cut..=cut]);
-            self.resolve_native_alias_entry(&native_text)
+            self.resolve_native_alias_entry_mode(&native_text, false, reference)
         } else {
             fresh
         };
@@ -342,18 +824,19 @@ impl Workspace {
         alias_len: u32,
     ) -> Result<helm_api::FolderEntryObservation> {
         use helm_api::{AliasPathOutcome, FolderEntryObservation};
-        let outcome = match self.resolve_alias_entry(text) {
-            Ok(Some(resolution)) => AliasPathOutcome::Resolved { resolution },
-            Ok(None) => {
-                return Ok(if is_explicit_folder_path(text) {
-                    FolderEntryObservation::Path
-                } else {
-                    FolderEntryObservation::Search
-                })
-            }
-            Err(CoreError::AliasPath(error)) => AliasPathOutcome::Error { error: *error },
-            Err(other) => return Err(other),
-        };
+        let outcome =
+            match self.resolve_native_alias_entry_mode(std::ffi::OsStr::new(text), true, None) {
+                Ok(Some(resolution)) => AliasPathOutcome::Resolved { resolution },
+                Ok(None) => {
+                    return Ok(if is_explicit_folder_path(text) {
+                        FolderEntryObservation::Path
+                    } else {
+                        FolderEntryObservation::Search
+                    })
+                }
+                Err(CoreError::AliasPath(error)) => AliasPathOutcome::Error { error: *error },
+                Err(other) => return Err(other),
+            };
         let mut completions = if self.alias_unavailable(text).is_none() {
             self.favorite_state.aliases.completions(text, alias_len)?
         } else {
@@ -388,26 +871,93 @@ impl Workspace {
         self.resolve_native_alias_entry(std::ffi::OsStr::new(text))
     }
 
+    pub(super) fn resolve_alias_entry_with_ref(
+        &self,
+        text: &str,
+        reference: Option<&helm_api::DynamicResolutionRef>,
+    ) -> Result<Option<helm_api::ResolvedAliasPath>> {
+        self.resolve_native_alias_entry_mode(std::ffi::OsStr::new(text), false, reference)
+    }
     fn resolve_native_alias_entry(
         &self,
         text: &std::ffi::OsStr,
     ) -> Result<Option<helm_api::ResolvedAliasPath>> {
+        self.resolve_native_alias_entry_mode(text, false, None)
+    }
+    fn resolve_native_alias_entry_mode(
+        &self,
+        text: &std::ffi::OsStr,
+        metadata_only: bool,
+        reference: Option<&helm_api::DynamicResolutionRef>,
+    ) -> Result<Option<helm_api::ResolvedAliasPath>> {
         let Some(parsed) = crate::parse_alias_path(text) else {
-            return Ok(None);
+            return if reference.is_some() {
+                Err(CoreError::InvalidArguments {
+                    id: "ResolveFavoriteTarget".into(),
+                    message: "A resolution reference requires a saved alias".into(),
+                })
+            } else {
+                Ok(None)
+            };
         };
         let parsed = parsed.map_err(|error| CoreError::AliasPath(Box::new(error)))?;
         if let Some(error) = self.alias_unavailable(&text.to_string_lossy()) {
             return Err(CoreError::AliasPath(Box::new(error)));
         }
+        let base = if !metadata_only {
+            self.favorite_state
+                .aliases
+                .record(&parsed.alias)
+                .and_then(|r| r.folder_target().map(|t| (r, t)))
+                .filter(|(_, t)| {
+                    reference.is_some()
+                        || matches!(
+                            t,
+                            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. }
+                        )
+                })
+                .map(|(r, target)| {
+                    self.resolve_pick_target_with_ref(target, reference, Some(&r.id))
+                        .map_err(|error| match error {
+                            CoreError::DynamicTarget { error } => CoreError::AliasPath(Box::new(
+                                helm_api::AliasPathError::DynamicTarget {
+                                    text: parsed.text.clone(),
+                                    favorite_id: r.id.clone(),
+                                    error,
+                                },
+                            )),
+                            error => error,
+                        })
+                })
+                .transpose()?
+        } else {
+            None
+        };
         let mut resolution = self
             .favorite_state
             .aliases
-            .resolve(&parsed, |id| {
-                self.cached_saved_folder_connection(id)
-                    .ok()
-                    .map(|saved| saved.nickname)
-            })
+            .resolve_with(
+                &parsed,
+                |id| {
+                    self.cached_saved_folder_connection(id)
+                        .ok()
+                        .map(|saved| saved.nickname)
+                },
+                |target| {
+                    if metadata_only {
+                        let template = match target {
+                            FavoriteTarget::Template { template }
+                            | FavoriteTarget::RemoteTemplate { template, .. } => template.clone(),
+                            _ => String::new(),
+                        };
+                        Err(helm_api::DynamicTargetError::NeedsResolution { template })
+                    } else {
+                        Ok(base.as_ref().cloned().unwrap_or_else(|| target.clone()))
+                    }
+                },
+            )
             .map_err(|error| CoreError::AliasPath(Box::new(error)))?;
+        resolution.dynamic_resolution = reference.cloned().map(Box::new);
         resolution.display = self.folder_target_display(&resolution.target);
         resolution.existing_tabs = self.existing_folder_tabs(&resolution.target);
         Ok(Some(resolution))
@@ -475,8 +1025,11 @@ impl Workspace {
                 (row.target, row.favorite_id, Some(id))
             }
             FolderDestinationInput::Target { target, .. } => (target, None, None),
-            FolderDestinationInput::Path { text } => {
-                alias = self.resolve_alias_entry(&text)?;
+            FolderDestinationInput::Path {
+                text,
+                dynamic_resolution,
+            } => {
+                alias = self.resolve_alias_entry_with_ref(&text, dynamic_resolution.as_deref())?;
                 let target = match &alias {
                     Some(alias) => alias.target.clone(),
                     None => self.parse_folder_path(&text, args.context.as_ref())?,
@@ -488,7 +1041,10 @@ impl Workspace {
                 )
             }
         };
-        validate_target(&target)?;
+        if alias.is_none() {
+            validate_target(&target)?;
+        }
+        let target = self.resolve_pick_target(&target)?;
         Ok(helm_api::FolderDestinationResolution {
             alias,
             generation: args.generation,
@@ -498,11 +1054,57 @@ impl Workspace {
         })
     }
 
-    /// No provider I/O, recent observation or connection admission on this seam.
-    pub fn resolve_folder_destination(
+    pub(super) fn resolve_pick_target(&self, target: &FavoriteTarget) -> Result<FavoriteTarget> {
+        self.resolve_pick_target_with_ref(target, None, None)
+    }
+    pub(super) fn resolve_pick_target_with_ref(
         &self,
-        args: FolderResolveArgs,
-    ) -> Result<ResolvedFolderDestination> {
+        target: &FavoriteTarget,
+        reference: Option<&helm_api::DynamicResolutionRef>,
+        id: Option<&str>,
+    ) -> Result<FavoriteTarget> {
+        let retained = if let Some(reference) = reference {
+            let id = id.ok_or_else(|| CoreError::InvalidArguments {
+                id: "ResolveFavoriteTarget".into(),
+                message: "Use a saved alias or favorite with this reference".into(),
+            })?;
+            Some(self.referenced_base(reference, id, target)?.1)
+        } else {
+            None
+        };
+        if !matches!(
+            target,
+            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. }
+        ) {
+            return Ok(target.clone());
+        }
+        if let Some(results) = &self.folder_work.pick_results {
+            let key = super::pick::PickKey {
+                target: target.clone(),
+                reference: reference.cloned(),
+            };
+            return results
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, r)| r.clone())
+                .unwrap_or_else(|| Err(CoreError::FolderTargetStale));
+        }
+        if let Some(retained) = retained {
+            return Ok(retained);
+        }
+        let mut request = crate::DynamicResolutionRequest::new(
+            self.env_lookup(),
+            self.known_folders(),
+            self.local_calendar(),
+        );
+        crate::resolve_dynamic_pick(&mut request, target).map_err(|error| {
+            CoreError::DynamicTarget {
+                error: Box::new(error),
+            }
+        })
+    }
+
+    pub(super) fn validate_folder_resolve(&self, args: &FolderResolveArgs) -> Result<()> {
         if let Some(context) = &args.context {
             self.captured_folder_context_index(context)?;
         }
@@ -525,8 +1127,47 @@ impl Workspace {
         if args.side.is_some() && args.favorite_id.is_none() {
             return Err(invalid("side", "A side applies only to a pair favorite").into());
         }
-        let mut alias = None;
-        let target = if let Some(id) = args.favorite_id {
+        Ok(())
+    }
+
+    /// No provider I/O, recent observation or connection admission on this seam.
+    pub fn resolve_folder_destination(
+        &self,
+        args: FolderResolveArgs,
+    ) -> Result<ResolvedFolderDestination> {
+        self.resolve_folder_destination_with_alias(args, None, None)
+    }
+
+    // Only prepared activation owners call this seam. Public literal inputs keep
+    // the stored-document cap; concrete runtime identities use native storage.
+    pub(super) fn resolve_prepared_folder_destination(
+        &self,
+        args: FolderResolveArgs,
+        resolution: Option<&helm_api::DynamicTargetResolution>,
+    ) -> Result<ResolvedFolderDestination> {
+        let checked = match resolution.and_then(|r| r.outcome.as_ref()) {
+            Some(helm_api::DynamicResolutionOutcome::Resolved { destination })
+                if args.target.as_ref() == Some(&destination.target) =>
+            {
+                args.target.clone()
+            }
+            _ => None,
+        };
+        self.resolve_folder_destination_with_alias(args, None, checked.as_ref())
+    }
+
+    fn resolve_folder_destination_with_alias(
+        &self,
+        args: FolderResolveArgs,
+        fresh_alias: Option<helm_api::ResolvedAliasPath>,
+        checked: Option<&FavoriteTarget>,
+    ) -> Result<ResolvedFolderDestination> {
+        self.validate_folder_resolve(&args)?;
+        let mut alias = fresh_alias;
+        let favorite_id = args.favorite_id.clone();
+        let target = if let Some(alias) = &alias {
+            alias.target.clone()
+        } else if let Some(id) = args.favorite_id {
             self.check_favorite_cache()?;
             let record = self
                 .hotlist
@@ -537,21 +1178,26 @@ impl Workspace {
             target
         } else {
             let text = args.path.as_deref().unwrap_or_default();
-            alias = self.resolve_alias_entry(text)?;
+            alias = self.resolve_alias_entry_with_ref(text, args.dynamic_resolution.as_deref())?;
             match &alias {
                 Some(alias) => alias.target.clone(),
                 None => self.parse_folder_path(text, args.context.as_ref())?,
             }
         };
-        validate_target(&target)?;
-        if matches!(
-            target,
-            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. }
-        ) {
-            return Err(CoreError::CommandNotWired(
-                "dynamic favorite resolution".into(),
-            ));
+        if alias.is_none() {
+            if checked == Some(&target) {
+                super::activation::validate_runtime_target(&target)?;
+            } else {
+                validate_target(&target)?;
+            }
         }
+        let target = self.resolve_pick_target_with_ref(
+            &target,
+            args.dynamic_resolution
+                .as_deref()
+                .filter(|_| alias.is_none()),
+            favorite_id.as_deref(),
+        )?;
         if let FavoriteTarget::SavedConnection { connection_id, .. } = &target {
             self.cached_saved_folder_connection(connection_id)?;
         }
@@ -612,6 +1258,23 @@ impl Workspace {
             )
             .into());
         }
+        // Native absolute input and dynamic expansion share the same lexical
+        // parser. Keep interactive traversal normalization, aliases, home and
+        // its query budget in this caller, outside the native parser.
+        if std::path::Path::new(text).is_absolute()
+            && !text
+                .split(['/', '\\'])
+                .any(|part| part == "." || part == "..")
+        {
+            let path =
+                crate::explicit_paths::parse_explicit_native_path(std::ffi::OsStr::new(text))
+                    .map_err(|_| {
+                        invalid("path", "Use an absolute path supported on this platform")
+                    })?;
+            let target = favorite_local_target(&path);
+            validate_target(&target)?;
+            return Ok(target);
+        }
         let mut value = text.to_owned();
         let mut base = Vec::new();
         if value == "~" || value.starts_with("~/") || value.starts_with("~\\") {
@@ -664,7 +1327,68 @@ impl Workspace {
         Ok(target)
     }
 
+    fn validate_open_tab_capture(&self, args: &FolderOpenArgs) -> Result<()> {
+        if args.mode != FolderOpenMode::SwitchTab && args.existing_tab.is_some() {
+            return Err(invalid("existing_tab", "Use switch_tab for an existing tab").into());
+        }
+        if args.mode == FolderOpenMode::SwitchTab && args.existing_tab.is_none() {
+            return Err(invalid("existing_tab", "Choose the exact tab to switch to").into());
+        }
+        if let Some(existing) = &args.existing_tab {
+            self.captured_folder_index(&CapturedFolderPane {
+                pane: existing.pane,
+                tab: existing.tab,
+                route_generation: existing.route_generation,
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn begin_folder_open(&mut self, args: FolderOpenArgs) -> Result<FolderOpenResult> {
+        self.begin_checked_folder_open(args, None)
+    }
+
+    fn begin_checked_folder_open(
+        &mut self,
+        args: FolderOpenArgs,
+        checked: Option<FavoriteTarget>,
+    ) -> Result<FolderOpenResult> {
+        if !self.has_prepared_picks()
+            && (args
+                .alias_expectation
+                .as_ref()
+                .is_some_and(|e| e.dynamic_resolution.is_some())
+                || args.destination.dynamic_resolution.is_some())
+        {
+            let command = helm_api::Command::Execute {
+                id: "folders.open".into(),
+                binding_chord: None,
+                args: serde_json::to_value(&args)
+                    .map_err(|e| invalid("destination", e.to_string()))?,
+            };
+            let prepared = self.prepare_pick_command(&command)?.ok_or_else(|| {
+                CoreError::InvalidArguments {
+                    id: "folders.open".into(),
+                    message: "A resolution reference requires a saved dynamic alias".into(),
+                }
+            })?;
+            return self.finish_pick(Some(prepared.perform()), |ws| ws.begin_folder_open(args))?;
+        }
+        if let Some(expected) = &args.expected {
+            super::activation::validate_expected(expected)?;
+        }
+        let alias_entry = args.alias_expectation.is_some()
+            || args
+                .destination
+                .path
+                .as_deref()
+                .is_some_and(|text| text.starts_with('@'));
+        if !alias_entry {
+            self.validate_open_tab_capture(&args)?;
+        }
+        if let Some(result) = self.begin_dynamic_open(&args)? {
+            return Ok(result);
+        }
         check_intent(&args.intent)?;
         if args.alias_expectation.is_some() && args.destination.favorite_id.is_some() {
             return Err(invalid(
@@ -678,6 +1402,7 @@ impl Workspace {
                 .as_ref()
                 .map(|expected| expected.text.as_str())
         });
+        let mut committed_alias = None;
         if let Some(text) = alias_text {
             let alias = self.check_alias_commit(
                 text,
@@ -694,6 +1419,10 @@ impl Workspace {
                     .into());
                 }
             }
+            committed_alias = alias;
+        }
+        if alias_entry {
+            self.validate_open_tab_capture(&args)?;
         }
         self.poll_folder_work();
         if let Some(pending) = self
@@ -725,9 +1454,19 @@ impl Workspace {
             return Err(invalid("intent", "Use a fresh identity for a different request").into());
         }
         if let Some(result) = self.folder_work.pending.iter().find_map(|pending| {
+            // Dynamic favorites retain their source identity and receipt even
+            // when independent snapshots happen to yield the same destination.
+            if self.folder_work.resolved_opens.contains_key(&args.intent)
+                || self
+                    .folder_work
+                    .resolved_opens
+                    .contains_key(&pending.intent)
+            {
+                return None;
+            }
             let previous = match &pending.action {
                 Action::Open { args, .. } | Action::Remote { args, .. } => args,
-                Action::Complete(_) => return None,
+                Action::Complete(_) | Action::Resolve(_) | Action::Prepared { .. } => return None,
             };
             let mut repeated = previous.clone();
             repeated.intent.clone_from(&args.intent);
@@ -740,7 +1479,14 @@ impl Workspace {
         self.captured_folder_context_index(&args.context)?;
         let mut destination_args = args.destination.clone();
         destination_args.context = Some(args.context.clone());
-        let destination = self.resolve_folder_destination(destination_args)?;
+        // Carry the freshly compared final identity into arrival. AliasIndex
+        // already applied runtime native bounds; stored-document JSON size is
+        // not a bound on a dynamic native destination.
+        let destination = self.resolve_folder_destination_with_alias(
+            destination_args,
+            committed_alias,
+            checked.as_ref(),
+        )?;
         // A folder favorite's activation carries its arrival preset.
         let preset = self.folder_favorite_preset(args.destination.favorite_id.as_deref());
         if args.mode == FolderOpenMode::SwitchTab {
@@ -1187,12 +1933,34 @@ impl Workspace {
         mut result: FolderOpenResult,
         error: Option<CoreError>,
     ) {
+        result.resolution = self
+            .folder_work
+            .resolved_opens
+            .get(&args.intent)
+            .cloned()
+            .map(Box::new);
+        self.folder_work.dynamic_arrivals.remove(&args.intent);
         let preset = self.folder_work.presets.remove(&args.intent);
         if let Some(placeholder) = self.folder_work.placeholders.remove(&args.intent) {
             self.settle_place_placeholder(&placeholder, &mut result, error.as_ref(), preset);
         }
         self.folder_work.opens.push_front((args, result, error));
         self.folder_work.opens.truncate(MAX_RETAINED);
+        self.folder_work
+            .original_records
+            .retain(|intent, _| self.folder_work.dynamic_opens.contains_key(intent));
+        self.folder_work.resolved_opens.retain(|intent, _| {
+            self.folder_work
+                .opens
+                .iter()
+                .any(|(_, r, _)| &r.intent == intent)
+                || self.folder_work.pending.iter().any(|p| &p.intent == intent)
+                || self.folder_work.settling.contains_key(intent)
+                // Another completion can run while this checked dynamic
+                // destination is entering ordinary preflight, before its
+                // concrete worker has been inserted into pending.
+                || self.folder_work.dynamic_arrivals.contains_key(intent)
+        });
     }
 
     /// A place intent's result names the tab it owns; a failure leaves that
@@ -1234,6 +2002,13 @@ impl Workspace {
 
     pub fn folder_open_result(&mut self, intent: &str) -> Result<FolderOpenResult> {
         self.poll_folder_work();
+        if let Some((args, _)) = self.folder_work.dynamic_opens.get(intent) {
+            let mut result = opened(args, FolderWorkStatus::Pending, None, None);
+            result.resolution = Some(Box::new(
+                self.dynamic_resolution_status(intent, args.generation)?,
+            ));
+            return Ok(result);
+        }
         let placeholder = self
             .folder_work
             .placeholders
@@ -1253,6 +2028,12 @@ impl Workspace {
                 .flatten()
         }) {
             result.tab = result.tab.or(placeholder);
+            result.resolution = self
+                .folder_work
+                .resolved_opens
+                .get(intent)
+                .cloned()
+                .map(Box::new);
             return Ok(result);
         }
         if let Some(queued) = self
@@ -1271,6 +2052,12 @@ impl Workspace {
         if let Some((args, attempt)) = self.folder_work.settling.get(intent) {
             let mut result = opened(args, FolderWorkStatus::Pending, placeholder, None);
             result.connection_attempt = *attempt;
+            result.resolution = self
+                .folder_work
+                .resolved_opens
+                .get(intent)
+                .cloned()
+                .map(Box::new);
             return Ok(result);
         }
         Err(invalid(
@@ -1295,6 +2082,8 @@ impl Workspace {
                 }
                 FolderWorkStatus::Opened
                 | FolderWorkStatus::Unchanged
+                | FolderWorkStatus::ResolutionChanged
+                | FolderWorkStatus::MissingFolder
                 | FolderWorkStatus::Switched => return Ok(result),
                 FolderWorkStatus::Pending => {
                     self.cancel_folder_work(intent)?;
@@ -1376,7 +2165,8 @@ impl Workspace {
             })?;
         let parent_text = &args.text[..=cut];
         let prefix = args.text[cut + 1..].to_lowercase();
-        let alias_parent = self.resolve_alias_entry(parent_text)?;
+        let alias_parent =
+            self.resolve_alias_entry_with_ref(parent_text, args.dynamic_resolution.as_deref())?;
         if alias_parent
             .as_ref()
             .is_some_and(|alias| matches!(alias.target, FavoriteTarget::SavedConnection { .. }))
@@ -1541,7 +2331,19 @@ impl Workspace {
 
     /// Cancellation retains the worker's permit until it really exits.
     pub fn cancel_folder_work(&mut self, intent: &str) -> Result<()> {
-        let mut found = false;
+        let mut found = self.cancel_missing_creation(intent)?;
+        found |= self.cancel_dynamic_resolution(intent);
+        found |= self.cancel_group_preparation(intent);
+        if let Some((args, _)) = self.folder_work.dynamic_opens.remove(intent) {
+            if let Ok(resolution) = self.dynamic_resolution_status(intent, args.generation) {
+                self.folder_work
+                    .resolved_opens
+                    .insert(intent.into(), resolution);
+            }
+            let result = opened(&args, FolderWorkStatus::Cancelled, None, None);
+            self.retain_folder_open(args, result, None);
+            found = true;
+        }
         let mut opens = Vec::new();
         let mut completions = Vec::new();
         let mut attempts = Vec::new();
@@ -1580,6 +2382,7 @@ impl Workspace {
                 found = true;
                 pending.cancel.store(true, Ordering::Release);
                 match &pending.action {
+                    Action::Resolve(_) | Action::Prepared { .. } => {}
                     Action::Open { args, .. } => opens.push((
                         args.clone(),
                         opened(args, FolderWorkStatus::Cancelled, None, None),
@@ -1627,17 +2430,35 @@ impl Workspace {
     }
 
     pub fn poll_folder_work(&mut self) {
+        self.retire_prepared_activations();
+        self.poll_dynamic_worker_exits();
         self.poll_remote_folder_work();
-        while let Ok(finished) = self.folder_work.rx.try_recv() {
+        while let Some(finished) = self
+            .folder_work
+            .ready
+            .pop_front()
+            .or_else(|| self.folder_work.rx.try_recv().ok())
+        {
+            if let Finished::Resolve {
+                id,
+                intent,
+                generation,
+                result,
+            } = finished
+            {
+                self.finish_dynamic_resolution(id, &intent, generation, *result);
+                continue;
+            }
             let (intent, generation) = match &finished {
+                Finished::Resolve { .. } => continue,
                 Finished::Open { intent, .. } => (intent.as_str(), 0),
                 Finished::Complete(page) => (page.intent.as_str(), page.generation),
             };
-            let Some(index) =
-                self.folder_work.pending.iter().position(|pending| {
-                    pending.intent == intent && pending.generation == generation
-                })
-            else {
+            let Some(index) = self.folder_work.pending.iter().position(|pending| {
+                pending.intent == intent
+                    && pending.generation == generation
+                    && !matches!(pending.action, Action::Resolve(_))
+            }) else {
                 continue;
             };
             let pending = self.folder_work.pending.remove(index);
@@ -1678,6 +2499,7 @@ impl Workspace {
                         }
                     });
                     let applied = (|| -> Result<helm_api::TabId> {
+                        self.check_dynamic_arrival(&args)?;
                         if let Some(placeholder) = placeholder {
                             return self.install_place_arrival(
                                 &args.intent,
@@ -1760,7 +2582,11 @@ impl Workspace {
             }
         }
         self.settle_place_listings();
+        for (resolution, failure) in std::mem::take(&mut self.folder_work.activation_ready) {
+            self.finish_dynamic_open(&resolution, failure);
+        }
         self.feed_queued_folder_opens();
+        self.poll_missing_creations();
         self.poll_suggestions();
     }
 
@@ -1958,6 +2784,7 @@ impl Workspace {
             self.folder_work.connected.truncate(MAX_RETAINED);
             let placeholder = self.folder_work.placeholders.get(&args.intent).copied();
             let planned = (|| -> Result<VPath> {
+                self.check_dynamic_arrival(&args)?;
                 if let Some(placeholder) = &placeholder {
                     // A place intent answers to the tab it owns, not to the
                     // tabs captured when it was accepted.
@@ -2011,7 +2838,7 @@ fn pending_open(pending: &Pending) -> Option<FolderOpenResult> {
     let (args, attempt) = match &pending.action {
         Action::Open { args, attempt, .. } => (args, *attempt),
         Action::Remote { args, attempt, .. } => (args, Some(*attempt)),
-        Action::Complete(_) => return None,
+        Action::Complete(_) | Action::Resolve(_) | Action::Prepared { .. } => return None,
     };
     let mut result = opened(args, FolderWorkStatus::Pending, None, None);
     result.connection_attempt = attempt;

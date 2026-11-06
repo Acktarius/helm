@@ -58,6 +58,10 @@
 //! `locations.open` (frontend-rendered from the list, or later
 //! `Query::Locations`).
 
+mod activation;
+pub use activation::{FavoriteActivation, FavoriteActivationOutcome};
+mod missing_creation;
+pub use missing_creation::{MissingFolderPreparation, MissingFolderPreparationOutcome};
 mod activate;
 mod arrival;
 mod catalogue;
@@ -90,7 +94,9 @@ mod navigation;
 mod network_shares;
 mod open_system;
 mod pane;
+mod pick;
 mod places;
+pub use pick::{PickOutcome, PreparedPick};
 mod quick_view;
 mod reconcile;
 mod saved_searches;

@@ -53,6 +53,21 @@ impl FavoriteError {
                 | helm_api::DynamicTargetError::LocalOnlyToken { record_id, .. } => {
                     *record_id = Some(id.into());
                 }
+                helm_api::DynamicTargetError::UndefinedVariable { .. }
+                | helm_api::DynamicTargetError::EmptyVariable { .. }
+                | helm_api::DynamicTargetError::EnvironmentValueTooLong { .. }
+                | helm_api::DynamicTargetError::UnavailableKnownFolder { .. }
+                | helm_api::DynamicTargetError::LocalDateUnavailable
+                | helm_api::DynamicTargetError::InvalidResolvedPath { .. }
+                | helm_api::DynamicTargetError::NeedsResolution { .. }
+                | helm_api::DynamicTargetError::NoMatch { .. }
+                | helm_api::DynamicTargetError::TooManyEntries { .. }
+                | helm_api::DynamicTargetError::UnsupportedLocation { .. }
+                | helm_api::DynamicTargetError::NoRepository { .. }
+                | helm_api::DynamicTargetError::NoCurrentFolder
+                | helm_api::DynamicTargetError::Cancelled
+                | helm_api::DynamicTargetError::ResolutionExpired { .. }
+                | helm_api::DynamicTargetError::MissingFolder { .. } => {}
             }
         }
         self

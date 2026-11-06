@@ -78,6 +78,20 @@ pub struct TransferValidationOutcome {
     alias_expectation: Option<helm_api::AliasPathExpectation>,
 }
 
+impl TransferValidationOutcome {
+    pub fn capture(&self) -> u64 {
+        self.result.capture
+    }
+    pub fn dynamic_resolution(&self) -> Option<Box<helm_api::DynamicResolutionRef>> {
+        self.result
+            .alias
+            .as_ref()
+            .and_then(|a| a.dynamic_resolution.clone())
+    }
+    pub fn destination_text(&self) -> &str {
+        &self.result.destination
+    }
+}
 impl Workspace {
     /// Check the displayed identity before admitting the off-lock preflight.
     pub fn prepare_transfer_confirmation(
@@ -86,6 +100,25 @@ impl Workspace {
         destination: String,
         expectation: Option<helm_api::AliasPathExpectation>,
     ) -> Result<PreparedTransferValidation> {
+        if !self.has_prepared_picks()
+            && expectation
+                .as_ref()
+                .is_some_and(|e| e.dynamic_resolution.is_some())
+        {
+            let prepared = self.prepare_transfer_picks(
+                capture,
+                &[(
+                    destination.clone(),
+                    expectation
+                        .as_ref()
+                        .and_then(|e| e.dynamic_resolution.clone()),
+                )],
+            )?;
+            let outcome = prepared.map(|p| p.perform());
+            return self.finish_pick(outcome, |ws| {
+                ws.prepare_transfer_confirmation(capture, destination, expectation)
+            })?;
+        }
         self.check_alias_commit(
             &destination,
             expectation.as_ref(),
@@ -105,6 +138,20 @@ impl Workspace {
         destination: String,
         expectation: Option<&helm_api::AliasPathExpectation>,
     ) -> Result<PreparedTransferValidation> {
+        if !self.has_prepared_picks() && expectation.is_some_and(|e| e.dynamic_resolution.is_some())
+        {
+            let prepared = self.prepare_transfer_picks(
+                capture,
+                &[(
+                    destination.clone(),
+                    expectation.and_then(|e| e.dynamic_resolution.clone()),
+                )],
+            )?;
+            let outcome = prepared.map(|p| p.perform());
+            return self.finish_pick(outcome, |ws| {
+                ws.prepare_transfer_preview(capture, destination, expectation)
+            })?;
+        }
         let alias = if expectation.is_some() {
             self.check_alias_commit(&destination, expectation, "alias_expectation", true)?
         } else {
@@ -497,6 +544,18 @@ impl Workspace {
         }
     }
 
+    pub(super) fn validate_transfer_pick_capture(&self, capture: u64) -> Result<()> {
+        if self
+            .transfer
+            .capture
+            .as_ref()
+            .is_some_and(|c| c.draft.capture == capture && self.transfer_current(c))
+        {
+            Ok(())
+        } else {
+            Err(CoreError::FolderTargetStale)
+        }
+    }
     fn transfer_current(&self, capture: &Capture) -> bool {
         self.transfer
             .capture
@@ -566,7 +625,55 @@ impl Workspace {
         }
     }
 
+    fn check_transfer_alias(&self, outcome: &TransferValidationOutcome) -> Result<()> {
+        if let Some(alias) = &outcome.result.alias {
+            self.check_alias_commit(
+                &outcome.result.destination,
+                Some(&helm_api::AliasPathExpectation {
+                    dynamic_resolution: alias.dynamic_resolution.clone(),
+                    text: alias.text.clone(),
+                    store_revision: alias.store_revision.clone(),
+                    target: alias.target.clone(),
+                    directory_intent: alias.directory_intent,
+                    bare: alias.bare,
+                }),
+                "alias_expectation",
+                true,
+            )?;
+        }
+        Ok(())
+    }
+    pub fn finish_transfer_validation_checked(
+        &mut self,
+        outcome: TransferValidationOutcome,
+    ) -> Result<TransferValidation> {
+        if !self.has_prepared_picks() && outcome.dynamic_resolution().is_some() {
+            let prepared = self.prepare_transfer_picks(
+                outcome.capture(),
+                &[(
+                    outcome.destination_text().to_owned(),
+                    outcome.dynamic_resolution(),
+                )],
+            )?;
+            let picked = prepared.map(|p| p.perform());
+            return self
+                .finish_pick(picked, |ws| ws.finish_transfer_validation_checked(outcome))?;
+        }
+        self.check_transfer_alias(&outcome)?;
+        Ok(self.finish_transfer_validation_current(outcome))
+    }
     pub fn finish_transfer_validation(
+        &mut self,
+        outcome: TransferValidationOutcome,
+    ) -> TransferValidation {
+        let mut refused = outcome.result.clone();
+        self.finish_transfer_validation_checked(outcome)
+            .unwrap_or_else(|_| {
+                refused.refusal = Some(Refusal::StaleCapture);
+                refused
+            })
+    }
+    fn finish_transfer_validation_current(
         &mut self,
         mut outcome: TransferValidationOutcome,
     ) -> TransferValidation {
@@ -588,6 +695,19 @@ impl Workspace {
         outcome: TransferValidationOutcome,
         interpretation: Interpretation,
     ) -> Result<helm_api::TransferConfirmation> {
+        if !self.has_prepared_picks() && outcome.dynamic_resolution().is_some() {
+            let prepared = self.prepare_transfer_picks(
+                outcome.capture(),
+                &[(
+                    outcome.destination_text().to_owned(),
+                    outcome.dynamic_resolution(),
+                )],
+            )?;
+            let picked = prepared.map(|p| p.perform());
+            return self.finish_pick(picked, |ws| {
+                ws.finish_transfer_confirmation(outcome, interpretation)
+            })?;
+        }
         let capture = outcome.capture.clone();
         let destination = outcome.destination.clone();
         let alias = self.check_alias_commit(
@@ -601,7 +721,7 @@ impl Workspace {
             .as_ref()
             .map(|alias| self.transfer_alias_destination(alias))
             .transpose()?;
-        let mut validation = self.finish_transfer_validation(outcome);
+        let mut validation = self.finish_transfer_validation_current(outcome);
         if current_destination.is_some() && current_destination != destination {
             validation.refusal = Some(Refusal::StaleCapture);
         }

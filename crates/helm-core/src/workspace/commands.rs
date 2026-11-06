@@ -539,6 +539,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("folders.resolve"),
         |ws, args| ws.resolve_folder_destination(args).map(|_| ()),
     )?;
+    registry.attach_handler::<helm_api::HotlistCreateMissingFolderArgs, _>(
+        CommandId::new("hotlist.create_missing_folder"),
+        |ws, args| ws.create_missing_folder(args).map(|_| ()),
+    )?;
     registry.attach_handler::<helm_api::FolderOpenArgs, _>(
         CommandId::new("folders.open"),
         |ws, args| ws.begin_folder_open(args).map(|_| ()),

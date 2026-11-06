@@ -67,6 +67,7 @@ fn native_name() -> std::ffi::OsString {
 }
 fn expected(alias: &helm_api::ResolvedAliasPath) -> helm_api::AliasPathExpectation {
     helm_api::AliasPathExpectation {
+        dynamic_resolution: None,
         text: alias.text.clone(),
         store_revision: alias.store_revision.clone(),
         target: alias.target.clone(),
@@ -312,6 +313,7 @@ fn alias_transfer_native_repoint_fresh_metadata_confirms_exact_bytes_and_folder_
     let engine = attach_engine(&mut ws, &temp);
     let draft = ws.prepare_transfer(TransferOperation::Copy).unwrap();
     ws.begin_folder_completion(helm_api::FolderCompletionArgs {
+        dynamic_resolution: None,
         intent: "native-confirm".into(),
         generation: 1,
         text: "@archive/n".into(),
@@ -426,6 +428,7 @@ fn alias_transfer_native_preview_preserves_selected_identity_across_unrelated_re
     let engine = attach_engine(&mut ws, &temp);
     let draft = ws.prepare_transfer(TransferOperation::Copy).unwrap();
     ws.begin_folder_completion(helm_api::FolderCompletionArgs {
+        dynamic_resolution: None,
         intent: "picker".into(),
         generation: 1,
         text: "@archive/n".into(),

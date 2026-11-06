@@ -11,19 +11,14 @@ impl App {
         id: &str,
         args: serde_json::Value,
     ) -> Result<Option<QueryResult>, ApiError> {
-        self.shell
-            .with_workspace_mut_keymap(|ws, registry, keymap| {
-                helm_core::handle_command_with_keymap(
-                    ws,
-                    registry,
-                    keymap,
-                    Command::Execute {
-                        binding_chord: None,
-                        id: id.into(),
-                        args,
-                    },
-                )
-            })
+        if let Some(result) = self.perform_place_activation(id, &args)? {
+            return Ok(Some(result));
+        }
+        self.shell.dispatch_command(Command::Execute {
+            binding_chord: None,
+            id: id.into(),
+            args,
+        })
     }
 
     /// One record by its ID, however many records precede it in the store.
@@ -230,8 +225,10 @@ impl App {
         else {
             return FeedOutcome::Ignored;
         };
+        self.folder_intent = self.folder_intent.saturating_add(1);
         let args = serde_json::json!({
             "group_id": group_id, "context": context, "accept_truncation": accept,
+            "intent": format!("tui-group-{}", self.folder_intent), "generation": self.folder_intent,
         });
         match self.place_answer("hotlist.open_group", args) {
             Ok(Some(QueryResult::GroupOpen(result))) => {

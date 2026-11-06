@@ -13,21 +13,21 @@
     },
     {
       "capability": "Bounded cancellable preview, activation and pick-only",
-      "library": "helm-core workspace dynamic resolver and helm-platform known folders/local calendar",
-      "runtimeOwner": "Favorite resolve query, hotlist.go, folders.open, alias and destination resolution",
-      "writes": "Resolution observations and captured navigation on accepted activation",
-      "reads": "Template, injected date/environment/known folders, bounded provider results and invocation generation",
-      "uiConsumer": "Desktop and TUI picker/detail, aliases and transfer destinations",
-      "evidence": "Tasks 4.1 through 4.6 TDD receipts; apps/helm-cli/tests/favorite_dynamic_targets.rs"
+      "library": "DynamicResolutionRequest, checked native activation handoff, workspace/dynamic_resolution_work.rs, group_open.rs, activation.rs, pick.rs and lazy native inputs",
+      "runtimeOwner": "Resolve query shared FolderWork worker/finish/status; caller-owned prepared group with exact GroupOpenStatus and folders.cancel; fresh single/pair/group activation -> private checked runtime identity handoff -> normal arrival; PreparedPick aliases/Find/transfer fresh final identity validation",
+      "writes": "Resolve/pick queries publish typed concrete destinations or bounded observations without navigation/store/recents/queue/connection effects. Activation and alias commits revalidate original and operation captures and fresh final expected targets before concrete arrivals/jobs/Find; mismatch/stale/cancel paths preserve effects",
+      "reads": "Canonical parsed/source identity and captured pane/tab/route/routing; request-scoped native inputs; bounded newest/repo; exact group/resolve terminal observations share32payloads with their immutable capture metadata; lifetime generation watermarks remain F101",
+      "uiConsumer": "Real core/CLI/Rust desktop prepared bridge and TUI adapters; TUI group caller assigns identity. Full schema/catalog5.1/5.2, friendlyCLI5.3 and desktop/TUI presentation6/7 remain open",
+      "evidence": "Independent GROUP4 round2 APPROVED tasks4.1-4.7; R1-R4closed, R5/F101nonblockingopen.156correctionWindows tests+58coordinatorlegacy pass, matching whole-target pairs verified, scoped lint/fmt pass. Original1.4metadataGREEN/finalAPIpublication/CLI/UI/native/e2e/bench/fullverify still required, global integrity false"
     },
     {
       "capability": "Confirmed ordered missing-folder creation with queue and Undo",
-      "library": "helm-core missing-folder planning and job-completion chain",
-      "runtimeOwner": "hotlist.create_missing_folder and operation-completion event handler",
-      "writes": "Normal Mkdir jobs, real folders and captured navigation after final success",
-      "reads": "Expected target, captured context, segment provenance and prior job result",
-      "uiConsumer": "Desktop New folder, TUI confirmation and operation/Undo surfaces",
-      "evidence": "Task 4.7 TDD receipts; headless and native confirm/cancel/failure acceptance"
+      "library": "DynamicResolutionRequest activation-only destination/provenance planning; workspace/missing_creation.rs retained invocation and bounded chain owner",
+      "runtimeOwner": "hotlist.create_missing_folder -> prepare/perform/finish off host lock -> Engine::submit_deferred ordinary Mkdir -> actual terminal job proof -> workspace/folder polling/reconcile_completed_operations -> fresh validation/next job -> original captured single or pair open",
+      "writes": "One ordinary journaled Mkdir at a time only after explicit confirmation; reports real successful prefix/current job and normal provider-specific Undo; opens captured target after final success; cancels/stales/fails without further submissions or retargeting",
+      "reads": "Retained original id/side/template/plan/modes/capture/routing/expected; request-local inputs and <=8 upward metadata probes after destination missing; real job summaries/receipts; availability only retained plan",
+      "uiConsumer": "Real core execute/status query and Rust CLI JSON/native desktop prepared bridge/TUI adapter. Schemas/catalog5.1/5.2 and shipping confirmation forms6.3/7.1 remain pending",
+      "evidence": "Independent GROUP4 round2 APPROVED missing backend incl native final checked open;35Windows creation tests/ordinary Engine width1/4receipts/cancel/failure/capture guards. Windows ordinary Undo typed unavailable(F100). Final API/CLI/UI/native/e2e acceptance pending; no whole-feature approval"
     }
   ]
 }

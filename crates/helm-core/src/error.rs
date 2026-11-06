@@ -172,7 +172,12 @@ pub enum CoreError {
     PairSideInvalid {
         id: String,
         sides: Vec<helm_api::PairSide>,
+        dynamic_errors: Vec<helm_api::DynamicPairSideError>,
         reason: String,
+    },
+    #[error("The pair's resolved destinations changed. Review the new destinations.")]
+    PairResolutionChanged {
+        resolutions: Box<helm_api::DynamicPairResolutions>,
     },
     /// Pick-only resolution of a pair needs `side`.
     #[error("Choose a side of pair `{id}`: left {left}, right {right}")]
@@ -783,6 +788,7 @@ pub enum CoreError {
 /// (the OS trash), and must say so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmationSubject {
+    MissingFolder,
     /// `file.delete_permanent`'s own refusal. Wording held byte-identical to
     /// this variant's wording from before `ConfirmationSubject` existed
     /// (existing frontends parse/display it).
@@ -819,6 +825,9 @@ pub const LARGE_TRASH_TARGETS: usize = 1000;
 /// the branch has to be explicit per case rather than one template.
 fn confirmation_required_message(target: &str, subject: &ConfirmationSubject) -> String {
     match subject {
+        ConfirmationSubject::MissingFolder => {
+            format!("create folder `{target}` requires confirmation")
+        }
         ConfirmationSubject::PermanentDelete => {
             format!("permanent delete of `{target}` requires confirmation")
         }
@@ -1401,9 +1410,22 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("review the alias destination or enter ./@name for a literal folder"),
         ),
-        CoreError::PairSideInvalid { id, sides, .. } => (
+        CoreError::PairResolutionChanged { resolutions } => (
+            Kind::PairResolutionChanged {
+                resolutions: resolutions.clone(),
+            },
+            None,
+            Some("review the new destinations and activate again"),
+        ),
+        CoreError::PairSideInvalid {
+            id,
+            sides,
+            dynamic_errors,
+            ..
+        } => (
             Kind::PairSideInvalid {
                 sides: sides.clone(),
+                dynamic_errors: dynamic_errors.clone().into_boxed_slice(),
             },
             Some(id.clone()),
             Some("repair the named side of the pair, then open it again"),
@@ -2311,6 +2333,7 @@ mod tests {
             CoreError::FolderTargetStale,
             CoreError::PairSideInvalid {
                 id: "pair".into(),
+                dynamic_errors: Vec::new(),
                 sides: vec![helm_api::PairSide::Left],
                 reason: "missing".into(),
             },

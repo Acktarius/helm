@@ -990,27 +990,49 @@ impl App {
     }
 
     /// Dispatch a registered command by id (test helper and prompt confirm in 2.3).
-    pub fn execute_command(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
-        let (result, pending) = self.shell.with_workspace_mut_keymap(|ws, reg, keymap| {
-            let result = helm_core::handle_command_with_keymap(
-                ws,
-                reg,
-                keymap,
-                Command::Execute {
-                    binding_chord: None,
-                    id: id.to_string(),
-                    args,
-                },
-            )
-            .map(|outcome| {
-                if let Some(QueryResult::ContextScope(_)) = outcome {
-                    // TUI has no context-menu overlay; core still captures
-                    // the action scope so Copy/Move target the prepared set.
-                }
+    pub(super) fn perform_place_activation(
+        &self,
+        id: &str,
+        args: &serde_json::Value,
+    ) -> Result<Option<QueryResult>, ApiError> {
+        let missing = self.shell.with_workspace_mut(|ws, registry| {
+            ws.prepare_missing_folder_command(registry, id, args)
+                .map_err(ApiError::from)
+        })?;
+        if let Some(missing) = missing {
+            let outcome = missing.perform();
+            return self.shell.with_workspace_mut(|ws, _| {
+                ws.finish_missing_folder_preparation(outcome)
+                    .map(|r| Some(QueryResult::MissingFolderCreation(Box::new(r))))
+                    .map_err(ApiError::from)
             });
-            (result, ws.take_pending_executable_launch())
-        });
-        helm_core::merge_pending_executable_launch(result, pending)
+        }
+        let prepared = self.shell.with_workspace_mut(|ws, registry| {
+            ws.prepare_favorite_activation_command(registry, id, args)
+                .map_err(ApiError::from)
+        })?;
+        if let Some(prepared) = prepared {
+            let outcome = prepared.perform();
+            self.shell.with_workspace_mut(|ws, _| {
+                ws.finish_favorite_activation(outcome)
+                    .map(Some)
+                    .map_err(ApiError::from)
+            })
+        } else {
+            Ok(None)
+        }
+    }
+    pub fn execute_command(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
+        if self.perform_place_activation(id, &args)?.is_some() {
+            return Ok(());
+        }
+        self.shell
+            .dispatch_command(Command::Execute {
+                binding_chord: None,
+                id: id.to_string(),
+                args,
+            })
+            .map(|_| ())
     }
 
     /// Decode `select.context_prepare` into the bounded context-scope payload.
@@ -1426,6 +1448,11 @@ impl App {
             picker.note_completion_request(generation, text.clone());
         }
         let args = helm_api::FolderCompletionArgs {
+            dynamic_resolution: self
+                .favorites
+                .as_ref()
+                .and_then(|p| p.displayed_alias())
+                .and_then(|a| a.dynamic_resolution.clone()),
             intent: "tui-folder-complete".into(),
             generation,
             text,
@@ -1726,6 +1753,8 @@ impl App {
         self.folder_intent = self.folder_intent.saturating_add(1);
         let intent = format!("tui-open-{}", self.folder_intent);
         let args = helm_api::FolderOpenArgs {
+            expected: None,
+            generation: 0,
             alias_expectation: activation
                 .alias
                 .as_ref()
@@ -4145,20 +4174,20 @@ impl App {
         };
         let mut args = args;
         args["alias_expectations"] = serde_json::json!(alias_expectations);
-        let started = self.shell.with_workspace_mut(|ws, registry| {
-            handle_command(
-                ws,
-                registry,
-                Command::Execute {
-                    binding_chord: None,
-                    id: "find.start".into(),
-                    args,
-                },
-            )?;
-            ws.find_session()
-                .map(|session| session.source_id())
-                .ok_or_else(|| api_internal("successful Find start has no session".into()))
-        });
+        let started = self
+            .shell
+            .dispatch_command(Command::Execute {
+                binding_chord: None,
+                id: "find.start".into(),
+                args,
+            })
+            .and_then(|_| {
+                self.shell.with_workspace(|ws, _, _| {
+                    ws.find_session()
+                        .map(|session| session.source_id())
+                        .ok_or_else(|| api_internal("successful Find start has no session".into()))
+                })
+            });
         match started {
             Ok(session) => {
                 if let Some(search) = self.search.as_mut() {
@@ -11499,26 +11528,17 @@ impl App {
         args: serde_json::Value,
         binding_chord: Option<String>,
     ) -> Result<(), ApiError> {
-        let (result, pending) = self.shell.with_workspace_mut_keymap(|ws, reg, keymap| {
-            let result = helm_core::handle_command_with_keymap(
-                ws,
-                reg,
-                keymap,
-                Command::Execute {
-                    binding_chord,
-                    id: id.to_string(),
-                    args,
-                },
-            )
-            .map(|outcome| {
-                if let Some(QueryResult::ContextScope(_)) = outcome {
-                    // Same as `execute_command`: decode the variant so a
-                    // future TUI menu can consume it; ignore until then.
-                }
-            });
-            (result, ws.take_pending_executable_launch())
-        });
-        helm_core::merge_pending_executable_launch(result, pending)
+        helm_core::normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?;
+        if self.perform_place_activation(id, &args)?.is_some() {
+            return Ok(());
+        }
+        self.shell
+            .dispatch_command(Command::Execute {
+                binding_chord,
+                id: id.to_string(),
+                args,
+            })
+            .map(|_| ())
     }
 
     fn normal_status_text(&self, theme: &TuiTheme) -> Option<(String, Style)> {

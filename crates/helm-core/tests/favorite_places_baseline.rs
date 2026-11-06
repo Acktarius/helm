@@ -98,8 +98,11 @@ fn engine_default_names(files: &[Spec]) -> Vec<String> {
 
 fn open_args(ws: &Workspace, intent: &str, mode: FolderOpenMode, target: &str) -> FolderOpenArgs {
     FolderOpenArgs {
+        expected: None,
+        generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: None,
             target: Some(favorite_local_target(&path(target))),
             path: None,

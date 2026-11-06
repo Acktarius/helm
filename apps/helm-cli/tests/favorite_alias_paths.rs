@@ -292,6 +292,7 @@ impl Drop for LiveCli {
 fn expectation(resolution: &Value) -> Value {
     // Copy the typed identity from the displayed resolution; never parse display text.
     serde_json::to_value(AliasPathExpectation {
+        dynamic_resolution: None,
         text: resolution["text"].as_str().unwrap().into(),
         store_revision: resolution["store_revision"].as_str().unwrap().into(),
         target: serde_json::from_value(resolution["target"].clone()).unwrap(),
@@ -437,6 +438,24 @@ fn open_args(text: &str, context: &Value, resolution: &Value, mode: &str, intent
         "alias_expectation":expectation(resolution),"mode":mode,"intent":intent})
 }
 
+fn assert_parent_row(window: &Value, path: &Path) -> bool {
+    let rows = window["rows"].as_array().unwrap();
+    let has_parent = path.parent().is_some();
+    assert_eq!(
+        rows.iter().filter(|row| row["is_parent"] == true).count(),
+        usize::from(has_parent)
+    );
+    if has_parent {
+        let parent = &rows[0];
+        assert_eq!(parent["is_parent"], true);
+        assert_eq!(parent["name"], "..");
+        assert_eq!(parent["size"], 0);
+        assert_eq!(parent["is_dir"], true);
+        assert!(parent["entry_token"].is_null());
+    }
+    has_parent
+}
+
 fn assert_listing(cli: &mut LiveCli, tab: &Value, path: &Path) {
     let window = cli.window(tab);
     let mut expected: Vec<_> = fs::read_dir(path)
@@ -450,6 +469,9 @@ fn assert_listing(cli: &mut LiveCli, tab: &Value, path: &Path) {
         })
         .collect();
     expected.sort();
+    if assert_parent_row(&window, path) {
+        expected.insert(0, ("..".to_owned(), 0));
+    }
     let actual: Vec<_> = window["rows"]
         .as_array()
         .unwrap()
@@ -715,6 +737,9 @@ fn literal_name_rename_at_draft_and_mkdir_at_eadir_keep_exact_names() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
+    if assert_parent_row(&window, &fixture.source) {
+        expected.push("..".to_owned());
+    }
     expected.sort();
     assert_eq!(names, expected);
     let jobs = cli.query(json!("Jobs"));

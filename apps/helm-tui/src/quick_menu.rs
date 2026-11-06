@@ -248,20 +248,16 @@ impl App {
                 action: Some("wait for the current folder request".into()),
             });
         }
-        let answer = self
-            .shell
-            .with_workspace_mut_keymap(|ws, registry, keymap| {
-                helm_core::handle_command_with_keymap(
-                    ws,
-                    registry,
-                    keymap,
-                    Command::Execute {
-                        binding_chord: binding_chord.clone(),
-                        id: id.into(),
-                        args,
-                    },
-                )
-            })?;
+        helm_core::normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?;
+        let answer = if let Some(answer) = self.perform_place_activation(id, &args)? {
+            Ok(Some(answer))
+        } else {
+            self.shell.dispatch_command(Command::Execute {
+                binding_chord: binding_chord.clone(),
+                id: id.into(),
+                args,
+            })
+        }?;
         // A pair, group or Undo open finishes in one shared command: its
         // per-side outcome goes to the status line, and success closes the menu
         // like any finished favorite open.

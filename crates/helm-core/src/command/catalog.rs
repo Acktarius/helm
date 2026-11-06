@@ -314,6 +314,8 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.undo_open"), "Undo Open", Category::Hotlist, None)
             .with_description("Close the tabs the last favorite pair or group opened in both panes and return to the previous tabs."),
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.refresh"), "Refresh Favorites", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::HotlistCreateMissingFolderArgs>(CommandId::new("hotlist.create_missing_folder"), "Create Missing Dynamic Favorite Folder", Category::Hotlist, None)
+            .with_unavailable_reason("No retained creatable missing dynamic folder"),
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.manage_open"), "Manage Favorites", Category::Hotlist, None),
         CommandMeta::new::<NoArgs>(CommandId::new("folders.recent_clear"), "Clear Recent Folders", Category::Hotlist, None),
         CommandMeta::new::<helm_api::ForgetSuggestionArgs>(

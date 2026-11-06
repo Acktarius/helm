@@ -7,8 +7,10 @@ mod clock;
 mod command;
 mod connections;
 mod dispatch;
+mod dynamic_resolution;
 mod dynamic_targets;
 mod error;
+mod explicit_paths;
 mod favorite_store;
 mod favorites;
 mod find;
@@ -60,6 +62,8 @@ pub use dispatch::{
     commands_snapshot, handle_command, handle_command_with_keymap, handle_query,
     normalize_binding_chord, to_api_event,
 };
+pub(crate) use dynamic_resolution::resolve_dynamic_pick;
+pub use dynamic_resolution::{DynamicResolutionRequest, NoIoResolution};
 pub use dynamic_targets::{
     parse_dynamic_template, prepare_dynamic_template_input, EnvLookup, ParsedTemplate,
     PreparedTemplateInput, SystemEnvLookup, TemplatePart, TemplatePartKind, TemplateScope,
@@ -97,8 +101,11 @@ pub use keymap::{
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use local_calendar::{LocalCalendar, LocalDate, LocalDateError, SystemLocalCalendar};
 pub use selection::{summarize_selection_entries, SelectionEntryInput};
-pub use workspace::{DroppedFavoriteOutcome, PreparedDroppedFavorite};
-pub use workspace::{FavoriteWrite, FavoriteWriteFailure, FavoriteWriteOutcome};
+pub use workspace::{DroppedFavoriteOutcome, PickOutcome, PreparedDroppedFavorite, PreparedPick};
+pub use workspace::{
+    FavoriteActivation, FavoriteActivationOutcome, FavoriteWrite, FavoriteWriteFailure,
+    FavoriteWriteOutcome, MissingFolderPreparation, MissingFolderPreparationOutcome,
+};
 pub use workspace::{PreparedTransferValidation, TransferValidationOutcome};
 // F77 diagnosis (group 1): dev/test-only size accessors — no cost, no
 // symbol, in a default production build (see `ListingTable::diag_sizes`'s
