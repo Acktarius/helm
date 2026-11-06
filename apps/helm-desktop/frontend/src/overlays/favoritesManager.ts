@@ -4,7 +4,10 @@ import { CoreError } from "../coreError";
 import type {
   FavoriteGroup, FavoriteHiddenEntries, FavoriteLanding, FavoriteMutation, FavoriteMutationResult, FavoritePlaceTarget, FavoriteRecord,
   FavoriteSortDirection, FavoriteSortKey, FavoriteTarget, FavoriteViewPreset, FolderOpenContext, HotlistEntry, HotlistWindow,
+  NativeVariablePolicy,
 } from "../generated/api";
+import { DynamicTargetPreview, type DynamicDetail } from "./dynamicTarget";
+import { captureFolderContext } from "./hotlist";
 
 /** A target's arrival preset as form fields. An empty string is "Keep". */
 export interface ViewDraft {
@@ -20,6 +23,8 @@ export interface FavoriteSideDraft {
   originalPath: string;
   target: FavoriteTarget | null;
   targetKind: "path" | "saved_connection";
+  targetType?: "folder" | "dynamic";
+  nativeVariables?: NativeVariablePolicy;
   connectionId: string;
   relativePath: string;
   view: ViewDraft;
@@ -37,7 +42,7 @@ export interface FavoriteDraft extends FavoriteSideDraft {
   alias: string;
   quickKey: string;
 }
-const SIDE_KEYS = ["path", "originalPath", "target", "targetKind", "connectionId", "relativePath", "view"] as const;
+const SIDE_KEYS = ["path", "originalPath", "target", "targetKind", "targetType", "nativeVariables", "connectionId", "relativePath", "view"] as const;
 function viewDraft(view?: FavoriteViewPreset | null): ViewDraft {
   return { sortKey: view?.sort?.key ?? "", sortDirection: view?.sort?.direction ?? "asc", filter: view?.filter ?? "", hidden: view?.hidden ?? "", landing: view?.landing ?? "" };
 }
@@ -51,13 +56,35 @@ function viewPreset(view: ViewDraft): FavoriteViewPreset | null {
   return Object.keys(preset).length ? preset : null;
 }
 function sideDraft(path = "", target: FavoriteTarget | null = null, view?: FavoriteViewPreset | null): FavoriteSideDraft {
+  const dynamic = target?.kind === "template" || target?.kind === "remote_template";
+  const remote = target?.kind === "saved_connection" || target?.kind === "remote_template";
+  const text = dynamic ? target.template : path;
   return {
-    path, originalPath: path, target, targetKind: target?.kind === "saved_connection" ? "saved_connection" : "path",
-    connectionId: target?.kind === "saved_connection" ? target.connection_id : "",
-    relativePath: target?.kind === "saved_connection" ? target.relative_path : "", view: viewDraft(view),
+    path: text, originalPath: text, target, targetKind: remote ? "saved_connection" : "path",
+    ...(dynamic ? { targetType: "dynamic" as const, nativeVariables: "literal" as const } : {}),
+    connectionId: remote ? target.connection_id : "",
+    relativePath: target?.kind === "saved_connection" ? target.relative_path : target?.kind === "remote_template" ? target.template : "", view: viewDraft(view),
   };
 }
-const sideOf = (draft: FavoriteDraft): FavoriteSideDraft => Object.fromEntries(SIDE_KEYS.map(key => [key, draft[key]])) as unknown as FavoriteSideDraft;
+export type EditorSide = "primary" | "right";
+export interface DraftTargetDetail { input: string; detail: DynamicDetail }
+function dynamicInput(side: FavoriteSideDraft): FavoriteTarget | null {
+  if (side.targetType !== "dynamic") return null;
+  return side.targetKind === "saved_connection" ? { kind: "remote_template", connection_id: side.connectionId, template: side.relativePath }
+    : { kind: "template", template: side.path };
+}
+function inputKey(side: FavoriteSideDraft): string { return JSON.stringify([dynamicInput(side), side.nativeVariables ?? "convert"]); }
+function savedDynamic(side: FavoriteSideDraft): FavoriteTarget | null {
+  const target = dynamicInput(side);
+  const saved = side.target;
+  if (side.nativeVariables !== "literal" || !target || !saved) return null;
+  return target.kind === "template" && saved.kind === "template" && target.template === saved.template
+    || target.kind === "remote_template" && saved.kind === "remote_template" && target.template === saved.template && target.connection_id === saved.connection_id ? saved : null;
+}
+function dynamicRecord(record: FavoriteRecord): boolean {
+  return ("target" in record ? [record.target] : [record.left, record.right]).some(target => target.kind === "template" || target.kind === "remote_template");
+}
+const sideOf = (draft: FavoriteSideDraft): FavoriteSideDraft => Object.fromEntries(SIDE_KEYS.map(key => [key, draft[key]])) as unknown as FavoriteSideDraft;
 function draftFrom(entry?: HotlistEntry): FavoriteDraft {
   // A pair entry repeats its left side in `target`/`path` for older readers; `pair` is authoritative.
   const pair = entry?.kind === "pair" ? entry.pair : null;
@@ -87,6 +114,7 @@ export interface FavoritesManagerState {
   pending: Pending | null;
   feedback: FavoriteMutationResult | null;
   feedbackNotice?: string | null;
+  dynamicDetails?: Partial<Record<EditorSide, DraftTargetDetail>>;
 }
 
 /** One editor plus one bounded search page; writes use the editor's observed revision. */
@@ -98,6 +126,8 @@ export class FavoritesManagerController {
   #baseline: FavoriteDraft | null = null;
   #revision = "";
   #filter = "";
+  #previews = new Map<EditorSide, { key: string; preview: DynamicTargetPreview }>();
+  #context?: Promise<FolderOpenContext>;
   constructor(private readonly publish: (state: FavoritesManagerState) => void, private readonly close: () => void, readonly context?: FolderOpenContext) {}
   snapshot(): FavoritesManagerState { return this.#state; }
   async refreshShortcutBindings(): Promise<void> {
@@ -107,7 +137,8 @@ export class FavoritesManagerController {
     if (!this.#alive || this.#state.original?.id !== id || !("Hotlist" in result)) return;
     this.#change({ original: { ...this.#state.original, bindings: result.Hotlist.entries[0]?.bindings ?? [] } });
   }
-  dispose(): void { this.#alive = false; this.#read += 1; this.#selection += 1; }
+  #retirePreviews(): void { for (const owner of this.#previews.values()) owner.preview.retire(); this.#previews.clear(); }
+  dispose(): void { this.#alive = false; this.#read += 1; this.#selection += 1; this.#retirePreviews(); }
   #change(patch: Partial<FavoritesManagerState>): void {
     if (!this.#alive) return;
     this.#state = { ...this.#state, ...patch }; this.publish(this.#state);
@@ -129,6 +160,8 @@ export class FavoritesManagerController {
   }
   async load(id?: string): Promise<void> {
     const selection = ++this.#selection;
+    this.#retirePreviews();
+    this.#change({ dynamicDetails: {} });
     this.#change({ busy: true, error: null, errorField: null });
     try {
       const result = await query(id ? { Favorite: { id } } : { Hotlist: { offset: 0, len: 0 } });
@@ -139,6 +172,7 @@ export class FavoritesManagerController {
       this.#revision = result.Hotlist.revision;
       this.#baseline = draftFrom(original);
       this.#change({ metadata: result.Hotlist, original: original ?? null, draft: this.#baseline, dirty: false });
+      this.#syncPreviews();
     } catch (error) { if (selection === this.#selection) this.#failure(error); }
     finally { if (selection === this.#selection) this.#change({ busy: false }); }
   }
@@ -166,12 +200,58 @@ export class FavoritesManagerController {
   swapSides(): void {
     const draft = this.#state.draft;
     if (!draft || draft.kind !== "pair") return;
-    this.edit({ ...draft.right, right: sideOf(draft) });
+    this.edit({ ...sideOf(draft.right), right: sideOf(draft) });
   }
   edit(patch: Partial<FavoriteDraft>): void {
     if (!this.#state.draft || this.#state.busy) return;
     const draft = { ...this.#state.draft, ...patch };
     this.#change({ draft, dirty: JSON.stringify(draft) !== JSON.stringify(this.#baseline), error: null, errorField: null });
+    this.#syncPreviews();
+  }
+  #side(side: EditorSide): FavoriteSideDraft | undefined { return side === "right" ? this.#state.draft?.right : this.#state.draft ?? undefined; }
+  #syncPreviews(): void {
+    for (const side of ["primary", "right"] as const) {
+      const draft = this.#side(side);
+      if (!draft || (side === "right" && this.#state.draft?.kind !== "pair") || !dynamicInput(draft)) {
+        this.#previews.get(side)?.preview.retire(); this.#previews.delete(side);
+        if (this.#state.dynamicDetails?.[side]) this.#change({ dynamicDetails: { ...this.#state.dynamicDetails, [side]: undefined } });
+      } else if (this.#previews.get(side)?.key !== inputKey(draft)) void this.preview(side);
+    }
+  }
+  async preview(side: EditorSide, allowFilesystem = false): Promise<void> {
+    const draft = this.#side(side), target = draft && dynamicInput(draft);
+    if (!draft || !target || !this.#alive) return;
+    const key = inputKey(draft);
+    this.#previews.get(side)?.preview.retire();
+    const owner = { key, preview: new DynamicTargetPreview(query, intent => execute("folders.cancel", { intent })) };
+    this.#previews.set(side, owner);
+    const publish = (detail: DynamicDetail) => {
+      if (this.#previews.get(side) === owner && this.#side(side) && inputKey(this.#side(side)!) === key)
+        this.#change({ dynamicDetails: { ...this.#state.dynamicDetails, [side]: { input: key, detail } } });
+    };
+    publish({ resolving: true });
+    try {
+      this.#context ??= this.context ? Promise.resolve(this.context) : captureFolderContext();
+      const context = await this.#context;
+      if (!this.#alive || this.#previews.get(side) !== owner) return;
+      await owner.preview.start({ source: { kind: "draft", target }, context, native_variables: draft.nativeVariables ?? "convert", allow_filesystem: allowFilesystem }, publish);
+    } catch (error) { publish({ resolving: false, error: error instanceof CoreError ? error.api : { kind: "Vfs", reason: String(error), action: null, target: null } }); }
+  }
+  cancelPreview(side: EditorSide): void {
+    this.#previews.get(side)?.preview.retire();
+    const previous = this.#state.dynamicDetails?.[side];
+    if (previous) this.#change({ dynamicDetails: { ...this.#state.dynamicDetails, [side]: { ...previous, detail: { resolving: false, resolution: previous.detail.resolution,
+      error: { kind: { DynamicTarget: { error: { kind: "cancelled" } } }, reason: "Cancellation requested", action: "Retry", target: null } } } } });
+  }
+  #canonical(side: FavoriteSideDraft, name: EditorSide): FavoriteTarget | null {
+    const detail = this.#state.dynamicDetails?.[name];
+    return (detail?.input === inputKey(side) ? detail.detail.resolution?.canonical_target : null) ?? savedDynamic(side);
+  }
+  canSave(): boolean {
+    const draft = this.#state.draft;
+    return !!draft && !this.#state.busy && this.#state.metadata?.mutations_available !== false
+      && (!dynamicInput(draft) || !!this.#canonical(draft, "primary"))
+      && (draft.kind !== "pair" || !dynamicInput(draft.right) || !!this.#canonical(draft.right, "right"));
   }
   async select(id: string): Promise<void> {
     if (this.#state.busy) return;
@@ -196,10 +276,14 @@ export class FavoritesManagerController {
     else if (pending?.kind === "new") await this.load();
     else await this.load(this.#state.original?.id);
   }
-  async #place(side: FavoriteSideDraft): Promise<FavoritePlaceTarget> {
+  async #place(side: FavoriteSideDraft, name: EditorSide): Promise<FavoritePlaceTarget> {
     let target: FavoriteTarget;
-    if (side.targetKind === "saved_connection") target = { kind: "saved_connection", connection_id: side.connectionId, relative_path: side.relativePath };
-    else if (side.target && side.path === side.originalPath) target = side.target;
+    if (dynamicInput(side)) {
+      const canonical = this.#canonical(side, name);
+      if (!canonical) throw new Error("Wait for a valid canonical template before saving.");
+      target = canonical;
+    } else if (side.targetKind === "saved_connection") target = { kind: "saved_connection", connection_id: side.connectionId, relative_path: side.relativePath };
+    else if (side.target && (side.target.kind === "local" || side.target.kind === "unresolved_legacy") && side.path === side.originalPath) target = side.target;
     else {
       const result = await execute("folders.resolve", { path: side.path, context: this.context });
       if (!result || !("FolderDestination" in result)) throw new Error("expected a typed folder target");
@@ -214,7 +298,7 @@ export class FavoritesManagerController {
     const draft = this.#state.draft!;
     // A pair names the side a refusal concerns, as core's own pair validation does.
     const named = async (side: FavoriteSideDraft, name: "left" | "right") => {
-      try { return await this.#place(side); }
+      try { return await this.#place(side, name === "left" ? "primary" : "right"); }
       catch (error) { throw draft.kind === "pair" && error instanceof CoreError ? new CoreError({ ...error.api, target: name }) : error; }
     };
     const left = await named(sideOf(draft), "left");
@@ -226,20 +310,20 @@ export class FavoritesManagerController {
     return right ? { ...common, kind: "pair", left, right, ...tail } : { ...common, target: left, ...tail };
   }
   async #mutate(command: string, mutation: FavoriteMutation, expectedRevision = this.#revision): Promise<FavoriteMutationResult> {
-    const result = await execute(command, { expected_revision: expectedRevision, mutation });
+    const result = await execute(command, { expected_revision: expectedRevision, mutation, ...((mutation.kind === "edit" || mutation.kind === "add") && dynamicRecord(mutation.record) ? { native_variables: "literal" } : {}) });
     if (!result || !("FavoriteMutation" in result)) throw new Error("expected a persisted favorite mutation");
     this.#revision = result.FavoriteMutation.revision;
     this.#change({ feedback: result.FavoriteMutation, feedbackNotice: null, error: null, errorField: null });
     return result.FavoriteMutation;
   }
   async save(): Promise<boolean> {
-    if (!this.#state.draft || this.#state.busy || this.#state.metadata?.mutations_available === false) return false;
+    if (!this.canSave()) return false;
     this.#change({ busy: true });
     try {
       const record = await this.#record();
       const result = record.id
         ? await this.#mutate("hotlist.edit", { kind: "edit", record })
-        : await execute("hotlist.add", { record, expected_revision: this.#revision });
+        : await execute("hotlist.add", { record, expected_revision: this.#revision, ...(dynamicRecord(record) ? { native_variables: "literal" } : {}) });
       if (!result) throw new Error("Favorite persistence did not return a receipt.");
       const saved = "FavoriteMutation" in result ? result.FavoriteMutation : result as FavoriteMutationResult;
       if (!saved.record_id) throw new Error("The saved favorite has no stable address.");
@@ -302,6 +386,7 @@ export class FavoritesManagerController {
       await this.search(this.#filter); await this.load(this.#state.original?.id);
       if (dirty && draft) {
         this.#change({ draft, dirty: true, error: "Store reloaded. Your draft is retained; compare it with the saved version before saving.", errorField: null });
+        this.#syncPreviews();
       }
     } catch (error) { this.#failure(error); } finally { this.#change({ busy: false }); }
   }

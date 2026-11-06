@@ -72,6 +72,11 @@ export class CoreCommandGateway {
   }
 
   dispatch(command: Command): Promise<QueryResult | null> {
+    // Retirement must reach core while an off-lock command is awaiting I/O.
+    if (typeof command !== "string" && "Execute" in command && command.Execute.id === "folders.cancel") {
+      this.#issuedCommandCount += 1;
+      return this.send(command);
+    }
     return this.#enqueue((raw) => raw(command));
   }
 

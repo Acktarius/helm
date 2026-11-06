@@ -2,7 +2,7 @@ import { createEffect, createResource, createSignal, For, on, onCleanup, onMount
 import { query } from "../api";
 import { coreCommands, execute } from "../coreCommandGateway";
 import { onFavoritesInvalidated } from "../events";
-import type { FavoriteGroupSummary, FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderDestinationInput, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, FolderSearchWindow, HotlistWindow, PaneSide, PlaceAvailability, ResolvedFolderDestination, TransferOperation } from "../generated/api";
+import type { FavoriteGroupSummary, FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderDestinationInput, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, FolderSearchWindow, HotlistWindow, PairSide, PaneSide, PlaceAvailability, ResolvedFolderDestination, TransferOperation } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { AddNetworkLocationOverlay } from "./AddNetworkLocationOverlay";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
@@ -23,6 +23,10 @@ import { PlaceOutcome } from "./PlaceFeedbackView";
 import { bothPanesFailure, GROUP_TAB_LIMIT, groupOpenLabel, hasMorePages, loadPlaceAvailability, needsPager, pagerSummary, PAIR_MENU_ACTIONS, pairDestinations, pairRowLabel, paneName, presetSummary, unavailableReason, availabilityNote, type PairOptions } from "./places";
 import { chordFromEvent } from "../keys/chord";
 import { isTextEntryKey } from "../keys/textInput";
+import { DynamicTemplate } from "./DynamicTemplate";
+import { DynamicTargetDetail } from "./DynamicTargetDetail";
+import { detailDestination, dynamicError, resolvedDestination } from "./dynamicTarget";
+import { NamePrompt } from "../keys/NamePromptDialog";
 import "../styles/favorites.css";
 
 export interface HotlistOverlayProps {
@@ -40,6 +44,7 @@ export interface HotlistOverlayProps {
   onLocations?: (pane: PaneSide) => void;
   /** "Why suggested?": closes the picker and opens the suggestion settings. */
   onSuggestionSettings?: () => void;
+  onOpenQueue?: (job?: number) => void;
 }
 const EMPTY: FolderPickerState = { text: "", source: "all", page: null, selectedId: null, selectionMissing: false, loading: true, opening: false, error: null, refusal: null, progress: null };
 function Glyph(props: { path: string }) {
@@ -86,9 +91,13 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   let dialog: HTMLDialogElement | undefined, search: HTMLInputElement | undefined;
   let menuElement: HTMLDivElement | undefined, footer: HTMLElement | undefined;
   let acceptedChild: ResolvedFolderDestination | null = null;
+  let focusedSide: PairSide = "left";
+  createEffect(on(() => state().selectedId, () => { focusedSide = "left"; }));
 
   const entry = () => state().page?.text === text() ? state().page?.entry : null;
   const explicit = () => entry()?.kind === "path" || entry()?.kind === "alias";
+  const unresolvedAlias = () => { const e = entry(); return e?.kind === "alias" && e.outcome.kind === "error" && e.outcome.error.kind === "dynamic_target" ? e.outcome.error : null; };
+  const aliasDynamic = () => { const error = unresolvedAlias(); return state().aliasObservation ?? (state().aliasDetail?.resolution?.canonical_template ? { template: state().aliasDetail!.resolution!.canonical_template!, class: state().aliasDetail!.resolution!.class ?? "file_system" } : error?.error.kind === "needs_resolution" ? { template: error.error.template, class: "file_system" as const } : null); };
   const aliasCompletions = () => { const observation = entry(); return observation?.kind === "alias" ? observation.completions : null; };
   const completionCount = () => aliasCompletions()?.rows?.length ?? completion()?.rows.length ?? 0;
   const selectedRow = () => { state(); return controller?.selected() ?? null; };
@@ -98,9 +107,20 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   const selectedOption = () => explicit()
     ? (pathIndex() >= 0 ? optionId("complete-" + pathIndex()) : path() ? optionId("path") : undefined)
     : (state().selectedId ? optionId(state().selectedId!) : undefined);
-  const busy = () => state().opening || saving() || transferPending() || transferOpen();
+  const busy = () => !!state().creationPrompt || state().opening || saving() || transferPending() || transferOpen();
   const bindings = () => liveBindings() ?? state().page?.bindings;
   const selectedPair = () => { state(); return explicit() ? null : controller?.selectedPair() ?? null; };
+  const detailedRefusal = () => {
+    const refusal = state().refusal;
+    if (!refusal) return false;
+    const details = explicit() ? [state().aliasDetail] : selectedPair() ? [state().details?.left, state().details?.right] : [state().details?.folder];
+    const cause = dynamicError(refusal);
+    if (cause) return details.some(detail => dynamicError(detail?.error) === cause);
+    const pair = typeof refusal.kind === "object" && "PairSideInvalid" in refusal.kind ? refusal.kind.PairSideInvalid : null;
+    return !!pair?.dynamic_errors?.length && pair.sides.every(side => pair.dynamic_errors!.some(failure => failure.side === side
+      && dynamicError(state().details?.[side]?.error) === failure.error));
+  };
+  const bannerError = () => actionError() ?? pathError() ?? (detailedRefusal() ? null : state().error);
   const canOpen = () => !busy() && !state().loading && !!context() && (explicit() ? !!selectedDestination() : !!controller?.selected() || !!selectedPair());
   const addReason = () => unavailableReason(availability()?.add_both_panes);
   const visibleGroups = () => {
@@ -113,7 +133,12 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     const page = state().page, row = selectedRow();
     if (explicit()) {
       const target = selectedDestination()?.target;
-      return target ? { kind: "target", source: state().source, target } : null;
+      const alias = selectedDestination()?.alias;
+      return alias?.dynamic_resolution ? { kind: "path", text: alias.text, dynamic_resolution: alias.dynamic_resolution } : target ? { kind: "target", source: state().source, target } : null;
+    }
+    if (row?.dynamic) {
+      const destination = resolvedDestination(state().details?.folder?.resolution);
+      return destination ? { kind: "target", target: destination.target, source: state().source } : null;
     }
     return page && row ? { kind: "search_result", id: row.id, revision: page.revision,
       query: { text: page.text, source: page.source, mode: "browse", offset: page.offset, len: 50 } } : null;
@@ -312,7 +337,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
         setPath({ alias, target: alias.target, path: alias.display, source: page.source });
       } else { setPathError(aliasErrorText(observation.outcome.error)); return; }
       // Alias-name windows are cache-only; remote children are never enumerated.
-      if (observation.completions || path()?.target.kind !== "local") return;
+      if (observation.completions || path()?.target.kind !== "local" || path()?.alias?.dynamic_resolution) return;
     } else if (observation?.kind === "path") {
       try {
         const response = await execute("folders.resolve", { path: value, context: captured });
@@ -325,7 +350,8 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     if (path()?.target.kind !== "local") return;
     try {
       completionIssued = true;
-      const response = await execute("folders.complete", { intent: completionIntent, generation: read, text: value, context: captured, len: 50 });
+      const response = await execute("folders.complete", { intent: completionIntent, generation: read, text: value, context: captured, len: 50,
+        ...(path()?.alias?.dynamic_resolution ? { dynamic_resolution: path()!.alias!.dynamic_resolution } : {}) });
       if (!response || !("FolderCompletion" in response)) throw new Error("expected folder completion");
       let page = response.FolderCompletion;
       while (alive && read === pathRead) {
@@ -355,7 +381,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   }
   async function acceptCompletion() {
     const index = Math.max(0, pathIndex()), alias = aliasCompletions()?.rows?.[index];
-    if (alias) { await input(alias.insert_text); return; }
+    if (alias) { await input(alias.insert_text); await controller?.selectAlias(); return; }
     const child = completion()?.rows[index]?.destination;
     if (child) await input(child.alias?.text ?? child.path.replace(/[/\\]$/, "") + "/", child.alias ? child : null);
   }
@@ -466,12 +492,13 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     catch (error) { setActionError(error instanceof Error ? error.message : String(error)); }
   }
   async function copyPath() {
-    const value = explicit() ? selectedDestination()?.path : controller?.selected()?.path; if (!value) return;
+    const value = explicit() ? selectedDestination()?.path : detailDestination(state().details?.folder)?.path ?? selectedRow()?.dynamic?.template ?? selectedRow()?.path; if (!value) return;
     try { await navigator.clipboard.writeText(value); setActionError(null); }
     catch (error) { setActionError("Could not copy path: " + (error instanceof Error ? error.message : String(error))); }
   }
   function onKeyDown(event: KeyboardEvent) {
     event.stopPropagation();
+    if (state().creationPrompt) { event.preventDefault(); return; }
     if (state().opening && event.key !== "Escape") {
       if (event.key === "Tab") { trapTabFocus(dialog, event); return; }
       if (event.target instanceof HTMLButtonElement && (event.key === "Enter" || event.key === " ")) return;
@@ -486,6 +513,9 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     if (transfer.consumed) {
       event.preventDefault();
       if (transfer.operation && !event.repeat) void transferHere(transfer.operation);
+      if (transfer.showTarget && !event.repeat) {
+        if (explicit()) void controller?.previewAlias(aliasDynamic()?.class !== "no_io"); else void controller?.preview(selectedPair() ? focusedSide : undefined, true);
+      }
       return;
     }
     if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "d" && binding().includes("Ctrl+D")) {
@@ -497,6 +527,10 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     if (event.key === "Escape" && state().truncation) { event.preventDefault(); controller?.cancelGroupTruncation(); search?.focus(); return; }
     if (event.key === "Escape") { transferKeys.reset(); event.preventDefault(); if (menu()) { setMenu(false); search?.focus(); } else close(); return; }
     const chord = chordFromEvent(event) ?? "";
+    if (!event.repeat && chord === bindings()?.pair_current_tabs) { event.preventDefault(); void activatePair({ mode: "current_tabs", swap: false }); return; }
+    if (!event.repeat && chord === bindings()?.pair_swapped) { event.preventDefault(); void activatePair({ mode: "new_tabs", swap: true }); return; }
+    if (!event.repeat && chord === bindings()?.add_both_panes) { event.preventDefault(); void addBothPanes(); return; }
+    if (!event.repeat && chord === bindings()?.undo_open) { event.preventDefault(); void placeFeedback.undo(); return; }
     if (/^[1-9]$/.test(event.key) && chord === bindings()?.quick_key_modifier + "+" + event.key) {
       event.preventDefault();
       void controller?.activateSlot(Number(event.key)).then(result => { if (result && alive && dialog?.open) { confirmed = true; close(); } });
@@ -526,7 +560,15 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   return <>
     <dialog ref={dialog} class="shell-overlay favorites-picker" data-testid="favorites-picker" aria-labelledby="favorites-title"
       onClose={onClose} onKeyDown={onKeyDown} onPointerDown={outside}
-      onCancel={event => { event.preventDefault(); if (transferPending() || transferOpen()) return; if (menu()) setMenu(false); else close(); }}>
+      onCancel={event => { event.preventDefault(); if (state().creationPrompt) { controller?.closeCreation(); return; } if (transferPending() || transferOpen()) return; if (menu()) setMenu(false); else close(); }}>
+      <Show when={state().creationPrompt}>{handoff => <div class="favorites-picker__creation">
+        <NamePrompt commandId="hotlist.create_missing_folder" missing={{ plan: handoff().plan, submitted: !!state().creationSubmitted, result: state().creation, error: state().creationError,
+          onOperations: job => { props.onOpenQueue?.(job); close(); } }} onCancel={() => { controller?.closeCreation(); if (!state().creationPrompt) search?.focus(); }}
+          onConfirm={() => void controller?.confirmCreation().then(result => {
+            if (result?.status === "opened") { if (result.pair_open) void placeFeedback.showPair(result.pair_open, { name: selectedPair()?.name }); finishPlace(); }
+          })} />
+      </div>}</Show>
+      <div class="favorites-picker__content" inert={!!state().creationPrompt}>
       <header class="favorites-picker__header">
         <div class="favorites-picker__heading"><h2 id="favorites-title" class="shell-overlay__title">Favorites &amp; folders</h2>
           <span class="favorites-picker__pane">{context() ? context()!.source.pane === "right" ? "Right pane" : "Left pane" : "Capturing pane…"}</span>
@@ -553,10 +595,10 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
               classList={{ "favorites-picker__row--selected": row.id === state().selectedId, "favorites-picker__row--suggested": isSuggestion(row) }} title={row.path}
               data-suggested={isSuggestion(row) ? "true" : undefined}
               aria-label={[row.name, row.path, folderRowSources(row), folderRowAction(row, context()?.source.pane), presetSummary(row.view)].filter(Boolean).join(", ")}
-              onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(row.id); void activate(); }}
+              onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(row.id); if (!row.dynamic) void activate(); }}
               onContextMenu={event => { event.preventDefault(); controller?.select(row.id); openRowMenu(); }}>
               <Glyph path={row.favorite_id ? phosphorPaths.star : isSuggestion(row) ? phosphorPaths.compass : phosphorPaths.dir} />
-              <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path">{folderDisplayPath(row.path)}</span>
+              <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path"><Show when={row.dynamic} fallback={folderDisplayPath(row.path)}>{dynamic => <DynamicTemplate template={dynamic().template} />}</Show></span>
                 <Show when={presetSummary(row.view)}>{summary => <span class="favorites-picker__preset">{summary()}</span>}</Show>
                 <Show when={rowError()?.id === row.id ? rowError() : null}>{failure => <span class="favorites-picker__row-error" role="alert" data-testid="suggestion-row-error">{failure().message}</span>}</Show></span>
               <span class="favorites-picker__badges">{row.group ? row.group + " · " : ""}{folderRowSources(row)}
@@ -566,11 +608,11 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           <For each={state().page?.pairs ?? []}>{pair =>
             <li id={optionId(pair.id)} role="option" aria-selected={pair.id === state().selectedId} class="favorites-picker__row favorites-picker__row--pair"
               classList={{ "favorites-picker__row--selected": pair.id === state().selectedId }} title={pairDestinations(pair, false)} aria-label={pairRowLabel(pair)}
-              onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(pair.id); void activate(); }}>
+              onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(pair.id); if (!pair.left.dynamic && !pair.right.dynamic) void activate(); }}>
               <Glyph path={phosphorPaths.columns} />
               <span class="favorites-picker__identity"><span class="favorites-picker__name">{pair.name}</span>
                 <For each={[pair.left, pair.right]}>{sideRow => <span class="favorites-picker__path">
-                  <span class="favorites-picker__side">{sideRow.side === "left" ? "Left" : "Right"}</span> {folderDisplayPath(sideRow.path)}
+                  <span class="favorites-picker__side">{sideRow.side === "left" ? "Left" : "Right"}</span> <Show when={sideRow.dynamic} fallback={folderDisplayPath(sideRow.path)}>{dynamic => <><DynamicTemplate template={dynamic().template} /> <span class="favorites-picker__dynamic">Dynamic</span></>}</Show>
                   <Show when={[presetSummary(sideRow.view), availabilityNote(sideRow.availability)].filter(Boolean).join(" · ")}>{detail => <span class="favorites-picker__preset"> {detail()}</span>}</Show></span>}</For></span>
               <span class="favorites-picker__badges">{pair.group ? pair.group + " · " : ""}Pair</span>
             </li>
@@ -617,8 +659,8 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
         <Show when={completion()?.incomplete}><p class="favorites-picker__status" role="status">More folders may match. Type more of the name to narrow completion.</p></Show>
         <Show when={aliasCompletions()?.more}><p class="favorites-picker__status" role="status">More aliases match. Type more of the name to narrow completion.</p></Show>
         <Show when={completion()?.error}><p class="favorites-picker__status">{completion()?.error?.reason}</p></Show>
-        <Show when={pathError() || state().error || actionError()}><p class="shell-overlay__error" role="alert" data-testid="favorites-error">
-          {actionError() ?? pathError() ?? state().error}<Show when={pendingFavorite()}><button type="button" class="favorites-picker__link" disabled={busy()}
+        <Show when={bannerError()}><p class="shell-overlay__error" role="alert" data-testid="favorites-error">
+          {bannerError()}<Show when={pendingFavorite()}><button type="button" class="favorites-picker__link" disabled={busy()}
             onClick={() => void saveFavorite(pendingFavorite()!)}>Retry saving favorite</button></Show>
           <Show when={unsavedFavorite()}><button type="button" class="favorites-picker__link" onClick={() => setManager({ draft: unsavedFavorite()! })}>Choose saved connection</button></Show>
           <Show when={state().progress?.offer_forget && selectedRow() && isSuggestion(selectedRow()!)}><button type="button" class="favorites-picker__link" disabled={busy()}
@@ -629,14 +671,26 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           </Show></p></Show>
       </div>
       <footer ref={footer} class="favorites-picker__footer">
+        <Show when={explicit() && aliasDynamic()}>{dynamic => <DynamicTargetDetail dynamic={dynamic()} detail={state().aliasDetail} binding={bindings()?.show_target}
+          onShow={() => void controller?.previewAlias(dynamic().class === "file_system")} onCancel={() => controller?.cancelPreview()} onEdit={() => void manage(unresolvedAlias()?.favorite_id)} />}</Show>
+        <Show when={!explicit() && selectedRow()?.dynamic}>{dynamic => <DynamicTargetDetail dynamic={dynamic()} detail={state().details?.folder} binding={bindings()?.show_target}
+          onCreate={state().details?.folder && controller?.creationHandoff() ? () => controller?.beginCreation() : undefined}
+          onShow={() => void controller?.preview(undefined, dynamic().class === "file_system")} onCancel={() => controller?.cancelPreview()} onEdit={() => void manage(selectedRow()!.favorite_id!)} />}</Show>
+        <Show when={selectedPair()}>{pair => <For each={(["left", "right"] as const).filter(side => pair()[side].dynamic)}>{side =>
+          <div onFocusIn={() => { focusedSide = side; }}><span class="favorites-picker__side">{side === "left" ? "Left" : "Right"}</span>
+            <DynamicTargetDetail dynamic={pair()[side].dynamic!} detail={state().details?.[side]} binding={bindings()?.show_target}
+              onCreate={state().details?.[side] && controller?.creationHandoff(side) ? () => controller?.beginCreation(side) : undefined}
+              onShow={() => { focusedSide = side; void controller?.preview(side, pair()[side].dynamic!.class === "file_system"); }} onCancel={() => controller?.cancelPreview(side)} onEdit={() => void manage(pair().id)} /></div>
+        }</For>}</Show>
+        <Show when={state().resolutionChanged}><p class="favorites-picker__status" role="status">The target changed. Review the new destination and activate again.</p></Show>
         <Show when={feedback()}>{saved => <p class="favorites-picker__feedback" role="status" data-testid="favorite-saved">
           {saved().changed ? "Saved" : "Already saved"}<button type="button" class="favorites-picker__link" onClick={() => void manage(saved().record_id ?? undefined)}>Edit</button>
           <Show when={saved().undo_token}><button type="button" class="favorites-picker__link" disabled={busy()} onClick={() => void undo()}>Undo</button></Show></p>}</Show>
         <Show when={!feedback() && currentDraft()?.saved_id}><p class="favorites-picker__feedback" role="status">Current folder is saved.
           <button type="button" class="favorites-picker__link" onClick={() => void manage(currentDraft()!.saved_id!)}>Edit</button></p></Show>
         <Show when={currentError()}><p class="favorites-picker__status" role="status">{currentError()}</p></Show>
-        <Show when={state().opening}><p class="favorites-picker__status" role="status">{state().openingPlace ? "Opening…" : "Opening folder…"}
-          <Show when={!state().openingPlace}><button type="button" class="favorites-picker__link" onClick={() => controller?.cancelOpening()}>Cancel opening</button></Show></p></Show>
+        <Show when={state().opening}><p class="favorites-picker__status" role="status">{state().openingPlace ? "Opening…" : "Opening folder…"} {state().placeProgress === "slow" ? "slow" : state().placeProgress === "stalled" ? "stalled — still waiting" : ""}
+          <Show when={!state().openingPlace || state().canCancelOpening}><button type="button" class="favorites-picker__link" onClick={() => controller?.cancelOpening()}>Cancel opening</button></Show></p></Show>
         <Show when={!explicit() && state().page && needsPager(state().page!, 50)}><div class="favorites-picker__paging">
           <button type="button" disabled={busy() || state().loading || !state().page?.offset} onClick={() => void controller?.search(text(), state().source, Math.max(0, state().page!.offset - 50))}>Previous</button>
           <span>{pagerSummary(state().page!)}</span>
@@ -672,7 +726,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             <For each={[["new_tab", "New tab"], ["other", "Other pane"], ["other_new_tab", "New tab in other pane"]] as const}>{([mode, label]) =>
               <button type="button" disabled={!canOpen()} onClick={() => void activate(mode)}>{label}</button>}</For>
             <Show when={existingTabs().length}><button type="button" disabled={!canOpen()} onClick={() => void activate("switch_tab")}>Switch to existing tab</button></Show>
-            <button type="button" disabled={!canOpen()} onClick={() => void copyPath()}>Copy path</button></>}>
+            <button type="button" disabled={!canOpen()} onClick={() => void copyPath()}>{!explicit() && selectedRow()?.dynamic && !detailDestination(state().details?.folder) ? "Copy template" : "Copy path"}</button></>}>
             {pair => <For each={PAIR_MENU_ACTIONS}>{item => <button type="button" disabled={!canOpen()} aria-label={item.label + ", " + pairDestinations(pair(), item.options.swap)}
               onClick={() => void activatePair(item.options)}>{item.label}<span class="favorites-picker__menu-detail"> {pairDestinations(pair(), item.options.swap)}</span></button>}</For>}
           </Show>
@@ -682,6 +736,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
         </div></Show>
         <p class="favorites-picker__hints"><Show when={bindings()}>{keys => <><span>{keys().open} · Open</span><span>{keys().new_tab} · New tab</span><span>{keys().other} · Other pane</span></>}</Show><Show when={binding()}><span>{binding()} · Favorites</span></Show></p>
       </footer>
+      </div>
     </dialog>
     <Show when={manager()}>{edit => <FavoritesManagerOverlay initialId={edit().id} initialDraft={edit().draft} context={context() ?? undefined}
       onRegistryChange={props.onRegistryChange}

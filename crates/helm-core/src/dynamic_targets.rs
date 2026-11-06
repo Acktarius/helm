@@ -35,6 +35,8 @@ pub struct PreparedTemplateInput {
 
 /// Prepare explicit dynamic editor/CLI input for display before Save. Undefined
 /// variables are warnings, so valid syntax remains saveable on another machine.
+/// Validation errors address the entered text's UTF-8 bytes. Successful parsed
+/// parts still address `canonical_text()`, like the canonical parser and store.
 pub fn prepare_dynamic_template_input(
     text: &str,
     scope: TemplateScope,
@@ -71,6 +73,7 @@ pub(crate) fn canonicalize_dynamic_input(
     scope: TemplateScope,
     policy: NativeVariablePolicy,
 ) -> Result<ParsedTemplate, DynamicTargetError> {
+    let original = text;
     let text = if scope == TemplateScope::Remote {
         // A single editor slash denotes the saved connection's root. Canonical
         // API/store text goes directly to parse_dynamic_template instead.
@@ -81,7 +84,34 @@ pub(crate) fn canonicalize_dynamic_input(
     } else {
         text
     };
-    canonicalize_dynamic_save_input(text, scope, policy)
+    canonicalize_dynamic_save_input(text, scope, policy).map_err(|mut error| {
+        if let DynamicTargetError::InvalidTemplate { offset, .. }
+        | DynamicTargetError::LocalOnlyToken { offset, .. } = &mut error
+        {
+            let canonical_offset = *offset as usize;
+            let mut entered_offset = canonical_offset;
+            // Save's pre-conversion length error already uses entered bytes.
+            if policy == NativeVariablePolicy::Convert && text.len() <= MAX_TEMPLATE_BYTES {
+                let mut anchor = (0, 0);
+                let mut origin = None;
+                convert_native_variables_with(text, |source, consumed, output, emitted| {
+                    if canonical_offset >= output + emitted {
+                        anchor = (output + emitted, source + consumed);
+                    } else if canonical_offset >= output {
+                        // Generated syntax has no individual entered characters.
+                        origin = Some(source);
+                    }
+                });
+                entered_offset =
+                    origin.unwrap_or_else(|| anchor.1 + canonical_offset.saturating_sub(anchor.0));
+            }
+            // Only explicit remote editor input strips this leading slash.
+            let leading =
+                usize::from(scope == TemplateScope::Remote && text.len() < original.len());
+            *offset = (entered_offset + leading) as u32;
+        }
+        error
+    })
 }
 
 /// Explicit Add/Edit input has the canonical wire path boundary: unlike draft
@@ -106,6 +136,13 @@ pub(crate) fn canonicalize_dynamic_save_input(
 }
 
 fn convert_native_variables(text: &str) -> String {
+    convert_native_variables_with(text, |_, _, _, _| {})
+}
+
+fn convert_native_variables_with(
+    text: &str,
+    mut replacement: impl FnMut(usize, usize, usize, usize),
+) -> String {
     let mut canonical = String::with_capacity(text.len());
     let mut cursor = 0;
     while cursor < text.len() {
@@ -125,6 +162,12 @@ fn convert_native_variables(text: &str) -> String {
             }
         }
         if let Some((name, consumed)) = native_variable(tail) {
+            replacement(
+                cursor,
+                consumed,
+                canonical.len(),
+                "{env:}".len() + name.len(),
+            );
             canonical.push_str("{env:");
             canonical.push_str(name);
             canonical.push('}');

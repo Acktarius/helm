@@ -38,11 +38,11 @@
 
 ## 6. Desktop
 
-- [ ] 6.1 Wire gateway calls and generated TypeScript, and show dynamic rows (template tokens, Dynamic marker) with no resolution on open or search. Verify with frontend unit tests that count gateway resolve calls at picker open (zero).
-- [ ] 6.2 Implement the picker detail: automatic no-I/O preview for the highlighted row, Show target for the file-system class, cancellable slow and stalled states, `expected` on Enter, ResolutionChanged handling, typed error actions, and Copy resolved path versus Copy template. Verify with DOM tests for each state and stale-reply ordering.
-- [ ] 6.3 Implement the New folder create-missing form (full path, parent and segments; Confirm and Cancel) dispatching the confirmed command, with progress and Undo through normal operation surfaces. Verify with DOM tests showing that Cancel creates nothing and no chord carries confirmation.
-- [ ] 6.4 Add the manager's Folder/Dynamic type: token help, native conversion with keep-literal, live preview, positional errors, the undefined warning and the remote local-only rejection. Verify with editor DOM tests, including draft protection.
-- [ ] 6.5 Extend native desktop acceptance: open a date-template favorite from the picker and assert the destination listing, Show target and open a newest-child favorite, create-missing confirm and cancel, and an error that keeps the query and pane. Capture the new states in Daylight/Night at 1280×800 and 1024×768 for visual acceptance before any goldens.
+- [x] 6.1 Wire gateway calls and generated TypeScript, and show dynamic rows (template tokens, Dynamic marker) with no resolution on open or search. Verify with frontend unit tests that count gateway resolve calls at picker open (zero).
+- [x] 6.2 Implement the picker detail: automatic no-I/O preview for the highlighted row, Show target for the file-system class, cancellable slow and stalled states, `expected` on Enter, ResolutionChanged handling, typed error actions, and Copy resolved path versus Copy template. Verify with DOM tests for each state and stale-reply ordering.
+- [x] 6.3 Implement the New folder create-missing form (full path, parent and segments; Confirm and Cancel) dispatching the confirmed command, with progress and Undo through normal operation surfaces. Verify with DOM tests showing that Cancel creates nothing and no chord carries confirmation.
+- [x] 6.4 Add the manager's Folder/Dynamic type: token help, native conversion with keep-literal, live preview, positional errors, the undefined warning and the remote local-only rejection. Verify with editor DOM tests, including draft protection.
+- [x] 6.5 Extend native desktop acceptance: open a date-template favorite from the picker and assert the destination listing, Show target and open a newest-child favorite, create-missing confirm and cancel, and an error that keeps the query and pane. Capture the new states in Daylight/Night at 1280×800 and 1024×768 for visual acceptance before any goldens.
 
 ## 7. TUI
 

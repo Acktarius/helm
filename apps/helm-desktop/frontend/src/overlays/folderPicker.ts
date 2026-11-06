@@ -2,12 +2,19 @@ import { query } from "../api";
 import { execute } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
 import type {
-  ApiError, ResolvedAliasPath, FolderExistingTab, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderResolveArgs,
+  ApiError, DynamicPairExpectation, DynamicResolutionProgress, DynamicTargetObservation, HotlistCreateMissingFolderArgs, MissingFolderPlan, MissingFolderCreationResult, PairSide, ResolvedAliasPath, FolderExistingTab, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderResolveArgs,
   FolderSearchPairRow, FolderSearchRow, FolderSearchSource, FolderSearchWindow, FolderSuggestionsStatus, ForgetSuggestionOutcome, GroupNothingOpened, GroupOpenResult, PairOpenResult, PaneSide,
 } from "../generated/api";
 import { openFolder } from "./hotlist";
 import { aliasError, aliasErrorText, aliasExpectation } from "./aliasPath";
 import { errorKind, GROUP_TAB_LIMIT, groupExceedsLimit, openGroup, openPair, pairFailureText, type PairOptions } from "./places";
+import { DynamicTargetPreview, detailDestination, dynamicError, resolvedDestination, type DynamicDetail } from "./dynamicTarget";
+
+export interface MissingFolderHandoff {
+  args: Omit<HotlistCreateMissingFolderArgs, "confirmed">;
+  plan: MissingFolderPlan;
+}
+interface CreationWork { retired: boolean; intent: string; timer?: ReturnType<typeof setTimeout>; wake?: () => void }
 
 export const FOLDER_SOURCES: readonly { id: FolderSearchSource; label: string }[] = [
   { id: "all", label: "All" }, { id: "favorites", label: "Favorites" },
@@ -52,7 +59,7 @@ export function folderDisplayPath(path: string): string {
 }
 
 export function folderRowSources(row: FolderSearchRow): string {
-  return [row.favorite_id ? "Favorite" : null, isSuggestion(row) ? "Suggested" : null, row.recent ? "Recent" : null,
+  return [row.favorite_id ? "Favorite" : null, row.dynamic ? "Dynamic" : null, isSuggestion(row) ? "Suggested" : null, row.recent ? "Recent" : null,
     ...row.existing_tabs.map(tab => `Open in ${tab.pane} tab`),
     row.availability.kind === "connection_required" ? "Connect on Open" : null,
     row.availability.kind === "repair" ? "Needs repair" : null,
@@ -70,9 +77,20 @@ export interface FolderPickerState {
   error: string | null;
   refusal: ApiError | null;
   progress: FolderOpenResult | null;
+  creationPrompt?: MissingFolderHandoff;
+  creationSubmitted?: boolean;
+  creation?: MissingFolderCreationResult;
+  creationError?: string;
   /** The current alias outcome came from a refused commit, not a text query. */
   aliasChanged?: boolean;
-  /** A pair or group activation is awaiting core; it has no abortable folder intent. */
+  details?: Partial<Record<"folder" | PairSide, DynamicDetail>>;
+  resolutionChanged?: boolean;
+  aliasDetail?: DynamicDetail;
+  aliasObservation?: DynamicTargetObservation;
+  placeIntent?: string;
+  placeProgress?: DynamicResolutionProgress;
+  canCancelOpening?: boolean;
+  /** A pair or group activation is awaiting core's preparation/receipt. */
   openingPlace?: boolean;
   /** The pair activation that core refused synchronously, kept for repair and retry. */
   failedPair?: string | null;
@@ -91,7 +109,11 @@ export class FolderPickerController {
   #read = 0;
   #alive = true;
   #opening: AbortController | null = null;
+  #openIntent: string | undefined;
+  #previews = new Map<"folder" | PairSide, DynamicTargetPreview>();
   #retry: { mode: FolderOpenMode; destination: FolderResolveArgs; existingTab?: FolderExistingTab; alias?: ResolvedAliasPath } | null = null;
+  #missing = new Map<"folder" | PairSide, MissingFolderHandoff>();
+  #creationWork?: CreationWork;
 
   constructor(readonly context: FolderOpenContext, private readonly publish: (state: FolderPickerState) => void) {}
 
@@ -113,9 +135,11 @@ export class FolderPickerController {
   }
 
   async search(text: string, source: FolderSearchSource, offset = 0, preserveSelection = false): Promise<void> {
+    if (this.#state.creationPrompt) return;
     const read = ++this.#read;
     const previous = this.#state;
     const changed = previous.text !== text || previous.source !== source;
+    this.#retireDetails(changed || offset !== (previous.page?.offset ?? 0));
     if (changed) this.#retry = null;
     const revision = offset > 0 && previous.text === text && previous.source === source
       ? previous.page?.revision : undefined;
@@ -142,9 +166,75 @@ export class FolderPickerController {
 
   async refresh(): Promise<void> { await this.search(this.#state.text, this.#state.source, 0, true); }
   select(id: string): void {
-    if (this.#state.loading || this.#state.opening || !this.#ids().includes(id)) return;
+    if (this.#state.creationPrompt || this.#state.loading || this.#state.opening || !this.#ids().includes(id)) return;
     this.#retry = null;
+    this.#retireDetails();
     this.#change({ selectedId: id, selectionMissing: false, error: null, refusal: null, progress: null, failedPair: null, groupFailure: null });
+    const row = this.selected(), pair = this.selectedPair();
+    if (row?.dynamic?.class === "no_io") void this.preview();
+    if (pair) for (const side of ["left", "right"] as const) if (pair[side].dynamic?.class === "no_io") void this.preview(side);
+  }
+  async #retireActivation(): Promise<void> {
+    this.#missing.clear();
+    const intent = this.#openIntent; this.#openIntent = undefined;
+    if (intent) try { await execute("folders.cancel", { intent }); } catch { /* The owner is retired even if its workspace has closed. */ }
+  }
+  #retireDetails(retireActivation = true): void {
+    if (retireActivation) this.#missing.clear();
+    if (retireActivation) { this.#opening?.abort(); this.#retireActivation(); }
+    for (const preview of this.#previews.values()) preview.retire();
+    this.#previews.clear();
+    this.#change({ details: {}, resolutionChanged: false, aliasDetail: undefined, aliasObservation: undefined, placeIntent: undefined, placeProgress: undefined });
+  }
+  /** An alias-name row was explicitly selected; classification is cached core data. */
+  async selectAlias(): Promise<void> {
+    const entry = this.#state.page?.entry, read = this.#read;
+    const error = entry?.kind === "alias" && entry.outcome.kind === "error" ? entry.outcome.error : null;
+    if (error?.kind !== "dynamic_target") return;
+    try {
+      const reply = await query({ Favorite: { id: error.favorite_id } });
+      if (!this.#alive || read !== this.#read || !("Hotlist" in reply)) return;
+      const dynamic = reply.Hotlist.entries.find(row => row.id === error.favorite_id)?.dynamic;
+      if (!dynamic) return;
+      this.#change({ aliasObservation: dynamic });
+      if (dynamic.class === "no_io") await this.previewAlias(false);
+    } catch (error) { if (this.#alive && read === this.#read) this.#change({ error: error instanceof Error ? error.message : String(error) }); }
+  }
+  async previewAlias(allowFilesystem = true): Promise<void> {
+    const entry = this.#state.page?.entry;
+    const error = entry?.kind === "alias" && entry.outcome.kind === "error" ? entry.outcome.error : null;
+    const id = error?.kind === "dynamic_target" ? error.favorite_id : this.#state.aliasDetail?.resolution?.source.kind === "favorite" ? this.#state.aliasDetail.resolution.source.id : null;
+    if (!id || this.#state.opening) return;
+    const text = this.#state.text, read = this.#read;
+    this.#previews.get("folder")?.retire();
+    const preview = new DynamicTargetPreview(query, intent => execute("folders.cancel", { intent }));
+    this.#previews.set("folder", preview);
+    const result = await preview.start({ source: { kind: "favorite", id }, context: this.context, allow_filesystem: allowFilesystem }, detail => this.#change({ aliasDetail: detail }));
+    if (!resolvedDestination(result) || !this.#alive || read !== this.#read || this.#previews.get("folder") !== preview) return;
+    try {
+      const reply = await execute("folders.resolve", { path: text, context: this.context, dynamic_resolution: { intent: result!.intent, generation: result!.generation } });
+      if (!this.#alive || read !== this.#read || this.#previews.get("folder") !== preview) return;
+      if (!reply || !("FolderDestination" in reply) || !reply.FolderDestination.alias) throw new Error("Expected a resolved alias destination");
+      const page = this.#state.page!;
+      this.#change({ aliasChanged: true, error: null, refusal: null, page: { ...page, entry: { kind: "alias", outcome: { kind: "resolved", resolution: reply.FolderDestination.alias } } } });
+    } catch (error) {
+      if (read === this.#read) this.#change({ aliasDetail: { resolving: false, error: error instanceof CoreError ? error.api : { kind: "Vfs", reason: String(error), action: null, target: null } } });
+    }
+  }
+  async preview(side?: PairSide, allowFilesystem = false): Promise<void> {
+    const row = this.selected(), pair = this.selectedPair(), key = side ?? "folder";
+    const id = side ? pair?.id : row?.favorite_id;
+    if (!id || !(side ? pair?.[side].dynamic : row?.dynamic) || this.#state.opening) return;
+    let preview = this.#previews.get(key);
+    if (!preview) { preview = new DynamicTargetPreview(query, intent => execute("folders.cancel", { intent })); this.#previews.set(key, preview); }
+    await preview.start({ source: { kind: "favorite", id, ...(side ? { side } : {}) }, context: this.context, allow_filesystem: allowFilesystem }, detail => {
+      this.#change({ details: { ...this.#state.details, [key]: detail } });
+    });
+  }
+  cancelPreview(side?: PairSide): void {
+    const key = side ?? "folder"; this.#previews.get(key)?.retire(); this.#previews.delete(key);
+    const detail: DynamicDetail = { resolving: false, error: { kind: { DynamicTarget: { error: { kind: "cancelled" } } }, reason: "Cancellation requested", action: "Retry", target: null } };
+    this.#change({ details: { ...this.#state.details, [key]: detail }, ...(this.#state.aliasDetail ? { aliasDetail: detail } : {}) });
   }
   move(delta: number): void {
     const ids = this.#ids();
@@ -152,13 +242,55 @@ export class FolderPickerController {
     const id = ids[Math.max(0, Math.min(ids.length - 1, index + delta))];
     if (id) this.select(id);
   }
-  cancelOpening(): void { this.#opening?.abort(); }
+  cancelOpening(): void { this.#opening?.abort(); this.#retireActivation(); }
   dispose(): void {
-    this.cancelOpening(); this.#alive = false; this.#read += 1;
+    const work = this.#creationWork;
+    if (work) { work.retired = true; clearTimeout(work.timer); work.wake?.(); }
+    this.cancelOpening(); this.#retireDetails(); this.#alive = false; this.#read += 1;
+  }
+
+  creationHandoff(side?: PairSide): MissingFolderHandoff | undefined { return this.#missing.get(side ?? "folder"); }
+  beginCreation(side?: PairSide): void {
+    const handoff = this.creationHandoff(side);
+    if (handoff && !this.#state.opening) this.#change({ creationPrompt: handoff, creationSubmitted: false, creation: undefined, creationError: undefined });
+  }
+  closeCreation(): void {
+    if (this.#state.creationSubmitted && !this.#state.creationError && (!this.#state.creation || this.#state.creation.status === "pending")) { this.cancelCreation(); return; }
+    this.#change({ creationPrompt: undefined });
+  }
+  cancelCreation(): void {
+    const intent = this.#state.creationPrompt?.args.intent;
+    if (intent) void execute("folders.cancel", { intent }).catch(error => this.#change({ creationError: String(error) }));
+  }
+  async confirmCreation(): Promise<MissingFolderCreationResult | null> {
+    const handoff = this.#state.creationPrompt;
+    if (!handoff || this.#state.creationSubmitted) return null;
+    const work: CreationWork = { retired: false, intent: handoff.args.intent };
+    this.#missing.clear();
+    this.#creationWork = work;
+    this.#change({ creationSubmitted: true, creationError: undefined });
+    try {
+      let reply = await execute("hotlist.create_missing_folder", { ...handoff.args, confirmed: true });
+      for (;;) {
+        if (work.retired || !this.#alive) { await execute("folders.cancel", { intent: work.intent }); return null; }
+        if (!reply || !("MissingFolderCreation" in reply) || reply.MissingFolderCreation.intent !== work.intent) throw new Error("Expected this missing-folder creation result");
+        const result = reply.MissingFolderCreation;
+        this.#change({ creation: result });
+        if (result.status !== "pending") return result;
+        await new Promise<void>(resolve => { work.wake = resolve; work.timer = setTimeout(resolve, 20); });
+        work.wake = undefined;
+        if (work.retired || !this.#alive) return null;
+        reply = await query({ MissingFolderCreation: { intent: work.intent } });
+      }
+    } catch (error) {
+      if (work.retired || !this.#alive) { await execute("folders.cancel", { intent: work.intent }).catch(() => {}); return null; }
+      await execute("folders.cancel", { intent: work.intent }).catch(() => {});
+      this.#change({ creationError: error instanceof Error ? error.message : String(error), refusal: error instanceof CoreError ? error.api : null }); return null;
+    } finally { if (this.#creationWork === work) this.#creationWork = undefined; }
   }
 
   async activate(mode?: FolderOpenMode, destination?: FolderResolveArgs, existingTab?: FolderExistingTab, alias?: ResolvedAliasPath): Promise<FolderOpenResult | null> {
-    if (this.#state.opening || this.#state.loading) return null;
+    if (this.#state.creationPrompt || this.#state.opening || this.#state.loading) return null;
     const row = this.selected();
     if (!destination && !row) return null;
     const defaultMode = row?.switch_tab && !destination ? "switch_tab" : "current";
@@ -166,20 +298,41 @@ export class FolderPickerController {
     const switchTab = existingTab ?? (alias ? alias.existing_tabs?.[0] : row?.switch_tab ?? row?.existing_tabs[0]);
     if ((mode ?? defaultMode) === "switch_tab" && alias && !switchTab) return null;
     const abort = new AbortController();
+    const expected = !destination || target.favorite_id === row?.favorite_id ? detailDestination(this.#state.details?.folder)?.target : undefined;
+    for (const [key, detail] of Object.entries(this.#state.details ?? {})) if (detail?.resolving) this.#previews.get(key as "folder" | PairSide)?.retire();
     const text = this.#state.text;
     this.#opening = abort;
+    this.#retireActivation();
+    const intent = `favorite-open-${crypto.randomUUID()}`;
+    this.#openIntent = intent;
     this.#retry = { mode: mode ?? defaultMode, destination: target, existingTab: switchTab, alias };
     this.#change({ opening: true, error: null, refusal: null, progress: null });
     try {
       const receipt = await openFolder({
-        intent: `favorite-open-${crypto.randomUUID()}`, context: this.context,
-        destination: { ...target, context: this.context, source: this.#state.source },
+        intent, context: this.context,
+        destination: { ...target, context: this.context, source: this.#state.source, ...(alias?.dynamic_resolution ? { dynamic_resolution: alias.dynamic_resolution } : {}) },
         mode: mode ?? defaultMode,
         alias_expectation: alias ? aliasExpectation(alias) : undefined,
         existing_tab: (mode ?? defaultMode) === "switch_tab" ? switchTab : undefined,
-      }, abort.signal, progress => this.#change({ progress }));
+        expected,
+      }, abort.signal, progress => this.#change({ progress }), true);
+      if (!this.#alive || abort.signal.aborted) return null;
+      if (receipt.resolution) this.#change({ details: { ...this.#state.details, folder: { resolving: false, resolution: receipt.resolution,
+        error: receipt.error ?? (receipt.resolution.outcome?.kind === "error" ? receipt.resolution.outcome.error : undefined) } } });
+      else if (receipt.error && row?.dynamic) this.#change({ details: { ...this.#state.details, folder: { resolving: false, error: receipt.error } } });
+      if (receipt.status === "resolution_changed") { this.#change({ resolutionChanged: true }); return null; }
+      if (receipt.status === "missing_folder") {
+        const error = dynamicError(receipt.error);
+        if (error?.kind === "missing_folder" && error.plan.creatable && target.favorite_id) this.#missing.set("folder", {
+          plan: error.plan, args: { id: target.favorite_id, intent, capture: this.context, expected: error.plan.resolved.target, mode: mode ?? defaultMode },
+        });
+        this.#change({ refusal: receipt.error ?? null, error: receipt.error?.reason ?? "Folder is missing" }); return null;
+      }
+      this.#openIntent = undefined;
       return this.#alive && !abort.signal.aborted ? receipt : null;
     } catch (error) {
+      if (!this.#alive || abort.signal.aborted) return null;
+      if (row?.dynamic && error instanceof CoreError) this.#change({ details: { ...this.#state.details, folder: { resolving: false, error: error.api } } });
       const stale = aliasError(error);
       if (stale?.kind === "stale_resolution" && this.#state.page && this.#state.text === text) {
         const current = stale.current;
@@ -201,8 +354,17 @@ export class FolderPickerController {
   /** Open the selected pair. A synchronous refusal keeps the picker, query and selection. */
   async activatePair(options?: PairOptions): Promise<PairOpenResult | null> {
     const pair = this.selectedPair();
-    if (!pair || this.#state.opening || this.#state.loading) return null;
-    return this.#place(() => openPair(pair.id, this.context, options), { pairId: pair.id, describe: error => pairFailureText(error, pair) });
+    if (!pair || this.#state.creationPrompt || this.#state.opening || this.#state.loading) return null;
+    const left = detailDestination(this.#state.details?.left)?.target ?? (!pair.left.dynamic ? pair.left.target : null);
+    const right = detailDestination(this.#state.details?.right)?.target ?? (!pair.right.dynamic ? pair.right.target : null);
+    const displayed = !!detailDestination(this.#state.details?.left) || !!detailDestination(this.#state.details?.right);
+    if (displayed && (!left || !right)) { this.#change({ error: "Show both targets before opening this pair." }); return null; }
+    const expected: DynamicPairExpectation | undefined = displayed && left && right ? { left, right } : undefined;
+    // Activation owns subsequent detail publication; keep displayed expectations.
+    for (const preview of this.#previews.values()) preview.retire();
+    const intent = pair.left.dynamic || pair.right.dynamic ? "favorite-pair-" + crypto.randomUUID() : undefined;
+    const pairOptions = options ?? { mode: "new_tabs", swap: false };
+    return this.#place(signal => openPair(pair.id, this.context, pairOptions, expected, intent ? signal : undefined, intent), { pairId: pair.id, intent, pairOptions, describe: error => pairFailureText(error, pair) });
   }
   /** Ask first when more entries are eligible than one activation opens. */
   askGroupTruncation(group: { id: string; name: string; eligible: number }): void {
@@ -211,14 +373,40 @@ export class FolderPickerController {
   cancelGroupTruncation(): void { this.#change({ truncation: null }); }
   async activateGroup(groupId: string, acceptTruncation: boolean): Promise<GroupOpenResult | null> {
     if (this.#state.opening || this.#state.loading) return null;
-    return this.#place(() => openGroup(groupId, this.context, acceptTruncation), { groupId });
+    return this.#place(signal => openGroup(groupId, this.context, acceptTruncation, {
+      signal,
+      explicit: !!this.#state.page?.rows.some(row => row.dynamic) || !!this.#state.page?.pairs?.some(pair => pair.left.dynamic || pair.right.dynamic),
+      onIntent: intent => { this.#openIntent = intent; this.#change({ placeIntent: intent, canCancelOpening: true }); },
+      onProgress: progress => this.#change({ placeProgress: progress }),
+    }), { groupId });
   }
-  async #place<T>(run: () => Promise<T>, own: { pairId?: string; groupId?: string; describe?: (error: unknown) => string }): Promise<T | null> {
-    this.#change({ opening: true, openingPlace: true, truncation: null, error: null, refusal: null, progress: null, failedPair: null, groupFailure: null });
+  async #place<T>(run: (signal: AbortSignal) => Promise<T>, own: { pairId?: string; groupId?: string; intent?: string; pairOptions?: PairOptions; describe?: (error: unknown) => string }): Promise<T | null> {
+    this.#retireActivation(); this.#openIntent = own.intent;
+    const abort = new AbortController(); this.#opening = abort;
+    this.#change({ opening: true, openingPlace: true, canCancelOpening: !!own.intent, placeIntent: own.intent, placeProgress: undefined, truncation: null, error: null, refusal: null, progress: null, failedPair: null, groupFailure: null });
     try {
-      const receipt = await run();
-      return this.#alive ? receipt : null;
+      const receipt = await run(abort.signal);
+      this.#openIntent = undefined;
+      return this.#alive && !abort.signal.aborted ? receipt : null;
     } catch (error) {
+      if (!this.#alive || abort.signal.aborted) return null;
+      if (error instanceof CoreError && typeof error.api.kind === "object" && "PairSideInvalid" in error.api.kind) {
+        const details = { ...this.#state.details };
+        for (const failure of error.api.kind.PairSideInvalid.dynamic_errors ?? []) {
+          details[failure.side] = { resolving: false, error: { ...error.api, kind: { DynamicTarget: { error: failure.error } } } };
+          if (failure.error.kind === "missing_folder" && failure.error.plan.creatable && own.pairId && own.intent) this.#missing.set(failure.side, {
+            plan: failure.error.plan, args: { id: own.pairId, intent: own.intent, capture: this.context, expected: failure.error.plan.resolved.target,
+              side: failure.side, mode: "current", ...(own.pairOptions ? { pair_mode: own.pairOptions.mode, swap: own.pairOptions.swap } : {}) },
+          });
+        }
+        this.#change({ details });
+      }
+      const changed = error instanceof CoreError && typeof error.api.kind === "object" && "PairResolutionChanged" in error.api.kind ? error.api.kind.PairResolutionChanged.resolutions : null;
+      if (changed) {
+        const details = { ...this.#state.details };
+        for (const side of ["left", "right"] as const) if (changed[side]) details[side] = { resolving: false, resolution: changed[side]! };
+        this.#change({ details, resolutionChanged: true }); return null;
+      }
       const limit = groupExceedsLimit(error);
       if (limit && own.groupId) {
         const group = this.#state.page?.groups?.find(group => group.id === own.groupId);
@@ -228,6 +416,7 @@ export class FolderPickerController {
         groupFailure: own.groupId ? errorKind(error, "GroupNothingOpened") as GroupNothingOpened | null : null });
       return null;
     } finally {
+      this.#opening = null;
       this.#change({ opening: false, openingPlace: false });
     }
   }

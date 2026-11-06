@@ -112,6 +112,7 @@
  * search — the action the dialog is currently about.
  */
 import { isTextEntryKey } from "../keys/textInput";
+import { DynamicTargetDetail } from "./DynamicTargetDetail";
 import {
   createEffect,
   createMemo,
@@ -790,6 +791,11 @@ export function FindOverlay(props: FindOverlayProps) {
     snap();
     const resolution = controller.rootPathPreview(text)?.resolution;
     return resolution ? `${resolution.label} · ${resolution.text} → ${resolution.display}${resolution.connection_label ? ` · ${resolution.connection_label}` : ""}` : null;
+  }
+  function rootDynamic(text: string) {
+    snap();
+    const failure = controller.rootPathPreview(text)?.aliasFailure;
+    return failure?.kind === "dynamic_target" && failure.error.kind === "needs_resolution" ? { template: failure.error.template, class: "file_system" as const } : null;
   }
 
   /** File types: core's groups, then any chosen id core no longer offers. */
@@ -1650,6 +1656,8 @@ export function FindOverlay(props: FindOverlayProps) {
                 <Show when={rootPreviewLabel(form().root)}>
                   {(label) => <p class="find-overlay__hint" id="find-root-alias-preview" data-testid="find-root-alias-preview" role="status">{label()}</p>}
                 </Show>
+                <Show when={rootDynamic(form().root)}>{dynamic => <DynamicTargetDetail dynamic={dynamic()} detail={controller.rootPathPreview(form().root)?.dynamicDetail}
+                  onShow={() => void controller.showRootTarget(form().root)} onCancel={() => controller.cancelRootTarget(form().root)} />}</Show>
                 <Show when={loadedRoots()}>
                   <p class="find-overlay__roots-count" data-testid="find-roots-count">
                     {`${form().roots.length} folder${form().roots.length === 1 ? "" : "s"}`}
@@ -1708,6 +1716,8 @@ export function FindOverlay(props: FindOverlayProps) {
                           <Show when={rootPreviewLabel(root.path)}>
                             {(label) => <p class="find-overlay__hint" data-testid="find-root-row-alias-preview">{label()}</p>}
                           </Show>
+                          <Show when={rootDynamic(root.path)}>{dynamic => <DynamicTargetDetail dynamic={dynamic()} detail={controller.rootPathPreview(root.path)?.dynamicDetail}
+                            onShow={() => void controller.showRootTarget(root.path)} onCancel={() => controller.cancelRootTarget(root.path)} />}</Show>
                           <Show when={rowRefusal(index())}>
                             {(message) => (
                               <p class="find-overlay__field-error find-overlay__root-error" data-testid="find-root-row-error" role="alert">

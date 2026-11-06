@@ -5585,6 +5585,7 @@ function App(props: AppProps) {
           initialFeedback={hotlistFeedback()}
           initialAdd={hotlistAdd()}
           initialMode={hotlistMode()}
+          onOpenQueue={job => queue.openPanel(job)}
           onLocations={(pane) => void driveMenuFor(pane).catch(error => setMessage(String(error)))}
           onSuggestionSettings={() => {
             setSettingsEntrySection("general");

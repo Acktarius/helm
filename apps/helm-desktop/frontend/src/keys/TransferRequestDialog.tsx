@@ -5,6 +5,9 @@ import { closeShellDialog } from "../overlays/dialog";
 import { transferRefusal, transferSummary } from "../transferRequestText";
 import { trapTabFocus } from "../overlays/focusTrap";
 import { isTextEntryKey } from "./textInput";
+import { DynamicTargetDetail } from "../overlays/DynamicTargetDetail";
+import { DynamicTemplate } from "../overlays/DynamicTemplate";
+import { resolvedDestination } from "../overlays/dynamicTarget";
 import "../styles/favorites.css";
 
 export function TransferRequestDialog(props: { requests: TransferRequests; restoreFocus?: () => void }) {
@@ -17,9 +20,13 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
   const owner = state()!.owner;
   const listId = `transfer-destinations-${owner}`;
   const [highlight, setHighlight] = createSignal(-1);
+  const dynamic = () => {
+    const s = state(), failure = s?.aliasFailure;
+    return s?.dynamicFavorite?.dynamic ?? (failure?.kind === "dynamic_target" && failure.error.kind === "needs_resolution" ? { template: failure.error.template, class: "file_system" as const } : null);
+  };
   createEffect(on(() => [state()?.suggestions, state()?.aliasCompletions], () => setHighlight(-1)));
   const detach = props.requests.attachDialog(owner, () => closeShellDialog(dialog));
-  onCleanup(detach);
+  onCleanup(() => { detach(); props.requests.cancelTarget(); });
   onMount(() => dialog?.showModal());
   createEffect(() => {
     if (focused || !state()?.draft || state()?.owner !== owner) return;
@@ -60,6 +67,7 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
       event.preventDefault(); event.stopPropagation();
       const last = (aliases?.rows?.length ?? state()!.suggestions!.rows.length) - 1;
       setHighlight(current => event.key === "ArrowDown" ? Math.min(last, current + 1) : Math.max(-1, current - 1));
+      props.requests.selectSuggestion(state()?.suggestions?.rows[highlight()]);
       dialog?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
       return;
     }
@@ -109,14 +117,18 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
       <Show when={state()?.suggestions}>{window => <ul id={listId} class="transfer-request__suggestions" role="listbox" aria-label="Favorite destinations">
         <For each={window().rows}>{(row, index) => <li id={`${listId}-${index()}`} role="option" aria-selected={highlight() === index()}
           class="favorites-picker__row" classList={{ "favorites-picker__row--selected": highlight() === index() }}
-          aria-disabled={row.destination?.availability.kind !== "available"}
+          aria-disabled={!row.dynamic && row.destination?.availability.kind !== "available"}
           onPointerDown={event => event.preventDefault()} onClick={() => void choose(row)}>
           <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span>
-            <span class="favorites-picker__path" title={row.path}>{row.path}</span></span>
+            <span class="favorites-picker__path" title={row.path}><Show when={row.dynamic} fallback={row.path}>{dynamic => <><DynamicTemplate template={dynamic().template} /> · Dynamic</>}</Show></span></span>
           <span class="favorites-picker__badges"><Show when={row.group}><span>{row.group}</span></Show>
             <span title={reason(row)}>{reason(row)}</span></span>
         </li>}</For>
       </ul>}</Show>
+      <Show when={dynamic()}>{dynamic =>
+        <DynamicTargetDetail dynamic={dynamic()} detail={state()?.dynamicDetail} onShow={() => void props.requests.showTarget(dynamic().class === "file_system")} onCancel={() => props.requests.cancelTarget()} />
+      }</Show>
+      <Show when={state()?.dynamicFavorite && resolvedDestination(state()?.dynamicDetail?.resolution)}><button type="button" class="shell-overlay__btn" disabled={state()?.confirming || state()?.resolvingSuggestion} onClick={() => void choose(state()!.dynamicFavorite!)}>Use target</button></Show>
       <p id="transfer-destination-results" class="shell-overlay__hint" aria-live="polite" data-destination-results>{state()?.resolvingSuggestion
         ? "Checking favorite destination…"
         : state()?.aliasCompletions ? `${state()!.aliasCompletions!.rows?.length ?? 0} alias names.${state()!.aliasCompletions!.more ? " More matches: refine your text." : ""} Tab fills the field.`

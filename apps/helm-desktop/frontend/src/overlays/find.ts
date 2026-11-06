@@ -51,6 +51,7 @@ import type {
 import { formatBytes } from "../panel/format";
 import { remoteEndpointLabel, remoteProtocolLabel } from "../panel/recoveryPane";
 import { aliasError, aliasErrorText, aliasExpectation } from "./aliasPath";
+import { DynamicTargetPreview, resolvedDestination, type DynamicDetail } from "./dynamicTarget";
 
 /**
  * Page size for every `Query::FindResults` request.
@@ -442,6 +443,8 @@ export interface FindDialogMemory {
 export interface FindController {
   /** Cache-only raw-path observation; no navigation or connection admission. */
   rootPathPreview: (text: string) => FindRootPathPreview | null;
+  showRootTarget: (text: string) => Promise<void>;
+  cancelRootTarget: (text: string) => void;
   snapshot: () => FindSnapshot;
   /** Where the dialog was when it was last hidden (page, view, result scroll). */
   dialogMemory: () => FindDialogMemory;
@@ -2229,6 +2232,7 @@ export interface FindRootPathPreview {
   error?: string;
   aliasFailure?: AliasPathError;
   destination?: FolderDestinationResolution["destination"];
+  dynamicDetail?: DynamicDetail;
 }
 
 /**
@@ -2267,6 +2271,7 @@ export function createFindController(deps: {
   let rootGeneration = 0;
   const rootPreviews = new Map<string, FindRootPathPreview>();
   const rootReads = new Map<string, Promise<void>>();
+  const rootTargets = new Map<string, DynamicTargetPreview>();
   const listeners = new Set<() => void>();
   /**
    * The draft of the last search core accepted from this dialog — what the
@@ -2290,6 +2295,7 @@ export function createFindController(deps: {
     const texts = new Set(rootTexts());
     for (const text of rootPreviews.keys()) {
       if (!texts.has(text)) {
+        rootTargets.get(text)?.retire(); rootTargets.delete(text);
         rootPreviews.delete(text);
         rootReads.delete(text);
       }
@@ -2319,6 +2325,39 @@ export function createFindController(deps: {
       rootReads.set(text, read);
       void read.finally(() => { if (rootReads.get(text) === read) rootReads.delete(text); });
     }
+  }
+
+  async function showRootTarget(text: string): Promise<void> {
+    const prior = rootPreviews.get(text), failure = prior?.aliasFailure;
+    const id = failure?.kind === "dynamic_target" ? failure.favorite_id : prior?.resolution?.favorite_id;
+    if (!prior || !id || !rootTexts().includes(text)) return;
+    rootTargets.get(text)?.retire();
+    const owner = new DynamicTargetPreview(deps.query, intent => deps.dispatch({ Execute: { id: "folders.cancel", args: { intent } } }));
+    rootTargets.set(text, owner);
+    const current = () => rootTargets.get(text) === owner && rootTexts().includes(text);
+    try {
+      const capture = await deps.query({ FolderContext: {} });
+      if (!current()) return;
+      if (!("FolderContext" in capture)) throw new Error("Expected the invoking folder context");
+      const result = await owner.start({ source: { kind: "favorite", id }, context: capture.FolderContext, allow_filesystem: true }, detail => {
+        if (current()) { rootPreviews.set(text, { ...prior, dynamicDetail: detail }); notify(); }
+      });
+      if (!current() || !resolvedDestination(result)) return;
+      const generation = ++rootGeneration;
+      const composed = await deps.query({ ResolveTransferDestination: { query: { generation, context: capture.FolderContext,
+        input: { kind: "path", text, dynamic_resolution: { intent: result!.intent, generation: result!.generation } } } } });
+      if (!current()) return;
+      if (!("TransferDestination" in composed) || composed.TransferDestination.generation !== generation || !composed.TransferDestination.alias) throw new Error("Expected a resolved alias destination");
+      rootPreviews.set(text, { loading: false, resolution: composed.TransferDestination.alias, destination: composed.TransferDestination.destination }); notify();
+    } catch (error) {
+      if (current()) { rootPreviews.set(text, { ...prior, loading: false, error: String(error) }); notify(); }
+    }
+  }
+  function cancelRootTarget(text: string): void {
+    rootTargets.get(text)?.retire(); rootTargets.delete(text);
+    const prior = rootPreviews.get(text);
+    if (prior) rootPreviews.set(text, { ...prior, resolution: undefined, dynamicDetail: { resolving: false, error: { kind: { DynamicTarget: { error: { kind: "cancelled" } } }, reason: "Cancellation requested", action: "Retry", target: null } } });
+    notify();
   }
 
   /** What Retry sends: the accepted `find.start` args, else the recorded query. */
@@ -3285,6 +3324,7 @@ export function createFindController(deps: {
   }
 
   function setOpen(open: boolean): void {
+    if (!open) for (const [text, owner] of rootTargets) { owner.retire(); rootPreviews.delete(text); rootTargets.delete(text); }
     if (open) {
       hiddenWatch = false;
       stopBackground();
@@ -3297,6 +3337,8 @@ export function createFindController(deps: {
 
   return {
     rootPathPreview: (text) => rootPreviews.get(text) ?? null,
+    showRootTarget,
+    cancelRootTarget,
     saved: () => ({ ...savedState, entries: [...savedState.entries], recent: [...savedState.recent] }),
     refreshSaved,
     saveCurrent,
