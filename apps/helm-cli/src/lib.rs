@@ -84,6 +84,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod alias_paths;
+mod dynamic_cli;
 mod suggestions;
 pub use suggestions::SuggestionsAction;
 #[cfg(test)]
@@ -1232,6 +1233,8 @@ Stdin grammar:
   exec <command-id> <JSON argument object>
   exec-nowait <command-id> [<JSON argument object>]
   exec-refused <command-id> [<JSON argument object>]   # must be refused; prints a refused: record and continues
+  input-add <JSON HotlistAddArgs>   # entered template text: core canonical target + undefined warnings BEFORE Save
+  input-edit <JSON FavoriteMutationArgs>   # Edit only; changed targets; native_variables: convert (default) or literal
   navigate <JSON-encoded VPathRepr string>
   wait                         # listings and viewer searches
   flush-session
@@ -1253,6 +1256,10 @@ Stdin grammar:
   query folders [JSON text/source/paging fields]
   query folder-suggestions [offset] [len]
   query folder-context [left|right]
+  query dynamic-resolve <JSON DynamicResolveArgs>   # explicit preview; allow_filesystem defaults false
+  query dynamic-status <JSON {intent,generation}>   # exact retained resolution
+  query creation-status <JSON {intent}>   # real created segments/jobs and activation status
+  query group-status <JSON {intent,generation}>   # exact group preparation/progress/cancel result
   query place-availability [GROUP_ID]   # Add both panes / Open group (GROUP_ID) / Undo open: available or the reasons
   query find|view|quick-view|tab-history|session
   query saved-searches            # saved find searches (name, scope)
@@ -1268,7 +1275,16 @@ Stdin grammar:
   command-nowait <JSON-encoded Command>   # typed dispatch without settling background jobs
   command-refused <JSON-encoded Command>   # must refuse; prints the typed ApiError and continues
 
-Pane directives require the literal side `left` or `right`."
+Pane directives require the literal side `left` or `right`.
+Raw exec/query-api/command payloads keep their typed API semantics, including Draft preview conversion.
+input-add/input-edit show canonical targets and warnings before Save, including one leading-slash
+removal for entered remote text. Canonical Add/Edit still refuse that slash. Templates remain explicit;
+ordinary targets and Add current are literal. Resolve context comes from query folder-context.
+Activation accepts expected/expected_pair; pick-only and alias callers retain DynamicResolutionRef.
+hotlist.create_missing_folder requires the retained intent, capture, expected destination and confirmed:true.
+exec/command settle; nowait returns pending honestly. Groups allocate an intent when omitted and
+exec-nowait/command-nowait hotlist.open_group return group-open-status before work finishes;
+poll query group-status or cancel with folders.cancel using that same intent."
     )]
     Workspace {
         /// OS path both panes' initial tab open at.
@@ -4558,6 +4574,13 @@ enum Directive {
     QueryApi {
         query: Query,
     },
+    EnteredFavorite {
+        edit: bool,
+        args: serde_json::Value,
+    },
+    QueryDynamic {
+        query: Query,
+    },
     /// `query destination <pane>[ <row-name>]`: capture the directory for a
     /// later import. With a row name, look it up by name in `pane`'s current
     /// window and also capture its `source_id`/row identity — the shape
@@ -5198,6 +5221,9 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
     let rest = head.next().unwrap_or("").trim();
     match keyword {
         "quit" if rest.is_empty() => Ok(Directive::Quit),
+        "input-add" | "input-edit" => serde_json::from_str(rest)
+            .map(|args| Directive::EnteredFavorite { edit: keyword == "input-edit", args })
+            .map_err(|error| CliError::Msg(format!("{keyword} requires typed JSON fields: {error}"))),
         "wait-file-tool" => rest.parse().map(|request_id| Directive::WaitFileTool { request_id }).map_err(|_| CliError::Msg("wait-file-tool requires a numeric request id".into())),
         "command" | "command-nowait" => serde_json::from_str(rest)
             .map(|command| Directive::Command { command, settle: keyword == "command" })
@@ -5296,6 +5322,18 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                             .map_err(|error| CliError::Msg(format!("query hotlist: {error}")))?
                     };
                     Ok(Directive::QueryHotlist { query })
+                }
+                "dynamic-resolve" | "dynamic-status" | "creation-status" | "group-status" => {
+                    let fields: serde_json::Value = serde_json::from_str(it.next().unwrap_or("").trim())
+                        .map_err(|error| CliError::Msg(format!("query {sub} requires typed JSON fields: {error}")))?;
+                    let wire = match sub {
+                        "dynamic-resolve" => serde_json::json!({"ResolveFavoriteTarget":{"query":fields}}),
+                        "dynamic-status" => serde_json::json!({"FavoriteTargetResolution":fields}),
+                        "creation-status" => serde_json::json!({"MissingFolderCreation":fields}),
+                        _ => serde_json::json!({"GroupOpenStatus":fields}),
+                    };
+                    serde_json::from_value(wire).map(|query| Directive::QueryDynamic { query })
+                        .map_err(|error| CliError::Msg(format!("query {sub}: {error}")))
                 }
                 "folders" => {
                     let fields = it.next().unwrap_or("").trim();
@@ -5850,6 +5888,9 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
     match result {
         QueryResult::ContextScope(scope) => json_record("context-scope", scope),
         QueryResult::FavoriteMutation(result) => json_record("favorite-mutation", result),
+        QueryResult::FavoriteTargetResolution(result) => {
+            json_record("favorite-target-resolution", result)
+        }
         QueryResult::FolderDestination(result) => json_record("folder-destination", result),
         QueryResult::TransferDestination(result) => json_record("transfer-destination", result),
         QueryResult::FolderOpen(result) => json_record("folder-open", result),
@@ -6245,6 +6286,10 @@ pub struct WorkspaceFixtures {
     #[cfg(feature = "dev-fixtures")]
     #[arg(long, value_name = "YYYY-MM-DD", value_parser = suggestions::parse_today)]
     pub today: Option<i64>,
+    /// Inject the client's local calendar date for dynamic targets, independently of --today (UTC suggestions).
+    #[cfg(feature = "dev-fixtures")]
+    #[arg(long, value_name = "YYYY-MM-DD", value_parser = dynamic_cli::parse_local_date)]
+    pub fixed_local_date: Option<helm_core::LocalDate>,
     /// JSON SMB browse fixture (`{"host": ["Share", …]}`) injected as the
     /// workspace SMB service, so `locations.browse_shares` can be proven
     /// without a real server. Omitted → the native OS service. See
@@ -6348,6 +6393,10 @@ pub fn run_workspace_with_queue(
         )?,
     };
     report_workspace_restore(&restore_report);
+    #[cfg(feature = "dev-fixtures")]
+    if let Some(date) = fixtures.fixed_local_date {
+        ws.set_local_calendar(Arc::new(dynamic_cli::FixedCalendar(date)));
+    }
     // Fixture seams, injected before any directive runs so the very first
     // browse/discover a script dispatches already reaches them.
     if let Some(path) = fixtures.smb.as_deref() {
@@ -6403,6 +6452,7 @@ pub fn run_workspace_with_queue(
     // job's clean-but-noteworthy line is printed once rather than once per
     // directive that follows it.
     let mut reported_through: Option<JobId> = None;
+    let mut groups = dynamic_cli::PendingGroups::default();
 
     for line in input.lines() {
         let line = line?;
@@ -6410,6 +6460,7 @@ pub fn run_workspace_with_queue(
         if trimmed.is_empty() {
             continue;
         }
+        groups.reap(&mut ws)?;
         match parse_directive(trimmed)? {
             Directive::Quit => break,
             Directive::WaitFileTool { request_id } => {
@@ -6453,12 +6504,9 @@ pub fn run_workspace_with_queue(
                 }
             }
             Directive::CommandRefused { command } => {
-                let result = helm_core::handle_command_with_keymap(
-                    &mut ws,
-                    &ctx.registry,
-                    &ctx.keymap,
-                    command,
-                );
+                let command = dynamic_cli::group_intent(command)?;
+                let result =
+                    dynamic_cli::dispatch(&mut ws, &ctx.registry, Some(&ctx.keymap), command);
                 let pending = ws.take_pending_executable_launch();
                 match helm_core::merge_pending_executable_launch(result, pending) {
                     Err(error) => print!("{}", json_record("command-refused", &error)?),
@@ -6481,15 +6529,7 @@ pub fn run_workspace_with_queue(
                             ..
                         }
                 );
-                let result = helm_core::handle_command_with_keymap(
-                    &mut ws,
-                    &ctx.registry,
-                    &ctx.keymap,
-                    command,
-                );
-                let pending = ws.take_pending_executable_launch();
-                let result = helm_core::merge_pending_executable_launch(result, pending)
-                    .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let result = groups.execute(&mut ws, &ctx, command, settle)?;
                 if refresh_keymap {
                     ctx =
                         DispatchContext::with_stores(ws.settings_store(), ws.user_keymap_store())?;
@@ -6506,6 +6546,17 @@ pub fn run_workspace_with_queue(
                 let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
                     .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
                 print!("{}", json_record("result", &result)?);
+            }
+            Directive::QueryDynamic { query } => {
+                let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
+                    .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                print!("{}", format_exec_result(&result)?);
+            }
+            Directive::EnteredFavorite { edit, args } => {
+                let command = dynamic_cli::entered_command(&ws, edit, args)?;
+                if let Some(result) = groups.execute(&mut ws, &ctx, command, true)? {
+                    print!("{}", format_exec_result(&result)?);
+                }
             }
             Directive::QueryDestination { pane, row } => {
                 let tab_id = active_tab_id(&mut ws, &ctx, pane)?;
@@ -6619,15 +6670,15 @@ pub fn run_workspace_with_queue(
                 } else {
                     None
                 };
-                let outcome = execute_workspace_command_inner(
+                let outcome = groups.execute(
                     &mut ws,
+                    &ctx,
                     Command::Execute {
                         id,
                         args,
                         binding_chord: None,
                     },
                     true,
-                    Some(&ctx),
                 )?;
                 if let Some(result) = outcome {
                     print!("{}", format_exec_result(&result)?);
@@ -6655,15 +6706,15 @@ pub fn run_workspace_with_queue(
                 } else {
                     args
                 };
-                let outcome = execute_workspace_command_inner(
+                let outcome = groups.execute(
                     &mut ws,
+                    &ctx,
                     Command::Execute {
                         id,
                         args,
                         binding_chord: None,
                     },
                     false,
-                    Some(&ctx),
                 )?;
                 if let Some(result) = outcome {
                     print!("{}", format_exec_result(&result)?);
@@ -6700,6 +6751,7 @@ pub fn run_workspace_with_queue(
                 wait_workspace_ready(&mut ws, &ctx)?;
             }
             Directive::Wait => {
+                groups.wait(&mut ws)?;
                 wait_workspace_ready(&mut ws, &ctx)?;
                 wait_viewer_searches_ready(&ws)?;
             }
@@ -7111,6 +7163,7 @@ pub fn run_workspace_with_queue(
         // before sending the next directive.
         io::stdout().flush()?;
     }
+    groups.cancel(&mut ws)?;
     ws.flush_suggestions().map_err(suggestions::store_error)?;
     // Flush on orderly workspace end so a clean exit does not rely solely on
     // Drop / debounce (session-store P2 headless contract). Surface I/O
@@ -10448,19 +10501,18 @@ fn execute_workspace_command_inner(
     wait_folders: bool,
     context: Option<&DispatchContext>,
 ) -> Result<Option<QueryResult>, CliError> {
-    let prepared = workspace.prepare_pick_command(&command)?;
-    let outcome = prepared.map(|p| p.perform());
-    let result = workspace.finish_pick(outcome, |workspace| {
-        if let Some(ctx) = context {
-            helm_core::handle_command_with_keymap(workspace, &ctx.registry, &ctx.keymap, command)
-        } else {
-            handle_command(workspace, &build_registry()?, command)
-        }
-    })?;
+    let command = dynamic_cli::group_intent(command)?;
+    let registry;
+    let result = if let Some(ctx) = context {
+        dynamic_cli::dispatch(workspace, &ctx.registry, Some(&ctx.keymap), command)
+    } else {
+        registry = build_registry()?;
+        dynamic_cli::dispatch(workspace, &registry, None, command)
+    };
     let pending = workspace.take_pending_executable_launch();
     let outcome = helm_core::merge_pending_executable_launch(result, pending)
         .map_err(|e| CliError::Msg(describe_api_error(&e)));
-    let outcome = match outcome {
+    let mut outcome = match outcome {
         Ok(Some(QueryResult::FolderOpen(result)))
             if wait_folders && result.status == helm_api::FolderWorkStatus::Pending =>
         {
@@ -10473,6 +10525,11 @@ fn execute_workspace_command_inner(
         }
         outcome => outcome,
     };
+    if wait_folders {
+        if let Ok(result) = &mut outcome {
+            dynamic_cli::settle_creation(workspace, result)?;
+        }
+    }
     // The CLI runs scripts, not an event loop. A command that started an
     // off-lock OS mount settles it here, so the next line of the script sees
     // the location and the navigation it asked for — and its failure.

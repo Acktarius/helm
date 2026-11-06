@@ -1,4 +1,11 @@
 //! Shared validation and observation types for explicit dynamic favorite targets.
+//!
+//! Templates use the closed core grammar: at most 4,096 UTF-8 bytes and 32
+//! tokens, with 128-byte names and 255-byte newest patterns. Schema lengths
+//! count JSON characters; core additionally enforces these byte/placement limits.
+//! Environment values (32,767 bytes) and resolved paths (32,768 bytes) use native
+//! storage bytes: Unix bytes or Windows UTF-16 storage bytes. JSON character
+//! lengths cannot enforce those native bounds.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +40,17 @@ pub enum NativeVariablePolicy {
     Literal,
 }
 
+impl NativeVariablePolicy {
+    pub(crate) fn is_convert(&self) -> bool {
+        *self == Self::Convert
+    }
+
+    /// Schemars otherwise hides a default that serde omits on serialization.
+    pub(crate) fn schema_skips_default(_: &Self) -> bool {
+        false
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DynamicDraftWarning {
@@ -44,6 +62,15 @@ pub enum DynamicDraftWarning {
 pub enum DynamicTargetClass {
     NoIo,
     FileSystem,
+}
+
+/// Saved syntax from the parsed-template cache, never a resolved destination.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DynamicTargetObservation {
+    #[schemars(length(max = 4096))]
+    pub template: String,
+    pub class: DynamicTargetClass,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -90,8 +117,10 @@ pub struct DynamicResolutionFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_date: Option<String>,
     #[serde(default)]
+    #[schemars(length(max = 32))]
     pub variables: Vec<String>,
     #[serde(default)]
+    #[schemars(length(max = 32))]
     pub known_folders: Vec<KnownFolder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newest: Option<NewestResolutionFact>,
@@ -196,6 +225,7 @@ pub struct MissingFolderPlan {
     pub resolved: crate::ResolvedFolderDestination,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub existing_ancestor: Option<crate::FavoriteTarget>,
+    #[schemars(length(max = 8))]
     pub missing: Vec<crate::FavoritePathSegment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<crate::FavoriteTarget>,
@@ -210,6 +240,7 @@ pub struct HotlistCreateMissingFolderArgs {
     pub id: String,
     pub expected: crate::FavoriteTarget,
     pub capture: crate::FolderOpenContext,
+    #[schemars(length(min = 1, max = 128))]
     pub intent: String,
     #[serde(default)]
     pub confirmed: bool,
@@ -246,6 +277,7 @@ pub struct MissingFolderCreationResult {
     pub intent: String,
     pub status: MissingFolderCreationStatus,
     pub plan: MissingFolderPlan,
+    #[schemars(length(max = 8))]
     pub created: Vec<CreatedMissingFolder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_job: Option<crate::JobId>,
@@ -277,6 +309,7 @@ pub enum DynamicResolveSource {
 pub struct DynamicResolveArgs {
     pub source: DynamicResolveSource,
     pub context: crate::FolderOpenContext,
+    #[schemars(length(min = 1, max = 128))]
     pub intent: String,
     pub generation: u64,
     #[serde(default)]
@@ -316,6 +349,7 @@ pub enum DynamicResolutionOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct DynamicTargetResolution {
+    #[schemars(length(min = 1, max = 128))]
     pub intent: String,
     pub generation: u64,
     pub store_revision: String,
@@ -323,6 +357,7 @@ pub struct DynamicTargetResolution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_target: Option<crate::FavoriteTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 4096))]
     pub canonical_template: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<DynamicTargetClass>,
@@ -342,6 +377,7 @@ pub struct DynamicTargetResolution {
 )]
 #[serde(deny_unknown_fields)]
 pub struct DynamicResolutionRef {
+    #[schemars(length(min = 1, max = 128))]
     pub intent: String,
     pub generation: u64,
 }

@@ -205,10 +205,12 @@ pub enum FavoriteTarget {
         relative_path: String,
     },
     Template {
+        #[schemars(length(max = 4096))]
         template: String,
     },
     RemoteTemplate {
         connection_id: String,
+        #[schemars(length(max = 4096))]
         template: String,
     },
     UnresolvedLegacy {
@@ -553,12 +555,14 @@ enum FavoritePlaceTargetWire {
         view: Option<FavoriteViewPreset>,
     },
     Template {
+        #[schemars(length(max = 4096))]
         template: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<FavoriteViewPreset>,
     },
     RemoteTemplate {
         connection_id: String,
+        #[schemars(length(max = 4096))]
         template: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<FavoriteViewPreset>,
@@ -798,6 +802,9 @@ pub struct FolderExistingTab {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchRow {
+    /// Saved template and class only; opening or highlighting does not resolve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<crate::DynamicTargetObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_token: Option<AliasTokenObservation>,
     /// Live shortcuts for this row's canonical favorite ID, if any.
@@ -831,6 +838,8 @@ pub struct FolderSearchRow {
 /// its typed target, its arrival preset and its cache-only availability.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FavoritePairSideRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<crate::DynamicTargetObservation>,
     pub side: PairSide,
     /// Display only; activation uses the record ID.
     pub path: VPathRepr,
@@ -989,6 +998,8 @@ pub enum FolderQuickMenuSection {
 /// Favorite rows activate by current cached ID; recent rows use their target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderQuickMenuRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<crate::DynamicTargetObservation>,
     pub id: String,
     pub name: String,
     pub path: VPathRepr,
@@ -1037,6 +1048,9 @@ pub struct FolderPickerBindings {
     /// Favorite places: Undo open (the last pair or group activation).
     #[serde(default)]
     pub undo_open: Option<String>,
+    /// Explicit dynamic target preview; scoped to the picker, never global.
+    #[serde(default)]
+    pub show_target: Option<String>,
 }
 
 impl Default for FolderPickerBindings {
@@ -1052,6 +1066,7 @@ impl Default for FolderPickerBindings {
             pair_swapped: Some("F4".into()),
             add_both_panes: Some("F7".into()),
             undo_open: Some("F8".into()),
+            show_target: Some("F9".into()),
         }
     }
 }
@@ -1111,6 +1126,13 @@ pub enum FavoriteMutation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FavoriteMutationArgs {
+    /// Native input policy for explicit dynamic Add/Edit, never loaded records.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::NativeVariablePolicy::is_convert"
+    )]
+    #[schemars(skip_serializing_if = "crate::NativeVariablePolicy::schema_skips_default")]
+    pub native_variables: crate::NativeVariablePolicy,
     pub expected_revision: String,
     pub mutation: FavoriteMutation,
 }
@@ -1144,6 +1166,13 @@ pub enum HotlistAddArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HotlistAddFields {
+    /// Only an explicitly supplied dynamic record uses native input conversion.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::NativeVariablePolicy::is_convert"
+    )]
+    #[schemars(skip_serializing_if = "crate::NativeVariablePolicy::schema_skips_default")]
+    pub native_variables: crate::NativeVariablePolicy,
     /// Classified dropped-folder offer. Save uses its core-owned target and revision.
     #[serde(default)]
     pub dropped_folder: Option<u64>,
@@ -1176,8 +1205,9 @@ pub struct HotlistGoArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_pair: Option<DynamicPairExpectation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
     pub intent: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "generation_is_zero")]
     pub generation: u64,
     #[serde(default)]
     pub id: Option<String>,
@@ -1222,8 +1252,9 @@ pub enum PairOpenMode {
 #[serde(deny_unknown_fields)]
 pub struct HotlistOpenGroupArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
     pub intent: Option<String>,
-    #[serde(default, skip_serializing_if = "group_generation_is_zero")]
+    #[serde(default, skip_serializing_if = "generation_is_zero")]
     pub generation: u64,
     pub group_id: String,
     #[serde(default)]
@@ -1233,7 +1264,7 @@ pub struct HotlistOpenGroupArgs {
     pub accept_truncation: bool,
 }
 
-fn group_generation_is_zero(value: &u64) -> bool {
+fn generation_is_zero(value: &u64) -> bool {
     *value == 0
 }
 
@@ -1462,7 +1493,7 @@ pub struct FolderResolveArgs {
 pub struct FolderOpenArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<FavoriteTarget>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "generation_is_zero")]
     pub generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_expectation: Option<AliasPathExpectation>,
@@ -1525,6 +1556,7 @@ pub struct FavoriteBindingArgs {
 /// frontend callers that registry handlers deserialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FavoriteCommandContracts {
+    pub create_missing_folder: crate::HotlistCreateMissingFolderArgs,
     pub add: HotlistAddArgs,
     pub go: HotlistGoCommandArgs,
     pub open_group: HotlistOpenGroupArgs,

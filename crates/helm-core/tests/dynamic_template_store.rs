@@ -143,6 +143,7 @@ fn rejected_edit_keeps_live_state_and_mutations_available() {
     let text = "{home}/Reports/{YYYY}";
     let error = workspace
         .hotlist_mutate(FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: before.revision.clone(),
             mutation: FavoriteMutation::Edit {
                 record: template("kept", text),
@@ -628,6 +629,7 @@ fn undo_reload_of_invalid_template_disables_mutation_without_replacing_live_data
         .revision;
     workspace
         .hotlist_mutate(FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: revision,
             mutation: FavoriteMutation::Add {
                 record: local("second"),
@@ -644,6 +646,7 @@ fn undo_reload_of_invalid_template_disables_mutation_without_replacing_live_data
         .revision;
     workspace
         .hotlist_mutate(FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: revision,
             mutation: FavoriteMutation::Edit { record: edited },
         })
@@ -662,6 +665,7 @@ fn undo_reload_of_invalid_template_disables_mutation_without_replacing_live_data
     .expect("corrupt store");
     let error = workspace
         .hotlist_mutate(FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: before.revision.clone(),
             mutation: FavoriteMutation::Undo { token },
         })

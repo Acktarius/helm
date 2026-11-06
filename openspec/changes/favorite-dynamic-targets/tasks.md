@@ -3,7 +3,7 @@
 - [x] 1.1 Confirm `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (9) are complete and synced. Reconcile their final target encoding, invocation context, pick-only and activation types, store transaction and version code, and API version mechanism, and record deltas in design.md. Verify by linking the synced specs and the code locations used.
 - [x] 1.2 Freeze the dynamic-target schema version with `favorite-places` (v4 if its v3 has landed, else v3), the `template` and `remote_template` encodings, the resolve query name, the `hotlist.create_missing_folder` ID and argument schemas, and the typed error set. Verify with catalog and schema snapshot drafts reviewed before any frontend wiring.
 - [x] 1.3 Decide the local-date source: reuse 8a's local-zone seam if it exists, otherwise use Decision 8's `libc`/`windows` path. Confirm no new crate is needed, and record the `windows` feature addition in docs/tech-stack.md if one is used. Verify with `cargo tree -p helm-platform` showing no new third-party crate.
-- [ ] 1.4 Add failing regressions first: a GUID literal favorite stays literal, a template favorite opens its resolved folder, picker search performs zero resolution, and a failed resolution leaves panes unchanged. Verify that they fail against the 8b baseline for the expected reason.
+- [x] 1.4 Add failing regressions first: a GUID literal favorite stays literal, a template favorite opens its resolved folder, picker search performs zero resolution, and a failed resolution leaves panes unchanged. Verify that they fail against the 8b baseline for the expected reason.
 
 ## 2. Grammar, validation and store
 
@@ -31,10 +31,10 @@
 
 ## 5. API, commands and helm-cli
 
-- [ ] 5.1 Add the resolve query, dynamic record fields in folder and favorites observations, activation `expected`, and the create-missing outcomes in `helm-api`. Bump the API version narrative and update schema snapshots deliberately. Verify with `cargo test -p helm-api` and a reviewed `insta` diff.
-- [ ] 5.2 Register the extended add, edit and go schemas, the native-variable choice, `hotlist.create_missing_folder` availability and discoverability wording, and the picker-scoped Show target metadata, with no new global binding. Verify with catalog and keymap snapshots and the no-new-global-chord audit.
-- [ ] 5.3 Extend `helm-cli` grammar and output for dynamic records, resolve results and creation outcomes, and add the dev-fixture `--fixed-local-date`. Verify with CLI unit tests and the `--help` snapshot.
-- [ ] 5.4 Build the product loop in `apps/helm-cli/tests/` with isolated `HOME`, `XDG_CONFIG_HOME`, `LOCALAPPDATA`, test variables and a fixed date. It covers: add each template kind; restart and `query-api` resolve; `hotlist.go` asserting `query path`; ResolutionChanged after adding a newer folder; undefined-variable, no-match and no-repository errors with unchanged panes; create-missing with and without confirmation, asserting folders on disk and Undo; a remote date pick-only with zero connection attempts; and an older-version reader rejecting the store. Verify that the domain state assertions pass.
+- [x] 5.1 Add the resolve query, dynamic record fields in folder and favorites observations, activation `expected`, and the create-missing outcomes in `helm-api`. Bump the API version narrative and update schema snapshots deliberately. Verify with `cargo test -p helm-api` and a reviewed `insta` diff.
+- [x] 5.2 Register the extended add, edit and go schemas, the native-variable choice, `hotlist.create_missing_folder` availability and discoverability wording, and the picker-scoped Show target metadata, with no new global binding. Verify with catalog and keymap snapshots and the no-new-global-chord audit.
+- [x] 5.3 Extend `helm-cli` grammar and output for dynamic records, resolve results and creation outcomes, and add the dev-fixture `--fixed-local-date`. Verify with CLI unit tests and the `--help` snapshot.
+- [x] 5.4 Build the product loop in `apps/helm-cli/tests/` with isolated `HOME`, `XDG_CONFIG_HOME`, `LOCALAPPDATA`, test variables and a fixed date. It covers: add each template kind; restart and `query-api` resolve; `hotlist.go` asserting `query path`; ResolutionChanged after adding a newer folder; undefined-variable, no-match and no-repository errors with unchanged panes; create-missing with and without confirmation, asserting folders on disk and Undo; a remote date pick-only with zero connection attempts; and an older-version reader rejecting the store. Verify that the domain state assertions pass.
 
 ## 6. Desktop
 

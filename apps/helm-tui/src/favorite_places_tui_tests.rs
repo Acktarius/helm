@@ -211,6 +211,7 @@ fn add_folder(app: &mut App, name: &str, dir: &Path, group: Option<&str>) -> Str
 
 fn add_group(app: &mut App, name: &str) -> String {
     let args = helm_api::FavoriteMutationArgs {
+        native_variables: Default::default(),
         expected_revision: hotlist(app).revision,
         mutation: helm_api::FavoriteMutation::SaveGroup {
             group: helm_api::FavoriteGroup {

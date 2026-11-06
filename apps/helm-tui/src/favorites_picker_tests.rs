@@ -257,6 +257,7 @@ fn mutate_current_favorite(
             id: command.into(),
             binding_chord: None,
             args: serde_json::to_value(helm_api::FavoriteMutationArgs {
+                native_variables: Default::default(),
                 expected_revision,
                 mutation,
             })

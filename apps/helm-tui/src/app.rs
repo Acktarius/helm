@@ -1948,6 +1948,7 @@ impl App {
             .map(|manager| manager.revision().to_string())
             .unwrap_or_default();
         let args = helm_api::FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: revision,
             mutation,
         };

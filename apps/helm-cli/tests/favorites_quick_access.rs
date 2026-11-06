@@ -242,13 +242,28 @@ impl Workspace {
         }) else {
             panic!("listing")
         };
+        let has_parent = path.parent().is_some();
+        assert_eq!(
+            window.rows.iter().filter(|row| row.is_parent).count(),
+            usize::from(has_parent)
+        );
+        let mut expected = vec![file];
+        if has_parent {
+            let parent = &window.rows[0];
+            assert!(parent.is_parent);
+            assert_eq!(parent.name, "..");
+            assert_eq!(parent.size, 0);
+            assert!(parent.is_dir);
+            assert!(parent.entry_token.is_none());
+            expected.insert(0, "..");
+        }
         assert_eq!(
             window
                 .rows
                 .iter()
                 .map(|row| row.name.as_str())
                 .collect::<Vec<_>>(),
-            [file]
+            expected
         );
     }
 

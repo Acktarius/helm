@@ -81,6 +81,16 @@ pub(crate) fn canonicalize_dynamic_input(
     } else {
         text
     };
+    canonicalize_dynamic_save_input(text, scope, policy)
+}
+
+/// Explicit Add/Edit input has the canonical wire path boundary: unlike draft
+/// text preparation, a remote leading slash is never silently removed on Save.
+pub(crate) fn canonicalize_dynamic_save_input(
+    text: &str,
+    scope: TemplateScope,
+    policy: NativeVariablePolicy,
+) -> Result<ParsedTemplate, DynamicTargetError> {
     if text.len() > MAX_TEMPLATE_BYTES {
         return Err(invalid(
             MAX_TEMPLATE_BYTES,

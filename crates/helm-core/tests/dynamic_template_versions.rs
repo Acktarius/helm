@@ -347,6 +347,7 @@ fn backup_failure_aborts_dynamic_add_and_edit_without_publishing_live_or_durable
             let error = ApiError::from(
                 workspace
                     .hotlist_mutate(FavoriteMutationArgs {
+                        native_variables: Default::default(),
                         expected_revision: before.revision(),
                         mutation,
                     })
@@ -377,6 +378,7 @@ fn undo_raises_with_a_backup_of_the_actual_prior_document_and_can_lower_again() 
         let original = workspace.hotlist().clone();
         workspace
             .hotlist_mutate(FavoriteMutationArgs {
+                native_variables: Default::default(),
                 expected_revision: original.revision(),
                 mutation: remove("dynamic"),
             })
@@ -388,6 +390,7 @@ fn undo_raises_with_a_backup_of_the_actual_prior_document_and_can_lower_again() 
         let lower = fresh(&store, version);
         workspace
             .hotlist_mutate(FavoriteMutationArgs {
+                native_variables: Default::default(),
                 expected_revision: removed.revision,
                 mutation: FavoriteMutation::Undo {
                     token: removed.undo_token.expect("undo"),
@@ -426,6 +429,7 @@ fn undo_backup_failure_retains_the_lower_document_live_state_and_retry_token() {
     let mut workspace = workspace(&store);
     workspace
         .hotlist_mutate(FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: workspace.hotlist().revision(),
             mutation: remove("dynamic"),
         })
@@ -436,6 +440,7 @@ fn undo_backup_failure_retains_the_lower_document_live_state_and_retry_token() {
     let prior = bytes(&store);
     std::fs::create_dir(backup(&store, 2)).expect("block backup");
     let args = FavoriteMutationArgs {
+        native_variables: Default::default(),
         expected_revision: result.revision,
         mutation: FavoriteMutation::Undo { token },
     };

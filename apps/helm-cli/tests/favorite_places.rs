@@ -581,6 +581,7 @@ fn pair_preset_activation_loop_across_fresh_processes() {
         },
     };
     let edit = FavoriteMutationArgs {
+        native_variables: Default::default(),
         expected_revision: session.revision(),
         mutation: FavoriteMutation::Edit { record },
     };
@@ -747,6 +748,7 @@ fn pair_preset_activation_loop_across_fresh_processes() {
         .clone();
     record.place = FavoritePlace::Pair { left, right };
     let edit = FavoriteMutationArgs {
+        native_variables: Default::default(),
         expected_revision: session.revision(),
         mutation: FavoriteMutation::Edit { record },
     };
@@ -768,6 +770,7 @@ fn pair_preset_activation_loop_across_fresh_processes() {
 
     let mut session = fx.start();
     let remove = FavoriteMutationArgs {
+        native_variables: Default::default(),
         expected_revision: session.revision(),
         mutation: FavoriteMutation::Remove { id: id.clone() },
     };

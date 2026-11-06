@@ -1932,6 +1932,16 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("check the keymap.toml path and permissions"),
         ),
+        CoreError::ConfirmationRequired {
+            target,
+            subject: ConfirmationSubject::MissingFolder,
+        } => (
+            Kind::ConfirmationRequired,
+            Some(target.clone()),
+            Some(
+                "re-issue hotlist.create_missing_folder with the same arguments and {\"confirmed\": true}",
+            ),
+        ),
         CoreError::ConfirmationRequired { target, .. } => (
             Kind::ConfirmationRequired,
             Some(target.clone()),
