@@ -2,7 +2,7 @@
 
 - [x] 1.1 Confirm `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (order 9) are completed and synced; reconcile their final folder query, source/filter enum, dedupe identity, activation modes, pick-only result, `navigation` settings section and picker/TUI components against design.md; record any drift in design.md before coding. Verify: a short reconciliation note in the change and `openspec validate project-places --strict` still passing.
 - [ ] 1.2 Add failing regressions first: a FakeVfs workspace inside a fixture project shows no project results, a `../` target is not rejected by any validator, and the local provider's `read` follows a final symlink. Verify: the new tests fail for the stated reason before any implementation.
-- [ ] 1.3 Freeze the `places.toml` v1 schema and limits, command IDs (`hotlist.project_reload`, `hotlist.project_show_file`, `hotlist.project_add_favorite`), `Query::ProjectPlaces`/`Event::ProjectPlacesChanged`, Project source/provenance and error kinds; confirm no new dependency per docs/tech-stack.md. Verify: catalog and API schema snapshots updated in one reviewed commit.
+- [x] 1.3 Freeze the `places.toml` v1 schema and limits, command IDs (`hotlist.project_reload`, `hotlist.project_show_file`, `hotlist.project_add_favorite`), `Query::ProjectPlaces`/`Event::ProjectPlacesChanged`, Project source/provenance and error kinds; confirm no new dependency per docs/tech-stack.md. Verify: catalog and API schema snapshots updated in one reviewed commit.
 - [x] 1.4 Inventory the CLI, native desktop and TUI PTY harness seams needed below (fixture projects, symlink/junction/FIFO creation per platform, provider call counters) and report any new-infrastructure need before building it. Verify: inventory recorded under `design/workspace-refresh/evidence/project-places/`.
 
 ## 2. Provider and test-kit support
@@ -12,8 +12,8 @@
 
 ## 3. Core: schema, validation and confinement
 
-- [ ] 3.1 Implement the strict v1 parser/validator: required version, 64 KiB cap, 100 places, 16 groups, label/group byte limits and forbidden characters, unknown-key rejection, duplicate targets, all-or-nothing result with ≤ 16 diagnostics of ≤ 256 bytes. Verify: table-driven tests for every rule plus hostile fixtures (deep nesting, huge strings, invalid UTF-8, `command` field).
-- [ ] 3.2 Implement target validation identical on all platforms (leading `/`, `\`, `:`, empty/`.`/`..` segments, leading `~ @ $ %`, `<>"|?*`, controls, trailing space/dot, reserved device names, 32 segments/1,024 bytes/255-byte segments, whole-target `.`) and segment-wise append to the logical root. Verify: unit tests for each rejection and a property test that no accepted target yields a `VPath` outside the root.
+- [x] 3.1 Implement the strict v1 parser/validator: required version, 64 KiB cap, 100 places, 16 groups, label/group byte limits and forbidden characters, unknown-key rejection, duplicate targets, all-or-nothing result with ≤ 16 diagnostics of ≤ 256 bytes. Verify: table-driven tests for every rule plus hostile fixtures (deep nesting, huge strings, invalid UTF-8, `command` field).
+- [x] 3.2 Implement target validation identical on all platforms (leading `/`, `\`, `:`, empty/`.`/`..` segments, leading `~ @ $ %`, `<>"|?*`, controls, trailing space/dot, reserved device names, 32 segments/1,024 bytes/255-byte segments, whole-target `.`) and segment-wise append to the logical root. Verify: unit tests for each rejection and a property test that no accepted target yields a `VPath` outside the root.
 
 ## 4. Core: discovery, cache and status
 
