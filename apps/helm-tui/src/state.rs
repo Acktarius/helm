@@ -292,26 +292,6 @@ impl ShellState {
                 .map_err(helm_api::ApiError::from)?
         })
     }
-    pub(crate) fn with_pick_query<T>(
-        &self,
-        query: &helm_api::Query,
-        action: impl FnOnce(
-            &mut Workspace,
-            &Registry<Workspace>,
-            &Keymap,
-        ) -> Result<T, helm_api::ApiError>,
-    ) -> Result<T, helm_api::ApiError> {
-        let prepared = self.with_workspace(|ws, _, _| {
-            ws.prepare_pick_query(query)
-                .map_err(helm_api::ApiError::from)
-        })?;
-        let outcome = prepared.map(|p| p.perform());
-        self.with_workspace(|ws, reg, km| {
-            ws.finish_pick(outcome, |ws| action(ws, reg, km))
-                .map_err(helm_api::ApiError::from)?
-        })
-    }
-
     /// Dispatch typed mutations and refresh the live terminal map after a
     /// successful rebind, mask, reset, or persisted preset change.
     pub fn dispatch_command(

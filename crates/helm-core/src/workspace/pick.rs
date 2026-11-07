@@ -16,6 +16,7 @@ struct PickInput {
     favorite_id: Option<String>,
 }
 pub struct PreparedPick {
+    progress: Arc<crate::dynamic_resolution::ResolutionProgress>,
     inputs: Vec<PickInput>,
     request: DynamicResolutionRequest,
     context: helm_api::FolderOpenContext,
@@ -25,6 +26,21 @@ pub struct PreparedPick {
     cancel: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
     transfer_capture: Option<u64>,
+}
+/// Read-only progress and explicit cancellation for one prepared pick.
+/// Clones observe the same request. Dropping the handle never releases its lease.
+#[derive(Clone)]
+pub struct PickControl {
+    cancel: Arc<AtomicBool>,
+    progress: Arc<crate::dynamic_resolution::ResolutionProgress>,
+}
+impl PickControl {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+    pub fn progress(&self) -> helm_api::DynamicResolutionProgress {
+        self.progress.observation()
+    }
 }
 impl Drop for PreparedPick {
     fn drop(&mut self) {
@@ -37,6 +53,12 @@ pub struct PickOutcome {
     results: PickResults,
 }
 impl PreparedPick {
+    pub fn control(&self) -> PickControl {
+        PickControl {
+            cancel: self.cancel.clone(),
+            progress: self.progress.clone(),
+        }
+    }
     pub fn perform(mut self) -> PickOutcome {
         let mut results = Vec::new();
         for input in &self.inputs {
@@ -208,13 +230,13 @@ impl Workspace {
             self.local_calendar(),
         );
         request.set_cancel(cancel.clone());
-        request.set_progress(Arc::new(
-            crate::dynamic_resolution::ResolutionProgress::new(
-                self.clock.clone(),
-                self.cached_drive_locations(),
-            ),
+        let progress = Arc::new(crate::dynamic_resolution::ResolutionProgress::new(
+            self.clock.clone(),
+            self.cached_drive_locations(),
         ));
+        request.set_progress(progress.clone());
         Ok(Some(PreparedPick {
+            progress,
             inputs: unique,
             request,
             context,

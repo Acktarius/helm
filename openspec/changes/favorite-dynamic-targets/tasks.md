@@ -46,7 +46,7 @@
 
 ## 7. TUI
 
-- [ ] 7.1 Update the order-9 terminal picker and manager to consume the dynamic fields, no-I/O detail, explicit show-target, typed errors, ResolutionChanged, and create-missing through the name-prompt and y/n path, with the Dynamic editor type and no local parsing. Verify with TUI state tests and the real-binary loop for resolved-path display and a `n` answer that creates nothing.
+- [x] 7.1 Update the order-9 terminal picker and manager to consume the dynamic fields, no-I/O detail, explicit show-target, typed errors, ResolutionChanged, and create-missing through the name-prompt and y/n path, with the Dynamic editor type and no local parsing. Verify with TUI state tests and the real-binary loop for resolved-path display and a `n` answer that creates nothing.
 
 ## 8. Docs, verification and finish
 

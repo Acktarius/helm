@@ -96,7 +96,7 @@ mod open_system;
 mod pane;
 mod pick;
 mod places;
-pub use pick::{PickOutcome, PreparedPick};
+pub use pick::{PickControl, PickOutcome, PreparedPick};
 mod quick_view;
 mod reconcile;
 mod saved_searches;

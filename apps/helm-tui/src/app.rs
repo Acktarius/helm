@@ -56,6 +56,11 @@ mod connection_dialogs;
 #[path = "favorite_alias_paths_baseline_tests.rs"]
 mod favorite_alias_paths_baseline_tests;
 
+#[path = "dynamic_targets.rs"]
+pub(crate) mod dynamic_targets;
+#[cfg(test)]
+#[path = "dynamic_tui_tests.rs"]
+mod dynamic_tui_tests;
 #[cfg(test)]
 #[path = "favorite_alias_tui_tests.rs"]
 mod favorite_alias_tui_tests;
@@ -373,6 +378,8 @@ enum SearchAction {
 #[derive(Debug, Clone)]
 struct SearchState {
     controls: FindControls,
+    /// This form owns an explicit preview, including its terminal result.
+    target_preview_requested: bool,
     lifecycle: SearchLifecycle,
     /// Successful Start owns a session even when geometry permits no rows.
     session: Option<u64>,
@@ -494,6 +501,10 @@ fn reveal_find_error(search: &mut SearchState, error: ApiError) {
 
 /// The TUI application shell: owns [`ShellState`], mode, and viewport scroll.
 pub struct App {
+    dynamic_work: Option<dynamic_targets::PendingCommand>,
+    dynamic_missing: Option<dynamic_targets::MissingPrompt>,
+    field_resolution: Option<dynamic_targets::FieldResolution>,
+    dynamic_chords: Vec<String>,
     shell: ShellState,
     mode: UiMode,
     pending_chords: Vec<String>,
@@ -501,6 +512,8 @@ pub struct App {
     name_dialog: Option<NameDialog>,
     transfer_dialog: Option<TransferDialog>,
     transfer_worker: Option<TransferWorker>,
+    transfer_pick: Option<transfer_request::TransferPick>,
+    favorite_transfer_pick: Option<transfer_request::FavoriteTransferPick>,
     transfer_owner: u64,
     safety_dialog: Option<SafetyDialog>,
     conflict_dialog: Option<ConflictDialog>,
@@ -663,6 +676,10 @@ impl PaneRender {
 impl App {
     pub fn new(shell: ShellState) -> Self {
         Self {
+            dynamic_work: None,
+            dynamic_missing: None,
+            field_resolution: None,
+            dynamic_chords: Vec::new(),
             shell,
             mode: UiMode::default(),
             pending_chords: Vec::new(),
@@ -670,6 +687,8 @@ impl App {
             name_dialog: None,
             transfer_dialog: None,
             transfer_worker: None,
+            transfer_pick: None,
+            favorite_transfer_pick: None,
             transfer_owner: 0,
             safety_dialog: None,
             conflict_dialog: None,
@@ -817,6 +836,7 @@ impl App {
 
     /// Apply a drained batch, refreshing each changed job at most once.
     pub fn handle_events(&mut self, events: impl IntoIterator<Item = ApiEvent>) -> bool {
+        self.poll_dynamic_targets();
         self.poll_folder_open();
         let mut jobs = std::collections::HashMap::<JobId, u64>::new();
         let interests = self.visible_job_ids();
@@ -1531,7 +1551,12 @@ impl App {
         if let Some(outcome) = self.handle_suggestion_key(event) {
             return outcome;
         }
+        if event.code == KeyCode::F(7) && self.dynamic_missing.is_some() {
+            return self.prompt_dynamic_missing();
+        }
         if event.code == KeyCode::Esc {
+            self.cancel_dynamic_detail(false);
+            self.cancel_dynamic_command();
             self.pending_chords.clear();
             self.favorites = None;
             self.mode = UiMode::Normal;
@@ -1583,6 +1608,7 @@ impl App {
                     (keys.pair_swapped.as_deref(), "pair_swapped"),
                     (keys.add_both_panes.as_deref(), "add_both"),
                     (keys.undo_open.as_deref(), "undo_open"),
+                    (keys.show_target.as_deref(), "show_target"),
                     (Some(keys.new_tab.as_str()), "new"),
                     (Some(keys.other.as_str()), "other"),
                     (Some(keys.open.as_str()), "open"),
@@ -1604,6 +1630,7 @@ impl App {
                 had_prefix.then_some("consumed")
             });
             match action {
+                Some("show_target") => return self.preview_dynamic_selection(true),
                 Some("copy" | "move") if self.refuse_place_transfer() => {
                     return FeedOutcome::Ignored
                 }
@@ -1657,17 +1684,37 @@ impl App {
             }
         }
         match event.code {
-            KeyCode::Up => {
+            KeyCode::F(7) if self.dynamic_missing.is_some() => self.prompt_dynamic_missing(),
+            KeyCode::Left | KeyCode::Right
+                if self
+                    .favorites
+                    .as_ref()
+                    .is_some_and(|p| p.selected_pair().is_some()) =>
+            {
                 if let Some(picker) = self.favorites.as_mut() {
-                    picker.move_selection(-1);
+                    picker.dynamic_side = if event.code == KeyCode::Left {
+                        helm_api::PairSide::Left
+                    } else {
+                        helm_api::PairSide::Right
+                    };
                 }
                 FeedOutcome::Ignored
             }
+            KeyCode::Up => {
+                self.cancel_dynamic_detail(false);
+                self.cancel_dynamic_command();
+                if let Some(picker) = self.favorites.as_mut() {
+                    picker.move_selection(-1);
+                }
+                self.preview_dynamic_selection(false)
+            }
             KeyCode::Down => {
+                self.cancel_dynamic_detail(false);
+                self.cancel_dynamic_command();
                 if let Some(picker) = self.favorites.as_mut() {
                     picker.move_selection(1);
                 }
-                FeedOutcome::Ignored
+                self.preview_dynamic_selection(false)
             }
             KeyCode::F(2) => self.retarget_favorites(|picker| picker.cycle_source()),
             // Page the detail of a pair too long for the viewport.
@@ -1689,6 +1736,8 @@ impl App {
     }
 
     fn retarget_favorites(&mut self, change: impl FnOnce(&mut FavoritesPicker)) -> FeedOutcome {
+        self.cancel_dynamic_detail(false);
+        self.cancel_dynamic_command();
         if let Some(picker) = self.favorites.as_mut() {
             change(picker);
         }
@@ -1753,7 +1802,19 @@ impl App {
         self.folder_intent = self.folder_intent.saturating_add(1);
         let intent = format!("tui-open-{}", self.folder_intent);
         let args = helm_api::FolderOpenArgs {
-            expected: None,
+            expected: self.favorites.as_ref().and_then(|p| {
+                p.resolutions
+                    .iter()
+                    .find_map(|r| match (&r.source, &r.outcome) {
+                        (
+                            helm_api::DynamicResolveSource::Favorite { id, side: None },
+                            Some(helm_api::DynamicResolutionOutcome::Resolved { destination }),
+                        ) if Some(id) == activation.favorite_id.as_ref() => {
+                            Some(destination.target.clone())
+                        }
+                        _ => None,
+                    })
+            }),
             generation: 0,
             alias_expectation: activation
                 .alias
@@ -1773,6 +1834,19 @@ impl App {
                 })
             }
         };
+        if activation
+            .alias
+            .as_ref()
+            .is_some_and(|a| a.dynamic_resolution.is_some())
+            || activation
+                .favorite_id
+                .as_deref()
+                .is_some_and(|id| self.favorite_entry(id).is_some_and(|e| e.dynamic.is_some()))
+        {
+            return self.start_dynamic_command("folders.open", value);
+        }
+        self.cancel_dynamic_command();
+        self.cancel_dynamic_detail(true);
         if let Err(err) = self.dispatch_execute("folders.open", value) {
             self.redisplay_picker_alias_error(&err);
             return self.record_outcome(FeedOutcome::Failed {
@@ -1870,8 +1944,10 @@ impl App {
     }
 
     fn open_favorites_manager(&mut self) -> Result<(), ApiError> {
+        self.cancel_dynamic_detail(false);
         let _ = self.query_connections();
         let mut manager = FavoritesManager::new();
+        manager.show_target_binding = self.picker_bindings().and_then(|b| b.show_target);
         let window = self.query_hotlist("")?;
         let availability = self.favorite_availability()?;
         manager.apply_window(window, false);
@@ -1948,7 +2024,14 @@ impl App {
             .map(|manager| manager.revision().to_string())
             .unwrap_or_default();
         let args = helm_api::FavoriteMutationArgs {
-            native_variables: Default::default(),
+            native_variables: if matches!(
+                mutation,
+                helm_api::FavoriteMutation::Add { .. } | helm_api::FavoriteMutation::Edit { .. }
+            ) {
+                helm_api::NativeVariablePolicy::Literal
+            } else {
+                helm_api::NativeVariablePolicy::Convert
+            },
             expected_revision: revision,
             mutation,
         };
@@ -2138,6 +2221,14 @@ impl App {
         if self
             .manager
             .as_ref()
+            .is_some_and(|m| m.target_input.is_some())
+        {
+            return self.handle_manager_target_key(event);
+        }
+
+        if self
+            .manager
+            .as_ref()
             .is_some_and(FavoritesManager::confirm_discard)
         {
             return match event.code {
@@ -2177,6 +2268,12 @@ impl App {
         }
         if event.modifiers.contains(KeyModifiers::CONTROL) {
             return match event.code {
+                KeyCode::Char('p' | 'P' | 't' | 'T') => {
+                    if let Some(manager) = self.manager.as_mut() {
+                        manager.begin_target(matches!(event.code, KeyCode::Char('t' | 'T')));
+                    }
+                    self.preview_manager_target(false)
+                }
                 KeyCode::Char('s' | 'S') => {
                     if self
                         .manager
@@ -2659,6 +2756,7 @@ impl App {
         });
         self.search = Some(SearchState {
             controls,
+            target_preview_requested: false,
             lifecycle: SearchLifecycle::Draft,
             session: None,
             drafts: SearchDrafts {
@@ -2965,6 +3063,22 @@ impl App {
             return self.handle_quick_filter_key(event);
         }
         if matches!(self.mode, UiMode::Normal) {
+            if event.kind == crossterm::event::KeyEventKind::Press
+                && event.modifiers.is_empty()
+                && event.code == KeyCode::Esc
+                && self.dynamic_work.is_some()
+            {
+                self.cancel_dynamic_command();
+                self.pending_chords.clear();
+                return FeedOutcome::Ignored;
+            }
+            if event.kind == crossterm::event::KeyEventKind::Press
+                && event.modifiers.is_empty()
+                && event.code == KeyCode::F(7)
+                && self.dynamic_missing.is_some()
+            {
+                return self.prompt_dynamic_missing();
+            }
             if let Some(outcome) = self.handle_network_key(event) {
                 return outcome;
             }
@@ -3860,6 +3974,23 @@ impl App {
     }
 
     fn handle_search_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        if event.kind != crossterm::event::KeyEventKind::Press {
+            return FeedOutcome::Ignored;
+        }
+        if self.dynamic_find_pending()
+            && !matches!(
+                event.code,
+                crossterm::event::KeyCode::Enter | crossterm::event::KeyCode::Esc
+            )
+        {
+            self.cancel_dynamic_command();
+        }
+        if self.is_field_show_target(event) {
+            return self.show_find_root_target();
+        }
+        if !self.dynamic_chords.is_empty() {
+            return FeedOutcome::Pending;
+        }
         use crossterm::event::{KeyCode, KeyModifiers};
 
         if event.kind != crossterm::event::KeyEventKind::Press {
@@ -3897,6 +4028,7 @@ impl App {
             };
             return match self.resolve_sequence(&[chord.to_string()]) {
                 Ok(ChordResolution::Command { id, .. }) if id == "find.start" => {
+                    self.cancel_find_field_target();
                     self.mode = UiMode::Normal;
                     self.record_outcome(FeedOutcome::Executed { id })
                 }
@@ -3998,11 +4130,25 @@ impl App {
             };
         }
         if event.code == KeyCode::Esc && event.modifiers.is_empty() {
+            let cancelled_preview = self.cancel_find_field_target();
+            self.cancel_dynamic_command();
             let session = self.search.as_ref().and_then(|search| {
                 search
                     .session
                     .or_else(|| search.last_good.as_ref().map(|view| view.status.session))
             });
+            let owns_preview = cancelled_preview
+                || self
+                    .search
+                    .as_ref()
+                    .is_some_and(|search| search.target_preview_requested);
+            if session.is_none() && owns_preview {
+                self.search = None;
+                self.mode = UiMode::Normal;
+                self.last_error = None;
+                self.place_notice = cancelled_preview.then(|| "Target resolution cancelled".into());
+                return self.record_outcome(FeedOutcome::Ignored);
+            }
             let cancelled = match session {
                 Some(session) => self.dispatch_search_session("find.cancel", session),
                 None => self.dispatch_execute("find.cancel", serde_json::Value::Null),
@@ -4175,6 +4321,15 @@ impl App {
         };
         let mut args = args;
         args["alias_expectations"] = serde_json::json!(alias_expectations);
+        if search.controls.alias_roots.iter().any(|window| {
+            matches!(
+                window.entry,
+                Some(helm_api::FolderEntryObservation::Alias { .. })
+            )
+        }) {
+            self.folder_intent = self.folder_intent.saturating_add(1);
+            return self.start_dynamic_command("find.start", args);
+        }
         let started = self
             .shell
             .dispatch_command(Command::Execute {
@@ -4189,6 +4344,10 @@ impl App {
                         .ok_or_else(|| api_internal("successful Find start has no session".into()))
                 })
             });
+        self.finish_find_start(started)
+    }
+
+    fn finish_find_start(&mut self, started: Result<u64, ApiError>) -> FeedOutcome {
         match started {
             Ok(session) => {
                 if let Some(search) = self.search.as_mut() {
@@ -4230,7 +4389,9 @@ impl App {
             }
             Err(err) => {
                 // Redisplay current cached roots; retry is a separate key action.
-                self.refresh_find_alias_roots();
+                if !self.redisplay_find_alias_error(&err) {
+                    self.refresh_find_alias_roots();
+                }
                 if let Some(search) = self.search.as_mut() {
                     reveal_find_error(search, err.clone());
                     search.stale_error = Some(err.clone());
@@ -4273,6 +4434,31 @@ impl App {
                 }
             }
         }
+    }
+
+    fn show_find_root_target(&mut self) -> FeedOutcome {
+        let index = self.search.as_ref().and_then(|search| {
+            if search.controls.page == FindPage::Advanced {
+                match search.controls.selected_field() {
+                    CriteriaField::Root(i) => Some(i),
+                    _ => None,
+                }
+            } else {
+                (search.focus == SearchFocus::Root).then_some(0)
+            }
+        });
+        let Some(index) = index else {
+            return FeedOutcome::Ignored;
+        };
+        let Some(text) = self
+            .search
+            .as_ref()
+            .and_then(|s| s.controls.alias_roots.get(index))
+            .map(|w| w.text.clone())
+        else {
+            return FeedOutcome::Ignored;
+        };
+        self.begin_field_target(text, dynamic_targets::FieldOwner::Find { index })
     }
 
     fn accept_find_alias_completion(&mut self) -> bool {
@@ -5254,6 +5440,7 @@ impl App {
         };
         match result {
             Ok(()) => {
+                self.cancel_find_field_target();
                 self.search = None;
                 self.mode = UiMode::Normal;
                 self.record_outcome(FeedOutcome::Executed { id: id.to_string() })
@@ -5751,6 +5938,9 @@ impl App {
     }
 
     fn handle_name_prompt_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
+        if self.dynamic_missing.as_ref().is_some_and(|p| p.confirming) {
+            return self.handle_dynamic_missing_key(event);
+        }
         use crossterm::event::KeyCode;
 
         let command_id = match &self.mode {
@@ -7021,6 +7211,7 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
+        self.poll_dynamic_targets();
         if matches!(self.mode, UiMode::Search) {
             self.refresh_find_alias_roots_if_changed();
         }
@@ -7578,6 +7769,9 @@ impl App {
 
     fn draw_name_dialog(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
         self.draw_transfer_dialog(frame, area, theme);
+        if self.draw_dynamic_missing(frame, area, theme) {
+            return;
+        }
         let UiMode::NamePrompt { command_id } = &self.mode else {
             return;
         };
@@ -11707,6 +11901,33 @@ fn draw_styled_lines(frame: &mut Frame, area: Rect, lines: Vec<StyledLine>, them
 }
 
 fn format_typed_api_error(err: &ApiError) -> String {
+    if let helm_api::ApiErrorKind::DynamicTarget { error } = &err.kind {
+        return dynamic_targets::error_text(error);
+    }
+    if let helm_api::ApiErrorKind::PairSideInvalid { dynamic_errors, .. } = &err.kind {
+        if !dynamic_errors.is_empty() {
+            return dynamic_errors
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{}: {}",
+                        places::side_name(e.side),
+                        dynamic_targets::error_text(&e.error)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+        }
+    }
+    if matches!(
+        err.kind,
+        helm_api::ApiErrorKind::PairResolutionChanged { .. }
+    ) {
+        return "Pair target changed; review both sides and activate again".into();
+    }
+    if let helm_api::ApiErrorKind::AliasPath { error } = &err.kind {
+        return crate::favorites::alias_error(error);
+    }
     format!("{:?}: {}", err.kind, err.reason)
 }
 
