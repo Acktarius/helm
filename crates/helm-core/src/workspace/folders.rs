@@ -411,6 +411,7 @@ impl Workspace {
         index: usize,
         origin: crate::suggestions::VisitOrigin,
     ) {
+        self.note_project_places(side);
         let Some(tab) = self.column(side).tab(index) else {
             return;
         };

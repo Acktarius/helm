@@ -96,6 +96,8 @@ mod open_system;
 mod pane;
 mod pick;
 mod places;
+mod project_places_cache;
+mod project_places_runtime;
 pub use pick::{PickControl, PickOutcome, PreparedPick};
 mod quick_view;
 mod reconcile;
@@ -377,6 +379,8 @@ pub struct Workspace {
     /// [`Self::new_with_clock`] lets a caller (tests wanting deterministic
     /// watch-debounce timing) supply their own.
     clock: Arc<dyn Clock>,
+    /// Project-places discovery. Its workers call the provider without this lock.
+    project_places: project_places_runtime::Runtime,
     /// Platform drive / mount enumeration cache behind `locations.*`.
     /// Production uses [`DriveCache::native`]; tests inject a fake probe via
     /// [`Self::new_with_drives`].
@@ -793,8 +797,13 @@ impl Workspace {
         let left_tab = open_tab(PaneSide::Left, left_path)?;
         let right_tab = open_tab(PaneSide::Right, right_path)?;
         let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
+        let project_places = project_places_runtime::Runtime::new(
+            mounts.share(),
+            Arc::clone(&clock),
+            bus.global_sender(),
+        );
 
-        Ok(Self {
+        let workspace = Self {
             environment: Arc::new(crate::SystemEnvLookup),
             known_folders: Arc::new(crate::OsKnownFolders),
             local_calendar: Arc::new(crate::SystemLocalCalendar::default()),
@@ -825,6 +834,7 @@ impl Workspace {
             next_tab_id,
             size_jobs: HashMap::new(),
             clock,
+            project_places,
             drives,
             remote_locations: HashMap::new(),
             remote_route_identities: HashMap::new(),
@@ -877,7 +887,13 @@ impl Workspace {
             recovery_generation: 0,
             restore_tab_failures: Vec::new(),
             live_retry_notice: HashMap::new(),
-        })
+        };
+        if configured_settings.is_some_and(|settings| !settings.navigation.project_places) {
+            workspace.project_places.set_enabled(false);
+        }
+        workspace.note_project_places(PaneSide::Left);
+        workspace.note_project_places(PaneSide::Right);
+        Ok(workspace)
     }
 
     /// Configure environment lookup without reading any variables.
@@ -940,6 +956,8 @@ impl Workspace {
     pub fn set_settings_store(&mut self, store: crate::SettingsStore) {
         if let Ok(settings) = store.load() {
             self.set_record_recent_folders(settings.navigation.record_recent_folders);
+            self.project_places
+                .set_enabled(settings.navigation.project_places);
         }
         self.settings_store = Some(store);
     }

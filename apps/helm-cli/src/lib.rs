@@ -7510,7 +7510,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          panel.sort_direction={} safety.confirm_permanent_delete={} \
          find.record_recent_searches={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
-         navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?}\n",
+         navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
+         navigation.project_places={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -7533,6 +7534,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.navigation.suggest_network_folders,
         snapshot.navigation.suggest_removable_folders,
         snapshot.navigation.suggestion_exclusions,
+        snapshot.navigation.project_places,
     ))
 }
 
@@ -7546,7 +7548,8 @@ const SETTINGS_FIELD_NAMES: &str =
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
      find.record_recent_searches, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
-     navigation.suggest_removable_folders, navigation.suggestion_exclusions";
+     navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
+     navigation.project_places";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -7669,6 +7672,7 @@ fn run_settings_set_with_suggestions(
     let mut suggest_network_folders = None;
     let mut suggest_removable_folders = None;
     let mut suggestion_exclusions = None;
+    let mut project_places = None;
 
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
@@ -7713,6 +7717,7 @@ fn run_settings_set_with_suggestions(
         "navigation.suggestion_exclusions" => {
             suggestion_exclusions = Some(parse_suggestion_exclusions_value(value)?)
         }
+        "navigation.project_places" => project_places = Some(parse_settings_bool(field, value)?),
         other => {
             return Err(CliError::Msg(format!(
                 "unknown settings field `{other}` (valid fields: {SETTINGS_FIELD_NAMES})"
@@ -7768,6 +7773,7 @@ fn run_settings_set_with_suggestions(
             suggest_network_folders,
             suggest_removable_folders,
             suggestion_exclusions,
+            project_places,
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)));
@@ -11632,6 +11638,7 @@ mod tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("settings update must succeed");

@@ -25,6 +25,7 @@ impl Workspace {
             tab.clear_network_origin();
             self.column_mut(side).push_tab(tab);
             self.mark_session_dirty();
+            self.note_project_places(side);
             return Ok(());
         }
         let path = self.column(side).active().file()?.path().clone();
@@ -65,6 +66,7 @@ impl Workspace {
         }
         self.column_mut(side).push_tab(tab);
         self.mark_session_dirty();
+        self.note_project_places(side);
         Ok(())
     }
 
@@ -86,6 +88,7 @@ impl Workspace {
             self.forget_tab_state(id);
         }
         self.mark_session_dirty();
+        self.note_project_places(side);
         Ok(())
     }
 
@@ -140,6 +143,7 @@ impl Workspace {
         if self.column(side).active_index() != index {
             self.column_mut(side).set_active(index)?;
             self.mark_session_dirty();
+            self.note_project_places(side);
         }
         self.set_active_side(side);
         Ok(())
@@ -195,6 +199,7 @@ impl Workspace {
     pub fn set_active_tab(&mut self, side: PaneSide, index: usize) -> Result<()> {
         self.column_mut(side).set_active(index)?;
         self.mark_session_dirty();
+        self.note_project_places(side);
         Ok(())
     }
 
@@ -210,6 +215,7 @@ impl Workspace {
         };
         self.column_mut(side).set_active(next)?;
         self.mark_session_dirty();
+        self.note_project_places(side);
         Ok(())
     }
 
@@ -223,6 +229,7 @@ impl Workspace {
         };
         self.column_mut(side).set_active(prev)?;
         self.mark_session_dirty();
+        self.note_project_places(side);
         Ok(())
     }
 }

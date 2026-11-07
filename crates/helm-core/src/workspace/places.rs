@@ -1137,6 +1137,7 @@ impl Workspace {
         if self.column(pane).active_index() != index {
             self.column_mut(pane).set_active(index)?;
             self.mark_session_dirty();
+            self.note_project_places(pane);
         }
         Ok(())
     }

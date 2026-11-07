@@ -22,6 +22,7 @@ mod local_calendar;
 mod locations;
 mod multi_rename;
 mod name_filter;
+pub mod project_discovery;
 pub mod project_places;
 mod provider_identity;
 mod saved_search_store;

@@ -4,12 +4,12 @@
   "rows": [
     {
       "capability": "project-places: bounded local discovery, strict schema, cache and setting",
-      "library": "implemented core project_places::parse_places and provider foundations: VfsProvider strict methods, LocalProvider/platform fs_no_follow, Mounted routing and FakeVfs links/counters; planned workspace discovery/cache",
-      "runtimeOwner": "planned: Workspace successful navigation, tab switch, restore, settings update and poll lifecycle; helm-cli project-places list/check",
-      "writes": "planned: session-only bounded cache and per-pane ProjectPlaces observation; no project-file writes",
+      "library": "implemented: project_places::parse_places, project_discovery::discover_project, workspace project_places_cache and project_places_runtime; VfsProvider strict methods, LocalProvider/platform fs_no_follow, Mounted routing and FakeVfs links/counters",
+      "runtimeOwner": "Workspace::note_project_places on construction, successful navigation, tab switch and session restore; navigation.project_places through settings update. helm-cli project-places list/check still planned",
+      "writes": "session-only bounded cache and per-pane ProjectPlaces observation; no project-file writes. hotlist.project_reload remains CommandNotWired until task 5.4",
       "reads": "nearest local .helm/places.toml through strict metadata_no_follow (no ordinary target-kind enrichment) and bounded regular-file read",
-      "uiConsumer": "planned: Query::ProjectPlaces, Event::ProjectPlacesChanged; desktop and TUI favorites pickers",
-      "evidence": "Executed task 2.1/2.2 native/Fake regressions, policy RED/GREEN, scoped checks and independent review/recheck passed. Task 3.1 parser18, real parent-escape1 and checked example1 passed after semantic RED; scoped Clippy/format passed. PENDING: task 3.2 append/property and group3 review, task 4.1-4.4 worker/cache/settings counters; design/workspace-refresh/evidence/project-places/"
+      "uiConsumer": "Event::ProjectPlacesChanged is emitted from the workspace. Query::ProjectPlaces and the desktop/TUI pickers still planned",
+      "evidence": "Tasks 2.1-2.2, 3.1-3.2 and 4.1-4.4 have red/green stamps. Group 4 re-review APPROVED 2026-11-07, including the disable race, stale .helm link and shared metadata bound. Group-tier command is stamped at this close. PENDING: design/workspace-refresh/evidence/project-places/"
     },
     {
       "capability": "folder-navigation: project search, dedupe, provenance and guarded activation",

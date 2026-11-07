@@ -482,6 +482,8 @@ impl DirectorySizeHandle {
 }
 
 /// State shared between a [`ListingSession`] handle and its worker thread(s).
+type ProjectPlacesWatchHook = Arc<dyn Fn(&VPath) + Send + Sync>;
+
 struct Shared {
     source_id: u64,
     table: Mutex<ListingTable>,
@@ -524,6 +526,10 @@ struct Shared {
     /// ([`ListingSession::events`], `std::sync::mpsc` is not broadcast) —
     /// `None` once taken.
     event_rx: Mutex<Option<Receiver<ListingUpdated>>>,
+    /// Set by the workspace so a watch that names `.helm` or `places.toml`
+    /// can drop the project-places cache. Absent for sessions opened outside
+    /// a workspace. The watch worker reads it without starting another watch.
+    project_watch: Mutex<Option<ProjectPlacesWatchHook>>,
 
     /// Test-only receipt count for synchronizing stepped-clock watch tests
     /// with work accepted by the background worker. Compiled out of product
@@ -702,6 +708,7 @@ fn new_shared() -> Arc<Shared> {
         errors: Mutex::new(ErrorLog::default()),
         event_tx,
         event_rx: Mutex::new(Some(event_rx)),
+        project_watch: Mutex::new(None),
         #[cfg(test)]
         test_watch_events_received: std::sync::atomic::AtomicUsize::new(0),
         #[cfg(feature = "soak-diag")]
@@ -911,6 +918,12 @@ impl ListingSession {
     /// `try_recv`) for every call after the first, rather than panicking —
     /// misuse here shouldn't crash a caller, it just means only the first
     /// subscriber ever sees anything.
+    /// The workspace installs this so an existing folder watch can invalidate
+    /// project places. It does not subscribe to anything by itself.
+    pub(crate) fn on_project_places_watch(&self, hook: ProjectPlacesWatchHook) {
+        *lock_or_recover(&self.shared.project_watch) = Some(hook);
+    }
+
     pub fn events(&self) -> Receiver<ListingUpdated> {
         let mut slot = lock_or_recover(&self.shared.event_rx);
         slot.take().unwrap_or_else(|| mpsc::channel().1)
@@ -2646,6 +2659,22 @@ fn watch_worker_loop(
     }
 }
 
+fn notify_project_watch(shared: &Shared, events: &[WatchEvent]) {
+    let hook = lock_or_recover(&shared.project_watch).clone();
+    let Some(hook) = hook else {
+        return;
+    };
+    for event in events {
+        let Some(name) = event.path.segments().last() else {
+            continue;
+        };
+        let name = name.display();
+        if name == ".helm" || name == "places.toml" {
+            hook(&event.path);
+        }
+    }
+}
+
 /// Apply one debounce-coalesced batch of watch events under a single table
 /// lock hold (per-event I/O — `provider.metadata` — happens OUTSIDE the
 /// lock, before it's taken; see below).
@@ -2681,6 +2710,7 @@ fn apply_watch_batch(
     watched_path: &VPath,
     events: Vec<WatchEvent>,
 ) {
+    notify_project_watch(shared, &events);
     if events.iter().any(|e| e.kind == WatchEventKind::Rescan) {
         rescan(shared, provider, watched_path);
         return;

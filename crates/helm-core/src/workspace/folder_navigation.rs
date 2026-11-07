@@ -1927,6 +1927,7 @@ impl Workspace {
             self.column_mut(args.context.source.pane)
                 .set_active(index)?;
             self.set_active_side(args.context.source.pane);
+            self.note_project_places(args.context.source.pane);
         }
         Ok(())
     }

@@ -1021,6 +1021,10 @@ pub enum Command {
         /// `[navigation] suggestion_exclusions`, a list of patterns.
         #[serde(default)]
         suggestion_exclusions: Option<Vec<String>>,
+        /// `[navigation] project_places`. Absent leaves the stored value
+        /// untouched. `false` stops discovery and clears the session cache.
+        #[serde(default)]
+        project_places: Option<bool>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -6115,6 +6119,13 @@ pub struct NavigationSettingsSnapshot {
     pub suggest_removable_folders: bool,
     #[serde(default)]
     pub suggestion_exclusions: Vec<String>,
+    /// Local `.helm/places.toml` discovery. An absent value stays enabled.
+    #[serde(default = "default_project_places")]
+    pub project_places: bool,
+}
+
+fn default_project_places() -> bool {
+    true
 }
 
 impl Default for NavigationSettingsSnapshot {
@@ -6125,6 +6136,7 @@ impl Default for NavigationSettingsSnapshot {
             suggest_network_folders: false,
             suggest_removable_folders: false,
             suggestion_exclusions: Vec::new(),
+            project_places: true,
         }
     }
 }
@@ -9551,6 +9563,7 @@ mod tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             }
         );
 
@@ -9578,6 +9591,7 @@ mod tests {
             suggest_network_folders: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
+            project_places: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -9652,6 +9666,7 @@ mod tests {
             suggest_network_folders: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
+            project_places: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -9765,6 +9780,7 @@ mod tests {
             suggest_network_folders: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
+            project_places: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(

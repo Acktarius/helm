@@ -687,6 +687,7 @@ fn handle_command_core(
             suggest_network_folders,
             suggest_removable_folders,
             suggestion_exclusions,
+            project_places,
         } => {
             let report = workspace.update_settings(
                 theme,
@@ -712,6 +713,7 @@ fn handle_command_core(
                 suggest_network_folders,
                 suggest_removable_folders,
                 suggestion_exclusions,
+                project_places,
             )?;
             Ok(report.map(|report| QueryResult::SuggestionSettingsUpdated {
                 disabled: report.disabled,
@@ -3627,6 +3629,10 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
             Some(Event::ConnectionAttemptsChanged { generation })
         }
         TaggedEvent::RecoveryChanged { generation } => Some(Event::RecoveryChanged { generation }),
+        TaggedEvent::ProjectPlacesChanged { pane, revision } => Some(Event::ProjectPlacesChanged {
+            pane,
+            revision: revision.to_string(),
+        }),
     }
 }
 
@@ -7449,6 +7455,7 @@ mod dispatch_tests {
             suggest_network_folders: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
+            project_places: None,
         }
     }
 
@@ -7684,6 +7691,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("valid pane split must update");
@@ -7782,6 +7790,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -7873,6 +7882,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("update quick-view wrap only");
@@ -7915,6 +7925,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -7979,6 +7990,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("update maximized_f3 only");
@@ -8024,6 +8036,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -8090,6 +8103,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -8141,6 +8155,7 @@ mod dispatch_tests {
                     suggest_network_folders: None,
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
+                    project_places: None,
                 },
                 "keymap.preset",
             ),
@@ -8169,6 +8184,7 @@ mod dispatch_tests {
                     suggest_network_folders: None,
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
+                    project_places: None,
                 },
                 "viewer.default_mode",
             ),
@@ -8197,6 +8213,7 @@ mod dispatch_tests {
                     suggest_network_folders: None,
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
+                    project_places: None,
                 },
                 "panel.sort_key",
             ),
@@ -8225,6 +8242,7 @@ mod dispatch_tests {
                     suggest_network_folders: None,
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
+                    project_places: None,
                 },
                 "panel.sort_direction",
             ),

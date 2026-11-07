@@ -1855,7 +1855,8 @@ mod tests {
             TaggedEvent::Job { .. }
             | TaggedEvent::LocationsChanged { .. }
             | TaggedEvent::ConnectionAttemptsChanged { .. }
-            | TaggedEvent::RecoveryChanged { .. } => false,
+            | TaggedEvent::RecoveryChanged { .. }
+            | TaggedEvent::ProjectPlacesChanged { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
             TaggedEvent::Listing {
@@ -1865,7 +1866,8 @@ mod tests {
             TaggedEvent::Job { .. }
             | TaggedEvent::LocationsChanged { .. }
             | TaggedEvent::ConnectionAttemptsChanged { .. }
-            | TaggedEvent::RecoveryChanged { .. } => None,
+            | TaggedEvent::RecoveryChanged { .. }
+            | TaggedEvent::ProjectPlacesChanged { .. } => None,
         }
     }
 

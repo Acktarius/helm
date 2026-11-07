@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 10207
 expression: rendered
 ---
 {
@@ -3733,6 +3734,14 @@ expression: rendered
                   "default": null,
                   "type": [
                     "string",
+                    "null"
+                  ]
+                },
+                "project_places": {
+                  "description": "`[navigation] project_places`. Absent leaves the stored value untouched. `false` stops discovery and clears the session cache.",
+                  "default": null,
+                  "type": [
+                    "boolean",
                     "null"
                   ]
                 },
@@ -13589,6 +13598,11 @@ expression: rendered
           "default": false,
           "type": "boolean"
         },
+        "project_places": {
+          "description": "Local `.helm/places.toml` discovery. An absent value stays enabled.",
+          "default": true,
+          "type": "boolean"
+        },
         "record_recent_folders": {
           "type": "boolean"
         },
@@ -19445,6 +19459,7 @@ expression: rendered
         "navigation": {
           "default": {
             "folder_suggestions": false,
+            "project_places": true,
             "record_recent_folders": true,
             "suggest_network_folders": false,
             "suggest_removable_folders": false,

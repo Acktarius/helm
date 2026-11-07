@@ -105,6 +105,10 @@ pub enum TaggedEvent {
     /// so a consumer that missed it recovers by reading
     /// `Query::RecoverySnapshot` / `Query::RestoreSnapshot`.
     RecoveryChanged { generation: u64 },
+    /// A pane's project status or revision changed. The revision matches
+    /// [`crate::Workspace::project_places_state`]; the payload is the pane
+    /// and that counter, never the project entries.
+    ProjectPlacesChanged { pane: PaneSide, revision: u64 },
 }
 
 impl TaggedEvent {
@@ -116,6 +120,7 @@ impl TaggedEvent {
             | Self::LocationsChanged { .. }
             | Self::ConnectionAttemptsChanged { .. }
             | Self::RecoveryChanged { .. } => None,
+            Self::ProjectPlacesChanged { pane, .. } => Some(*pane),
         }
     }
 
@@ -126,7 +131,8 @@ impl TaggedEvent {
             Self::Job { .. }
             | Self::LocationsChanged { .. }
             | Self::ConnectionAttemptsChanged { .. }
-            | Self::RecoveryChanged { .. } => None,
+            | Self::RecoveryChanged { .. }
+            | Self::ProjectPlacesChanged { .. } => None,
         }
     }
 }
@@ -437,7 +443,11 @@ mod tests {
             TaggedEvent::Job { generation, .. } => *generation,
             TaggedEvent::LocationsChanged { generation }
             | TaggedEvent::ConnectionAttemptsChanged { generation }
-            | TaggedEvent::RecoveryChanged { generation } => *generation,
+            | TaggedEvent::RecoveryChanged { generation }
+            | TaggedEvent::ProjectPlacesChanged {
+                revision: generation,
+                ..
+            } => *generation,
         });
 
         assert_eq!(
