@@ -47,3 +47,7 @@ After 8b a favorite names one fixed folder. Folders that move with the date (`Re
 - Recursive or multi-level newest-child search, content or size criteria, or choosing a file rather than a folder.
 - Nested templates, favorites that reference other favorites, `@alias` expansion inside templates, shell expansion, and command execution of any kind.
 - Automatically converting saved literal paths into templates, and background re-resolution or health probing of dynamic favorites.
+
+## Decision record
+
+This change is recorded as ADR-0132 (docs/adr/0132-dynamic-favorites-are-explicit-templates.md), ADR-0133 (docs/adr/0133-dynamic-targets-resolve-only-on-open-or-preview.md) and ADR-0134 (docs/adr/0134-dynamic-favorites-raise-the-store-to-v4.md).
