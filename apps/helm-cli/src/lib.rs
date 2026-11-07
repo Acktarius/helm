@@ -84,6 +84,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod alias_paths;
+#[cfg(feature = "dev-fixtures")]
+mod dynamic_bench;
 mod dynamic_cli;
 mod suggestions;
 pub use suggestions::SuggestionsAction;
@@ -1209,10 +1211,18 @@ pub enum Commands {
         /// with distinct mtimes, folders and mtime-less rows, timed
         /// `--iterations` times. A measurement against a 30 ms target, not a
         /// gate: it never fails the process on a slow number.
-        #[arg(long, conflicts_with = "check")]
+        #[arg(long, conflicts_with = "check", group = "bench_measurement")]
         newest_file: bool,
-        /// Timed passes for `--newest-file`.
-        #[arg(long, default_value_t = 20, requires = "newest_file")]
+        /// Measure native {newest:*} resolution and cached dynamic-favorite
+        /// picker queries. Reports individual samples, work counters and
+        /// comparisons with 150/100/50 ms targets; never gates slow numbers.
+        #[arg(long, conflicts_with = "check", group = "bench_measurement")]
+        dynamic_targets: bool,
+        /// Distinct stored dynamic favorites for `--dynamic-targets`.
+        #[arg(long, default_value_t = 1000, requires = "dynamic_targets")]
+        favorites: usize,
+        /// Timed passes for `--newest-file` or `--dynamic-targets`.
+        #[arg(long, default_value_t = 20, requires = "bench_measurement")]
         iterations: usize,
     },
     /// Release-gate soak scenarios (`copy-tree`/`watch-storm`/`nav-leak`/
@@ -2081,6 +2091,25 @@ fn run_main_inner() -> Result<(), CliError> {
             case,
         ),
         Commands::Watch { path, take } => run_watch_local(&path, take),
+        Commands::Bench {
+            dynamic_targets: true,
+            entries,
+            favorites,
+            iterations,
+            ..
+        } => {
+            #[cfg(feature = "dev-fixtures")]
+            {
+                dynamic_bench::run(entries, favorites, iterations)
+            }
+            #[cfg(not(feature = "dev-fixtures"))]
+            {
+                let _ = (entries, favorites, iterations);
+                Err(CliError::Msg(
+                    "`bench --dynamic-targets` requires the `dev-fixtures` feature".into(),
+                ))
+            }
+        }
         Commands::Bench {
             newest_file: true,
             entries,

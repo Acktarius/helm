@@ -122,6 +122,16 @@ tested; Linux interception depends on the desktop/window manager. See the
 
 ## Deliberate deviations (§7.2)
 
+TC hotlist paths such as `%USERPROFILE%\Projects` map to an explicit Helm
+**Dynamic** favorite with `{env:USERPROFILE}/Projects`. Windows Dynamic input
+converts `%VAR%` by default and shows the canonical form before Save; a literal
+Folder favorite keeps `%VAR%` unchanged. Stored templates always use `{env:NAME}`;
+POSIX `$NAME`/`${NAME}` input converts only on POSIX. The keep-literal choice and
+`{{`/`}}` brace escapes preserve real names containing those characters. This is
+path substitution only, with no shell execution. See
+[Dynamic favorites](user-guide.md#dynamic-favorites) for dates, known folders,
+newest/repo rules, preview, creation limits and v4 rollback.
+
 TC has no learned folder suggestions. Helm's **Suggested folders** are an
 opt-in, local-only addition and leave the hotlist's saved order untouched.
 Use the row menu's **Forget** or **Never suggest this folder** to remove a

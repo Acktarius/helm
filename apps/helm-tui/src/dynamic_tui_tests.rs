@@ -2817,6 +2817,7 @@ fn group7_r10_r11_find_escape_closes_completed_preview() {
 fn assert_find_draft_escape(preview: bool) {
     let (dir, mut app, id, _) = setup("ROOT/{yyyy}");
     std::fs::create_dir(dir.path().join("2026")).unwrap();
+    refresh_fixture(&mut app, dir.path());
     let current = app.query_hotlist("").unwrap();
     let mut record = FavoriteRecord::folder(id, "Date root", current.entries[0].target.clone());
     record.alias = Some("date".into());
@@ -2842,7 +2843,20 @@ fn assert_find_draft_escape(preview: bool) {
     if preview {
         key(&mut app, KeyCode::F(9));
         pump_until(&mut app, |app| {
-            app.field_resolution.is_none() && screen(app).contains("2026")
+            let resolved = app.search.as_ref().is_some_and(|search| {
+                search.controls.alias_roots.first().is_some_and(|window| {
+                    matches!(
+                        &window.entry,
+                        Some(helm_api::FolderEntryObservation::Alias { outcome, .. })
+                            if matches!(
+                                &**outcome,
+                                helm_api::AliasPathOutcome::Resolved { resolution }
+                                    if resolution.display.contains("2026")
+                            )
+                    )
+                })
+            });
+            app.field_resolution.is_none() && resolved && screen(app).contains("2026")
         });
     }
     assert!(app

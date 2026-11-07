@@ -70,11 +70,11 @@ export function NamePrompt(props: NamePromptProps) {
       class="name-prompt"
       role="dialog"
       aria-modal="true"
-      aria-label={namePromptTitle(props.commandId)}
+      aria-label={props.missing ? "New folder" : namePromptTitle(props.commandId)}
       onKeyDown={onKeyDown}
     >
       <header class="name-prompt__header">
-        <h2 class="name-prompt__title">{namePromptTitle(props.commandId)}</h2>
+        <h2 class="name-prompt__title">{props.missing ? "New folder" : namePromptTitle(props.commandId)}</h2>
       </header>
       <Show when={props.missing} fallback={<label class="name-prompt__field">
         <span class="name-prompt__label">Name</span>

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type { FolderSearchRow } from "../generated/api";
 import type { TransferRequests } from "../transferRequest";
 import { closeShellDialog } from "../overlays/dialog";
@@ -24,7 +24,16 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
     const s = state(), failure = s?.aliasFailure;
     return s?.dynamicFavorite?.dynamic ?? (failure?.kind === "dynamic_target" && failure.error.kind === "needs_resolution" ? { template: failure.error.template, class: "file_system" as const } : null);
   };
-  createEffect(on(() => [state()?.suggestions, state()?.aliasCompletions], () => setHighlight(-1)));
+  let seenSuggestions = state()?.suggestions;
+  let seenAliases = state()?.aliasCompletions;
+  createEffect(() => {
+    const nextSuggestions = state()?.suggestions;
+    const nextAliases = state()?.aliasCompletions;
+    if (nextSuggestions === seenSuggestions && nextAliases === seenAliases) return;
+    seenSuggestions = nextSuggestions;
+    seenAliases = nextAliases;
+    setHighlight(-1);
+  });
   const detach = props.requests.attachDialog(owner, () => closeShellDialog(dialog));
   onCleanup(() => { detach(); props.requests.cancelTarget(); });
   onMount(() => dialog?.showModal());

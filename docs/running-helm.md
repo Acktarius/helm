@@ -641,8 +641,8 @@ A successful set retains its `bound:` line and additionally emits
 `displaced-bindings: <json>` whenever complete displaced details are nonempty,
 including replacement of favorite A by B on the same command.
 
-The folder picker's `folders.copy_here` and `folders.move_here` actions, and the favorite-places `folders.pair_current_tabs`, `folders.pair_swapped`, `folders.add_both_panes` and `folders.undo_open`, use the
-same override file, with F5/F6 (F3/F4/F7/F8 for the place actions) defaults confined to the picker. Rebind them with
+The folder picker's `folders.copy_here` and `folders.move_here` actions, the favorite-places `folders.pair_current_tabs`, `folders.pair_swapped`, `folders.add_both_panes` and `folders.undo_open`, and dynamic `folders.show_target`, use the
+same override file, with F5/F6 (F3/F4/F7/F8 for places, F9 for Show target) defaults confined to the picker. Rebind them with
 `keymap set <chord> folders.copy_here` (or `folders.move_here`); global commands
 can keep the same chord. These actions appear in the picker's menu and Keyboard
 Help, rather than the global command palette. `Query::FolderPickerBindings`
@@ -728,8 +728,8 @@ command = "hotlist.go"
 args = { id = "FAVORITE_ID_FROM_HOTLIST" }
 ```
 
-Do not put chords in `hotlist.toml`: its v2 favorite schema and
-[`hotlist.toml.example`](../crates/helm-core/hotlist.toml.example) are unchanged.
+Do not put chords in `hotlist.toml`: schema v4 adds dynamic targets, while chords
+remain in the keymap. See [`hotlist.toml.example`](../crates/helm-core/hotlist.toml.example).
 Ordinary `exec hotlist.go` still supports its existing name/context/open-mode
 arguments, but a persisted binding accepts exactly `{ "id": "…" }`.
 
@@ -1030,6 +1030,94 @@ These variables are read by the CLI, desktop and TUI. The
 | --- | --- | --- |
 | `HELM_FOLDER_SUGGESTIONS_FILE` | `<data-dir>/folder-suggestions.toml` | Non-empty value replaces the complete file path; explicit CLI store flags take precedence. Relative paths use the process working directory. A missing file starts empty. Disabling suggestions deletes this exact file, its `.corrupt.toml` backup and temporary siblings, never directories |
 | `HELM_SUGGESTIONS_TRACE` | unset (off) | Opt-in local JSONL trace path, read once at startup. Records eligible visits only while suggestions are enabled; stops at 200,000 lines or 64 MiB. **Contains folder paths: never commit or share.** Unset to stop tracing; delete the separate trace file yourself when finished |
+
+### Dynamic favorite CLI loop
+
+See [Dynamic favorites](user-guide.md#dynamic-favorites) for the token table,
+platform lookup rules, bounds and rollback. `workspace input-add` and
+`input-edit` prepare **entered** Dynamic text in core and print a
+`favorite-input:` record with canonical targets and undefined-variable warnings
+before the save. `input-edit` accepts an Edit mutation and preserves unchanged
+canonical targets. `native_variables` defaults to `convert`; choose `literal`
+to keep native spellings (template brace escapes still apply). Raw
+`exec`/`command`/`query-api` use their typed API semantics; loaded canonical
+templates are never reconverted. Explicit remote input strips one leading `/`;
+canonical Add/Edit/store targets reject it.
+
+This native Windows PowerShell loop uses a fresh temporary tree and isolated
+stores. Build the fixture-enabled CLI first with
+`cargo build -p helm-cli --features dev-fixtures --jobs 2`, from the repository
+root. The fixed **local** date is independent of `--today`, which controls UTC
+days for suggestions. The witness file proves arrival in the resolved folder.
+
+```powershell
+$demoRoot = Join-Path $env:TEMP ('helm-dynamic-guide-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path "$demoRoot/root/Reports/2040/02", "$demoRoot/stores" | Out-Null
+Set-Content -Encoding UTF8 -LiteralPath "$demoRoot/root/Reports/2040/02/witness.txt" -Value 'resolved folder'
+$env:HELM_GUIDE_ROOT = "$demoRoot/root"
+@'
+input-add {"record":{"id":"guide-daily","name":"Daily reports","target":{"kind":"template","template":"%HELM_GUIDE_ROOT%/Reports/{yyyy}/{mm}"}}}
+exec hotlist.go {"id":"guide-daily","intent":"guide-open","generation":1}
+query path left
+query window left
+query hotlist
+quit
+'@ | .\target\debug\helm-cli.exe workspace --root "$demoRoot/root" `
+  --fixed-local-date 2040-02-29 --no-auto-reconnect `
+  --session-store "$demoRoot/stores/session.toml" `
+  --settings-store "$demoRoot/stores/settings.toml" `
+  --hotlist-store "$demoRoot/stores/hotlist.toml" `
+  --connections-store "$demoRoot/stores/connections.toml" `
+  --suggestions-store "$demoRoot/stores/suggestions.toml" `
+  --saved-searches-store "$demoRoot/stores/searches.json"
+```
+
+Check that the canonical template is
+`{env:HELM_GUIDE_ROOT}/Reports/{yyyy}/{mm}`, the opened left path ends in
+`Reports/2040/02`, and the listing contains `witness.txt`. The favorite must still
+hold the template, and the file declares v4. The tree remains available for
+inspection. `HELM_GUIDE_ROOT` is arbitrary example variable data, not a Helm
+configuration option. On POSIX, use `$HELM_GUIDE_ROOT`/`${HELM_GUIDE_ROOT}` as
+native input or the portable `{env:HELM_GUIDE_ROOT}` directly, with appropriate
+shell quoting.
+
+For explicit preview, first obtain the **actual** capture with
+`query folder-context left`, then supply that object as `context` in
+`query dynamic-resolve <JSON DynamicResolveArgs>`. A saved source is
+`{"kind":"favorite","id":"guide-daily"}`; a draft source carries its explicit
+`template`/`remote_template` target. Choose a caller-owned `intent` and increasing
+`generation`. Poll a pending result with
+`query dynamic-status <JSON {intent,generation}>`. `{repo}`/`{newest:…}` require
+`allow_filesystem:true`; without it they return typed needs-resolution and do no
+provider work. Preview/pick does not navigate, create folders or connect remotely.
+Send a displayed concrete `destination.target` as `expected` with `hotlist.go`
+(or both saved sides in `expected_pair`). A changed target refuses navigation
+and returns the new resolution for review and a deliberate retry.
+
+Missing-folder creation first needs the retained missing result from activation.
+`hotlist.create_missing_folder` takes that activation's `intent`, favorite `id`,
+original `capture`, concrete `expected` and matching mode/side arguments; it
+refuses an unconfirmed request without jobs. Explicit `confirmed:true` submits
+sequential ordinary Mkdir jobs. `query creation-status <JSON {intent}>` reports
+actual created segments/job IDs and final activation, and
+`exec folders.cancel {"intent":"…"}` cancels the owned work. Queue/Undo retain
+ordinary provider limits: Windows LocalProvider can create successfully while
+reporting typed **UndoUnavailable**. No implicit rollback is promised.
+`exec`/`command` settle background work; `exec-nowait`/`command-nowait` return
+pending status. Group preparation uses its returned intent/generation with
+`query group-status`; cancel addresses that same intent.
+
+The existing executable regression loop covers preview expectations, changed
+targets, missing creation/refusal, alias destinations, remote no-connect picks
+and older-reader refusal:
+
+```powershell
+cargo test -p helm-cli --features dev-fixtures --test dynamic_product_loop --jobs 2 -- --test-threads=2
+```
+
+Historical Linux evidence does not verify the final Windows source on Linux;
+macOS has no execution evidence for this change. The platform table in the user
+guide describes implementation rules, not a claim of native acceptance there.
 
 ### Favorite places: pairs, presets, group tabs and Undo open
 

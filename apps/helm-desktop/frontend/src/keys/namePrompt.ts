@@ -52,7 +52,6 @@ export function confirmedNameArgs(raw: string): { name: string } | null {
 export function namePromptTitle(commandId: string): string {
   switch (commandId) {
     case "file.mkdir":
-    case "hotlist.create_missing_folder":
       return "New folder";
     case "file.create":
       return "New file";

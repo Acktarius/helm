@@ -135,8 +135,8 @@ export function HelpOverlay(props: HelpOverlayProps) {
     if (!bindings) return [];
     // Picker-scoped actions are not registry commands: each row is the effective
     // scoped metadata, so a rebound action shows its key and an unbound one "No shortcut".
-    const scoped = (id: string, title: string, binding: string | null | undefined): CommandInfo =>
-      ({ id, title, bindings: binding ? [binding] : [], category: "Hotlist", description: null, args_schema: {} });
+    const scoped = (id: string, title: string, binding: string | null | undefined, description: string | null = null): CommandInfo =>
+      ({ id, title, bindings: binding ? [binding] : [], category: "Hotlist", description, args_schema: {} });
     const rows: CommandInfo[] = [
       scoped("folders.copy_here", "Copy selection here", bindings.copy_here),
       scoped("folders.move_here", "Move selection here", bindings.move_here),
@@ -144,6 +144,8 @@ export function HelpOverlay(props: HelpOverlayProps) {
       scoped("folders.pair_swapped", "Open pair swapped", bindings.pair_swapped),
       scoped("folders.add_both_panes", "Add both panes as pair", bindings.add_both_panes),
       scoped("folders.undo_open", "Undo open", bindings.undo_open),
+      scoped("folders.show_target", "Show target", bindings.show_target,
+        "Preview a dynamic template, newest child or repo folder. Selecting a file-system favorite does not resolve it. Escape cancels pending resolution; review a changed destination before opening again."),
     ];
     return projectHelp(rows, filters()).groups.flatMap(group => group.rows);
   };
@@ -319,6 +321,9 @@ export function HelpOverlay(props: HelpOverlayProps) {
             class="help-overlay__details"
             data-testid={`help-details-panel-${entry.row.id}`}
           >
+            <Show when={entry.row.description}>
+              {description => <p class="help-overlay__detail-line">{description()}</p>}
+            </Show>
             <p class="help-overlay__detail-line">
               {HELP_COMMAND_ID_LABEL}: <span class="help-overlay__detail-value">{entry.row.id}</span>
             </p>
@@ -482,9 +487,12 @@ export function HelpOverlay(props: HelpOverlayProps) {
                 <h3 class="help-overlay__results-title">Favorites &amp; folders picker</h3>
                 <p class="help-overlay__state-detail">While the picker owns keyboard input.</p>
                 <p class="help-overlay__state-detail">Enter @alias or @alias/sub to preview a saved folder. Tab accepts completion; ./@name opens a literal relative name. Review a changed destination before opening again.</p>
-                <For each={pickerRows()}>{row => <p class="help-overlay__detail-line">
-                  <span class="help-overlay__command-title">{row.title}</span><Keycaps row={row} />
-                </p>}</For>
+                <For each={pickerRows()}>{row => <div>
+                  <p class="help-overlay__detail-line">
+                    <span class="help-overlay__command-title">{row.title}</span><Keycaps row={row} />
+                  </p>
+                  <Show when={row.description}>{description => <p class="help-overlay__state-detail">{description()}</p>}</Show>
+                </div>}</For>
               </section>
             </Show>
             <Show when={load().kind === "loading"}>
@@ -536,7 +544,7 @@ export function HelpOverlay(props: HelpOverlayProps) {
               </div>
             </Show>
 
-            <Show when={usable() && projection().count === 0}>
+            <Show when={usable() && projection().count === 0 && pickerRows().length === 0}>
               <div class="help-overlay__state" data-testid="help-no-matches">
                 <Glyph name="magnifyingGlass" class="help-overlay__state-icon" />
                 <p class="help-overlay__state-title">{HELP_NO_MATCH_TITLE}</p>
