@@ -108,6 +108,8 @@ struct ObservedFastProvider {
 impl VfsProvider for ObservedFastProvider {
     fn capabilities(&self) -> helm_vfs::Capabilities {
         let mut capabilities = self.inner.capabilities();
+        capabilities.metadata_no_follow = false;
+        capabilities.read_bounded_no_follow = false;
         capabilities.strong_mutation_proof = self.strong_proof;
         if !self.strong_proof {
             capabilities.undo_backup = false;
@@ -471,7 +473,11 @@ struct OneShotProgressFast {
 
 impl VfsProvider for OneShotProgressFast {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.inner.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
 
     fn list(
@@ -605,6 +611,8 @@ impl AlwaysFallbackFast {
 impl VfsProvider for AlwaysFallbackFast {
     fn capabilities(&self) -> helm_vfs::Capabilities {
         let mut caps = self.inner.capabilities();
+        caps.metadata_no_follow = false;
+        caps.read_bounded_no_follow = false;
         caps.fast_copy = true;
         caps
     }

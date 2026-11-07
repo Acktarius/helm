@@ -462,6 +462,7 @@ impl App {
         if let Some((text, context, reference)) = compose {
             let result = self.shell.with_workspace(|ws, _, _| {
                 ws.resolve_folder_destination(FolderResolveArgs {
+                    project: None,
                     dynamic_resolution: Some(Box::new(reference)),
                     favorite_id: None,
                     target: None,
@@ -967,6 +968,7 @@ impl App {
         if !manager.target_dynamic {
             let result = self.shell.with_workspace(|ws, _, _| {
                 ws.resolve_folder_destination(FolderResolveArgs {
+                    project: None,
                     dynamic_resolution: None,
                     favorite_id: None,
                     side: None,
@@ -1220,6 +1222,7 @@ impl App {
         }
         let result = self.shell.with_workspace(|ws, _, _| {
             ws.resolve_folder_destination(FolderResolveArgs {
+                project: None,
                 dynamic_resolution: Some(Box::new(DynamicResolutionRef {
                     intent: field.result.intent.clone(),
                     generation: field.result.generation,

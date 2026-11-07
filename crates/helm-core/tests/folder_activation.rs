@@ -46,6 +46,7 @@ fn args(ws: &Workspace, intent: &str, mode: FolderOpenMode, value: &str) -> Fold
         generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: Some(favorite_local_target(&path(value))),
@@ -149,6 +150,7 @@ fn pick_only_relative_path_uses_captured_source_without_io_or_any_state_change()
     let before_calls = vfs.fault_reports();
     let resolved = ws
         .resolve_folder_destination(FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: None,
@@ -172,6 +174,7 @@ fn pick_only_relative_path_uses_captured_source_without_io_or_any_state_change()
     ] {
         assert!(ws
             .resolve_folder_destination(FolderResolveArgs {
+                project: None,
                 dynamic_resolution: None,
                 favorite_id: None,
                 target: None,
@@ -485,6 +488,7 @@ fn explicit_paths_refuse_root_escape_and_smb_ports_including_bracketed_ipv6() {
         assert!(
             matches!(
                 ws.resolve_folder_destination(FolderResolveArgs {
+                    project: None,
                     dynamic_resolution: None,
                     favorite_id: None,
                     target: None,
@@ -503,6 +507,7 @@ fn explicit_paths_refuse_root_escape_and_smb_ports_including_bracketed_ipv6() {
     #[cfg(windows)]
     assert!(ws
         .resolve_folder_destination(FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: None,

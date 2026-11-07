@@ -411,6 +411,7 @@ fn quick_menu_slots_keep_hidden_and_noncanonical_ids_across_reorder_and_browse_f
     workspace.hotlist.revision += 1;
     let resolved = workspace
         .resolve_folder_destination(helm_api::FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: Some("ungrouped".into()),
             target: None,
@@ -427,6 +428,7 @@ fn quick_menu_slots_keep_hidden_and_noncanonical_ids_across_reorder_and_browse_f
         .retain(|row| row.id != "ungrouped");
     let error: helm_api::ApiError = workspace
         .resolve_folder_destination(helm_api::FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: Some("ungrouped".into()),
             target: None,
@@ -577,6 +579,7 @@ fn quick_menu_thousand_cached_favorites_and_picks_do_no_io_or_lifecycle_work() {
     for row in &records {
         let navigation = workspace
             .resolve_folder_destination(helm_api::FolderResolveArgs {
+                project: None,
                 dynamic_resolution: None,
                 favorite_id: Some(row.id.clone()),
                 target: None,

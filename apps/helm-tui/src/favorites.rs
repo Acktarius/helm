@@ -172,6 +172,7 @@ mod scoped_binding_tests {
             ..Default::default()
         };
         picker.apply_search(FolderSearchWindow {
+            project: None,
             entry: None,
             mode: helm_api::FolderSearchMode::Browse,
             generation: 0,
@@ -212,6 +213,7 @@ pub(crate) fn source_label(source: FolderSearchSource) -> &'static str {
         FolderSearchSource::Recent => "Recent",
         FolderSearchSource::OpenTabs => "Open",
         FolderSearchSource::Suggested => "Suggested",
+        FolderSearchSource::Project => "Project",
     }
 }
 
@@ -504,6 +506,7 @@ impl FavoritesPicker {
 
     pub(crate) fn search_args(&self) -> FolderSearchArgs {
         FolderSearchArgs {
+            context: None,
             alias_len: 20,
             text: self.query.clone(),
             source: self.source,
@@ -623,6 +626,7 @@ impl FavoritesPicker {
         self.accepted_child = match (&outcome, child_source) {
             (helm_api::AliasPathOutcome::Resolved { resolution }, Some(source)) => {
                 Some(helm_api::ResolvedFolderDestination {
+                    project: None,
                     target: resolution.target.clone(),
                     path: resolution.display.clone().into(),
                     source,
@@ -788,6 +792,7 @@ impl FavoritesPicker {
             FolderSearchSource::Recent => FolderSearchSource::OpenTabs,
             FolderSearchSource::OpenTabs => FolderSearchSource::All,
             FolderSearchSource::Suggested => FolderSearchSource::Recent,
+            FolderSearchSource::Project => FolderSearchSource::Recent,
         };
     }
 
@@ -963,6 +968,7 @@ impl FavoritesPicker {
 
     pub(crate) fn to_resolve(&self, activation: &FolderActivation) -> FolderResolveArgs {
         FolderResolveArgs {
+            project: None,
             dynamic_resolution: self
                 .displayed_alias()
                 .and_then(|a| a.dynamic_resolution.clone()),

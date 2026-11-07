@@ -55,6 +55,7 @@
 //! live, so a caller can still `finish()` and publish what landed; an
 //! *abandonment* kills it, so nothing can publish afterwards.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -75,11 +76,15 @@ use crate::clock::TestClock;
 /// `watch` has no variant: the fake's watch feed is already fully scripted by
 /// [`WatchScript`](super::WatchScript), so a second mechanism would be two
 /// ways to say one thing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OpKind {
     List,
     Metadata,
+    /// Sampling the final node without consulting a link target.
+    MetadataNoFollow,
     Read,
+    /// Reading at most the caller's limit plus one from a regular file.
+    ReadBoundedNoFollow,
     /// Opening a write handle (`VfsProvider::write`).
     Write,
     /// One chunk offered to an open write handle.
@@ -110,7 +115,9 @@ impl fmt::Display for OpKind {
         let name = match self {
             Self::List => "list",
             Self::Metadata => "metadata",
+            Self::MetadataNoFollow => "metadata_no_follow",
             Self::Read => "read",
+            Self::ReadBoundedNoFollow => "read_bounded_no_follow",
             Self::Write => "write",
             Self::WriteChunk => "write_chunk",
             Self::Mkdir => "mkdir",
@@ -561,6 +568,8 @@ pub(crate) enum ChunkOutcome {
 #[derive(Debug)]
 pub(crate) struct FaultSchedule {
     rules: Vec<FaultRule>,
+    /// Attempted operations, independent of whether any rule matches or fails.
+    calls: BTreeMap<OpKind, u64>,
     /// The one clock this harness has. Injected delays are charged to it.
     clock: TestClock,
     /// Files [`Effect::Occupy`] rules asked for, not yet created. The
@@ -572,6 +581,7 @@ impl FaultSchedule {
     pub(crate) fn new(clock: TestClock) -> Self {
         Self {
             rules: Vec::new(),
+            calls: BTreeMap::new(),
             clock,
             occupants: Vec::new(),
         }
@@ -585,6 +595,10 @@ impl FaultSchedule {
 
     pub(crate) fn push(&mut self, rule: FaultRule) {
         self.rules.push(rule);
+    }
+
+    pub(crate) fn call_count(&self, op: OpKind) -> u64 {
+        self.calls.get(&op).copied().unwrap_or(0)
     }
 
     pub(crate) fn reports(&self) -> Vec<FaultReport> {
@@ -616,6 +630,7 @@ impl FaultSchedule {
         op: OpKind,
         path: &VPath,
     ) -> (CallOutcome, Option<HangGate>) {
+        *self.calls.entry(op).or_default() += 1;
         // The error travels with the index rather than being looked up again
         // afterwards: a second lookup needs a catch-all arm for variants that
         // cannot reach it, and that arm would silently *proceed* the day a new
@@ -678,6 +693,7 @@ impl FaultSchedule {
     /// process died at byte N" means for [`Effect::Abandon`], which is
     /// addressed identically.
     pub(crate) fn before_chunk(&mut self, dest: &VPath, offered: usize) -> ChunkOutcome {
+        *self.calls.entry(OpKind::WriteChunk).or_default() += 1;
         let mut matched: Vec<usize> = Vec::new();
         let mut shortened: Vec<usize> = Vec::new();
         // Carried, not looked up again — see [`Self::before_call`].

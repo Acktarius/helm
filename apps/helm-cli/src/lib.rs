@@ -4537,6 +4537,15 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::ProjectPlacesChanged { pane, revision }) => {
+                let pane = match pane {
+                    PaneSide::Left => "left",
+                    PaneSide::Right => "right",
+                };
+                println!("ProjectPlacesChanged pane={pane} revision={revision}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             None => {
                 // `to_api_event` returns `None` for a `WorkspaceEvent` kind
                 // with no wire representation — currently none exist

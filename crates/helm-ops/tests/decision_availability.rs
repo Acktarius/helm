@@ -62,7 +62,11 @@ impl VfsProvider for ReadOnce {
         self.inner.metadata(path)
     }
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.inner.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn read(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
         if path == &vp("/a") && self.fail.swap(false, std::sync::atomic::Ordering::SeqCst) {

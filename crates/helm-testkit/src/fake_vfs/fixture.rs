@@ -21,8 +21,10 @@
 //! hidden = true
 //! ```
 //!
-//! - `kind` is `"dir"` or `"file"` (required).
+//! - `kind` is `"dir"`, `"file"` or `"symlink"` (required).
 //! - `size` is required for files (bytes); ignored for directories (treated as 0).
+//! - For symlinks, `target_kind` is `"file"` or `"dir"`; omitted means broken or
+//!   unknown. Links hold metadata only, have size zero, and never resolve a path.
 //! - `hidden` is optional, defaults to `false`.
 //! - Parent directories should be declared; `/` is ensured automatically.
 //! - TOML is UTF-8 by definition, so fixture names loaded via [`FakeVfs::from_toml`]
@@ -35,7 +37,7 @@
 
 use std::collections::BTreeMap;
 
-use helm_vfs::{VPath, VfsName};
+use helm_vfs::{TargetKind, VPath, VfsName};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -126,6 +128,26 @@ impl FakeVfsBuilder {
         )
     }
 
+    /// Declare a metadata-only link. `target_kind` is an ordinary metadata
+    /// hint; `None` models a broken or unknown target. No target path is stored
+    /// or followed, and reading the link is refused regardless of the hint.
+    pub fn symlink(self, path: &str, target_kind: Option<TargetKind>) -> Self {
+        self.insert(parse_segments(path), Node::symlink(target_kind, false))
+    }
+
+    /// Lossless-name counterpart of [`Self::symlink`].
+    pub fn symlink_named(
+        self,
+        parent: &str,
+        name: impl Into<VfsName>,
+        target_kind: Option<TargetKind>,
+    ) -> Self {
+        self.insert(
+            child_segments(parent, name.into()),
+            Node::symlink(target_kind, false),
+        )
+    }
+
     /// Declare a hidden file at an absolute path with the given size in bytes.
     pub fn hidden_file(self, path: &str, size: u64) -> Self {
         self.insert(
@@ -210,6 +232,20 @@ pub(crate) fn from_toml(toml_src: &str) -> Result<FakeVfs, FakeVfsError> {
                     builder.file(&path, size)
                 };
             }
+            "symlink" => {
+                let target = match entry.target_kind.as_deref() {
+                    Some("file") => Some(TargetKind::File),
+                    Some("dir") => Some(TargetKind::Dir),
+                    None => None,
+                    Some(other) => {
+                        return Err(FakeVfsError::Other(format!(
+                            "unknown target_kind `{other}` for link `{path}`"
+                        )))
+                    }
+                };
+                builder =
+                    builder.insert(parse_segments(&path), Node::symlink(target, entry.hidden));
+            }
             other => {
                 return Err(FakeVfsError::Other(format!(
                     "unknown kind `{other}` for entry `{path}`"
@@ -233,4 +269,6 @@ struct FixtureEntry {
     size: Option<u64>,
     #[serde(default)]
     hidden: bool,
+    #[serde(default)]
+    target_kind: Option<String>,
 }

@@ -341,7 +341,11 @@ struct Observed {
 }
 impl VfsProvider for Observed {
     fn capabilities(&self) -> Capabilities {
-        self.fake.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.fake.capabilities()
+        }
     }
     fn kind(&self) -> ProviderKind {
         self.fake.kind()

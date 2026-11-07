@@ -29,6 +29,7 @@ impl QuickMenu {
             .flat_map(|section| match section {
                 FolderQuickMenuSection::Ungrouped { rows }
                 | FolderQuickMenuSection::Group { rows, .. }
+                | FolderQuickMenuSection::Project { rows, .. }
                 | FolderQuickMenuSection::Recent { rows }
                 | FolderQuickMenuSection::Suggested { rows } => rows,
             })
@@ -528,6 +529,7 @@ impl App {
             let (name, rows) = match section {
                 FolderQuickMenuSection::Ungrouped { rows } => ("Favorites", rows),
                 FolderQuickMenuSection::Group { name, rows, .. } => (name.as_str(), rows),
+                FolderQuickMenuSection::Project { name, rows, .. } => (name.as_str(), rows),
                 FolderQuickMenuSection::Recent { rows } => ("Recent", rows),
                 FolderQuickMenuSection::Suggested { rows } => ("Suggested", rows),
             };

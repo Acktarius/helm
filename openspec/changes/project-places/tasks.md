@@ -1,14 +1,14 @@
 ## 1. Reconcile foundations and freeze contracts
 
-- [ ] 1.1 Confirm `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (order 9) are completed and synced; reconcile their final folder query, source/filter enum, dedupe identity, activation modes, pick-only result, `navigation` settings section and picker/TUI components against design.md; record any drift in design.md before coding. Verify: a short reconciliation note in the change and `openspec validate project-places --strict` still passing.
+- [x] 1.1 Confirm `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (order 9) are completed and synced; reconcile their final folder query, source/filter enum, dedupe identity, activation modes, pick-only result, `navigation` settings section and picker/TUI components against design.md; record any drift in design.md before coding. Verify: a short reconciliation note in the change and `openspec validate project-places --strict` still passing.
 - [ ] 1.2 Add failing regressions first: a FakeVfs workspace inside a fixture project shows no project results, a `../` target is not rejected by any validator, and the local provider's `read` follows a final symlink. Verify: the new tests fail for the stated reason before any implementation.
 - [ ] 1.3 Freeze the `places.toml` v1 schema and limits, command IDs (`hotlist.project_reload`, `hotlist.project_show_file`, `hotlist.project_add_favorite`), `Query::ProjectPlaces`/`Event::ProjectPlacesChanged`, Project source/provenance and error kinds; confirm no new dependency per docs/tech-stack.md. Verify: catalog and API schema snapshots updated in one reviewed commit.
-- [ ] 1.4 Inventory the CLI, native desktop and TUI PTY harness seams needed below (fixture projects, symlink/junction/FIFO creation per platform, provider call counters) and report any new-infrastructure need before building it. Verify: inventory recorded under `design/workspace-refresh/evidence/project-places/`.
+- [x] 1.4 Inventory the CLI, native desktop and TUI PTY harness seams needed below (fixture projects, symlink/junction/FIFO creation per platform, provider call counters) and report any new-infrastructure need before building it. Verify: inventory recorded under `design/workspace-refresh/evidence/project-places/`.
 
 ## 2. Provider and test-kit support
 
-- [ ] 2.1 Add the optional bounded no-follow regular-file read (default unsupported) and implement it in LocalProvider (`O_NOFOLLOW|O_NONBLOCK` + `fstat` regular on Unix; open-reparse-point + handle type check on Windows). Verify: local-provider tests for final symlink, Windows junction and directory symlink, Unix FIFO (returns promptly), directory, and a 1 MiB file cut at limit + 1.
-- [ ] 2.2 Add a FakeVfs link node and the bounded read with per-operation call counting. Verify: helm-testkit tests for link metadata, refused bounded read and counters.
+- [x] 2.1 Add optional strict `metadata_no_follow` and bounded no-follow regular-file read (default unsupported), and implement them in LocalProvider. Strict metadata must skip ordinary metadata's following target-kind enrichment. The read uses `O_NOFOLLOW|O_NONBLOCK` + `fstat` regular on Unix; open-reparse-point + handle type check on Windows. Verify: no target resolver/fallback in strict probes, existing enriched metadata preserved, final symlink, Windows junction and directory symlink, Unix FIFO (returns promptly), directory, and a 1 MiB file cut at limit + 1.
+- [x] 2.2 Add a FakeVfs link node, strict metadata and bounded read with separate per-operation call counting. Verify: helm-testkit tests for link metadata, strict no-follow probes, refused bounded read and independent counters.
 
 ## 3. Core: schema, validation and confinement
 
@@ -37,10 +37,10 @@
 
 ## 7. Desktop
 
-- [ ] 7.1 Render the Project section in the Favorites picker: root-name header with root path details, rows with label/relative target/group/Project badge and accessible names, Project filter chip only for active/invalid projects, quiet pending line, invalid warning row with diagnostics disclosure and Show places file. Verify: frontend unit/component tests and `npm` type/lint checks.
-- [ ] 7.2 Wire row actions (Open modes, Copy path, Add to favorites) and inline link-refused/missing/stale errors that keep the query; re-query on `ProjectPlacesChanged` without moving the selected identity. Verify: component tests for late status updates and error placement.
+- [x] 7.1 Render the Project section in the Favorites picker: root-name header with root path details, rows with label/relative target/group/Project badge and accessible names, Project filter chip only for active/invalid projects, quiet pending line, invalid warning row with diagnostics disclosure and Show places file. Verify: frontend unit/component tests and `npm` type/lint checks.
+- [x] 7.2 Wire row actions (Open modes, Copy path, Add to favorites) and inline link-refused/missing/stale errors that keep the query; re-query on `ProjectPlacesChanged` without moving the selected identity. Verify: component tests for late status updates and error placement.
 - [ ] 7.3 Add the Config UI toggle for `navigation.project_places` beside the navigation settings with sidebar keywords project/places/.helm/favorites and failed-write handling. Verify: Config UI tests for immediate effect and restart persistence.
-- [ ] 7.4 If `favorites-quick-access` (F2) has shipped, add a separate Project section to its quick menu from the same query; otherwise record the hand-off in this change's evidence README. Verify: quick-menu component test or the recorded hand-off.
+- [x] 7.4 If `favorites-quick-access` (F2) has shipped, add a separate Project section to its quick menu from the same query; otherwise record the hand-off in this change's evidence README. Verify: quick-menu component test or the recorded hand-off.
 - [ ] 7.5 Extend native acceptance with a fixture project: discovery after navigation, search, each Open mode, Add to favorites, invalid-file warning, link refusal and disabled setting, asserting listings, selection and favorites store; capture Daylight/Night at 1280×800 and 1024×768 for visual acceptance. Verify: native harness run recorded with platform coverage.
 
 ## 8. TUI
@@ -51,7 +51,7 @@
 ## 9. Docs and examples
 
 - [ ] 9.1 Ship a checked `places.toml.example` (schema, limits, rejected forms, nearest-wins, link rule) next to the loader, document `navigation.project_places` in `settings.toml.example`, and add a parse test that loads the example. Verify: example test passes.
-- [ ] 9.2 Update `docs/user-guide.md` (Project section, authoring, sharing via git, safety rules, disabling), `docs/running-helm.md` (CLI list/check and workspace query), `docs/tc-migration.md` (difference from TC hotlist commands), Keyboard Help/palette wording and AGENT-INDEX links. Verify: docs reviewed against the specs; link check passes.
+- [x] 9.2 Update `docs/user-guide.md` (Project section, authoring, sharing via git, safety rules, disabling), `docs/running-helm.md` (CLI list/check and workspace query), `docs/tc-migration.md` (difference from TC hotlist commands), Keyboard Help/palette wording and AGENT-INDEX links. Verify: docs reviewed against the specs; link check passes.
 
 ## 10. Verify, measure and finish
 

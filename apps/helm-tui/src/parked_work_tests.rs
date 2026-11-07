@@ -244,7 +244,11 @@ fn parked_failure_6_3_retry_uses_real_available_item_and_original_generation() {
             self.inner.metadata(path)
         }
         fn capabilities(&self) -> helm_vfs::Capabilities {
-            self.inner.capabilities()
+            helm_vfs::Capabilities {
+                metadata_no_follow: false,
+                read_bounded_no_follow: false,
+                ..self.inner.capabilities()
+            }
         }
         fn read(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
             if self.fail.swap(false, std::sync::atomic::Ordering::AcqRel) {

@@ -946,7 +946,9 @@ fn every_reported_capability_is_backed_by_a_working_operation() {
     let caps = FakeVfs::empty().capabilities();
     assert!(caps.list);
     assert!(caps.metadata);
+    assert!(caps.metadata_no_follow);
     assert!(caps.read);
+    assert!(caps.read_bounded_no_follow);
     assert!(caps.write);
     assert!(caps.mkdir);
     assert!(caps.delete);
@@ -967,6 +969,14 @@ fn every_reported_capability_is_backed_by_a_working_operation() {
         ),
         ("read", vfs.read(&vp("/f.txt")).map(|_| ())),
         ("metadata", vfs.metadata(&vp("/f.txt")).map(|_| ())),
+        (
+            "metadata_no_follow",
+            vfs.metadata_no_follow(&vp("/f.txt")).map(|_| ()),
+        ),
+        (
+            "read_bounded_no_follow",
+            vfs.read_bounded_no_follow(&vp("/f.txt"), 0).map(|_| ()),
+        ),
         (
             "list",
             vfs.list(&vp("/"), ListOptions::default()).map(|_| ()),

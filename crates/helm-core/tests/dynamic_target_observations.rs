@@ -124,6 +124,7 @@ fn task_5_1_cached_rows_preserve_each_template_and_pair_side_without_resolution(
             .flat_map(|section| match section {
                 FolderQuickMenuSection::Ungrouped { rows }
                 | FolderQuickMenuSection::Group { rows, .. }
+                | FolderQuickMenuSection::Project { rows, .. }
                 | FolderQuickMenuSection::Recent { rows }
                 | FolderQuickMenuSection::Suggested { rows } => rows.iter(),
             })

@@ -166,7 +166,11 @@ impl Reads {
 
 impl VfsProvider for Reads {
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
         self.inner.list(path, opts)
@@ -418,7 +422,11 @@ fn a_read_failing_mid_file_is_skipped_as_unreadable() {
     struct Failing(FakeVfs);
     impl VfsProvider for Failing {
         fn capabilities(&self) -> Capabilities {
-            self.0.capabilities()
+            Capabilities {
+                metadata_no_follow: false,
+                read_bounded_no_follow: false,
+                ..self.0.capabilities()
+            }
         }
         fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
             self.0.list(path, opts)

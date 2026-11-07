@@ -317,6 +317,7 @@ fn folder_rows(ws: &mut Workspace, source: FolderSearchSource) -> Vec<helm_api::
         &keymap,
         Query::FolderSearch {
             query: FolderSearchArgs {
+                context: None,
                 alias_len: 20,
                 mode: FolderSearchMode::Browse,
                 generation: 0,

@@ -66,10 +66,14 @@ fn nested_fixture() -> VPath {
 macro_rules! delegate {
     (capabilities) => {
         fn capabilities(&self) -> Capabilities {
-            self.0.capabilities()
+            Capabilities {
+                metadata_no_follow: false,
+                read_bounded_no_follow: false,
+                ..self.0.capabilities()
+            }
         }
         fn capabilities_at(&self, path: &VPath) -> VfsResult<Capabilities> {
-            self.0.capabilities_at(path)
+            self.0.capabilities_at(path).map(|capabilities| Capabilities { metadata_no_follow: false, read_bounded_no_follow: false, ..capabilities })
         }
         delegate!(proof_backup);
     };
@@ -544,6 +548,8 @@ impl VfsProvider for CorruptsWhatItRefusesToWatch {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             watch: false,
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
             ..self.0.capabilities()
         }
     }
@@ -580,6 +586,8 @@ impl VfsProvider for TruncatesWhatItRefusesToWatch {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             watch: false,
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
             ..self.0.capabilities()
         }
     }
@@ -614,6 +622,8 @@ impl VfsProvider for MisnamesTheOperationItRefuses {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             watch: false,
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
             ..self.0.capabilities()
         }
     }

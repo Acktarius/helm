@@ -1,0 +1,22 @@
+<!-- forge-brief-specs-hash:ef406de33d2aade0 -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Project places</title>
+<style>body{max-width:48rem;margin:3rem auto;padding:0 1rem;font:17px/1.6 system-ui;color:#20252b;background:#fafafa}h1,h2{line-height:1.2}code{background:#e9edf0;padding:.1em .25em}li{margin:.35rem 0}</style>
+<h1>Project places</h1>
+<h2>TL;DR</h2>
+<p>A repository can share folder shortcuts through a checked-in <code>.helm/places.toml</code>. Helm shows these alongside personal favorites on desktop and in the terminal, with the same navigation controls.</p>
+<h2>What you'll get</h2>
+<ul><li>A Project section with labels, relative destinations, groups and searchable results.</li><li>Nearest-project discovery, diagnostics for invalid files, reload, show-file and Add to favorites actions.</li><li>Command-line list and validation commands, plus a setting to disable automatic discovery.</li><li>Strict path validation and link refusal so shared shortcuts remain inside their project.</li></ul>
+<h2>How it works</h2>
+<p>After a folder change, bounded background workers look for the nearest project file on local storage. They parse a small navigation-only TOML file and cache the results. Opening and searching the picker use this cache without storage calls. Activation checks the current entry and refuses links below its project root before opening the destination.</p>
+<pre>Folder change → bounded local discovery → strict validation → session cache
+Picker search → cached results → link check → shared folder navigation</pre>
+<h2>What changes for you</h2>
+<p>Authors add version 1 place tables with a label, root-relative target and optional group. Use <code>helm-cli project-places check</code> before committing the file. Readers get project results automatically; <code>navigation.project_places</code> turns them off. Helm never edits the shared file.</p>
+<h2>Risks and open questions</h2>
+<p>A slow disk must not block browsing or create unbounded workers. Invalid nearest files hide outer projects and expose diagnostics. Activation checks cannot eliminate races caused by concurrent local filesystem changes. Native Windows and terminal acceptance must prove actual pane and favorites state.</p>
+<h2>Out of scope</h2>
+<p>Remote discovery, merged nested projects, scripts, expansion, shared keymaps, project-file editing, and favorites store migrations.</p>
+<h2>Work overview</h2>
+<ol><li>Reconcile contracts, first regressions and harness inventory (4 tasks).</li><li>Bounded provider reads and fake-provider seams (2 tasks).</li><li>Strict parser and confined targets (2 tasks).</li><li>Discovery workers, cache and setting (4 tasks).</li><li>Search, ranking, activation and commands (4 tasks).</li><li>Shared API and executable CLI loops (3 tasks).</li><li>Desktop presentation and native acceptance (5 tasks).</li><li>Terminal presentation and PTY acceptance (2 tasks).</li><li>Examples and user documentation (2 tasks).</li><li>Verification, measurements, independent review and archive judgment (4 tasks).</li></ol>
+</html>

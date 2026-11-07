@@ -970,6 +970,10 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
+        Query::ProjectPlaces { .. } => {
+            workspace.ok_or(CoreError::NoWorkspace)?;
+            Err(CoreError::CommandNotWired("Query::ProjectPlaces".into()))
+        }
         Query::GroupOpenStatus { intent, generation } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .group_open_status(&intent, generation)

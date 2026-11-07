@@ -815,6 +815,7 @@ impl App {
         };
         let (owner, generation, text) = (dialog.owner, dialog.revision, dialog.destination.clone());
         let query = helm_api::FolderSearchArgs {
+            context: None,
             alias_len: 20,
             mode: helm_api::FolderSearchMode::Destination,
             generation,
@@ -898,6 +899,7 @@ impl App {
                     input: helm_api::FolderDestinationInput::SearchResult {
                         id: row.id.clone(),
                         query: helm_api::FolderSearchArgs {
+                            context: None,
                             alias_len: 20,
                             mode: helm_api::FolderSearchMode::Destination,
                             generation: dialog.revision,

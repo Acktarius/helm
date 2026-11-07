@@ -306,7 +306,11 @@ struct KindProbeProvider {
 
 impl VfsProvider for KindProbeProvider {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.inner.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(
         &self,
@@ -1195,6 +1199,8 @@ struct SafetyProvider {
 impl VfsProvider for SafetyProvider {
     fn capabilities(&self) -> helm_vfs::Capabilities {
         let mut caps = self.inner.capabilities();
+        caps.metadata_no_follow = false;
+        caps.read_bounded_no_follow = false;
         caps.read = self.readable;
         caps.write = self.writable;
         caps
@@ -1284,7 +1290,11 @@ struct BlockSourceMetadata {
 
 impl VfsProvider for BlockSourceMetadata {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.inner.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(
         &self,

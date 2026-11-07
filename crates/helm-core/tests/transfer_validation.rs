@@ -312,7 +312,11 @@ struct SharedNamespaceProvider {
 }
 impl VfsProvider for SharedNamespaceProvider {
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn stable_undo_identity(&self) -> Option<String> {
         self.namespace.map(str::to_owned)
@@ -471,7 +475,11 @@ struct CountingProvider {
 }
 impl VfsProvider for CountingProvider {
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(&self, p: &VPath, options: ListOptions) -> Result<ListingStream, VfsError> {
         self.inner.list(p, options)
@@ -596,7 +604,11 @@ fn transfer_validation_nested_mount_rerouting_invalidates_capture_and_inflight_r
 struct InsensitiveProvider(FakeVfs);
 impl VfsProvider for InsensitiveProvider {
     fn capabilities(&self) -> Capabilities {
-        self.0.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.0.capabilities()
+        }
     }
     fn list(&self, p: &VPath, options: ListOptions) -> Result<ListingStream, VfsError> {
         self.0

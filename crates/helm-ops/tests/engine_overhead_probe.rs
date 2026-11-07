@@ -302,10 +302,20 @@ impl VfsProvider for WidthCap {
         self.inner.fast_copy(source, dest, opts, on_segment)
     }
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn capabilities_at(&self, path: &VPath) -> helm_vfs::Result<Capabilities> {
-        self.inner.capabilities_at(path)
+        self.inner
+            .capabilities_at(path)
+            .map(|capabilities| Capabilities {
+                metadata_no_follow: false,
+                read_bounded_no_follow: false,
+                ..capabilities
+            })
     }
 }
 

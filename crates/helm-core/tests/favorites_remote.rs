@@ -68,6 +68,7 @@ fn remote_args(ws: &Workspace, id: &str, mode: FolderOpenMode) -> FolderOpenArgs
         generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             target: Some(FavoriteTarget::SavedConnection {
                 connection_id: id.into(),
@@ -130,6 +131,7 @@ fn assert_remote_copy_path_roundtrip(connection: SavedConnection, relative_path:
     let calls = vfs.fault_reports();
     let attempts = ws.connection_attempts().retained_count();
     let args = |target, path| FolderResolveArgs {
+        project: None,
         dynamic_resolution: None,
         target,
         path,
@@ -268,6 +270,7 @@ fn remote_pick_search_and_rename_use_cached_ids_without_provider_or_connection_w
     );
     let parsed = ws
         .resolve_folder_destination(FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: None,

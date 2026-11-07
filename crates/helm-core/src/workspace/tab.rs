@@ -2091,7 +2091,11 @@ mod tests {
         }
         impl helm_vfs::VfsProvider for TwoPhase {
             fn capabilities(&self) -> helm_vfs::Capabilities {
-                self.initial.capabilities()
+                helm_vfs::Capabilities {
+                    metadata_no_follow: false,
+                    read_bounded_no_follow: false,
+                    ..self.initial.capabilities()
+                }
             }
             fn list(
                 &self,

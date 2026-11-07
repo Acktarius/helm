@@ -631,7 +631,11 @@ struct LeakOnWrite {
 
 impl VfsProvider for LeakOnWrite {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.inner.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
 
     fn list(&self, path: &VPath, opts: ListOptions) -> Result<helm_vfs::ListingStream, VfsError> {

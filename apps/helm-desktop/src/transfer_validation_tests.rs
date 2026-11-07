@@ -20,7 +20,11 @@ struct BlockingProvider {
 }
 impl VfsProvider for BlockingProvider {
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(&self, p: &VPath, opts: ListOptions) -> Result<ListingStream, VfsError> {
         self.inner.list(p, opts)

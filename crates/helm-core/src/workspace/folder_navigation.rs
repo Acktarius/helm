@@ -1105,6 +1105,9 @@ impl Workspace {
     }
 
     pub(super) fn validate_folder_resolve(&self, args: &FolderResolveArgs) -> Result<()> {
+        if args.project.is_some() || args.source == helm_api::FolderSearchSource::Project {
+            return Err(CoreError::CommandNotWired("project_places.resolve".into()));
+        }
         if let Some(context) = &args.context {
             self.captured_folder_context_index(context)?;
         }
@@ -1223,6 +1226,7 @@ impl Workspace {
             .into());
         }
         Ok(ResolvedFolderDestination {
+            project: None,
             alias,
             path: self.folder_target_display(&target).into(),
             target,
@@ -2250,6 +2254,7 @@ impl Workspace {
                             page.rows.push(FolderCompletionRow {
                                 name,
                                 destination: ResolvedFolderDestination {
+                                    project: None,
                                     alias,
                                     path: child.display().into(),
                                     target,

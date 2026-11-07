@@ -1,0 +1,42 @@
+{
+  "change": "project-places",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "project-places: bounded local discovery, strict schema, cache and setting",
+      "library": "implemented provider foundations: VfsProvider strict methods, LocalProvider/platform fs_no_follow, Mounted routing and FakeVfs links/counters; planned core project_places parser and workspace discovery/cache",
+      "runtimeOwner": "planned: Workspace successful navigation, tab switch, restore, settings update and poll lifecycle; helm-cli project-places list/check",
+      "writes": "planned: session-only bounded cache and per-pane ProjectPlaces observation; no project-file writes",
+      "reads": "nearest local .helm/places.toml through strict metadata_no_follow (no ordinary target-kind enrichment) and bounded regular-file read",
+      "uiConsumer": "planned: Query::ProjectPlaces, Event::ProjectPlacesChanged; desktop and TUI favorites pickers",
+      "evidence": "Executed task 2.1/2.2 native and Fake regressions, capability-policy RED/GREEN, scoped Clippy/group checks and independent group review/recheck passed. PENDING: task 3.1/3.2 validation, task 4.1-4.4 worker/cache/settings counters; design/workspace-refresh/evidence/project-places/"
+    },
+    {
+      "capability": "folder-navigation: project search, dedupe, provenance and guarded activation",
+      "library": "crates/helm-core/src/workspace/folders.rs and folder_navigation.rs (extensions planned)",
+      "runtimeOwner": "Workspace::folder_search, Workspace::resolve_folder_destination and Workspace::begin_folder_open (project integration planned)",
+      "writes": "planned: merged bounded search rows, pick-only provenance, destination pane listings and personal favorite transactions",
+      "reads": "captured pane/tab context, project cache, typed logical targets and bounded non-following activation probes",
+      "uiConsumer": "desktop Favorites picker and quick menu; helm-tui picker; helm-cli workspace",
+      "evidence": "PENDING: task 5.1-5.4 query/activation/store regressions and task 6.3 executable workspace listing/store loop"
+    },
+    {
+      "capability": "frontend-api, command-registry and helm-cli-ls: shared typed project contracts",
+      "library": "crates/helm-api/src; crates/helm-core/src/dispatch.rs and command/catalog.rs (additions planned)",
+      "runtimeOwner": "handle_query and handle_command_with_keymap; helm-cli project-places and workspace script parsers (additions planned)",
+      "writes": "planned: bounded typed query results, status invalidations and command outcomes",
+      "reads": "live workspace project observations and frozen v1 project schema",
+      "uiConsumer": "generated desktop TypeScript, desktop gateway, TUI exhaustive matches and CLI JSON/text output",
+      "evidence": "PENDING: task 1.3/6.1 schema and catalog snapshots, NoWorkspace regression, task 6.2/6.3 CLI fixtures"
+    },
+    {
+      "capability": "desktop-overlays, desktop-config-ui and helm-tui: project presentation and user actions",
+      "library": "desktop overlays/{HotlistOverlay.tsx,folderPicker.ts,hotlist.ts,FavoritesQuickMenu.tsx,projectPlaces.tsx}; settings and apps/helm-tui/src/favorites.rs extensions still planned",
+      "runtimeOwner": "main.tsx mounts HotlistOverlay/FavoritesQuickMenu; FolderPickerController and FolderQuickMenuController dispatch opaque identities/captured context through gateway; events.ts::onProjectPlacesChanged refreshes mounted picker. Config UI and TUI integration pending",
+      "writes": "frontend action/selection/diagnostic state and shared Execute requests; persistent setting/personal store and actual listing outcomes still pending backend/native proof",
+      "reads": "cached typed folder/project observations and shared status events",
+      "uiConsumer": "desktop Project section, quick menu, diagnostic disclosure and toggle; terminal Project section and diagnostic view",
+      "evidence": "Executed task 7.1/7.2/7.4 TDD receipts in .forge/sessions/20261107T092414Z-project-places-f87ea6/tasks; strict tsc and scoped DOM regressions passed, including KF4/KF5 correction proofs. PENDING: backend runtime integration, task 7.3 settings, task 7.5 native Windows/theme/size acceptance and task 8.1/8.2 cell/PTY domain assertions"
+    }
+  ]
+}

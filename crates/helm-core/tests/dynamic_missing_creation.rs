@@ -1081,7 +1081,11 @@ impl VfsProvider for Timestamped {
         ProviderKind::Local
     }
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.0.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.0.capabilities()
+        }
     }
     fn metadata(&self, p: &VPath) -> Result<helm_vfs::Metadata, helm_vfs::VfsError> {
         self.0.metadata(p)
@@ -1466,6 +1470,8 @@ impl VfsProvider for Weak {
     }
     fn capabilities(&self) -> helm_vfs::Capabilities {
         let mut c = self.0.capabilities();
+        c.metadata_no_follow = false;
+        c.read_bounded_no_follow = false;
         c.strong_mutation_proof = false;
         c
     }

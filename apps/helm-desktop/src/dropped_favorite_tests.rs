@@ -24,7 +24,11 @@ impl VfsProvider for BlockingNative {
         ProviderKind::Local
     }
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(&self, p: &VPath, o: ListOptions) -> Result<ListingStream, VfsError> {
         self.inner.list(p, o)

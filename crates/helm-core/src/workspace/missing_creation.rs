@@ -508,6 +508,7 @@ impl Workspace {
                 let record = records[index].clone();
                 let a = FolderOpenArgs {
                     destination: FolderResolveArgs {
+                        project: None,
                         favorite_id: Some(record.id.clone()),
                         source: FolderSearchSource::Favorites,
                         target: None,

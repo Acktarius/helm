@@ -102,6 +102,7 @@ fn open_args(ws: &Workspace, intent: &str, mode: FolderOpenMode, target: &str) -
         generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: Some(favorite_local_target(&path(target))),

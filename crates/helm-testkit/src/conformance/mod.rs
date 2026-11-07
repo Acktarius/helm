@@ -63,7 +63,9 @@ use cases::{Verdict, CASES};
 pub enum Capability {
     List,
     Metadata,
+    MetadataNoFollow,
     Read,
+    ReadBoundedNoFollow,
     Write,
     Mkdir,
     Delete,
@@ -81,7 +83,9 @@ impl Capability {
         match self {
             Self::List => "list",
             Self::Metadata => "metadata",
+            Self::MetadataNoFollow => "metadata_no_follow",
             Self::Read => "read",
+            Self::ReadBoundedNoFollow => "read_bounded_no_follow",
             Self::Write => "write",
             Self::Mkdir => "mkdir",
             Self::Delete => "delete",
@@ -99,7 +103,9 @@ impl Capability {
         match self {
             Self::List => caps.list,
             Self::Metadata => caps.metadata,
+            Self::MetadataNoFollow => caps.metadata_no_follow,
             Self::Read => caps.read,
+            Self::ReadBoundedNoFollow => caps.read_bounded_no_follow,
             Self::Write => caps.write,
             Self::Mkdir => caps.mkdir,
             Self::Delete => caps.delete,
@@ -119,7 +125,9 @@ impl Capability {
     pub const ALL: &'static [Self] = &[
         Self::List,
         Self::Metadata,
+        Self::MetadataNoFollow,
         Self::Read,
+        Self::ReadBoundedNoFollow,
         Self::Write,
         Self::Mkdir,
         Self::Delete,

@@ -139,7 +139,11 @@ impl VfsProvider for NativeMapping {
     }
 
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
 
     fn project_os_path(&self, path: &VPath) -> helm_vfs::Result<PathBuf> {

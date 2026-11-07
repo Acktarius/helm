@@ -352,6 +352,22 @@ let vfs = FakeVfs::builder()
     .build();
 ```
 
+Project places tests can declare metadata-only links with
+`symlink("/project/.helm", Some(TargetKind::Dir))` or the lossless-name
+`symlink_named(parent, name, target_kind)` counterpart. `None` means a broken
+or unknown target. TOML fixtures use `kind = "symlink"` with optional
+`target_kind = "dir"` or `"file"` and `hidden`. These nodes have no target path
+or content: ordinary metadata and listing expose the declared hint, strict
+`metadata_no_follow` reports `Symlink { target: None }`, and reads refuse the link.
+
+`read_bounded_no_follow(path, limit)` returns at most `limit + 1` configured
+bytes, including for files that declare a huge size without storing content.
+Both strict operations support the existing fault rules, stepped clock and
+hang gates. `call_count(OpKind::MetadataNoFollow)` and
+`call_count(OpKind::ReadBoundedNoFollow)` count attempts independently of ordinary
+`Metadata`, `Read` and `List`, including failures and calls still held in a hang
+gate. Snapshot these totals before a cached query to prove it performed no I/O.
+
 ### Deterministic watch tests
 
 Pair a scripted watch stream with a stepped clock and debounce becomes exact

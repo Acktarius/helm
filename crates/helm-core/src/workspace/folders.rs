@@ -134,6 +134,7 @@ impl Candidate {
             favorite_order: None,
             suggestion_rank: None,
             row: FolderSearchRow {
+                project: None,
                 dynamic: None,
                 alias_token: None,
                 bindings: Vec::new(),
@@ -245,6 +246,8 @@ impl Workspace {
                     displayed.insert(target.clone());
                     let entry = self.cached_favorite_row(record, target, None);
                     rows.push(FolderQuickMenuRow {
+                        project: None,
+                        group: None,
                         dynamic: entry.dynamic,
                         availability: self.cached_folder_availability(&entry.target),
                         bindings: bindings.get(entry.id.as_str()).cloned().unwrap_or_default(),
@@ -282,6 +285,8 @@ impl Workspace {
                 .filter(|target| recent_seen.insert((*target).clone()))
                 .take(5)
                 .map(|target| FolderQuickMenuRow {
+                    project: None,
+                    group: None,
                     dynamic: None,
                     id: target_id("recent", target),
                     name: folder_label(target),
@@ -325,6 +330,8 @@ impl Workspace {
                 }
                 let availability = self.cached_folder_availability(&target);
                 rows.push(FolderQuickMenuRow {
+                    project: None,
+                    group: None,
                     dynamic: None,
                     id: target_id("recent", &target),
                     name: folder_label(&target),
@@ -344,6 +351,7 @@ impl Workspace {
         let favorites_total = seen.len() as u64;
         let favorites_shown = displayed.len() as u64;
         Ok(helm_api::FolderQuickMenu {
+            project: None,
             store_revision: self.hotlist.revision(),
             store,
             bindings: self.folder_picker_bindings().clone(),
@@ -489,6 +497,11 @@ impl Workspace {
         query: FolderSearchArgs,
         result_id: Option<&str>,
     ) -> Result<(FolderSearchWindow, Option<FolderSearchRow>)> {
+        if query.source == FolderSearchSource::Project || query.context.is_some() {
+            return Err(crate::CoreError::CommandNotWired(
+                "project_places.search".into(),
+            ));
+        }
         if query.text.starts_with('@') {
             let entry = self.folder_entry_observation(&query.text, query.alias_len)?;
             let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -506,6 +519,7 @@ impl Workspace {
             }
             return Ok((
                 FolderSearchWindow {
+                    project: None,
                     entry: Some(entry),
                     mode: query.mode,
                     generation: query.generation,
@@ -868,6 +882,7 @@ impl Workspace {
             .collect();
         Ok((
             FolderSearchWindow {
+                project: None,
                 entry: Some(self.folder_entry_observation(&query.text, query.alias_len)?),
                 pairs,
                 pairs_total,

@@ -605,6 +605,7 @@ fn quick_access_6_1_core_rows_hidden_slot_and_frozen_observation() {
         .flat_map(|section| match section {
             helm_api::FolderQuickMenuSection::Ungrouped { rows }
             | helm_api::FolderQuickMenuSection::Group { rows, .. }
+            | helm_api::FolderQuickMenuSection::Project { rows, .. }
             | helm_api::FolderQuickMenuSection::Recent { rows }
             | helm_api::FolderQuickMenuSection::Suggested { rows } => rows,
         })
@@ -1505,7 +1506,11 @@ impl CallCounter {
 
 impl VfsProvider for CallCounter {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.inner.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
 
     fn kind(&self) -> ProviderKind {
@@ -1593,6 +1598,7 @@ fn favorites_6_6_source_filters_follow_saved_order_not_a_terminal_sort() {
     let core_ids = core_row_ids(
         &app,
         FolderSearchArgs {
+            context: None,
             alias_len: 20,
             text: String::new(),
             source: FolderSearchSource::Recent,

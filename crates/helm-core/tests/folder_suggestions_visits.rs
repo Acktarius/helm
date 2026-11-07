@@ -100,7 +100,11 @@ impl VfsProvider for CountingVfs {
         self.inner.kind()
     }
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -599,6 +603,7 @@ fn visit_ignores_failed_cancelled_pick_only_and_restore() {
         generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: Some(favorite_local_target(&path("/destination"))),
@@ -620,6 +625,7 @@ fn visit_ignores_failed_cancelled_pick_only_and_restore() {
 
     let resolved = ws
         .resolve_folder_destination(FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: None,

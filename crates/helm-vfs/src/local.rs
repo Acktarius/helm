@@ -1994,7 +1994,9 @@ impl VfsProvider for LocalProvider {
         Capabilities {
             list: true,
             metadata: true,
+            metadata_no_follow: cfg!(any(unix, windows)),
             read: true,
+            read_bounded_no_follow: cfg!(any(unix, windows)),
             write: true,
             mkdir: true,
             delete: true,
@@ -2068,6 +2070,61 @@ impl VfsProvider for LocalProvider {
             size: meta.len(),
             mtime: mtime_secs(&meta),
         })
+    }
+
+    fn metadata_no_follow(&self, path: &VPath) -> Result<Metadata> {
+        let real = self.resolve(path)?;
+        let (meta, link) = helm_platform::fs_no_follow::metadata(&real)
+            .map_err(|error| map_io_error(&error, path))?;
+        let file_type = if link {
+            FileType::Symlink { target: None }
+        } else if meta.is_dir() {
+            FileType::Dir
+        } else {
+            FileType::File
+        };
+        let name = path
+            .segments()
+            .last()
+            .map_or(OsStr::new(""), |name| name.as_os_str());
+        Ok(Metadata {
+            object_identity: local_object_identity(&meta),
+            file_type,
+            is_hidden: is_hidden(name, &meta),
+            size: meta.len(),
+            mtime: mtime_secs(&meta),
+        })
+    }
+
+    fn read_bounded_no_follow(&self, path: &VPath, limit: usize) -> Result<Vec<u8>> {
+        use helm_platform::fs_no_follow::OpenError;
+        use std::io::Read;
+
+        let maximum = limit
+            .checked_add(1)
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or_else(|| VfsError::InvalidInput {
+                message: "bounded read limit must leave room for one extra byte".into(),
+            })?;
+        let real = self.resolve(path)?;
+        let file =
+            helm_platform::fs_no_follow::open_regular_file(&real).map_err(|error| match error {
+                OpenError::Link => VfsError::LinkRefused {
+                    path: path.display(),
+                },
+                OpenError::Directory => VfsError::IsADirectory {
+                    path: path.display(),
+                },
+                OpenError::SpecialFile => VfsError::NotRegularFile {
+                    path: path.display(),
+                },
+                OpenError::Io(error) => map_io_error(&error, path),
+            })?;
+        let mut bytes = Vec::new();
+        std::io::Read::take(file, maximum)
+            .read_to_end(&mut bytes)
+            .map_err(|error| map_io_error(&error, path))?;
+        Ok(bytes)
     }
 
     fn read(&self, path: &VPath) -> Result<ReadHandle> {
@@ -2950,6 +3007,11 @@ fn map_io_error(err: &io::Error, path: &VPath) -> VfsError {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FOLLOWING_TARGET_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Classify a node's [`FileType`] from its (non-following) metadata. For
 /// symlinks, resolves the target kind via a separate `fs::metadata` call
 /// (which follows the link) — a missing/unresolvable target yields `None`
@@ -2967,6 +3029,8 @@ fn map_io_error(err: &io::Error, path: &VPath) -> VfsError {
 /// common non-symlink entry.
 fn classify_file_type(real: impl FnOnce() -> PathBuf, meta: &fs::Metadata) -> FileType {
     if meta.file_type().is_symlink() {
+        #[cfg(test)]
+        FOLLOWING_TARGET_LOOKUPS.with(|calls| calls.set(calls.get() + 1));
         let target = fs::metadata(real()).ok().map(|target_meta| {
             if target_meta.is_dir() {
                 TargetKind::Dir
@@ -3098,6 +3162,40 @@ mod tests {
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).expect("valid test path")
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn project_places_strict_metadata_never_looks_up_the_link_target() {
+        let root = tempfile::tempdir().expect("owned strict metadata fixture");
+        let target = root.path().join("target");
+        fs::write(&target, b"private target bytes").expect("target file");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, root.path().join("link")).expect("native symlink");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&target, root.path().join("link"))
+            .expect("native symlink; no privilege skip");
+        let local = LocalProvider::new(root.path().to_owned());
+        FOLLOWING_TARGET_LOOKUPS.with(|calls| calls.set(0));
+        assert_eq!(
+            local
+                .metadata(&vp("/link"))
+                .expect("ordinary metadata")
+                .file_type,
+            FileType::Symlink {
+                target: Some(TargetKind::File)
+            },
+        );
+        assert_eq!(FOLLOWING_TARGET_LOOKUPS.with(std::cell::Cell::get), 1);
+        FOLLOWING_TARGET_LOOKUPS.with(|calls| calls.set(0));
+        assert_eq!(
+            local
+                .metadata_no_follow(&vp("/link"))
+                .expect("strict metadata")
+                .file_type,
+            FileType::Symlink { target: None },
+        );
+        assert_eq!(FOLLOWING_TARGET_LOOKUPS.with(std::cell::Cell::get), 0);
     }
 
     /// Exercise the provider only through the `VfsProvider` trait object —

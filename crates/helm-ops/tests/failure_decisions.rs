@@ -83,6 +83,8 @@ impl VfsProvider for TransientRead {
     }
     fn capabilities(&self) -> helm_vfs::Capabilities {
         let mut caps = self.inner.capabilities();
+        caps.metadata_no_follow = false;
+        caps.read_bounded_no_follow = false;
         caps.atomic_publish = self.atomic_publish.load(Ordering::SeqCst);
         caps
     }

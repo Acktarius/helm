@@ -315,6 +315,15 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.undo_open"), "Undo Open", Category::Hotlist, None)
             .with_description("Close the tabs the last favorite pair or group opened in both panes and return to the previous tabs."),
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.refresh"), "Refresh Favorites", Category::Hotlist, None),
+        CommandMeta::new::<NoArgs>(CommandId::new("hotlist.project_reload"), "Reload Project Places", Category::Hotlist, None)
+            .with_description("Reload project places for both panes, bypassing the cache (favorites, bookmarks, hotlist).")
+            .with_unavailable_reason("Project places runtime is not wired"),
+        CommandMeta::new::<helm_api::ProjectPlacesShowFileArgs>(CommandId::new("hotlist.project_show_file"), "Show Project Places File", Category::Hotlist, None)
+            .with_description("Show the captured pane's project places file, including invalid files (favorites, bookmarks, hotlist).")
+            .with_unavailable_reason("Project places runtime is not wired"),
+        CommandMeta::new::<helm_api::ProjectPlaceAddFavoriteArgs>(CommandId::new("hotlist.project_add_favorite"), "Add Project Place to Favorites", Category::Hotlist, None)
+            .with_description("Save a stable project places identity to personal favorites (bookmarks, hotlist).")
+            .with_unavailable_reason("Project places runtime is not wired"),
         CommandMeta::new::<helm_api::HotlistCreateMissingFolderArgs>(CommandId::new("hotlist.create_missing_folder"), "Create Missing Dynamic Favorite Folder", Category::Hotlist, None)
             .with_description("Create a missing dynamic template date folder after explicit confirmation. Remote targets, missing base folders, newest-child results and more than eight missing segments cannot be created.")
             .with_unavailable_reason("No retained creatable missing dynamic folder"),

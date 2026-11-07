@@ -109,6 +109,7 @@ fn fixture() -> Fixture {
     });
     let resolved = ws
         .resolve_folder_destination(FolderResolveArgs {
+            project: None,
             dynamic_resolution: Some(reference.clone()),
             favorite_id: None,
             target: None,

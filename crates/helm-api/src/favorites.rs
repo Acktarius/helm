@@ -712,6 +712,7 @@ pub enum FolderSearchSource {
     // style it render the row as an ordinary non-favorite folder. A doc
     // comment would split this variant out of the string enum in the schema.
     Suggested,
+    Project,
 }
 
 /// Folder navigation or direct-match-only transfer destination suggestions.
@@ -802,6 +803,9 @@ pub struct FolderExistingTab {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchRow {
+    /// Shared-project badge and provenance can coexist with every saved/recent field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ProjectPlaceProvenance>,
     /// Saved template and class only; opening or highlighting does not resolve it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic: Option<crate::DynamicTargetObservation>,
@@ -897,6 +901,9 @@ pub enum FolderAvailability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct FolderSearchArgs {
+    /// Exact invoking pane/tab route; absent retains the active-pane legacy behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<CapturedFolderPane>,
     #[serde(
         default = "default_alias_len",
         skip_serializing_if = "is_default_alias_len"
@@ -915,6 +922,7 @@ pub struct FolderSearchArgs {
 impl Default for FolderSearchArgs {
     fn default() -> Self {
         Self {
+            context: None,
             alias_len: default_alias_len(),
             mode: FolderSearchMode::Browse,
             generation: 0,
@@ -959,10 +967,12 @@ pub enum FavoriteStoreState {
 /// Bounded navigation menu observed for a captured pane and tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderQuickMenu {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ProjectPlacesState>,
     pub store_revision: String,
     pub store: FavoriteStoreState,
     pub bindings: FolderPickerBindings,
-    #[schemars(length(max = 14))]
+    #[schemars(length(max = 15))]
     pub sections: Vec<FolderQuickMenuSection>,
     #[schemars(length(max = 9))]
     pub quick_keys: Vec<FavoriteQuickKey>,
@@ -975,6 +985,15 @@ pub struct FolderQuickMenu {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FolderQuickMenuSection {
+    Project {
+        /// The logical root folder's name, never a name supplied by the file.
+        name: String,
+        #[schemars(length(max = 12))]
+        rows: Vec<FolderQuickMenuRow>,
+        /// Eligible deduplicated section rows before the cap.
+        total: u64,
+        omitted: u64,
+    },
     Ungrouped {
         #[schemars(length(max = 12))]
         rows: Vec<FolderQuickMenuRow>,
@@ -998,6 +1017,11 @@ pub enum FolderQuickMenuSection {
 /// Favorite rows activate by current cached ID; recent rows use their target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderQuickMenuRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ProjectPlaceProvenance>,
+    /// Project-defined display group; personal groups already have sections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic: Option<crate::DynamicTargetObservation>,
     pub id: String,
@@ -1073,6 +1097,9 @@ impl Default for FolderPickerBindings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchWindow {
+    /// Cache-only status for the invoking pane; entries remain in the paged rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ProjectPlacesState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<FolderEntryObservation>,
     #[serde(default)]
@@ -1147,6 +1174,8 @@ pub struct FavoriteMutationResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct ResolvedFolderDestination {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ProjectPlaceProvenance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<ResolvedAliasPath>,
     pub target: FavoriteTarget,
@@ -1469,6 +1498,11 @@ pub struct PlaceAvailability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FolderResolveArgs {
+    /// Pure project activation resolves this stable identity in the captured
+    /// pane's current project, rather than trusting a supplied absolute target.
+    /// Favorite-owned merged rows keep `favorite_id` and omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ProjectPlaceIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic_resolution: Option<Box<crate::DynamicResolutionRef>>,
 

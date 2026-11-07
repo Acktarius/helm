@@ -497,7 +497,11 @@ impl helm_vfs::WriteSink for NeverPublishes {
 
 impl VfsProvider for RefusesToPublish {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.0.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.0.capabilities()
+        }
     }
     fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
         self.0.metadata(path)
