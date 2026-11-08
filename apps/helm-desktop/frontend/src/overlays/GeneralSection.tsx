@@ -36,15 +36,22 @@ import {
   createConfirmDeleteController,
   createConfirmTrashController,
   createFnBarHiddenController,
+  createProjectPlacesController,
   createRecordRecentFoldersController,
   createShowHiddenController,
   createSortDirectionController,
   createSortKeyController,
-  loadGeneralSettings,
+  generalSettingsFrom,
+  projectPlacesFrom,
   SORT_DIRECTION_OPTIONS,
   SORT_KEY_OPTIONS,
 } from "./general";
-import { clampChoiceIndex, segmentedKeyAction, type SettingChoiceController } from "./setting-controls";
+import {
+  clampChoiceIndex,
+  loadSettingsSnapshot,
+  segmentedKeyAction,
+  type SettingChoiceController,
+} from "./setting-controls";
 
 /** Shared keyboard handler for an `appearance-segmented` radiogroup — same
  *  highlight-is-select arrows `AppearanceSection.tsx`'s pickers use, driven
@@ -72,6 +79,7 @@ export function GeneralSection() {
   const [confirmTrash, setConfirmTrash] = createSignal(true);
   const [fnBarHidden, setFnBarHidden] = createSignal(false);
   const [recordRecentFolders, setRecordRecentFolders] = createSignal(true);
+  const [projectPlaces, setProjectPlaces] = createSignal(true);
   const [sortKeyHighlight, setSortKeyHighlight] = createSignal(0);
   const [sortDirectionHighlight, setSortDirectionHighlight] = createSignal(0);
   const [error, setError] = createSignal<string | null>(null);
@@ -89,6 +97,7 @@ export function GeneralSection() {
   });
   const fnBar = createFnBarHiddenController({ onValueChange: setFnBarHidden, onError: setError });
   const recentFolders = createRecordRecentFoldersController({ onValueChange: setRecordRecentFolders, onError: setError });
+  const places = createProjectPlacesController({ onValueChange: setProjectPlaces, onError: setError });
   const sortKey = createSortKeyController({
     onHighlightChange: setSortKeyHighlight,
     onApplied: () => {},
@@ -101,13 +110,15 @@ export function GeneralSection() {
   });
 
   onMount(() => {
-    loadGeneralSettings()
-      .then((settings) => {
+    loadSettingsSnapshot()
+      .then((snapshot) => {
+        const settings = generalSettingsFrom(snapshot);
         hidden.initialize(settings.showHidden);
         confirm.initialize(settings.confirmPermanentDelete);
         confirmTrashCtrl.initialize(settings.confirmTrash);
         fnBar.initialize(settings.fnBarHidden);
         recentFolders.initialize(settings.recordRecentFolders);
+        places.initialize(projectPlacesFrom(snapshot));
         sortKey.initialize(settings.sortKey);
         sortDirection.initialize(settings.sortDirection);
         setLoaded(true);
@@ -232,6 +243,26 @@ export function GeneralSection() {
 
         <div class="appearance-group__head">
           <p class="appearance-group__label">Navigation</p>
+        </div>
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <label class="appearance-choice__label" for="general-project-places">
+              Project places
+            </label>
+            <p class="appearance-choice__help" id="general-project-places-help">
+              Project places are read from .helm/places.toml in local folders and only navigate.
+            </p>
+          </div>
+          <input
+            id="general-project-places"
+            class="settings-switch"
+            type="checkbox"
+            checked={projectPlaces()}
+            data-testid="general-project-places"
+            data-setting-id="general.project-places"
+            aria-describedby="general-project-places-help"
+            onChange={(event) => void places.set(event.currentTarget.checked)}
+          />
         </div>
         <div class="appearance-choice settings-row">
           <div class="appearance-choice__copy">

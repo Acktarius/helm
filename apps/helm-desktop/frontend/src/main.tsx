@@ -127,7 +127,7 @@ import {
 } from "./overlays/diagnostics";
 import { createPropertiesRouter } from "./overlays/propertiesRoute";
 import { showSystemProperties } from "./overlays/systemProperties";
-import { routeExecutedShellOverlay } from "./overlays/routing";
+import { hotlistPickerSource, routeExecutedShellOverlay } from "./overlays/routing";
 import { createShellCommandActivator } from "./shellCommandRoute";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
@@ -1005,6 +1005,7 @@ function App(props: AppProps) {
   const [hotlistFeedback, setHotlistFeedback] = createSignal<FavoriteMutationResult>();
   const [hotlistAdd, setHotlistAdd] = createSignal(false);
   const [hotlistMode, setHotlistMode] = createSignal<FolderOpenMode>();
+  const [hotlistSource, setHotlistSource] = createSignal<"all" | "project">("all");
   const [favoritesQuickMenu, setFavoritesQuickMenu] = createSignal<{
     capture: Promise<FolderOpenContext>; origin: HTMLElement; anchor: () => DOMRect | undefined; initialFocus: "first" | "last";
   }>();
@@ -4151,6 +4152,7 @@ function App(props: AppProps) {
       else if (target === "favorites-quick-menu") openFavoritesQuickMenu(undefined, "first", pane);
       else if (target === "hotlist") {
         setHotlistAdd(false);
+        setHotlistSource(hotlistPickerSource(id));
         setHotlistPane(pane);
         setHotlistCapture(() => pickerArgs?.context ? Promise.resolve(pickerArgs.context) : captureFolderContext(pane));
         setHotlistMode(pickerArgs?.mode);
@@ -4733,6 +4735,7 @@ function App(props: AppProps) {
             setHotlistCapture(() => Promise.resolve(captured));
             setHotlistManage(false);
             setHotlistAdd(true);
+            setHotlistSource("all");
             setHotlistOpen(true);
             return;
           }
@@ -5328,8 +5331,9 @@ function App(props: AppProps) {
         onRegistryChange={() => void refetchCommands()}
         capture={request().capture} origin={request().origin} anchor={request().anchor} initialFocus={request().initialFocus}
         onDismiss={() => setFavoritesQuickMenu(undefined)}
-        onMore={context => {
+        onMore={(context, source) => {
           setHotlistAdd(false); setHotlistManage(false); setHotlistMode(undefined); setHotlistFeedback(undefined);
+          setHotlistSource(source === "project" ? "project" : "all");
           setHotlistPane(context.source.pane); setHotlistCapture(() => Promise.resolve(context)); setHotlistOpen(true);
         }}
         onOpened={pane => { void Promise.resolve(refetch()).then(() => focusPaneRows(pane)); }}
@@ -5585,6 +5589,7 @@ function App(props: AppProps) {
           initialFeedback={hotlistFeedback()}
           initialAdd={hotlistAdd()}
           initialMode={hotlistMode()}
+          initialSource={hotlistSource()}
           onOpenQueue={job => queue.openPanel(job)}
           onLocations={(pane) => void driveMenuFor(pane).catch(error => setMessage(String(error)))}
           onSuggestionSettings={() => {

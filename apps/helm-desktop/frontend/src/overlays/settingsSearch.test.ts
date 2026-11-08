@@ -48,6 +48,7 @@ const CONTRACT_CONTROLS: readonly {
   { id: "tools.wrap-quick-view", section: "tools", label: "Quick View Wrap" },
   { id: "general.show-hidden", section: "general", label: "Show hidden entries in the panel" },
   { id: "general.record-recent-folders", section: "general", label: "Keep recent folders for this session" },
+  { id: "general.project-places", section: "general", label: "Project places" },
   { id: "general.folder-suggestions", section: "general", label: "Suggest frequently used folders" },
   { id: "general.suggest-network-folders", section: "general", label: "Include network folders" },
   { id: "general.suggest-removable-folders", section: "general", label: "Include removable drives" },

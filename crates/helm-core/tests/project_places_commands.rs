@@ -285,12 +285,18 @@ fn an_invalid_file_keeps_show_file_and_does_not_change_the_file() {
     }
     let before_writes = writes(&vfs);
     let context = workspace.capture_folder_pane(PaneSide::Left);
-    execute(
+    let receipt = execute(
         &mut workspace,
         SHOW,
         serde_json::to_value(ProjectPlacesShowFileArgs { context }).expect("args"),
     )
     .expect("show invalid file");
+    let Some(QueryResult::FolderOpen(receipt)) = receipt else {
+        panic!("show must return its navigation receipt");
+    };
+    workspace
+        .wait_folder_open(&receipt.intent, Duration::from_secs(5))
+        .expect("show arrival");
     wait_listed(&workspace, PaneSide::Left);
     workspace.apply_pending_session_rebinds();
     assert_eq!(

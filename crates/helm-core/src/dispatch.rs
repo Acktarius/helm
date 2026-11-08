@@ -409,6 +409,17 @@ fn handle_command_core(
                     .begin_favorite_open(args)
                     .map(|result| Some(QueryResult::FolderOpen(result)));
             }
+            if id == "hotlist.project_show_file" {
+                registry.validate_args(&id, &args)?;
+                let parsed =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id: id.clone(),
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .project_places_show_file(parsed)
+                    .map(|result| Some(QueryResult::FolderOpen(result)));
+            }
             if matches!(
                 id.as_str(),
                 "folders.resolve" | "folders.open" | "folders.complete" | "folders.cancel"

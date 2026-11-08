@@ -22,9 +22,9 @@ export const FOLDER_SOURCES: readonly { id: FolderSearchSource; label: string }[
 ];
 
 /** The Suggested filter exists only while core reports usable, non-empty suggestions. */
-export function folderSources(suggestions: boolean): readonly { id: FolderSearchSource; label: string }[] {
-  if (!suggestions) return FOLDER_SOURCES;
-  return [...FOLDER_SOURCES.slice(0, 2), { id: "suggested", label: "Suggested" }, ...FOLDER_SOURCES.slice(2)];
+export function folderSources(suggestions: boolean, project = false): readonly { id: FolderSearchSource; label: string }[] {
+  return [...FOLDER_SOURCES.slice(0, 2), ...(project ? [{ id: "project" as const, label: "Project" }] : []),
+    ...(suggestions ? [{ id: "suggested" as const, label: "Suggested" }] : []), ...FOLDER_SOURCES.slice(2)];
 }
 
 /** A learned row that is not a saved favorite (favorites never show as Suggested). */
@@ -59,7 +59,7 @@ export function folderDisplayPath(path: string): string {
 }
 
 export function folderRowSources(row: FolderSearchRow): string {
-  return [row.favorite_id ? "Favorite" : null, row.dynamic ? "Dynamic" : null, isSuggestion(row) ? "Suggested" : null, row.recent ? "Recent" : null,
+  return [row.favorite_id ? "Favorite" : null, row.project ? "Project" : null, row.dynamic ? "Dynamic" : null, isSuggestion(row) ? "Suggested" : null, row.recent ? "Recent" : null,
     ...row.existing_tabs.map(tab => `Open in ${tab.pane} tab`),
     row.availability.kind === "connection_required" ? "Connect on Open" : null,
     row.availability.kind === "repair" ? "Needs repair" : null,
@@ -77,6 +77,7 @@ export interface FolderPickerState {
   error: string | null;
   refusal: ApiError | null;
   progress: FolderOpenResult | null;
+  failedRowId?: string | null;
   creationPrompt?: MissingFolderHandoff;
   creationSubmitted?: boolean;
   creation?: MissingFolderCreationResult;
@@ -107,6 +108,7 @@ export class FolderPickerController {
     loading: false, opening: false, error: null, refusal: null, progress: null,
   };
   #read = 0;
+  #retainedSelectionId: string | null = null;
   #alive = true;
   #opening: AbortController | null = null;
   #openIntent: string | undefined;
@@ -145,31 +147,37 @@ export class FolderPickerController {
       ? previous.page?.revision : undefined;
     this.#change({ text, source, loading: true, error: null, refusal: null, groupFailure: null, aliasChanged: false, ...(changed ? { progress: null } : {}) });
     try {
-      const result = await query({ FolderSearch: { query: { text, source, offset, len: 50, alias_len: 20, generation: read, expected_revision: revision } } });
+      const result = await query({ FolderSearch: { query: { text, source, offset, len: 50, alias_len: 20, generation: read, expected_revision: revision, context: this.context.source } } });
       if (!this.#alive || read !== this.#read) return;
       if (!("FolderSearch" in result)) throw new Error("expected a FolderSearch result");
       const page = result.FolderSearch;
-      const oldId = this.#state.selectedId;
-      const retain = preserveSelection && oldId !== null;
-      // A removed selection stays removed across a preserving refresh, even when the
-      // source changes: Enter must not open a row the user never chose.
-      const keepMissing = preserveSelection && oldId === null && this.#state.selectionMissing;
+      const previousId = preserveSelection ? this.#state.selectedId ?? this.#retainedSelectionId : null;
       const ids = this.#ids(page);
-      const selectedId = keepMissing ? null : retain
-        ? (ids.includes(oldId) ? oldId : null)
-        : ids[0] ?? null;
-      this.#change({ page, selectedId, selectionMissing: keepMissing || (retain && selectedId === null), loading: false });
+      // A missing id stays unselected so Enter cannot open a different row.
+      // The same id is selected again when a later refresh brings it back.
+      const selectedId = previousId !== null ? (ids.includes(previousId) ? previousId : null) : ids[0] ?? null;
+      this.#retainedSelectionId = previousId !== null && selectedId === null ? previousId : null;
+      this.#change({ page, selectedId, selectionMissing: this.#retainedSelectionId !== null, loading: false });
     } catch (error) {
       if (read === this.#read) this.#change({ loading: false, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  async refresh(): Promise<void> { await this.search(this.#state.text, this.#state.source, 0, true); }
+  async refresh(selectedId?: string): Promise<void> {
+    // A durable mutation can explicitly hand selection to its returned owner.
+    // Retain that id if an intervening pending page does not contain it yet.
+    if (selectedId !== undefined) {
+      this.#retainedSelectionId = selectedId;
+      this.#change({ selectedId: null, selectionMissing: true });
+    }
+    await this.search(this.#state.text, this.#state.source, 0, true);
+  }
   select(id: string): void {
     if (this.#state.creationPrompt || this.#state.loading || this.#state.opening || !this.#ids().includes(id)) return;
+    this.#retainedSelectionId = null;
     this.#retry = null;
     this.#retireDetails();
-    this.#change({ selectedId: id, selectionMissing: false, error: null, refusal: null, progress: null, failedPair: null, groupFailure: null });
+    this.#change({ selectedId: id, selectionMissing: false, error: null, refusal: null, progress: null, failedPair: null, failedRowId: null, groupFailure: null });
     const row = this.selected(), pair = this.selectedPair();
     if (row?.dynamic?.class === "no_io") void this.preview();
     if (pair) for (const side of ["left", "right"] as const) if (pair[side].dynamic?.class === "no_io") void this.preview(side);
@@ -294,7 +302,7 @@ export class FolderPickerController {
     const row = this.selected();
     if (!destination && !row) return null;
     const defaultMode = row?.switch_tab && !destination ? "switch_tab" : "current";
-    const target = destination ?? (row!.favorite_id ? { favorite_id: row!.favorite_id } : { target: row!.target });
+    const target = destination ?? (row!.favorite_id ? { favorite_id: row!.favorite_id } : row!.project ? { project: row!.id } : { target: row!.target });
     const switchTab = existingTab ?? (alias ? alias.existing_tabs?.[0] : row?.switch_tab ?? row?.existing_tabs[0]);
     if ((mode ?? defaultMode) === "switch_tab" && alias && !switchTab) return null;
     const abort = new AbortController();
@@ -306,7 +314,7 @@ export class FolderPickerController {
     const intent = `favorite-open-${crypto.randomUUID()}`;
     this.#openIntent = intent;
     this.#retry = { mode: mode ?? defaultMode, destination: target, existingTab: switchTab, alias };
-    this.#change({ opening: true, error: null, refusal: null, progress: null });
+    this.#change({ opening: true, error: null, refusal: null, progress: null, failedRowId: null });
     try {
       const receipt = await openFolder({
         intent, context: this.context,
@@ -326,7 +334,7 @@ export class FolderPickerController {
         if (error?.kind === "missing_folder" && error.plan.creatable && target.favorite_id) this.#missing.set("folder", {
           plan: error.plan, args: { id: target.favorite_id, intent, capture: this.context, expected: error.plan.resolved.target, mode: mode ?? defaultMode },
         });
-        this.#change({ refusal: receipt.error ?? null, error: receipt.error?.reason ?? "Folder is missing" }); return null;
+        this.#change({ refusal: receipt.error ?? null, error: receipt.error?.reason ?? "Folder is missing", failedRowId: row?.id }); return null;
       }
       this.#openIntent = undefined;
       return this.#alive && !abort.signal.aborted ? receipt : null;
@@ -343,7 +351,7 @@ export class FolderPickerController {
           destination: destination?.target ? { target: current.resolution.target } : { path: current.resolution.text }, alias: current.resolution } : null;
       }
       if (!(error instanceof DOMException && error.name === "AbortError"))
-        this.#change({ error: stale ? aliasErrorText(stale) : error instanceof Error ? error.message : String(error), refusal: error instanceof CoreError ? error.api : null });
+        this.#change({ error: stale ? aliasErrorText(stale) : error instanceof Error ? error.message : String(error), refusal: error instanceof CoreError ? error.api : null, failedRowId: row?.id });
       return null;
     } finally {
       this.#opening = null;

@@ -1,7 +1,7 @@
 ## 1. Reconcile foundations and freeze contracts
 
 - [x] 1.1 Confirm `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (order 9) are completed and synced; reconcile their final folder query, source/filter enum, dedupe identity, activation modes, pick-only result, `navigation` settings section and picker/TUI components against design.md; record any drift in design.md before coding. Verify: a short reconciliation note in the change and `openspec validate project-places --strict` still passing.
-- [ ] 1.2 Add failing regressions first: a FakeVfs workspace inside a fixture project shows no project results, a `../` target is not rejected by any validator, and the local provider's `read` follows a final symlink. Verify: the new tests fail for the stated reason before any implementation.
+- [x] 1.2 Add failing regressions first: a FakeVfs workspace inside a fixture project shows no project results, a `../` target is not rejected by any validator, and the local provider's `read` follows a final symlink. Verify: the new tests fail for the stated reason before any implementation.
 - [x] 1.3 Freeze the `places.toml` v1 schema and limits, command IDs (`hotlist.project_reload`, `hotlist.project_show_file`, `hotlist.project_add_favorite`), `Query::ProjectPlaces`/`Event::ProjectPlacesChanged`, Project source/provenance and error kinds; confirm no new dependency per docs/tech-stack.md. Verify: catalog and API schema snapshots updated in one reviewed commit.
 - [x] 1.4 Inventory the CLI, native desktop and TUI PTY harness seams needed below (fixture projects, symlink/junction/FIFO creation per platform, provider call counters) and report any new-infrastructure need before building it. Verify: inventory recorded under `design/workspace-refresh/evidence/project-places/`.
 
@@ -39,9 +39,9 @@
 
 - [x] 7.1 Render the Project section in the Favorites picker: root-name header with root path details, rows with label/relative target/group/Project badge and accessible names, Project filter chip only for active/invalid projects, quiet pending line, invalid warning row with diagnostics disclosure and Show places file. Verify: frontend unit/component tests and `npm` type/lint checks.
 - [x] 7.2 Wire row actions (Open modes, Copy path, Add to favorites) and inline link-refused/missing/stale errors that keep the query; re-query on `ProjectPlacesChanged` without moving the selected identity. Verify: component tests for late status updates and error placement.
-- [ ] 7.3 Add the Config UI toggle for `navigation.project_places` beside the navigation settings with sidebar keywords project/places/.helm/favorites and failed-write handling. Verify: Config UI tests for immediate effect and restart persistence.
+- [x] 7.3 Add the Config UI toggle for `navigation.project_places` beside the navigation settings with sidebar keywords project/places/.helm/favorites and failed-write handling. Verify: Config UI tests for immediate effect and restart persistence.
 - [x] 7.4 If `favorites-quick-access` (F2) has shipped, add a separate Project section to its quick menu from the same query; otherwise record the hand-off in this change's evidence README. Verify: quick-menu component test or the recorded hand-off.
-- [ ] 7.5 Extend native acceptance with a fixture project: discovery after navigation, search, each Open mode, Add to favorites, invalid-file warning, link refusal and disabled setting, asserting listings, selection and favorites store; capture Daylight/Night at 1280×800 and 1024×768 for visual acceptance. Verify: native harness run recorded with platform coverage.
+- [x] 7.5 Extend native acceptance with a fixture project: discovery after navigation, search, each Open mode, Add to favorites, invalid-file warning, link refusal and disabled setting, asserting listings, selection and favorites store; capture Daylight/Night at 1280×800 and 1024×768 for visual acceptance. Verify: native harness run recorded with platform coverage.
 
 ## 8. TUI
 

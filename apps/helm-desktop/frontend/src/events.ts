@@ -12,13 +12,20 @@
  */
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-import type { Event as CoreEvent } from "./generated/api";
+import type { Event as CoreEvent, PaneSide } from "./generated/api";
 
 /** Must match `EVENT_CHANNEL` in `src/events.rs`. */
 const CHANNEL = "helm://listing";
 /** Singleton favorites-cache invalidation; data is recovered through typed queries. */
 export function onFavoritesInvalidated(onInvalidated: () => void): Promise<UnlistenFn> {
   return listen("helm://favorites", onInvalidated);
+}
+
+/** Pane-addressed invalidation only; mounted pickers recover through their captured query. */
+export function onProjectPlacesChanged(onInvalidated: (pane: PaneSide) => void): Promise<UnlistenFn> {
+  return listen<CoreEvent>(CHANNEL, message => {
+    if ("ProjectPlacesChanged" in message.payload) onInvalidated(message.payload.ProjectPlacesChanged.pane);
+  });
 }
 
 /**
@@ -111,6 +118,11 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     // generation, never data — consumers recover via `Query::RecoverySnapshot`
     // / `Query::RestoreSnapshot`, so a missed event costs latency only.
     handlers.onRecovery?.(event.RecoveryChanged.generation);
+    return;
+  }
+  if ("ProjectPlacesChanged" in event) {
+    // Mounted pickers subscribe through onProjectPlacesChanged; the shell's
+    // listing views have no project observation to refresh here.
     return;
   }
   event satisfies never;

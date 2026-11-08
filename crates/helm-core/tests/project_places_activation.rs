@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use helm_api::{
-    FolderOpenArgs, FolderOpenMode, FolderResolveArgs, FolderSearchArgs, FolderSearchSource,
-    FolderWorkStatus, PaneSide, ProjectPlaceIdentity, ProjectPlaceProvenance, ProjectPlacesStatus,
+    FavoriteRecord, FolderOpenArgs, FolderOpenMode, FolderResolveArgs, FolderSearchArgs,
+    FolderSearchSource, FolderWorkStatus, PaneSide, ProjectPlaceIdentity, ProjectPlaceProvenance,
+    ProjectPlacesStatus,
 };
-use helm_core::{favorite_local_target, CoreError, Workspace};
+use helm_core::{favorite_local_target, CoreError, FavoriteStore, Workspace};
 use helm_testkit::{FakeVfs, FaultRule, HangGate, OpKind};
 use helm_vfs::{MountTable, ProviderKind, TargetKind, VPath, VfsError, VfsProvider};
 
@@ -734,6 +735,70 @@ fn the_link_walk_lets_another_workspace_use_finish_during_metadata_no_follow() {
     let opened = settle(&mut workspace, "off-lock");
     assert_eq!(opened.status, FolderWorkStatus::Opened);
     assert_eq!(seen(&vfs, &format!("/work/helm/{target}")), 1);
+}
+
+#[test]
+fn a_favorite_chosen_from_the_project_filter_resolves_as_that_favorite() {
+    let vfs = local(
+        FakeVfs::builder()
+            .dir("/work")
+            .dir("/work/helm")
+            .dir("/work/helm/docs")
+            .dir("/other"),
+    );
+    let mut workspace = workspace_at(&vfs, "/work/helm", "/other");
+    let target = favorite_local_target(&path("/work/helm/docs"));
+    let _store = attach_favorite(
+        &mut workspace,
+        FavoriteRecord::folder(
+            "native-saved-docs",
+            "Personal documentation",
+            target.clone(),
+        ),
+    );
+    let context = workspace.capture_folder_context(Some(PaneSide::Left));
+    let resolved = workspace
+        .resolve_folder_destination(FolderResolveArgs {
+            project: None,
+            dynamic_resolution: None,
+            favorite_id: Some("native-saved-docs".into()),
+            target: None,
+            path: None,
+            source: FolderSearchSource::Project,
+            context: Some(context),
+            side: None,
+        })
+        .expect("a favorite opened from the Project filter is still that favorite");
+    assert!(resolved.project.is_none());
+    assert_eq!(resolved.target, target);
+    assert_eq!(resolved.source, FolderSearchSource::Project);
+}
+
+fn attach_favorite(workspace: &mut Workspace, record: FavoriteRecord) -> tempfile::TempDir {
+    #[derive(serde::Serialize)]
+    struct Document {
+        version: u32,
+        revision: u64,
+        favorite: Vec<FavoriteRecord>,
+        group: Vec<helm_api::FavoriteGroup>,
+    }
+    let dir = tempfile::tempdir().expect("favorites directory");
+    let store = FavoriteStore::at(dir.path().join("hotlist.toml"));
+    std::fs::write(
+        store.path(),
+        toml::to_string(&Document {
+            version: 2,
+            revision: 1,
+            favorite: vec![record],
+            group: Vec::new(),
+        })
+        .expect("favorites document"),
+    )
+    .expect("seed favorites");
+    workspace
+        .attach_hotlist_store(store)
+        .expect("attach favorites");
+    dir
 }
 
 struct ReleaseOnDrop(HangGate);

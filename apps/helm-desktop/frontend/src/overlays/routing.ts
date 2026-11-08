@@ -33,6 +33,7 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (id === "hotlist.quick_menu") return "favorites-quick-menu";
   if (requiresHotlistPicker(id)) return "hotlist";
   if (id === "hotlist.manage_open") return "hotlist";
+  if (id === "hotlist.project_add_favorite") return "hotlist";
   if (id === "panel.drive_menu") return "locations";
   if (id === "ui.settings_open") return "settings";
   if (id === "ui.help_open") return "help";
@@ -64,6 +65,16 @@ export function opensQuickMenuWithoutExecute(id: string, args: unknown = null): 
   return id === "hotlist.quick_menu" && args === null;
 }
 
+/** Palette and chrome have no place identity. The Project picker collects it. */
+export function opensProjectPickerWithoutExecute(id: string): boolean {
+  return id === "hotlist.project_add_favorite";
+}
+
+/** Saved-favorite commands open All. Add from the palette opens Project. */
+export function hotlistPickerSource(id: string): "all" | "project" {
+  return id === "hotlist.project_add_favorite" ? "project" : "all";
+}
+
 /** Apply the shared post-execute route; entry surfaces never open overlays directly. */
 export function routeExecutedShellOverlay(
   id: string,
@@ -79,5 +90,5 @@ export function routeExecutedShellOverlay(
  * open the picker instead (same as the chord `needsHotlist` path).
  */
 export function shouldExecuteFromPalette(id: string): boolean {
-  return !requiresHotlistPicker(id);
+  return !requiresHotlistPicker(id) && !opensProjectPickerWithoutExecute(id);
 }

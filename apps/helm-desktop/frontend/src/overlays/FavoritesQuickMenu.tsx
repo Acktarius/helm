@@ -1,13 +1,14 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
-import type { FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderQuickMenuRow, FolderQuickMenuSection, PaneSide } from "../generated/api";
+import type { FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderQuickMenuRow, FolderQuickMenuSection, FolderSearchSource, PaneSide } from "../generated/api";
 import { clampContextMenuPosition } from "../context-menu/contextMenuGeometry";
 import { chordFromEvent } from "../keys/chord";
-import { FolderQuickMenuController, type FolderQuickMenuState } from "./hotlist";
+import { FolderQuickMenuController, showProjectPlacesFile, type FolderQuickMenuState } from "./hotlist";
 import { AddNetworkLocationOverlay } from "./AddNetworkLocationOverlay";
 import { FavoritesManagerOverlay } from "./FavoritesManagerOverlay";
 import { loadFolderConnectionOptions } from "./folderConnectionOptions";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
+import { ProjectPlacesNotice } from "./projectPlaces";
 import "../styles/favorites.css";
 
 export interface FavoritesQuickMenuProps {
@@ -17,11 +18,11 @@ export interface FavoritesQuickMenuProps {
   anchor: () => Pick<DOMRect, "left" | "bottom"> | undefined;
   initialFocus: "first" | "last";
   onDismiss: (restoreFocus: boolean) => void;
-  onMore: (context: FolderOpenContext) => void;
+  onMore: (context: FolderOpenContext, source?: FolderSearchSource) => void;
   onOpened: (pane: PaneSide) => void;
 }
 function sectionName(section: FolderQuickMenuSection): string {
-  return section.kind === "group" ? section.name : section.kind === "ungrouped" ? "Favorites" : section.kind === "recent" ? "Recent" : "Suggested";
+  return section.kind === "project" ? "Project · " + section.name : section.kind === "group" ? section.name : section.kind === "ungrouped" ? "Favorites" : section.kind === "recent" ? "Recent" : "Suggested";
 }
 
 export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
@@ -30,9 +31,13 @@ export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
   const [reconnect, setReconnect] = createSignal<{ draft: NetworkLocationDraft; attempt: number }>();
   const [repair, setRepair] = createSignal<string>();
   const [actionError, setActionError] = createSignal<string>();
+  const [showingFile, setShowingFile] = createSignal(false);
   let menu!: HTMLDivElement, controller: FolderQuickMenuController | undefined;
+  let showFileAbort: AbortController | undefined;
   let alive = true, acquiredFocus = false;
-  const items = () => [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
+  const busy = () => state().opening || showingFile();
+  const items = () => [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')]
+    .filter(item => item.tagName === "SUMMARY" || !item.closest("details:not([open])"));
 
   function dismiss(restore: boolean) {
     const origin = props.origin;
@@ -58,17 +63,28 @@ export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
     }
   }
   async function activate(row: FolderQuickMenuRow, mode: FolderOpenMode = "current") {
+    if (showingFile()) return;
     opened(await controller?.activate(row, mode));
   }
-  async function retry() { opened(await controller?.retry()); }
+  async function retry() { if (!showingFile()) opened(await controller?.retry()); }
   async function connectionOptions() {
     const attempt = state().progress?.connection_attempt;
     if (attempt == null) return;
     try { const connection = await loadFolderConnectionOptions(attempt); if (alive) setReconnect(connection); }
     catch (error) { if (alive) setActionError(String(error)); }
   }
-  function more() {
-    if (controller && !state().opening) { dismiss(false); props.onMore(controller.context); }
+  function more(source?: FolderSearchSource) {
+    if (controller && !busy()) {
+      const context = controller.context; dismiss(false);
+      if (source) props.onMore(context, source); else props.onMore(context);
+    }
+  }
+  async function showProjectFile() {
+    if (!controller || busy()) return;
+    const context = controller.context, abort = new AbortController(); showFileAbort = abort; setShowingFile(true);
+    try { await showProjectPlacesFile(context.source, abort.signal); if (alive) { dismiss(false); props.onOpened(context.source.pane); } }
+    catch (error) { if (alive) setActionError(error instanceof Error ? error.message : String(error)); }
+    finally { showFileAbort = undefined; if (alive) setShowingFile(false); }
   }
   function tab(event: KeyboardEvent) {
     // Restore the native starting point; the browser owns Tab/Shift+Tab order.
@@ -79,6 +95,7 @@ export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
     if (event.key === "Tab") { tab(event); return; }
     event.preventDefault();
     if (event.key === "Escape") { event.preventDefault(); dismiss(true); return; }
+    if (showingFile()) return;
     if (event.isComposing) return;
     const controls = items(), index = controls.indexOf(document.activeElement as HTMLButtonElement);
     if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
@@ -97,9 +114,9 @@ export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
     const bareActivation = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && (event.key === "Enter" || event.key === " ");
     if (bareActivation || mode || chord === bindings?.open) {
       event.preventDefault();
-      if (event.repeat || state().opening) return;
+      if (event.repeat || busy()) return;
       const button = controls[index];
-      if (button?.dataset.more) more();
+      if (button?.dataset.more) more(button.dataset.more === "project" ? "project" : undefined);
       else {
         const row = state().model?.sections.flatMap(section => section.rows).find(row => row.id === button?.dataset.rowId);
         if (row) void activate(row, mode);
@@ -151,11 +168,12 @@ export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
       window.removeEventListener("resize", place); window.removeEventListener("scroll", scroll, true);
     });
   });
-  onCleanup(() => { alive = false; controller?.dispose(); });
-  return <><Portal><div ref={menu} id="favorites-quick-menu" class="favorites-quick-menu" role="menu" tabindex="-1" aria-label="Favorites" aria-busy={state().loading || state().opening}
+  onCleanup(() => { alive = false; controller?.dispose(); showFileAbort?.abort(); });
+  return <><Portal><div ref={menu} id="favorites-quick-menu" class="favorites-quick-menu" role="menu" tabindex="-1" aria-label="Favorites" aria-busy={state().loading || busy()}
     style={{ left: position().left + "px", top: position().top + "px" }} on:keydown={onKeyDown}>
     <Show when={state().loading}><p role="status">Loading favorites…</p></Show>
     <Show when={state().model}>{model => <>
+      <ProjectPlacesNotice project={model().project} menu disabled={busy()} onShowFile={() => void showProjectFile()} />
       <Show when={model().store.kind === "empty"}><button type="button" role="menuitem" disabled>No favorites yet</button></Show>
       <Show when={model().store.kind === "unavailable"}><button type="button" role="menuitem" disabled>{model().store.kind === "unavailable" ? (model().store as { diagnostic: string }).diagnostic : ""}</button></Show>
       <For each={model().sections}>{(section, index) => <>
@@ -163,15 +181,22 @@ export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
         <div role="group" aria-label={sectionName(section)}>
           <Show when={section.kind !== "ungrouped"}><div class="favorites-quick-menu__heading" aria-hidden="true">{sectionName(section)}</div></Show>
           <For each={section.rows}>{row => <button type="button" role="menuitem" tabindex="-1" data-row-id={row.id} data-label={row.name}
+            aria-label={row.project ? [row.name, "Project place", row.project.relative_target, row.group, row.favorite_id ? "Favorite" : null].filter(Boolean).join(", ") : undefined}
             aria-keyshortcuts={row.quick_key == null ? undefined : String(row.quick_key)} aria-current={controller?.isCurrent(row) ? "location" : undefined}
-            title={row.path} aria-description={row.path + (row.availability.kind === "repair" ? ". " + row.availability.reason : row.availability.kind === "connection_required" ? ". Connect on open" : "")}
+            title={row.path} aria-description={row.path + (row.project ? ". Project root " + row.project.project_root : "") + (row.availability.kind === "repair" ? ". " + row.availability.reason : row.availability.kind === "connection_required" ? ". Connect on open" : "")}
             onClick={() => void activate(row)}>
-            <span class="favorites-quick-menu__label">{row.name}</span><span class="favorites-quick-menu__path">{row.path}</span>
+            <span class="favorites-quick-menu__label">{row.name}</span><span class="favorites-quick-menu__path">{row.project ? row.project.relative_target + (row.group ? " · " + row.group : "") : row.path}</span>
+            <Show when={row.project}><span class="favorites-quick-menu__keys">Project</span></Show>
             <span class="favorites-quick-menu__keys">{row.quick_key ?? ""} {(row.bindings ?? []).join(" / ")}</span>
           </button>}</For>
+          <Show when={section.kind === "project" ? section : null}>{project => <>
+            <p class="favorites-quick-menu__path">{project().rows.length} of {project().total} project places</p>
+            <Show when={project().omitted > 0}><button type="button" role="menuitem" tabindex="-1" data-more="project" data-label="More project places" onClick={() => more("project")}>More project places… ({project().omitted} more)</button></Show>
+          </>}</Show>
         </div>
       </>}</For>
       <Show when={state().opening}><p role="status">Opening folder…</p></Show>
+      <Show when={showingFile()}><p role="status">Opening places file…</p></Show>
       <Show when={state().error || actionError()}><p role="alert">{actionError() ?? state().error}</p></Show>
       <Show when={state().progress?.connection_attempt != null}><button type="button" role="menuitem" tabindex="-1" data-label="Connection options" onClick={() => void connectionOptions()}>Connection options…</button></Show>
       <Show when={state().refusal && !state().opening}>
@@ -181,7 +206,7 @@ export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
         </Show>
       </Show>
       <div role="separator" />
-      <button type="button" role="menuitem" tabindex="-1" data-more="true" data-label="More" onClick={more}>More…{model().favorites_omitted ? ` (${model().favorites_omitted} more favorites)` : ""}</button>
+      <button type="button" role="menuitem" tabindex="-1" data-more="true" data-label="More" onClick={() => more()}>More…{model().favorites_omitted ? ` (${model().favorites_omitted} more favorites)` : ""}</button>
     </>}</Show>
     <Show when={!state().model && state().error}><p role="alert">{state().error}</p></Show>
   </div></Portal>

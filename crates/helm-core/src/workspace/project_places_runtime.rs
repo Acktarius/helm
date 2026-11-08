@@ -328,9 +328,18 @@ impl Workspace {
         let hook = self.project_places.watch_hook();
         for side in [PaneSide::Left, PaneSide::Right] {
             for tab in self.column(side).tabs() {
-                if let Ok(file) = tab.file() {
-                    file.session().on_project_places_watch(Arc::clone(&hook));
-                }
+                let Ok(file) = tab.file() else {
+                    continue;
+                };
+                // A drive mount watches the provider-relative path. Project
+                // cache keys keep the logical path, including the drive segment.
+                let logical = file.path().clone();
+                let relative = file.session().path().clone();
+                let hook = Arc::clone(&hook);
+                file.session()
+                    .on_project_places_watch(Arc::new(move |event| {
+                        hook(&rejoin_watch_path(&logical, &relative, event));
+                    }));
             }
         }
     }
@@ -373,10 +382,10 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn project_places_show_file(
+    pub(crate) fn project_places_show_file(
         &mut self,
         args: helm_api::ProjectPlacesShowFileArgs,
-    ) -> crate::error::Result<()> {
+    ) -> crate::error::Result<helm_api::FolderOpenResult> {
         self.refuse_project_pane(args.context.pane, true)?;
         let file = self
             .project_places_state(args.context.pane)
@@ -384,18 +393,41 @@ impl Workspace {
             .ok_or_else(no_project)?;
         let places = VPath::parse(file.as_str()).map_err(|_| no_project())?;
         let helm = parent_folder(&places).ok_or_else(no_project)?;
-        let index = self.captured_folder_index(&args.context)?;
-        self.navigate_tab(
-            args.context.pane,
-            index,
-            helm,
-            super::history::HistoryMode::Push,
-        )?;
-        if let Some(tab) = self.column_mut(args.context.pane).tab_mut(index) {
-            tab.file_mut()?
-                .set_pending_cursor(super::tab::PendingCursor::Name("places.toml".to_owned()));
+        self.captured_folder_index(&args.context)?;
+        // Preserve navigate_tab's typed local preflight refusal before accepting work.
+        let (provider, relative) = self.mounts.resolve(&helm)?;
+        if !provider.metadata(&relative)?.is_dir() {
+            return Err(helm_vfs::VfsError::NotADirectory {
+                path: relative.display(),
+            }
+            .into());
         }
-        Ok(())
+        let context = helm_api::FolderOpenContext {
+            other: self.capture_folder_pane(args.context.pane.other()),
+            source: args.context,
+        };
+        self.begin_folder_open_with_cursor(
+            helm_api::FolderOpenArgs {
+                expected: None,
+                generation: 0,
+                alias_expectation: None,
+                destination: helm_api::FolderResolveArgs {
+                    project: None,
+                    dynamic_resolution: None,
+                    favorite_id: None,
+                    target: Some(crate::favorite_local_target(&helm)),
+                    path: None,
+                    source: helm_api::FolderSearchSource::All,
+                    context: None,
+                    side: None,
+                },
+                context,
+                mode: helm_api::FolderOpenMode::Current,
+                existing_tab: None,
+                intent: crate::connections::generate_record_id(&Default::default()),
+            },
+            super::tab::PendingCursor::Name("places.toml".to_owned()),
+        )
     }
 
     pub(super) fn project_places_add_favorite(
@@ -809,6 +841,24 @@ fn invalidate_watch(shared: &Shared, path: &VPath) {
 
 fn uses_folder(folder: &VPath, ancestor: &VPath) -> bool {
     !ancestor.segments().is_empty() && folder.segments().starts_with(ancestor.segments())
+}
+
+/// Map a provider-relative watch path back onto the tab's logical path.
+///
+/// Identical paths stay unchanged. A drive mount's relative path is a suffix
+/// of the logical path, so the drive segment is restored before cache lookup.
+fn rejoin_watch_path(logical: &VPath, relative: &VPath, event: &VPath) -> VPath {
+    let logical_segments = logical.segments();
+    let relative_segments = relative.segments();
+    let suffix = logical_segments
+        .len()
+        .saturating_sub(relative_segments.len());
+    if logical_segments[suffix..] != *relative_segments {
+        return event.clone();
+    }
+    let mut segments = logical_segments[..suffix].to_vec();
+    segments.extend(event.segments().iter().cloned());
+    VPath::from_segments(segments)
 }
 
 fn needs_worker(state: &State) -> bool {

@@ -276,6 +276,67 @@ impl Workspace {
             }
             quick_keys.sort_by_key(|key| key.slot);
         }
+        let project_cache = self.project_places.search_cache(context.source.pane);
+        let project = matches!(
+            project_cache.state.status,
+            helm_api::ProjectPlacesStatus::Active
+                | helm_api::ProjectPlacesStatus::Invalid
+                | helm_api::ProjectPlacesStatus::Unavailable
+        )
+        .then(|| project_cache.state.clone());
+        if project_cache.state.status == helm_api::ProjectPlacesStatus::Active {
+            let name = project_cache
+                .places
+                .first()
+                .and_then(|place| {
+                    place
+                        .root
+                        .segments()
+                        .last()
+                        .map(|segment| segment.display())
+                })
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "Project".to_owned());
+            let eligible: Vec<_> = project_cache
+                .places
+                .iter()
+                .filter_map(|place| {
+                    let target = favorite_local_target(&place.destination);
+                    (!seen.contains(&target)).then_some((place, target))
+                })
+                .collect();
+            let total = eligible.len() as u64;
+            let rows: Vec<_> = eligible
+                .into_iter()
+                .take(12)
+                .map(|(place, target)| FolderQuickMenuRow {
+                    project: Some(helm_api::ProjectPlaceProvenance {
+                        project_root: helm_api::VPathRepr::new(place.root.display()),
+                        relative_target: place.relative_target.clone(),
+                    }),
+                    group: place.group.clone(),
+                    dynamic: None,
+                    availability: self.cached_folder_availability(&target),
+                    bindings: Vec::new(),
+                    favorite_id: None,
+                    id: project_result_id(&place.root, &place.relative_target),
+                    name: place.label.clone(),
+                    path: self.folder_target_display(&target).into(),
+                    target,
+                    source: FolderSearchSource::Project,
+                    quick_key: None,
+                })
+                .collect();
+            if !rows.is_empty() {
+                let shown = rows.len() as u64;
+                sections.push(FolderQuickMenuSection::Project {
+                    name,
+                    rows,
+                    total,
+                    omitted: total - shown,
+                });
+            }
+        }
         let visits = self.folder_state.visits();
         if visits.enabled {
             let mut recent_seen = displayed.clone();
@@ -354,7 +415,7 @@ impl Workspace {
         let favorites_total = seen.len() as u64;
         let favorites_shown = displayed.len() as u64;
         Ok(helm_api::FolderQuickMenu {
-            project: None,
+            project,
             store_revision: self.hotlist.revision(),
             store,
             bindings: self.folder_picker_bindings().clone(),

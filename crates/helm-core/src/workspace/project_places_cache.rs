@@ -10,7 +10,7 @@ use crate::project_discovery::{
     child, discovery_applies, excluded_root, parent_of, sample_folder, Probe, ProbeFingerprint,
     ProbeGate, ProjectDiscovery, SampleKind, WalkedFolder, PROJECT_DISCOVERY_MAX_FOLDERS,
 };
-use crate::{provider_identity, Location};
+use crate::Location;
 
 pub(super) const FOLDER_LIMIT: usize = 512;
 pub(super) const PARSED_LIMIT: usize = 16;
@@ -19,7 +19,6 @@ pub(super) const REVALIDATE_AFTER: Duration = Duration::from_secs(30);
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct FolderKey {
     kind: ProviderKind,
-    label: String,
     folder: VPath,
 }
 
@@ -81,7 +80,6 @@ pub(super) fn discover_cached(
     }
     let epoch = lock(cache).epoch();
     let gate = ProbeGate::new(allow);
-    let label = provider_identity(kind, folder, locations).label;
     let mut current = folder.clone();
     for _ in 0..PROJECT_DISCOVERY_MAX_FOLDERS {
         if !allow() {
@@ -92,7 +90,6 @@ pub(super) fn discover_cached(
         }
         let key = FolderKey {
             kind,
-            label: label.clone(),
             folder: current.clone(),
         };
         match take_record(cache, &key, now) {
@@ -359,7 +356,6 @@ pub(super) fn read_cached_project(
     if !discovery_applies(kind, folder, locations) {
         return None;
     }
-    let label = provider_identity(kind, folder, locations).label;
     let mut current = folder.clone();
     for _ in 0..PROJECT_DISCOVERY_MAX_FOLDERS {
         if excluded_root(&current) {
@@ -367,7 +363,6 @@ pub(super) fn read_cached_project(
         }
         let key = FolderKey {
             kind,
-            label: label.clone(),
             folder: current.clone(),
         };
         match cache.folders.get(&key).map(|record| &record.kind) {

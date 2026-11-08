@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use helm_api::{
-    FavoriteRecord, FolderSearchArgs, FolderSearchRow, FolderSearchSource, PaneSide,
-    ProjectPlaceProvenance, ProjectPlacesStatus, PROJECT_PLACES_MAX_ENTRIES,
+    FavoriteRecord, FolderQuickMenuSection, FolderSearchArgs, FolderSearchRow, FolderSearchSource,
+    PaneSide, ProjectPlaceProvenance, ProjectPlacesStatus, PROJECT_PLACES_MAX_ENTRIES,
 };
 use helm_core::{favorite_local_target, FavoriteStore, Workspace};
 use helm_testkit::{FakeVfs, FaultRule, OpKind, TestClock};
@@ -649,4 +649,103 @@ fn pending_query_adds_project_rows_later_without_changing_identities() {
             .map(|row| row.id.as_str())
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn quick_menu_keeps_a_bounded_project_section_out_of_saved_favorites() {
+    let root = "/work/quarkbox";
+    let mut places = vec![
+        place("Blueprints", None, "docs/guide"),
+        place("Guide", Some("Lattice"), "docs/readme"),
+    ];
+    for index in 0..12 {
+        places.push(place(
+            &format!("Extra {index}"),
+            None,
+            &format!("extra/{index}"),
+        ));
+    }
+    let vfs = local_with(
+        FakeVfs::builder()
+            .dir("/work")
+            .dir(root)
+            .dir("/work/quarkbox/docs")
+            .dir("/work/quarkbox/.helm")
+            .file_with_content("/work/quarkbox/.helm/places.toml", document(&places))
+            .dir("/other"),
+    );
+    let mut workspace = workspace_at(&vfs, "/work/quarkbox/docs", "/other");
+    let saved = favorite_local_target(&path("/work/quarkbox/docs/guide"));
+    let (_dir, store) = seed_favorites(vec![FavoriteRecord::folder(
+        "saved-guide",
+        "Saved guide",
+        saved.clone(),
+    )]);
+    workspace
+        .attach_hotlist_store(store)
+        .expect("attach favorites");
+    wait_terminal(&workspace);
+    let context = workspace.capture_folder_context(Some(PaneSide::Left));
+    let menu = workspace
+        .folder_quick_menu(context, &helm_core::default_keymap().expect("keymap"))
+        .expect("quick menu");
+    let FolderQuickMenuSection::Project {
+        name,
+        rows,
+        total,
+        omitted,
+    } = menu
+        .sections
+        .iter()
+        .find(|section| matches!(section, FolderQuickMenuSection::Project { .. }))
+        .expect("project section")
+    else {
+        unreachable!("project section");
+    };
+    assert_eq!(name, "quarkbox");
+    assert_eq!(rows.len(), 12);
+    assert_eq!(*total, 13);
+    assert_eq!(*omitted, 1);
+    assert_eq!(rows[0].name, "Guide");
+    assert_eq!(rows[0].group.as_deref(), Some("Lattice"));
+    assert_eq!(rows[0].source, FolderSearchSource::Project);
+    assert!(rows[0].favorite_id.is_none());
+    assert_eq!(provenance_menu(&rows[0]).relative_target, "docs/readme");
+    assert_eq!(provenance_menu(&rows[0]).project_root.as_str(), root);
+    let snapshot = workspace.project_places_snapshot(PaneSide::Left);
+    let guide = snapshot
+        .entries
+        .iter()
+        .find(|entry| entry.relative_target == "docs/readme")
+        .expect("guide entry");
+    assert_eq!(rows[0].id, guide.id.0);
+    assert!(rows.iter().all(|row| row.target != saved));
+    assert!(menu.sections.iter().any(|section| matches!(
+        section,
+        FolderQuickMenuSection::Ungrouped { rows } if rows.iter().any(|row| row.favorite_id.as_deref() == Some("saved-guide"))
+    )));
+    assert_eq!(
+        menu.project.as_ref().map(|state| state.status),
+        Some(ProjectPlacesStatus::Active)
+    );
+    let kinds: Vec<_> = menu
+        .sections
+        .iter()
+        .map(|section| match section {
+            FolderQuickMenuSection::Ungrouped { .. } | FolderQuickMenuSection::Group { .. } => {
+                "favorites"
+            }
+            FolderQuickMenuSection::Project { .. } => "project",
+            FolderQuickMenuSection::Recent { .. } => "recent",
+            FolderQuickMenuSection::Suggested { .. } => "suggested",
+        })
+        .collect();
+    assert_eq!(kinds.first().copied(), Some("favorites"));
+    assert!(kinds
+        .windows(2)
+        .any(|pair| pair == ["favorites", "project"]));
+}
+
+fn provenance_menu(row: &helm_api::FolderQuickMenuRow) -> &ProjectPlaceProvenance {
+    row.project.as_ref().expect("project provenance")
 }

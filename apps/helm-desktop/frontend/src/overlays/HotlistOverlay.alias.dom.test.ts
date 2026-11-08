@@ -7,7 +7,7 @@ import type { AliasPathOutcome, FolderEntryObservation, FolderOpenContext, Resol
 const boundary = vi.hoisted(() => ({ query: vi.fn(), send: vi.fn() }));
 vi.mock("../api", () => ({ query: boundary.query }));
 vi.mock("../coreCommandBridge", () => ({ sendCoreCommand: boundary.send }));
-vi.mock("../events", () => ({ onFavoritesInvalidated: async () => () => {} }));
+vi.mock("../events", () => ({ onFavoritesInvalidated: async () => () => {}, onProjectPlacesChanged: async () => () => {} }));
 const { HotlistOverlay } = await import("./HotlistOverlay");
 const { CoreError } = await import("../coreError");
 const context: FolderOpenContext = { source: { pane: "right", tab: 17, route_generation: 3 }, other: { pane: "left", tab: 2, route_generation: 8 } };

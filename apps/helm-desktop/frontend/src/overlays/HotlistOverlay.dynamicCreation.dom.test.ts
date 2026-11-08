@@ -4,7 +4,7 @@ import type { ApiError, MissingFolderCreationResult, MissingFolderPlan, PairSide
 const boundary = vi.hoisted(() => ({ query: vi.fn(), send: vi.fn() }));
 vi.mock("../api", () => ({ query: boundary.query }));
 vi.mock("../coreCommandBridge", () => ({ sendCoreCommand: boundary.send }));
-vi.mock("../events", () => ({ onFavoritesInvalidated: async () => () => {} }));
+vi.mock("../events", () => ({ onFavoritesInvalidated: async () => () => {}, onProjectPlacesChanged: async () => () => {} }));
 const { setup, picker, settle, press, button, native, context, page, rows, resolution } = await import("./dynamicPickerFixture");
 const { CoreError } = await import("../coreError");
 const plan: MissingFolderPlan = { resolved: { target: native, path: "C:/Reports/2027/01", source: "favorites" },

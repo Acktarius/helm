@@ -128,6 +128,23 @@ export async function writeShowHidden(showHidden: boolean): Promise<boolean> {
   return snapshot.panel.show_hidden;
 }
 
+/** Absent `navigation.project_places` stays enabled. */
+export function projectPlacesFrom(snapshot: SettingsSnapshot): boolean {
+  return snapshot.navigation?.project_places ?? true;
+}
+
+/** Persist `navigation.project_places`; answers what the store holds afterwards. */
+export async function writeProjectPlaces(enabled: boolean): Promise<boolean> {
+  const snapshot = await updateSettings({ project_places: enabled });
+  return projectPlacesFrom(snapshot);
+}
+
+export function createProjectPlacesController(
+  callbacks: SettingToggleCallbacks,
+): SettingToggleController {
+  return new SettingToggleController(writeProjectPlaces, callbacks);
+}
+
 /** Persist `panel.sort_key`; answers what the store holds afterwards. */
 export async function writeSortKey(key: SortKey): Promise<SortKey> {
   const snapshot = await updateSettings({ sort_key: sortKeyWire(key) });

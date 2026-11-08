@@ -81,6 +81,7 @@ pub(super) struct FolderWork {
     /// retained; a remote place tab whose attempt failed keeps it (see
     /// [`Workspace::settle_place_placeholder`]).
     presets: std::collections::HashMap<String, helm_api::FavoriteViewPreset>,
+    cursors: std::collections::HashMap<String, super::tab::PendingCursor>,
     /// Place starts waiting for a permit, or for an earlier entry on the same
     /// saved connection (favorite-places Decision 4), in saved order.
     queued: VecDeque<Queued>,
@@ -179,6 +180,7 @@ impl Default for FolderWork {
             opens: VecDeque::new(),
             completions: VecDeque::new(),
             presets: std::collections::HashMap::new(),
+            cursors: std::collections::HashMap::new(),
             queued: VecDeque::new(),
             placeholders: std::collections::HashMap::new(),
             settling: std::collections::HashMap::new(),
@@ -1240,9 +1242,6 @@ impl Workspace {
             self.captured_folder_context_index(context)?;
             return Ok(());
         }
-        if args.source == helm_api::FolderSearchSource::Project {
-            return Err(CoreError::CommandNotWired("project_places.resolve".into()));
-        }
         if let Some(context) = &args.context {
             self.captured_folder_context_index(context)?;
         }
@@ -1561,6 +1560,58 @@ impl Workspace {
         self.begin_checked_folder_open(args, None)
     }
 
+    /// Show-file uses ordinary folder work, settling its named cursor before success.
+    pub(super) fn begin_folder_open_with_cursor(
+        &mut self,
+        args: FolderOpenArgs,
+        cursor: super::tab::PendingCursor,
+    ) -> Result<FolderOpenResult> {
+        let result = self.begin_folder_open(args.clone())?;
+        if let Some(tab) = result.tab {
+            self.folder_work
+                .opens
+                .retain(|(_, result, _)| result.intent != args.intent);
+            self.settle_folder_cursor(args, tab, cursor)?;
+        } else if result.status == FolderWorkStatus::Pending {
+            self.folder_work
+                .cursors
+                .insert(result.intent.clone(), cursor);
+        }
+        self.folder_open_result(&result.intent)
+    }
+
+    fn settle_folder_cursor(
+        &mut self,
+        args: FolderOpenArgs,
+        tab: helm_api::TabId,
+        cursor: super::tab::PendingCursor,
+    ) -> Result<()> {
+        if let super::tab::PendingCursor::Name(name) = &cursor {
+            self.folder_work.cursors.insert(
+                args.intent.clone(),
+                super::tab::PendingCursor::Name(name.clone()),
+            );
+        }
+        let found = self.find_tab_mut(tab).ok_or(CoreError::FolderTargetStale)?;
+        let generation = found.route_generation();
+        let file = found.file_mut()?;
+        // Showing a named file must also reveal it in an existing filtered view.
+        file.session().clear_filter();
+        file.set_pending_cursor(cursor);
+        self.folder_work.placeholders.insert(
+            args.intent.clone(),
+            Placeholder {
+                pane: args.context.source.pane,
+                tab,
+                generation,
+            },
+        );
+        self.folder_work
+            .settling
+            .insert(args.intent.clone(), (args, None));
+        Ok(())
+    }
+
     /// Re-resolve a project place and copy the mount. No provider call.
     pub fn prepare_project_place_activation(
         &mut self,
@@ -1837,7 +1888,11 @@ impl Workspace {
             self.begin_saved_folder_open(args, &connection_id, relative_path)
         } else {
             let target = favorite_local_path(&destination.target)?;
-            self.start_folder_listing(args, target, None, None)
+            let allow_root_link = destination
+                .project
+                .as_ref()
+                .is_some_and(|project| project.relative_target == ".");
+            self.start_folder_listing(args, target, None, None, allow_root_link)
         };
         // The preset rides on the pending intent until its session installs.
         if let (Ok(_), Some(preset)) = (&started, preset) {
@@ -2071,6 +2126,7 @@ impl Workspace {
         target: VPath,
         remote: Option<helm_api::RemoteRouteIdentity>,
         attempt: Option<u64>,
+        allow_root_link: bool,
     ) -> Result<FolderOpenResult> {
         if self.folder_work.pending.len() >= MAX_PENDING {
             return Err(crate::FavoriteError::Busy.into());
@@ -2105,7 +2161,16 @@ impl Workspace {
                     }
                     if local {
                         let meta = provider.metadata(&relative)?;
-                        if !meta.is_dir() {
+                        // A checked Project '.' names the user's chosen root;
+                        // the strict walk still refuses every link below it.
+                        let chosen_root_link = allow_root_link
+                            && matches!(
+                                meta.file_type,
+                                helm_vfs::FileType::Symlink {
+                                    target: Some(helm_vfs::TargetKind::Dir)
+                                }
+                            );
+                        if !meta.is_dir() && !chosen_root_link {
                             return Err(CoreError::Vfs(helm_vfs::VfsError::NotADirectory {
                                 path: relative.display(),
                             }));
@@ -2163,7 +2228,7 @@ impl Workspace {
         let saved = self.cached_saved_folder_connection(id)?;
         let remote = super::folder_remotes::saved_identity(&saved, relative.clone());
         if let Some(target) = self.mounted_saved_folder(&saved, &relative)? {
-            return self.start_folder_listing(args, target, Some(remote), None);
+            return self.start_folder_listing(args, target, Some(remote), None, false);
         }
         let attempt = self.next_routed_attempt();
         let options = &self.folder_work.remote_options;
@@ -2230,6 +2295,7 @@ impl Workspace {
         mut result: FolderOpenResult,
         error: Option<CoreError>,
     ) {
+        self.folder_work.cursors.remove(&args.intent);
         result.resolution = self
             .folder_work
             .resolved_opens
@@ -2844,6 +2910,20 @@ impl Workspace {
                     })();
                     if let Ok(tab) = &applied {
                         self.queue_arrival_landing(*tab, preset.as_ref());
+                        if let Some(cursor) = self.folder_work.cursors.remove(&args.intent) {
+                            if let Err(error) =
+                                self.settle_folder_cursor(args.clone(), *tab, cursor)
+                            {
+                                let result = opened(
+                                    &args,
+                                    FolderWorkStatus::Failed,
+                                    Some(*tab),
+                                    Some(error.clone()),
+                                );
+                                self.retain_folder_open(args, result, Some(error));
+                            }
+                            continue;
+                        }
                         // A place arrival stays pending, owning its tab and
                         // preset, until its initial listing settles.
                         if placeholder.is_some() {
@@ -2923,25 +3003,64 @@ impl Workspace {
                 }
             }
             let phase = owned(self);
+            let required_name = self.folder_work.cursors.get(&intent).and_then(|cursor| {
+                if let super::tab::PendingCursor::Name(name) = cursor {
+                    Some(name.clone())
+                } else {
+                    None
+                }
+            });
+            let mut cursor_error = None;
             let status = match phase {
                 Some(
                     crate::EnumerationPhase::Streaming
                     | crate::EnumerationPhase::Slow
                     | crate::EnumerationPhase::Stalled,
                 ) => continue,
-                Some(crate::EnumerationPhase::Complete) => FolderWorkStatus::Opened,
+                Some(crate::EnumerationPhase::Complete) => {
+                    if let Some(file) = self
+                        .find_tab_mut(placeholder.tab)
+                        .and_then(|tab| tab.file_mut().ok())
+                    {
+                        file.try_rebind_pending();
+                        if let Some(name) = required_name {
+                            if file
+                                .cursor_row_within_epoch()
+                                .is_none_or(|row| row.name != name)
+                            {
+                                let mut path = file.path().clone();
+                                path.push(VfsName::from(name));
+                                cursor_error = Some(CoreError::Vfs(helm_vfs::VfsError::NotFound {
+                                    path: path.display(),
+                                }));
+                            }
+                        }
+                    }
+                    if cursor_error.is_some() {
+                        FolderWorkStatus::Failed
+                    } else {
+                        FolderWorkStatus::Opened
+                    }
+                }
                 Some(crate::EnumerationPhase::Cancelled) => FolderWorkStatus::Cancelled,
                 Some(crate::EnumerationPhase::Failed) => {
                     self.settle_failed_remote_listing(placeholder.tab);
+                    if self.folder_work.settling.contains_key(&intent) {
+                        let error = self
+                            .find_tab(placeholder.tab)
+                            .and_then(|tab| tab.file().ok())
+                            .and_then(|file| file.session().first_error());
+                        self.place_listing_failed(placeholder.tab, placeholder.generation, error);
+                    }
                     FolderWorkStatus::Stale
                 }
                 // Closed, navigated or otherwise replaced by the user.
                 None => FolderWorkStatus::Stale,
             };
             if let Some((args, attempt)) = self.folder_work.settling.remove(&intent) {
-                let mut result = opened(&args, status, None, None);
+                let mut result = opened(&args, status, None, cursor_error.clone());
                 result.connection_attempt = attempt;
-                self.retain_folder_open(args, result, None);
+                self.retain_folder_open(args, result, cursor_error);
             }
         }
     }
@@ -3116,6 +3235,7 @@ impl Workspace {
                     target,
                     Some(super::folder_remotes::saved_identity(&saved, relative)),
                     Some(attempt),
+                    false,
                 )
             });
             if let Err(error) = started {

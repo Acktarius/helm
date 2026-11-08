@@ -8,7 +8,7 @@
       "runtimeOwner": "Workspace::note_project_places on construction, successful navigation, tab switch and session restore; navigation.project_places through settings update. helm-cli project-places list and check are live and do not read the setting",
       "writes": "session-only bounded cache and per-pane ProjectPlaces observation; no project-file writes. hotlist.project_reload, hotlist.project_show_file and hotlist.project_add_favorite are registered and do not write the project file",
       "reads": "nearest local .helm/places.toml through strict metadata_no_follow (no ordinary target-kind enrichment) and bounded regular-file read",
-      "uiConsumer": "Event::ProjectPlacesChanged is emitted from the workspace. Query::ProjectPlaces returns the cached observation. Desktop and TUI pickers still planned",
+      "uiConsumer": "Event::ProjectPlacesChanged refreshes the mounted desktop picker; Query::ProjectPlaces returns the cached observation. TUI picker integration remains pending",
       "evidence": "Tasks 2.1-2.2, 3.1-3.2 and 4.1-4.4 have red/green stamps. Group 4 re-review APPROVED 2026-11-07, including the disable race, stale .helm link and shared metadata bound. Group 6 review APPROVED 2026-11-08 for list and check. PENDING: design/workspace-refresh/evidence/project-places/"
     },
     {
@@ -17,7 +17,7 @@
       "runtimeOwner": "Workspace::folder_search and the prepare/probe/commit split. Desktop and TUI dispatch_project_folder_open and helm-cli execute_workspace_command return before metadata_no_follow. begin_folder_open refuses a project destination",
       "writes": "merged bounded search rows, pick-only provenance, destination pane listings and personal favorite transactions. No project-file writes",
       "reads": "captured pane/tab context, project cache, typed logical targets and bounded non-following probes on the copied mount",
-      "uiConsumer": "desktop Favorites picker and quick menu; helm-tui picker; helm-cli workspace. Picker loops still pending. The workspace script asserts the listing, selection and favorites store",
+      "uiConsumer": "desktop Favorites picker and quick menu and helm-cli workspace are executed; helm-tui picker integration remains pending. Native and workspace loops assert listing, selection and favorites store",
       "evidence": "Group 5 review APPROVED 2026-11-08, including KF16. Group 6 review APPROVED 2026-11-08. Query, rank, activation, command, lock and workspace listing/store tests are red/green"
     },
     {
@@ -31,12 +31,12 @@
     },
     {
       "capability": "desktop-overlays, desktop-config-ui and helm-tui: project presentation and user actions",
-      "library": "desktop overlays/{HotlistOverlay.tsx,folderPicker.ts,hotlist.ts,FavoritesQuickMenu.tsx,projectPlaces.tsx}; settings and apps/helm-tui/src/favorites.rs extensions still planned",
-      "runtimeOwner": "main.tsx mounts HotlistOverlay/FavoritesQuickMenu; FolderPickerController and FolderQuickMenuController dispatch opaque identities/captured context through gateway; events.ts::onProjectPlacesChanged refreshes mounted picker. Config UI and TUI integration pending",
-      "writes": "frontend action/selection/diagnostic state and shared Execute requests; persistent setting/personal store and actual listing outcomes still pending backend/native proof",
+      "library": "desktop overlays/{HotlistOverlay.tsx,folderPicker.ts,hotlist.ts,FavoritesQuickMenu.tsx,projectPlaces.tsx,GeneralSection.tsx}; TUI favorites.rs extensions remain pending",
+      "runtimeOwner": "main.tsx mounts desktop picker/menu/settings; controllers dispatch opaque identities and captured context through the gateway; events.ts refreshes the mounted picker; shellCommandRoute captures pane for palette Show and awaits shared receipt. TUI integration pending",
+      "writes": "frontend action/selection/diagnostic state, persistent navigation.project_places setting, personal favorite transactions, and actual destination listings through shared commands; no project-file writes",
       "reads": "cached typed folder/project observations and shared status events",
       "uiConsumer": "desktop Project section, quick menu, diagnostic disclosure and toggle; terminal Project section and diagnostic view",
-      "evidence": "Executed task 7.1/7.2/7.4 TDD receipts in .forge/sessions/20261107T092414Z-project-places-f87ea6/tasks; strict tsc and scoped DOM regressions passed, including KF4/KF5 correction proofs. PENDING: backend runtime integration, task 7.3 settings, task 7.5 native Windows/theme/size acceptance and task 8.1/8.2 cell/PTY domain assertions"
+      "evidence": "Tasks7.1-7.5 have executed TDD receipts; coordinator desktop group check passed85 frontend/45 core tests, and review corrections passed29 core tests. Current native run20261108T1447-review-r1 passed323 assertions and14 captures across four Windows theme/size configurations, including restart persistence, actual listings/cursor/store/source invariants. Independent Sol desktop recheck APPROVED7.1-7.5 after R1/R2 fixes. TUI8.1/8.2 cell/PTY assertions remain pending"
     }
   ]
 }

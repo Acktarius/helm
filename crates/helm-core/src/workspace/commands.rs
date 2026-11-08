@@ -522,7 +522,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         })?;
     registry.attach_handler::<helm_api::ProjectPlacesShowFileArgs, _>(
         CommandId::new("hotlist.project_show_file"),
-        |ws, args| ws.project_places_show_file(args),
+        |ws, args| ws.project_places_show_file(args).map(|_| ()),
     )?;
     registry.attach_handler::<helm_api::ProjectPlaceAddFavoriteArgs, _>(
         CommandId::new("hotlist.project_add_favorite"),

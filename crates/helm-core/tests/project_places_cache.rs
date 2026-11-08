@@ -625,3 +625,142 @@ fn stale_revalidation_stays_inside_one_discovery_bound() {
     );
     assert!(reads <= 1, "one discovery made {reads} bounded reads");
 }
+
+#[cfg(any(windows, unix))]
+fn directory_link(link: &std::path::Path, target: &std::path::Path) {
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .expect("mklink")
+        .success());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("directory symlink");
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn a_listed_helm_directory_publishes_a_watched_places_edit() {
+    let root = tempfile::tempdir().expect("temp");
+    let physical = root.path().join("physical");
+    let helm = physical.join(".helm");
+    std::fs::create_dir_all(&helm).expect("helm");
+    let file = helm.join("places.toml");
+    std::fs::write(
+        &file,
+        b"version = 1\n\n[[place]]\nlabel = \"Alpha\"\ntarget = \".\"\n",
+    )
+    .expect("seed");
+    std::fs::create_dir(physical.join("side")).expect("side");
+    std::fs::create_dir(root.path().join("start")).expect("start");
+    let link = root.path().join("link");
+    directory_link(&link, &physical);
+
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(helm_vfs::LocalProvider::new(root.path().to_path_buf())),
+    );
+    let mut workspace = Workspace::new_with_clock(
+        mounts,
+        path("/start"),
+        path("/start"),
+        Arc::new(helm_core::SystemClock),
+    )
+    .expect("workspace");
+    settle(&workspace);
+    workspace
+        .navigate(PaneSide::Left, path("/link/.helm"))
+        .expect("list the project helm directory");
+    wait_listed(&workspace, PaneSide::Left);
+    wait_status(&workspace, PaneSide::Left, ProjectPlacesStatus::Active);
+    wait_idle(&workspace);
+    let before = workspace.project_places_snapshot(PaneSide::Left);
+    assert_eq!(before.entries[0].label, "Alpha");
+    std::fs::write(
+        &file,
+        b"version = 1\n\n[[place]]\nlabel = \"Alpha-from-the-watch\"\ntarget = \".\"\n",
+    )
+    .expect("rewrite");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut after = before.clone();
+    while Instant::now() < deadline {
+        after = workspace.project_places_snapshot(PaneSide::Left);
+        if after.state.revision != before.state.revision
+            && after.entries.first().map(|entry| entry.label.as_str())
+                == Some("Alpha-from-the-watch")
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!(
+        "listed .helm watch did not publish the edit: revision {} -> {}, label {:?}",
+        before.state.revision,
+        after.state.revision,
+        after.entries.first().map(|entry| entry.label.clone())
+    );
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn a_platform_mounted_helm_directory_publishes_a_watched_places_edit() {
+    let root = tempfile::tempdir().expect("temp");
+    let physical = root.path().join("physical");
+    let helm = physical.join(".helm");
+    std::fs::create_dir_all(&helm).expect("helm");
+    let file = helm.join("places.toml");
+    std::fs::write(
+        &file,
+        b"version = 1\n\n[[place]]\nlabel = \"Alpha\"\ntarget = \".\"\n",
+    )
+    .expect("seed");
+    std::fs::create_dir(root.path().join("start")).expect("start");
+    let link = root.path().join("link");
+    directory_link(&link, &physical);
+    let listed = link.join(".helm");
+    let start = VPath::from_os_path(&root.path().join("start")).expect("start vpath");
+    let helm_path = VPath::from_os_path(&listed).expect("helm vpath");
+    let mut workspace = Workspace::new_with_clock(
+        MountTable::platform_local(),
+        start.clone(),
+        start,
+        Arc::new(helm_core::SystemClock),
+    )
+    .expect("workspace");
+    settle(&workspace);
+    workspace
+        .navigate(PaneSide::Left, helm_path)
+        .expect("list the junction helm directory");
+    wait_listed(&workspace, PaneSide::Left);
+    wait_status(&workspace, PaneSide::Left, ProjectPlacesStatus::Active);
+    wait_idle(&workspace);
+    let before = workspace.project_places_snapshot(PaneSide::Left);
+    assert_eq!(before.entries[0].label, "Alpha");
+    std::fs::write(
+        &file,
+        b"version = 1\n\n[[place]]\nlabel = \"Alpha-from-the-watch\"\ntarget = \".\"\n",
+    )
+    .expect("rewrite");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut after = before.clone();
+    while Instant::now() < deadline {
+        after = workspace.project_places_snapshot(PaneSide::Left);
+        if after.state.revision != before.state.revision
+            && after.entries.first().map(|entry| entry.label.as_str())
+                == Some("Alpha-from-the-watch")
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!(
+        "platform watch did not publish the edit: revision {} -> {}, label {:?}, file {:?}",
+        before.state.revision,
+        after.state.revision,
+        after.entries.first().map(|entry| entry.label.clone()),
+        after.state.file
+    );
+}
