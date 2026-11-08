@@ -340,11 +340,11 @@ fn linked_root_pick_is_io_free_and_below_root_link_still_refuses_every_mode() {
         let picked = workspace
             .resolve_folder_destination(root.destination)
             .expect("pick only");
-        let provenance = picked.project.expect("project provenance");
+        let provenance = picked.project.as_ref().expect("project provenance");
         assert_eq!(provenance.project_root.as_str(), ROOT);
         assert_eq!(provenance.relative_target, ".");
         workspace
-            .verify_project_place(&provenance)
+            .verify_project_place(&picked)
             .expect("separate root verification");
         assert_eq!(
             io(),

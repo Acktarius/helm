@@ -45,6 +45,7 @@ struct Pane {
     locations: Vec<Location>,
     started: Option<Instant>,
     expired: bool,
+    file: Option<VPath>,
     view: ProjectPlacesState,
 }
 
@@ -190,6 +191,12 @@ impl Runtime {
 
     fn observe(&self, side: PaneSide) -> ProjectPlacesState {
         self.snapshot(side).0
+    }
+
+    fn native_file(&self, side: PaneSide) -> Option<VPath> {
+        lock(&self.shared.inner).panes[pane_index(side)]
+            .file
+            .clone()
     }
 
     fn snapshot(&self, side: PaneSide) -> (ProjectPlacesState, VPath, ProviderKind, Vec<Location>) {
@@ -387,11 +394,10 @@ impl Workspace {
         args: helm_api::ProjectPlacesShowFileArgs,
     ) -> crate::error::Result<helm_api::FolderOpenResult> {
         self.refuse_project_pane(args.context.pane, true)?;
-        let file = self
-            .project_places_state(args.context.pane)
-            .file
+        let places = self
+            .project_places
+            .native_file(args.context.pane)
             .ok_or_else(no_project)?;
-        let places = VPath::parse(file.as_str()).map_err(|_| no_project())?;
         let helm = parent_folder(&places).ok_or_else(no_project)?;
         self.captured_folder_index(&args.context)?;
         // Preserve navigate_tab's typed local preflight refusal before accepting work.
@@ -789,6 +795,7 @@ fn assign(
     let next_root = root.as_ref().map(|path| VPathRepr::new(path.display()));
     let next_file = file.as_ref().map(|path| VPathRepr::new(path.display()));
     let changed = pane.view.status != status
+        || pane.file != file
         || pane.view.root != next_root
         || pane.view.file != next_file
         || pane.view.diagnostics != diagnostics;
@@ -796,6 +803,7 @@ fn assign(
         return None;
     }
     pane.revision = pane.revision.saturating_add(1);
+    pane.file = file.clone();
     pane.view = view(status, pane.revision, root, file, diagnostics);
     Some(pane.revision)
 }
@@ -961,6 +969,7 @@ impl Pane {
             locations: Vec::new(),
             started: None,
             expired: false,
+            file: None,
             view: view(ProjectPlacesStatus::Pending, 0, None, None, Vec::new()),
         }
     }

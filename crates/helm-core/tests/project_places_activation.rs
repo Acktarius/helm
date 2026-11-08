@@ -577,10 +577,10 @@ fn pick_only_returns_provenance_and_makes_no_provider_call() {
     let resolved = workspace
         .resolve_folder_destination(resolve_args(&workspace, PaneSide::Left, &id))
         .expect("pick-only");
-    let project = resolved.project.expect("provenance");
+    let project = resolved.project.as_ref().expect("provenance");
     assert_eq!(
         project,
-        ProjectPlaceProvenance {
+        &ProjectPlaceProvenance {
             project_root: helm_api::VPathRepr::new(root),
             relative_target: target.to_owned(),
         }
@@ -603,7 +603,7 @@ fn pick_only_returns_provenance_and_makes_no_provider_call() {
     vfs.schedule(probe(&docs));
     vfs.schedule(probe(root));
     workspace
-        .verify_project_place(&project)
+        .verify_project_place(&resolved)
         .expect("separate check");
     assert_eq!(seen(&vfs, &docs), 1);
     assert_eq!(seen(&vfs, root), 0);
@@ -620,11 +620,11 @@ fn the_separate_verification_call_refuses_a_link_without_navigation() {
     let resolved = workspace
         .resolve_folder_destination(resolve_args(&workspace, PaneSide::Left, &id))
         .expect("pick-only");
-    let project = resolved.project.expect("provenance");
+    assert!(resolved.project.is_some(), "provenance");
     let link = format!("/work/helm/{target}");
     vfs.schedule(probe(&link));
     vfs.schedule(probe("/work/helm"));
-    let error = workspace.verify_project_place(&project).expect_err("link");
+    let error = workspace.verify_project_place(&resolved).expect_err("link");
     assert!(
         matches!(error, CoreError::ProjectPlaceLinkRefused { ref segment } if segment == target),
         "{error:?}"

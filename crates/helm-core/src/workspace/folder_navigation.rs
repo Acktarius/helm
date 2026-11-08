@@ -765,6 +765,42 @@ fn verify_project_component_links(
     Ok(())
 }
 
+/// Recover the root from the exact picked target, never from its display label.
+fn project_destination_root(destination: &ResolvedFolderDestination) -> Result<VPath> {
+    let project = destination
+        .project
+        .as_ref()
+        .ok_or_else(|| invalid("project", "The project place did not resolve"))?;
+    let path = favorite_local_path(&destination.target)?;
+    let relative = crate::project_places::append_target(&VPath::root(), &project.relative_target)
+        .map_err(|_| {
+        invalid(
+            "relative_target",
+            "The project target is not a literal folder path",
+        )
+    })?;
+    let prefix = path
+        .segments()
+        .len()
+        .checked_sub(relative.segments().len())
+        .ok_or_else(|| {
+            invalid(
+                "target",
+                "The picked target does not match its project place",
+            )
+        })?;
+    let (root, suffix) = path.segments().split_at(prefix);
+    let root = VPath::from_segments(root.to_vec());
+    if suffix != relative.segments() || root.display() != project.project_root.as_str() {
+        return Err(invalid(
+            "target",
+            "The picked target does not match its project place",
+        )
+        .into());
+    }
+    Ok(root)
+}
+
 fn target_capture(args: &FolderOpenArgs) -> &CapturedFolderPane {
     match args.mode {
         FolderOpenMode::Other | FolderOpenMode::OtherNewTab => &args.context.other,
@@ -1325,17 +1361,17 @@ impl Workspace {
             .ok_or(CoreError::ProjectPlaceStale)
     }
 
-    /// Link check for a picked project destination.
+    /// Link check for the complete pick-only result, including its native target.
     ///
     /// The mount is cloned first. Probes do not take the discovery cache lock.
-    pub fn verify_project_place(
-        &self,
-        provenance: &helm_api::ProjectPlaceProvenance,
-    ) -> Result<()> {
-        let root = VPath::parse(provenance.project_root.as_str())
-            .map_err(|_| invalid("project_root", "The project root is not a folder path"))?;
+    pub fn verify_project_place(&self, destination: &ResolvedFolderDestination) -> Result<()> {
+        let root = project_destination_root(destination)?;
+        let project = destination
+            .project
+            .as_ref()
+            .ok_or_else(|| invalid("project", "The project place did not resolve"))?;
         let mounts = self.mounted_provider();
-        verify_project_component_links(&mounts, &root, &provenance.relative_target)
+        verify_project_component_links(&mounts, &root, &project.relative_target)
     }
 
     /// No provider I/O, recent observation or connection admission on this seam.
@@ -1629,9 +1665,7 @@ impl Workspace {
                     .project
                     .clone()
                     .ok_or_else(|| invalid("project", "The project place did not resolve"))?;
-                let root = VPath::parse(project.project_root.as_str()).map_err(|_| {
-                    invalid("project_root", "The project root is not a folder path")
-                })?;
+                let root = project_destination_root(&destination)?;
                 Ok(Some(ProjectPlaceActivation {
                     body: ProjectActivationBody::Walk {
                         mounts: self.mounted_provider(),
