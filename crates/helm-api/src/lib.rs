@@ -11,8 +11,11 @@
 //! alias/dynamic observations, view presets, bindings and transfer destinations
 //! keep their existing meanings. New variants require the updated paired core
 //! and regenerated desktop types. The personal favorites store does not migrate;
-//! `.helm/places.toml` is a separate read-only version-1 document. Until runtime
-//! owners land, new callable paths return typed not-wired errors.
+//! `.helm/places.toml` is a separate read-only version-1 document.
+//! [`Query::ProjectPlaces`] returns that pane's cached observation: status, root
+//! and file when known, revision, at most 100 entries and at most 16 diagnostics,
+//! with no raw file body. [`Event::ProjectPlacesChanged`] names the pane and
+//! revision only. There is no protocol version constant.
 //! Payloads are bounded by design — listings always carry an explicit window
 //! `len`; `Query::Workspace`/`Query::Commands` are bounded by tab count and
 //! registry size respectively, never by directory size (ADR-0002).

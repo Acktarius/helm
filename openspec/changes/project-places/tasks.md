@@ -31,9 +31,9 @@
 
 ## 6. API and helm-cli product loop
 
-- [ ] 6.1 Expose `Query::ProjectPlaces`, `Event::ProjectPlacesChanged`, Project source/provenance and new error kinds; document the additive change in the API version narrative. Verify: `cargo test -p helm-api` insta snapshots, `NoWorkspace` test, generated desktop TS regenerated and checked.
-- [ ] 6.2 Add `helm-cli project-places list <path> [--json]` and `check <file> [--json]` with the specified exit codes. Verify: CLI tests against a temp fixture project for nested-folder listing, invalid file (exit 0 for list, non-zero for check), unresolvable path error, and JSON records.
-- [ ] 6.3 Add workspace `query project-places <left|right>` and drive `exec hotlist.project_*` plus project activation through the workspace script. Verify: product loop asserting the right pane's `query window` listing after opening a place, unchanged left path/selection, favorites file contents after add-to-favorites, reload picking up an edited file, and disabled setting yielding status disabled.
+- [x] 6.1 Expose `Query::ProjectPlaces`, `Event::ProjectPlacesChanged`, Project source/provenance and new error kinds; document the additive change in the API version narrative. Verify: `cargo test -p helm-api` insta snapshots, `NoWorkspace` test, generated desktop TS regenerated and checked.
+- [x] 6.2 Add `helm-cli project-places list <path> [--json]` and `check <file> [--json]` with the specified exit codes. Verify: CLI tests against a temp fixture project for nested-folder listing, invalid file (exit 0 for list, non-zero for check), unresolvable path error, and JSON records.
+- [x] 6.3 Add workspace `query project-places <left|right>` and drive `exec hotlist.project_*` plus project activation through the workspace script. Verify: product loop asserting the right pane's `query window` listing after opening a place, unchanged left path/selection, favorites file contents after add-to-favorites, reload picking up an edited file, and disabled setting yielding status disabled.
 
 ## 7. Desktop
 

@@ -650,6 +650,15 @@ fn text_reason(value: &str, limit: usize) -> Option<&'static str> {
 /// This revalidates caller input; a public document DTO alone is no validation
 /// certificate. Success does not certify filesystem/link safety: activation
 /// must still perform its strict VFS probes below the root.
+/// Stable project-place identity. File order, labels and revisions do not participate.
+pub fn place_identity(root: &VPath, relative: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    crate::favorite_local_target(root).hash(&mut hash);
+    relative.hash(&mut hash);
+    format!("project:{:016x}", hash.finish())
+}
+
 pub fn append_target(root: &VPath, target: &str) -> Result<VPath, &'static str> {
     if let Some(reason) = target_reason(target) {
         return Err(reason);

@@ -1473,10 +1473,7 @@ fn push_project_fields(
 }
 
 pub(super) fn project_result_id(root: &helm_vfs::VPath, relative: &str) -> String {
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    favorite_local_target(root).hash(&mut hash);
-    relative.hash(&mut hash);
-    format!("project:{:016x}", hash.finish())
+    crate::project_places::place_identity(root, relative)
 }
 
 fn target_id(prefix: &str, target: &FavoriteTarget) -> String {

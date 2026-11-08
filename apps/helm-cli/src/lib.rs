@@ -85,6 +85,7 @@ use std::time::{Duration, Instant};
 
 mod alias_paths;
 mod dynamic_cli;
+mod project_places;
 mod suggestions;
 pub use suggestions::SuggestionsAction;
 #[cfg(test)]
@@ -958,6 +959,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: SuggestionsAction,
     },
+    /// Discover or check a local `.helm/places.toml` file.
+    #[command(name = "project-places")]
+    ProjectPlaces {
+        #[command(subcommand)]
+        action: project_places::ProjectPlacesAction,
+    },
     /// Copy paths into a destination directory, as a queued job.
     Copy {
         /// Sources first, then the destination directory last — the shape
@@ -1239,6 +1246,7 @@ Stdin grammar:
   wait                         # listings and viewer searches
   flush-session
   query window <left|right>
+  query project-places <left|right>
   query pane-chrome <left|right>
   query favorites-quick-menu <left|right>
   query selection-summary <left|right>
@@ -1982,6 +1990,7 @@ fn run_main_inner() -> Result<(), CliError> {
     alias_paths::resolve_content_paths(&mut cli.command)?;
     match cli.command {
         Commands::Suggestions { action } => suggestions::run(action),
+        Commands::ProjectPlaces { action } => project_places::run(action),
         Commands::Ls {
             path,
             provider,
@@ -4645,6 +4654,11 @@ enum Directive {
     QueryWindow {
         pane: PaneSide,
     },
+    /// `query project-places <pane>`: print the pane's cached project
+    /// observation. This read does not discover or touch the places file.
+    QueryProjectPlaces {
+        pane: PaneSide,
+    },
     /// `query selection <pane>`: print `selection: <name> <name> …` (sorted)
     /// or `selection: (none)`.
     QuerySelection {
@@ -5439,6 +5453,10 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         .map(str::to_string);
                     Ok(Directive::QueryDestination { pane, row })
                 }
+                "project-places" => {
+                    let pane = parse_pane(it.next().unwrap_or("").trim())?;
+                    Ok(Directive::QueryProjectPlaces { pane })
+                }
                 "export" | "properties-route" | "window" | "pane-chrome" | "favorites-quick-menu" | "selection-summary" | "selection" | "cursor" | "path"
                 | "listing-status" | "pending-cut" | "restore-previous" | "reconciliation" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
@@ -5460,7 +5478,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `project-places`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -6835,6 +6853,21 @@ pub fn run_workspace_with_queue(
             Directive::FlushSession => {
                 handle_command(&mut ws, &ctx.registry, Command::SessionFlush)
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+            }
+            Directive::QueryProjectPlaces { pane } => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::ProjectPlaces { pane },
+                )
+                .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let QueryResult::ProjectPlaces(snapshot) = result else {
+                    return Err(CliError::Msg(
+                        "project-places query returned an unexpected result".into(),
+                    ));
+                };
+                print!("{}", json_record("project-places", &snapshot)?);
             }
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;

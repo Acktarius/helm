@@ -409,3 +409,94 @@ pub(crate) fn child(path: &VPath, name: &str) -> VPath {
     next.push(VfsName::from(name));
     next
 }
+
+/// One fresh discovery, with the same identity and bounds as a pane observation.
+///
+/// A one-shot command has no pane counter, so `revision` is `"1"`.
+pub fn snapshot_from_discovery(discovery: ProjectDiscovery) -> helm_api::ProjectPlacesSnapshot {
+    use helm_api::{
+        ProjectPlacesSnapshot, ProjectPlacesState, ProjectPlacesStatus, VPathRepr,
+        PROJECT_PLACES_MAX_DIAGNOSTICS, PROJECT_PLACES_MAX_ENTRIES,
+    };
+    let (status, root, file, diagnostics, places) = match discovery {
+        ProjectDiscovery::NotApplicable => (
+            ProjectPlacesStatus::NotApplicable,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        ),
+        ProjectDiscovery::None => (
+            ProjectPlacesStatus::None,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+        ),
+        ProjectDiscovery::Project {
+            root,
+            file,
+            parsed: Ok(document),
+        } => (
+            ProjectPlacesStatus::Active,
+            Some(root),
+            Some(file),
+            Vec::new(),
+            document.place,
+        ),
+        ProjectDiscovery::Project {
+            root,
+            file,
+            parsed: Err(diagnostics),
+        } => (
+            ProjectPlacesStatus::Invalid,
+            Some(root),
+            Some(file),
+            diagnostics,
+            Vec::new(),
+        ),
+    };
+    let mut diagnostics = diagnostics;
+    diagnostics.truncate(PROJECT_PLACES_MAX_DIAGNOSTICS);
+    let entries = match &root {
+        Some(root) => observation_entries(root, places),
+        None => Vec::new(),
+    };
+    let entries = entries
+        .into_iter()
+        .take(PROJECT_PLACES_MAX_ENTRIES)
+        .collect();
+    ProjectPlacesSnapshot {
+        state: ProjectPlacesState {
+            status,
+            root: root.map(|path| VPathRepr::new(path.display())),
+            file: file.map(|path| VPathRepr::new(path.display())),
+            revision: "1".to_owned(),
+            diagnostics,
+        },
+        entries,
+    }
+}
+
+fn observation_entries(
+    root: &VPath,
+    places: Vec<helm_api::ProjectPlaceDefinition>,
+) -> Vec<helm_api::ProjectPlaceEntry> {
+    use helm_api::{ProjectPlaceEntry, ProjectPlaceIdentity, VPathRepr};
+    places
+        .into_iter()
+        .filter_map(|place| {
+            let destination = crate::project_places::append_target(root, &place.target).ok()?;
+            Some(ProjectPlaceEntry {
+                id: ProjectPlaceIdentity(crate::project_places::place_identity(
+                    root,
+                    &place.target,
+                )),
+                label: place.label,
+                group: place.group,
+                relative_target: place.target,
+                destination: VPathRepr::new(destination.display()),
+            })
+        })
+        .collect()
+}

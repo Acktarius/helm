@@ -460,6 +460,35 @@ impl Workspace {
         self.project_places.observe(side)
     }
 
+    /// Cached places for `Query::ProjectPlaces`. No provider call and no file body.
+    pub fn project_places_snapshot(&self, side: PaneSide) -> helm_api::ProjectPlacesSnapshot {
+        let cache = self.project_places.search_cache(side);
+        let mut diagnostics = cache.state.diagnostics;
+        diagnostics.truncate(helm_api::PROJECT_PLACES_MAX_DIAGNOSTICS);
+        let entries = cache
+            .places
+            .into_iter()
+            .take(helm_api::PROJECT_PLACES_MAX_ENTRIES)
+            .map(|place| helm_api::ProjectPlaceEntry {
+                id: helm_api::ProjectPlaceIdentity(super::folders::project_result_id(
+                    &place.root,
+                    &place.relative_target,
+                )),
+                label: place.label,
+                group: place.group,
+                relative_target: place.relative_target,
+                destination: VPathRepr::new(place.destination.display()),
+            })
+            .collect();
+        helm_api::ProjectPlacesSnapshot {
+            state: ProjectPlacesState {
+                diagnostics,
+                ..cache.state
+            },
+            entries,
+        }
+    }
+
     /// Live discovery threads. Never more than two.
     pub fn project_discovery_workers(&self) -> usize {
         self.project_places.workers()

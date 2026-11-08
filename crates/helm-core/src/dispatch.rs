@@ -41,7 +41,7 @@
 //! workspace exists, or `helm-cli commands list`/`keymap resolve`) can call
 //! `handle_query` with `None` rather than being forced to fabricate a real,
 //! directory-watching `Workspace` it would never otherwise need — see
-//! [`handle_query_core`]'s `Query::ListWindow`/`Workspace`/`Hotlist`/
+//! [`handle_query_core`]'s `Query::ProjectPlaces`/`ListWindow`/`Workspace`/`Hotlist`/
 //! `Locations`/`TabHistory`/`Jobs`/`Job`/`JobErrors` arms, which reject `None` with
 //! [`CoreError::NoWorkspace`]. The three job queries are on that list because
 //! the queue they read hangs off the workspace ([`Workspace::engine`]): with
@@ -972,9 +972,11 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
-        Query::ProjectPlaces { .. } => {
-            workspace.ok_or(CoreError::NoWorkspace)?;
-            Err(CoreError::CommandNotWired("Query::ProjectPlaces".into()))
+        Query::ProjectPlaces { pane } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::ProjectPlaces(
+                workspace.project_places_snapshot(pane),
+            ))
         }
         Query::GroupOpenStatus { intent, generation } => workspace
             .ok_or(CoreError::NoWorkspace)?

@@ -271,8 +271,11 @@ fn project_places_quick_menu_has_one_separate_bounded_project_section() {
 }
 
 #[test]
-fn project_places_query_stays_unwired_and_a_missing_place_is_stale() {
-    use helm_api::{FolderResolveArgs, PaneSide};
+fn project_places_query_answers_a_live_workspace_and_a_missing_place_is_stale() {
+    use helm_api::{
+        FolderResolveArgs, PaneSide, ProjectPlacesStatus, QueryResult,
+        PROJECT_PLACES_MAX_DIAGNOSTICS, PROJECT_PLACES_MAX_ENTRIES,
+    };
     use helm_core::{build_registry, default_keymap, handle_query, CoreError, Workspace};
     use helm_testkit::FakeVfs;
     use helm_vfs::{MountTable, VPath};
@@ -302,7 +305,7 @@ fn project_places_query_stays_unwired_and_a_missing_place_is_stale() {
     )
     .unwrap();
     let captured = workspace.capture_folder_context(Some(PaneSide::Right));
-    let refusal = handle_query(
+    let observation = handle_query(
         Some(&mut workspace),
         &registry,
         &keymap,
@@ -310,8 +313,14 @@ fn project_places_query_stays_unwired_and_a_missing_place_is_stale() {
             pane: PaneSide::Right,
         },
     )
-    .unwrap_err();
-    assert_eq!(refusal.kind, ApiErrorKind::CommandNotWired);
+    .expect("a live workspace answers project places");
+    let QueryResult::ProjectPlaces(snapshot) = observation else {
+        panic!("expected project places, got {observation:?}");
+    };
+    assert_eq!(snapshot.state.status, ProjectPlacesStatus::NotApplicable);
+    assert!(snapshot.entries.len() <= PROJECT_PLACES_MAX_ENTRIES);
+    assert!(snapshot.state.diagnostics.len() <= PROJECT_PLACES_MAX_DIAGNOSTICS);
+    assert!(snapshot.entries.is_empty());
     assert!(
         workspace
             .folder_search(FolderSearchArgs {
