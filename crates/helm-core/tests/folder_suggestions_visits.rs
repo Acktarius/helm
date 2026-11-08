@@ -1816,10 +1816,21 @@ fn paused_promotion(mutation: PromotionMutation, foreground: bool) {
         },
     )
     .expect("attach");
-    visit(&mut ws, "/other");
-    ws.flush_suggestions().expect("seed other");
-    visit(&mut ws, "/keep");
-    ws.flush_suggestions().expect("seed keep");
+    // The timer can take a completed seed out of FolderState before it
+    // reaches the writer or side queue. A flush in that gap misses it, so
+    // wait for admission before flushing and arming the mutation barrier.
+    for folder in ["/other", "/keep"] {
+        visit(&mut ws, folder);
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                ws.suggestions_live_displays_for_test()
+                    .iter()
+                    .any(|learned| learned == folder)
+            }),
+            "seed {folder} never reached writer admission"
+        );
+        ws.flush_suggestions().expect("seed visit");
+    }
     assert_visit_count(&store, "/keep", 1.0);
 
     day.armed.store(!foreground, Ordering::SeqCst);

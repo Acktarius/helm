@@ -125,9 +125,10 @@ fn query(workspace: &mut Workspace, pane: PaneSide) -> ProjectPlacesSnapshot {
     )
     .expect("Query::ProjectPlaces")
     {
-        QueryResult::ProjectPlaces(snapshot) => snapshot,
-        other => panic!("expected project places, got {other:?}"),
+        QueryResult::ProjectPlaces(snapshot) => Ok(snapshot),
+        other => Err(other),
     }
+    .expect("expected project places")
 }
 
 fn assert_observation_shape(snapshot: &ProjectPlacesSnapshot) {
@@ -206,11 +207,12 @@ fn left_invalidations(workspace: &Workspace) -> Vec<Event> {
     loop {
         seen.extend(subscription.drain().into_iter().filter_map(|tagged| {
             match to_api_event(tagged) {
-                Some(event @ Event::ProjectPlacesChanged { pane, .. })
-                    if pane == PaneSide::Left =>
-                {
-                    Some(event)
-                }
+                Some(
+                    event @ Event::ProjectPlacesChanged {
+                        pane: PaneSide::Left,
+                        ..
+                    },
+                ) => Some(event),
                 _ => None,
             }
         }));

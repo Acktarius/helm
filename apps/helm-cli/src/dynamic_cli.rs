@@ -316,9 +316,9 @@ impl PendingGroups {
                             .name("cli-group".into())
                             .spawn(move || prepared.perform())?;
                         self.0.push(PendingGroup { intent, worker });
-                        return Ok(WorkspaceCommandRun::Finished(Ok(Some(
+                        return Ok(WorkspaceCommandRun::Finished(Ok(Some(Box::new(
                             QueryResult::GroupOpenStatus(Box::new(status)),
-                        ))));
+                        )))));
                     }
                 }
             }

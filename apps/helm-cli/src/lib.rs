@@ -6355,7 +6355,9 @@ macro_rules! dispatch_releasing_project_probe {
             finish_project_folder_open(&mut $ws, probed, $settle)
         } else {
             match $groups.execute(&mut $ws, &$ctx, command, $settle)? {
-                WorkspaceCommandRun::Finished(result) => result,
+                WorkspaceCommandRun::Finished(result) => {
+                    result.map(|result| result.map(|result| *result))
+                }
                 WorkspaceCommandRun::ProjectPlace {
                     ticket,
                     wait_folders,
@@ -6813,7 +6815,9 @@ pub fn run_workspace_with_queue(
                                 true,
                                 Some(&ctx),
                             )? {
-                                WorkspaceCommandRun::Finished(result) => result,
+                                WorkspaceCommandRun::Finished(result) => {
+                                    result.map(|result| result.map(|result| *result))
+                                }
                                 WorkspaceCommandRun::ProjectPlace {
                                     ticket,
                                     wait_folders,
@@ -10608,7 +10612,7 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
 /// caller walks [`ExecutedWorkspaceCommand::ProjectPlace`] with no workspace
 /// borrow, then [`commit_executed_project_place`].
 pub enum ExecutedWorkspaceCommand {
-    Finished(Option<QueryResult>),
+    Finished(Option<Box<QueryResult>>),
     ProjectPlace(helm_core::ProjectPlaceActivation),
 }
 
@@ -10625,7 +10629,7 @@ impl ExecutedWorkspaceCommand {
     /// Return a finished command. A project place still has to be probed.
     pub fn finished(self) -> Result<Option<QueryResult>, CliError> {
         match self {
-            Self::Finished(result) => Ok(result),
+            Self::Finished(result) => Ok(result.map(|result| *result)),
             Self::ProjectPlace(_) => Err(CliError::Msg(
                 "Probe this project place before opening it".into(),
             )),
@@ -10634,7 +10638,7 @@ impl ExecutedWorkspaceCommand {
 }
 
 enum WorkspaceCommandRun {
-    Finished(Result<Option<QueryResult>, CliError>),
+    Finished(Result<Option<Box<QueryResult>>, CliError>),
     ProjectPlace {
         ticket: helm_core::ProjectPlaceActivation,
         wait_folders: bool,
@@ -10754,11 +10758,10 @@ fn execute_workspace_command_inner(
     let pending = workspace.take_pending_executable_launch();
     let outcome = helm_core::merge_pending_executable_launch(result, pending)
         .map_err(|e| CliError::Msg(describe_api_error(&e)));
-    Ok(WorkspaceCommandRun::Finished(settle_executed_command(
-        workspace,
-        outcome,
-        wait_folders,
-    )))
+    Ok(WorkspaceCommandRun::Finished(
+        settle_executed_command(workspace, outcome, wait_folders)
+            .map(|result| result.map(Box::new)),
+    ))
 }
 /// Read cached shared state through the CLI workspace gateway.
 /// How long a scripted share query waits for outstanding browse workers.

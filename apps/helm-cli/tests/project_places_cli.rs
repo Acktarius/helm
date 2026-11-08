@@ -40,8 +40,10 @@ fn document(places: &[Place]) -> String {
     text
 }
 
-fn logical(path: &Path) -> String {
-    let canonical = path.canonicalize().expect("canonical path");
+fn logical(path: &Path) -> Result<String, String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|error| format!("canonical path: {error}"))?;
     let mut parts = Vec::new();
     for component in canonical.components() {
         match component {
@@ -49,14 +51,14 @@ fn logical(path: &Path) -> String {
                 Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
                     parts.push((letter as char).to_ascii_uppercase().to_string());
                 }
-                other => panic!("unsupported path prefix {other:?}"),
+                other => return Err(format!("unsupported path prefix {other:?}")),
             },
             Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
             Component::RootDir => {}
-            other => panic!("unexpected path component {other:?}"),
+            other => return Err(format!("unexpected path component {other:?}")),
         }
     }
-    format!("/{}", parts.join("/"))
+    Ok(format!("/{}", parts.join("/")))
 }
 
 fn destination(root: &str, target: &str) -> String {
@@ -113,8 +115,8 @@ fn record(stdout: &str) -> serde_json::Value {
 fn list_from_a_nested_folder_prints_root_targets_and_destinations() {
     let (root, nested, file) = project();
     let places = places();
-    let root_path = logical(root.path());
-    let file_path = logical(&file);
+    let root_path = logical(root.path()).expect("fixture root path");
+    let file_path = logical(&file).expect("fixture places file path");
     let output = run(&[
         "project-places",
         "list",

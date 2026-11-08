@@ -402,17 +402,53 @@ fn group8_picker_inactive_right_move_records_right_and_restores_focus() {
 fn group8_picker_explicit_refresh_refuses_changed_context() {
     let (mut app, _tmp, out) = fixture();
     picker(&mut app);
-    app.execute_command("nav.refresh", serde_json::Value::Null)
-        .unwrap();
-    key(&mut app, KeyCode::F(5));
-    assert!(app.transfer_dialog.is_none());
-    assert!(app
-        .last_error
+    let captured = app.favorites.as_ref().unwrap().context().clone();
+    let selected = app
+        .favorites
         .as_ref()
         .unwrap()
-        .contains("source location changed"));
+        .selected_id()
+        .unwrap()
+        .to_string();
+    let destination = app.favorites.as_ref().unwrap().destination_args().unwrap();
+    app.execute_command("nav.refresh", serde_json::Value::Null)
+        .unwrap();
+    let current = app.query_folder_context().unwrap();
+    assert_eq!(current.source.pane, captured.source.pane);
+    assert_eq!(current.source.tab, captured.source.tab);
+    assert_ne!(
+        current.source.route_generation,
+        captured.source.route_generation
+    );
+    assert_eq!(current.other, captured.other);
+    assert_eq!(app.favorites.as_ref().unwrap().context(), &captured);
+    assert_eq!(
+        app.favorites.as_ref().unwrap().selected_id(),
+        Some(selected.as_str())
+    );
+    // The captured search context is checked in core before the TUI's
+    // fallback source-location check, without delivering an event batch.
+    let error = app
+        .shell
+        .with_workspace_mut(|ws, _| {
+            ws.prepare_pick_query(&Query::ResolveTransferDestination { query: destination })
+                .err()
+        })
+        .expect("core must refuse the captured source after explicit refresh");
+    let error = ApiError::from(error);
+    assert_eq!(error.kind, helm_api::ApiErrorKind::FolderTargetStale);
+    let outcome = app.handle_key(KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE));
+    assert!(app.transfer_dialog.is_none());
     assert_eq!(jobs(&app), 0);
     assert!(!out.join("chosen").exists());
+    assert_eq!(app.mode, UiMode::Favorites);
+    assert_eq!(
+        outcome,
+        FeedOutcome::Failed {
+            message: error.reason.clone()
+        }
+    );
+    assert_eq!(app.last_error.as_deref(), Some(error.reason.as_str()));
 }
 #[test]
 fn group8_field_disconnected_favorite_is_labeled_and_cannot_fill_or_connect() {

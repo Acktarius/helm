@@ -14,7 +14,7 @@
     },
     {
       "name": "Native Windows desktop project acceptance and four theme/size captures through the existing CDP harness",
-      "cmd": "powershell.exe -NoProfile -File design/workspace-refresh/evidence/project-places/native-acceptance/run-acceptance.ps1",
+      "cmd": "powershell.exe -NoProfile -File design/workspace-refresh/evidence/project-places/native-acceptance/run-acceptance.ps1 -BuildReceipt .tmp/project-places-build-20261108-final-v2/build.json -OutputRoot design/workspace-refresh/evidence/project-places/native-acceptance/runs/20261108-final-verification",
       "timeoutMs": 1200000
     },
     {
