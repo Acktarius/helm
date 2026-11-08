@@ -39,3 +39,19 @@ Depends on `workspace-favorites-navigation` (8b: folder query, activation modes,
 ## Non-goals
 
 Writing or editing `.helm/places.toml` from Helm; merging nested project files; project places on remote, archive, network-classified or virtual routes; commands, scripts, environment variables, templates or `@alias` expansion in targets (F4/F6 stay personal-favorite features); per-project keymaps, settings or view presets; trust prompts (confinement makes entries harmless navigation); quick-key slots or per-entry bindings for project entries.
+
+## Implementation outcome
+
+Implemented and independently reviewed in groups through verification. The actual
+four-step CLI/Windows desktop/native PTY product loop passed on 2026-11-08;
+desktop acceptance passed 323 assertions across four configurations with 14 captures.
+The earlier planning-only e2e note above describes proposal creation, not this
+implementation's acceptance. See the [execution index](../../../../design/workspace-refresh/evidence/project-places/README.md)
+for exact commands, baseline failures retained at the user's instruction, missed
+debug/VM timing goals and missing Linux/macOS execution. Final whole-change review
+is recorded separately after the archive checkpoint.
+
+## Decision record
+
+This change is recorded as [ADR-0132](../../../../docs/adr/0132-project-local-places-are-confined-navigation-data.md)
+(docs/adr/0132-project-local-places-are-confined-navigation-data.md).

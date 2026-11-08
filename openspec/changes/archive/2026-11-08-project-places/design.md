@@ -13,7 +13,7 @@ Source baseline: `559eb3e7e7afcdba198454f46ac7b9463a7a1807`, native Windows chec
 - `[navigation]` is already shipped (`settings.rs`, `NavigationSettingsSnapshot`); it includes recent-folder and suggestion controls. Desktop state/write paths are `overlays/general.ts` and `suggestionSettings.ts`, rather than a new settings section.
 - Desktop consumers are `overlays/HotlistOverlay.tsx`, `overlays/hotlist.ts` and `overlays/FavoritesQuickMenu.tsx`; the quick menu is already shipped and needs its own Project section in this change. TUI presentation/input is in `apps/helm-tui/src/favorites.rs` and its shared app dispatch, with existing picker/manager tests. CLI workspace parsing and execution live in `apps/helm-cli/src/lib.rs`, called by the executable entry point in `main.rs`. Preserve the existing pair, alias, suggestion and dynamic-target paths in all consumers.
 
-Harness source inventory and unresolved machine prerequisites: [harness-inventory.md](../../../design/workspace-refresh/evidence/project-places/harness-inventory.md). No production behavior changed in this reconciliation.
+Harness source inventory and machine prerequisites at reconciliation time: [harness-inventory.md](../../../../design/workspace-refresh/evidence/project-places/harness-inventory.md). No production behavior changed in this reconciliation.
 
 Relevant facts in the code:
 
@@ -86,7 +86,7 @@ Reconciliation correction before provider implementation, 2026-11-07: the initia
 
 Add an optional VFS read for small configuration files: open without following the final component (`O_NOFOLLOW | O_NONBLOCK`, then `fstat` must be `S_ISREG` on Unix; `FILE_FLAG_OPEN_REPARSE_POINT` with a handle file-type/attribute check on Windows), then read at most limit + 1 bytes. The default trait implementation reports unsupported; LocalProvider and FakeVfs implement it (FakeVfs with call counting and a link node). Discovery uses only this read.
 
-Rationale: the existing `read` follows links and can block forever on a FIFO; changing it would alter viewer/search semantics. Alternative: `std::fs` directly in core — rejected: bypasses the provider seam that tests and FakeVfs depend on.
+Rationale: the existing `read` follows links and lacks a caller-selected byte cap or final-link refusal; changing those semantics would alter viewer/search behavior. As the reconciliation above records, its Unix path already uses nonblocking I/O and rejects nonregular handles. Alternative: `std::fs` directly in core — rejected: bypasses the provider seam that tests and FakeVfs depend on.
 
 ### 7. Session cache with metadata fingerprints and explicit invalidation
 
