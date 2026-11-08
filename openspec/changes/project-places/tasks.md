@@ -50,7 +50,7 @@
 
 ## 9. Docs and examples
 
-- [ ] 9.1 Ship a checked `places.toml.example` (schema, limits, rejected forms, nearest-wins, link rule) next to the loader, document `navigation.project_places` in `settings.toml.example`, and add a parse test that loads the example. Verify: example test passes.
+- [x] 9.1 Ship a checked `places.toml.example` (schema, limits, rejected forms, nearest-wins, link rule) next to the loader, document `navigation.project_places` in `settings.toml.example`, and add a parse test that loads the example. Verify: example test passes.
 - [x] 9.2 Update `docs/user-guide.md` (Project section, authoring, sharing via git, safety rules, disabling), `docs/running-helm.md` (CLI list/check and workspace query), `docs/tc-migration.md` (difference from TC hotlist commands), Keyboard Help/palette wording and AGENT-INDEX links. Verify: docs reviewed against the specs; link check passes.
 
 ## 10. Verify, measure and finish

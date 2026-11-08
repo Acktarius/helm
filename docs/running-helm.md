@@ -173,6 +173,8 @@ does not add a separate native copy/view capability.
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
 | `helm-cli smb-assist <HOST> <SHARE> [--open]` | Print the validated OS-owned SMB plan; `--open` runs Open (OS mount argv, then a matching network Location or a typed failure) |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
+| `helm-cli project-places list <path> [--json]` | Fresh local project discovery for the named folder, ignoring the session cache and disable setting; see [Project places](#project-places) |
+| `helm-cli project-places check <file> [--json]` | Check a named places file's schema and limits without discovery; invalid files exit non-zero |
 | `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) — see § Settings fields for every field and value |
 | `helm-cli find [--root PATH] [--name PATTERN] [--content NEEDLE]` | Recursive name (+ optional UTF-8 content) find; prints a bounded hit window |
 | `helm-cli view <PATH> [--mode text\|hex\|image\|auto] [--offset N] [--len N]` | Internal viewer window (alias `viewer`); text lines, hex rows, or image meta. **Does not** honour `[viewer] default_mode` — see the note below the table |
@@ -584,6 +586,7 @@ executable path/name and is not shell-parsed,
 | `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). **Not yet exposed by `helm-cli settings set`/`settings`** — set it through the desktop Config UI's General section, or by editing `settings.toml` directly |
 | `find.record_recent_searches` | `true` \| `false` | `false` | Record each successful `find.start` in the recent-searches history (≤ 10, newest first — "Recent searches" under Find files). Off by default because criteria can hold private content text; setting it to `false` clears the history first (pass `settings --saved-searches-store PATH` when the saved searches are not at the default path) |
 | `navigation.record_recent_folders` | `true` \| `false` | `true` | Record at most 200 successful explicit folder visits in this workspace session. Disabling clears recents; favorites and per-tab navigation history are unchanged. Also turns folder suggestions off and deletes their file |
+| `navigation.project_places` | `true` \| `false` | `true` | Discover `.helm/places.toml` in local folders. Changes apply immediately and persist; off clears the cache, stops automatic discovery and hides Project results. Explicit `project-places list` / `check` remain available |
 | `navigation.folder_suggestions` | `true` \| `false`, or omit the key | compiled default `false` (measurement gate failed; opt-in) | Learn folders into `folder-suggestions.toml`. Omitted means the compiled default; an explicit `false` stays false if the default ever changes. Effective only when `record_recent_folders` is also true; turning either off deletes the suggestions file, its backup and temporary siblings |
 | `navigation.suggest_network_folders` | `true` \| `false` | `false` | Offer suggestions for folders on network volumes. Read from memory on each visit |
 | `navigation.suggest_removable_folders` | `true` \| `false` | `false` | Offer suggestions for folders on removable volumes. Read from memory on each visit |
@@ -847,6 +850,8 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result. On a directory with a parent, the first line is the parent entry `..\t0\tparent` (third field `parent`). `total` counts content only; `row_count` counts the printed rows including that line. Window indices (`cursor.to`, `select.toggle_at`, …) are view indices where 0 is the parent entry |
 | `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter, typed breadcrumbs and `saved_folder` (saved, unavailable or null; no rows or total) |
 | `query favorites-quick-menu <left|right>` | Capture the named pane/tab once and print its bounded cached `folder-quick-menu: <json>` without changing the active pane |
+| `query project-places <left\|right>` | Read the named pane's cached project status, root, file, revision, entries and bounded diagnostics; performs no discovery or storage reads |
+| `query folder-context [left\|right]` | Print `folder-context: <json>` with `source` and `other` pane/tab/route captures; the named pane is `source`, or the active pane when omitted |
 | `query selection-summary <pane>` | Print one `selection-summary: <json>` object of bounded whole-selection counts (`selected_count`, `hidden_selected_count`, `known_bytes`, `unknown_size_count`, `revision`) — never names or ids |
 | `query selection <pane>` | Print `selection: <name> <name> …` sorted, or `selection: (none)` |
 | `query pending-cut <pane>` | Print the owned Cut offer's pending source names, or `pending-cut: (none)`; independent of marks |
@@ -864,7 +869,7 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `query connection-attempt-subscribe <attempt>` | Print `connection-attempt-subscribers: <json>` (`attempt`, `subscribers`) after joining one more anonymous observer; the 33rd subscriber is refused |
 | `query hotlist [JSON offset/len/filter/expected_revision fields]` | Print one `hotlist: <json>` bounded `HotlistWindow`: stable ID/typed target/display path entries (a pair has `kind` and a `pair` with both sides and their `view` presets), revision, groups, total, offset and write availability. Default 50, maximum 200; `len:0` reads metadata only |
 | `query place-availability [GROUP_ID]` | Print `place-availability: <json>`: for Add both panes, Open group as tabs (when `GROUP_ID` names a group) and Undo open, `{"state":"available"}` or `{"state":"unavailable","reasons":[...]}` (`pane_not_durable`, `group_empty`, `unknown_group`, `no_receipt`). Cache-only; see *Favorite places* below |
-| `query folders [JSON text/source/offset/len/expected_revision fields]` | Print one `folders: <json>` cached `FolderSearchWindow` over all favorites, session recents and tabs; sources `all`, `favorites`, `recent`, `open_tabs`. Default 50, maximum 200; query limit 1,024 UTF-8 bytes |
+| `query folders [JSON text/source/offset/len/expected_revision fields]` | Print one `folders: <json>` cached `FolderSearchWindow` over favorites, project places, suggestions, session recents and tabs; sources `all`, `favorites`, `project`, `suggested`, `recent`, `open_tabs`. Default 50, maximum 200; query limit 1,024 UTF-8 bytes |
 | `query-api <JSON Query>` | Print one typed `result: <json>` for the public API, including `Favorite`, `FolderContext`, `FolderOpen`, `FolderCompletion` and `FolderFavoriteDraft` |
 | `query saved-searches` | Print one `saved-searches: <json>` `SavedSearchInfo` (`name`, `scope`) per saved find search, in saved order (nothing when there are none); a malformed / newer / unreadable file fails typed (`SavedSearchSyntax` / `SavedSearchUnsupportedVersion` / `SavedSearchIo`) |
 | `query recent-searches` | Print one `recent-searches: <json>` `RecentSearchList` — `recording` (the `find.record_recent_searches` setting), `entries` (at most 10 complete `find.start` argument objects, newest first) and `record_error` (why the last recording failed, while recording); a malformed / newer / unreadable history file fails typed (`SavedSearchSyntax` / `SavedSearchUnsupportedVersion` / `SavedSearchIo`) |
@@ -891,11 +896,13 @@ query pane-chrome left
 
 The first prints `folder-quick-menu: <json>` from the captured pane/tab's cached
 model: up to 12 deduped favorites in saved group order, five eligible session
-recents, a complete assigned digit-to-ID slot map and omitted counts. It does
+recents, a separate Project section of up to 12 rows when available, a complete
+assigned digit-to-ID slot map and omitted counts. It does
 not activate that pane, list a provider or connect to a remote. More opens the
 full picker with All/empty query in the frontends. The second exposes
 `saved_folder` for the current typed folder (saved, unavailable or null).
 `hotlist.quick_menu` has no default binding; Ctrl+D remains the full picker.
+The Project section's More action opens the full picker filtered to Project.
 
 Queue observation uses that same `query-api` / `command` grammar — no new stdin
 verb and no new `helm-cli` subcommand. Against a live in-process job:
@@ -1030,6 +1037,87 @@ These variables are read by the CLI, desktop and TUI. The
 | --- | --- | --- |
 | `HELM_FOLDER_SUGGESTIONS_FILE` | `<data-dir>/folder-suggestions.toml` | Non-empty value replaces the complete file path; explicit CLI store flags take precedence. Relative paths use the process working directory. A missing file starts empty. Disabling suggestions deletes this exact file, its `.corrupt.toml` backup and temporary siblings, never directories |
 | `HELM_SUGGESTIONS_TRACE` | unset (off) | Opt-in local JSONL trace path, read once at startup. Records eligible visits only while suggestions are enabled; stops at 200,000 lines or 64 MiB. **Contains folder paths: never commit or share.** Unset to stop tracing; delete the separate trace file yourself when finished |
+
+### Project places
+
+Shared places live in the nearest local `.helm/places.toml`; see the
+[authoring and safety rules](user-guide.md#project-places). These illustrative
+commands check a file and discover the project from a folder in a checkout;
+they are examples of input, not a captured transcript:
+
+```bash
+helm-cli project-places check .helm/places.toml
+helm-cli project-places check .helm/places.toml --json
+helm-cli project-places list .
+helm-cli project-places list . --json
+```
+
+`list` performs fresh discovery using the same local-only, nearest-file rules
+as the workspace, bypassing its session cache and `navigation.project_places`.
+It reports status, project root, file, revision, entries and diagnostics;
+entries include opaque identity, label, optional group, relative target and
+absolute logical destination. With `--json`, output is one JSON record per
+line. Exit is zero for `none`, `active`, `invalid` and `not_applicable`:
+an invalid project is an observation, so inspect status and diagnostics.
+An unresolved path or a nonfolder fails with a typed non-zero error. `check`
+validates only the named file's schema and limits, without discovering a root
+or checking that target folders exist; invalid input exits non-zero. Neither
+command writes the project file, and both work with automatic discovery off.
+
+Inside `helm-cli workspace --root DIR`, these stdin directives inspect the
+left pane and capture it without changing which pane is active:
+
+```text
+query project-places left
+query folder-context left
+```
+
+The project observation is cached. Its status is `disabled`, `not_applicable`,
+`pending`, `none`, `active`, `invalid` or `unavailable`; root and file are null
+until known, and invalid files return no entries. A folder change, tab switch
+or restore starts automatic discovery. Opening/searching the picker and these
+queries perform no storage reads. `exec hotlist.project_reload` explicitly
+refreshes both panes after edits.
+
+The shared commands take these arguments. **The placeholders below are
+schematic JSON values, not runnable directives.** Replace `OPEN_CONTEXT` with
+the complete object from `query folder-context left`, `CAPTURED_PANE` with
+that object's `source`, and `PROJECT_ID` with the entry's actual `id` from the
+same pane's current project query. Never hard-code an opaque identity.
+
+| Action | Workspace directive |
+| --- | --- |
+| Reload both panes | `exec hotlist.project_reload` (no arguments) |
+| Show the shared file, even if invalid | `exec hotlist.project_show_file {"context":CAPTURED_PANE}` |
+| Save an independent personal favorite | `exec hotlist.project_add_favorite {"context":CAPTURED_PANE,"id":PROJECT_ID}` |
+
+To open a pure project result, `exec folders.open` takes its opaque ID in
+`destination.project`, `OPEN_CONTEXT` in both `destination.context` and
+`context`, a caller-generated `intent` string, and `mode` of `current`,
+`new_tab`, `other` or `other_new_tab`. Do not also supply `favorite_id`,
+`target` or `path`. A merged saved-favorite/project row keeps its favorite ID
+and ordinary favorite activation instead. A stale capture or project identity,
+missing target, or link below the root refuses without moving the panes.
+
+Root and destination `VPathRepr` strings are display data and can be lossy for
+native names. Do not reconstruct IDs or execution roots from them. Execution
+uses the captured native cache and lossless typed target. Reload and query
+again after project changes; the project revision is also an opaque string.
+Show file navigates the captured pane to `.helm` and focuses `places.toml` for
+the existing F4 editor. Add to favorites saves the absolute logical target
+with the project label initially, or reveals an existing same-target favorite
+unchanged. No project command writes the shared file.
+
+The three commands are in the Hotlist category with no default bindings.
+Search *project places*, *favorites*, *bookmarks* or *hotlist* in Commands or
+Keyboard Help; reuse the existing picker/palette entry points. Disabling
+`navigation.project_places` clears the session cache and hides Project
+results immediately. The setting persists through the normal typed settings
+path and defaults to `true` when absent:
+
+```bash
+helm-cli settings set navigation.project_places false
+```
 
 ### Favorite places: pairs, presets, group tabs and Undo open
 
@@ -2788,6 +2876,13 @@ registry and keymap on each open, then searches titles, stable ids, categories,
 and chords locally. It shows all alternate bindings and unbound commands. Change
 a chord in Settings, close that dialog, and reopen Help to see the new mapping.
 
+Project actions use those same live registry rows: **Reload Project Places**,
+**Show Project Places File** and **Add Project Place to Favorites**. Their
+descriptions make them searchable by project, places, favorites, bookmarks and
+hotlist; none has a default binding. See [Project places](#project-places) for
+the captured-pane arguments and the distinction between shared files and
+personal favorites.
+
 Commands appear under eight fixed presentation groups (All commands, Files,
 Navigation, Panes, Selection, Tabs & history, Locations, Interface) derived from
 the registered category; `connections.*` is presented under Locations without
@@ -2986,6 +3081,9 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `hotlist.edit` / `.remove` / `.reorder` / `.group_save` / `.group_remove` / `.group_reorder` / `.undo` | — | Typed `mutation` plus required `expected_revision`. Metadata only; stale revisions and alias/slot conflicts refuse without changing disk folders |
 | `hotlist.open_group` / `hotlist.undo_open` | — / — | Open a favorites group as at most 16 tabs in the invoking pane (`{"group_id","context"?,"accept_truncation"?}`) / close what the last pair or group activation opened. No default chord (Ctrl+Z stays file Undo); see *Favorite places* in §3 |
 | `hotlist.refresh` / `.manage_open` | — | Explicit store reload / desktop manager entrance; normal cached queries perform no store reads |
+| `hotlist.project_reload` | — | Reload project places for both panes, bypassing the session cache; no arguments |
+| `hotlist.project_show_file` | — | Captured-pane `context`; navigate to the project's `.helm` and focus `places.toml`, including an invalid file |
+| `hotlist.project_add_favorite` | — | Captured-pane `context` plus opaque project `id`; save an independent personal favorite or reveal the existing same-target favorite unchanged |
 | `folders.resolve` / `.open` / `.complete` / `.cancel` / `.recent_clear` | — | Pick-only resolution, captured activation, asynchronous local completion, exact intent cancellation and session recent clearing; see below |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
 | `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op in core; `helm-tui` executes it and opens the full-screen bounded job panel |
@@ -3172,7 +3270,7 @@ immediately, and saved entries remain available after restarting the app. A
 bad hotlist file does not block browsing; its exact load error appears with
 the other configuration diagnostics.
 
-The picker renders one bounded Rust-ranked window, with Favorites/Recent/Open
+The picker renders one bounded Rust-ranked window, with Favorites/Project/Recent/Open
 tabs sources, explicit native/relative/remote paths, current/new/other/other-new
 tab actions, Copy path and stable quick keys. The manager protects dirty drafts
 and uses expected store revisions. The desktop checks external store metadata
@@ -3458,6 +3556,11 @@ cargo run --release -p helm-tui -- /some/directory   # defaults to the working d
 **Directory hotlist:** `data_dir()/hotlist.toml` by default, or set
 `HELM_HOTLIST_FILE` to a full file path. `Ctrl+D` opens the Favorites picker.
 The manager is a separate screen.
+
+The terminal picker shows the same [Project places](#project-places) section,
+root name, relative targets, groups and Project markers as the desktop. Pending
+or invalid discovery uses a quiet status line with diagnostics and Show file
+for invalid data; the TUI never discovers or reads project files itself.
 
 Alias entry follows [the shared path rules](user-guide.md#alias-paths).
 The picker defaults are Enter/current, Ctrl+Enter/new tab, Alt+Enter/other pane
