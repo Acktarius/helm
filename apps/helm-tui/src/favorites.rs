@@ -219,6 +219,7 @@ pub(crate) fn source_label(source: FolderSearchSource) -> &'static str {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FolderActivation {
+    pub(crate) project: Option<helm_api::ProjectPlaceIdentity>,
     pub(crate) path: Option<String>,
     pub(crate) alias: Option<helm_api::ResolvedAliasPath>,
     pub(crate) mode: FolderOpenMode,
@@ -230,6 +231,8 @@ pub(crate) struct FolderActivation {
 
 #[derive(Debug, Clone)]
 pub(crate) struct FavoritesPicker {
+    pub(crate) project_actions: bool,
+    pub(crate) project_diagnostics: bool,
     pub(crate) resolutions: Vec<helm_api::DynamicTargetResolution>,
     pub(crate) dynamic_side: helm_api::PairSide,
     pub(crate) open_mode: FolderOpenMode,
@@ -267,6 +270,8 @@ pub(crate) struct FavoritesPicker {
 impl FavoritesPicker {
     pub(crate) fn new(context: FolderOpenContext, requested_len: u32) -> Self {
         Self {
+            project_actions: false,
+            project_diagnostics: false,
             resolutions: Vec::new(),
             dynamic_side: helm_api::PairSide::Left,
             open_mode: FolderOpenMode::Current,
@@ -313,6 +318,9 @@ impl FavoritesPicker {
     }
 
     pub(crate) fn destination_args(&self) -> Option<helm_api::FolderDestinationArgs> {
+        if self.pure_project_row().is_some() {
+            return None;
+        }
         let window = self.window.as_ref()?;
         if let Some(alias) = self.displayed_alias() {
             return Some(helm_api::FolderDestinationArgs {
@@ -506,7 +514,7 @@ impl FavoritesPicker {
 
     pub(crate) fn search_args(&self) -> FolderSearchArgs {
         FolderSearchArgs {
-            context: None,
+            context: Some(self.context.source.clone()),
             alias_len: 20,
             text: self.query.clone(),
             source: self.source,
@@ -540,6 +548,12 @@ impl FavoritesPicker {
         {
             self.selected = Some(Selected::Path);
         }
+        let same_query = self
+            .window
+            .as_ref()
+            .is_some_and(|old| old.text == window.text && old.source == window.source);
+        let project_selected = self.pure_project_row().is_some()
+            || (self.selection_missing && self.selected.is_some());
         let mut entries = Self::entries_for(&window, &self.query, self.source);
         if let Some(completion) = &self.completion {
             entries.extend((0..completion.rows.len()).map(Selected::Child));
@@ -548,7 +562,18 @@ impl FavoritesPicker {
             .selected
             .as_ref()
             .is_some_and(|selected| entries.contains(selected));
-        if !kept && !self.selection_missing {
+        if kept {
+            self.selection_missing = false;
+        } else if same_query && project_selected {
+            self.selection_missing = true;
+            if window
+                .project
+                .as_ref()
+                .is_none_or(|state| state.status != helm_api::ProjectPlacesStatus::Pending)
+            {
+                self.selected = None;
+            }
+        } else if !self.selection_missing {
             self.selected = entries.into_iter().next();
             self.detail_scroll = 0;
         }
@@ -785,7 +810,10 @@ impl FavoritesPicker {
         self.forget_offer = None;
         self.source = match self.source {
             FolderSearchSource::All => FolderSearchSource::Favorites,
-            FolderSearchSource::Favorites if self.suggestions_visible => {
+            FolderSearchSource::Favorites if self.project_visible() => FolderSearchSource::Project,
+            FolderSearchSource::Favorites | FolderSearchSource::Project
+                if self.suggestions_visible =>
+            {
                 FolderSearchSource::Suggested
             }
             FolderSearchSource::Favorites => FolderSearchSource::Recent,
@@ -794,6 +822,35 @@ impl FavoritesPicker {
             FolderSearchSource::Suggested => FolderSearchSource::Recent,
             FolderSearchSource::Project => FolderSearchSource::Recent,
         };
+    }
+
+    pub(crate) fn project_state(&self) -> Option<&helm_api::ProjectPlacesState> {
+        self.window.as_ref()?.project.as_ref()
+    }
+
+    pub(crate) fn project_visible(&self) -> bool {
+        self.project_state().is_some_and(|state| {
+            matches!(
+                state.status,
+                helm_api::ProjectPlacesStatus::Active | helm_api::ProjectPlacesStatus::Invalid
+            )
+        })
+    }
+
+    pub(crate) fn project_source(&mut self) {
+        self.source = FolderSearchSource::Project;
+        self.selected = None;
+        self.selection_missing = false;
+    }
+
+    pub(crate) fn pure_project_row(&self) -> Option<&FolderSearchRow> {
+        self.selected_row()
+            .filter(|row| row.project.is_some() && row.favorite_id.is_none())
+    }
+
+    pub(crate) fn reveal_favorite(&mut self, id: String) {
+        self.selected = Some(Selected::Row(id));
+        self.selection_missing = true;
     }
 
     /// Cached only at picker open and after mutations; never read from disk here.
@@ -919,12 +976,17 @@ impl FavoritesPicker {
         if mode == FolderOpenMode::SwitchTab && existing_tab.is_none() {
             return None;
         }
-        Some(self.activation(
+        let mut activation = self.activation(
             mode,
             row.favorite_id.clone(),
             Some(row.target.clone()),
             existing_tab,
-        ))
+        );
+        if row.project.is_some() && row.favorite_id.is_none() {
+            activation.project = Some(helm_api::ProjectPlaceIdentity(row.id.clone()));
+            activation.target = None;
+        }
+        Some(activation)
     }
 
     pub(crate) fn quick_activation(&self, slot: u8) -> Option<FolderActivation> {
@@ -941,6 +1003,7 @@ impl FavoritesPicker {
     ) -> FolderActivation {
         let target = if favorite_id.is_some() { None } else { target };
         FolderActivation {
+            project: None,
             path: None,
             alias: None,
             mode,
@@ -968,7 +1031,7 @@ impl FavoritesPicker {
 
     pub(crate) fn to_resolve(&self, activation: &FolderActivation) -> FolderResolveArgs {
         FolderResolveArgs {
-            project: None,
+            project: activation.project.clone(),
             dynamic_resolution: self
                 .displayed_alias()
                 .and_then(|a| a.dynamic_resolution.clone()),
@@ -976,7 +1039,7 @@ impl FavoritesPicker {
             target: activation.target.clone(),
             path: activation.path.clone(),
             source: activation.source,
-            context: None,
+            context: Some(self.context.clone()),
             side: None,
         }
     }
@@ -1033,13 +1096,33 @@ impl FavoritesPicker {
             return vec!["Esc".into()];
         };
         let mut hints = Vec::new();
+        if self.project_visible() {
+            hints.push(
+                if self
+                    .project_state()
+                    .is_some_and(|s| s.status == helm_api::ProjectPlacesStatus::Invalid)
+                {
+                    "Shift+F10 Diagnostics / Show file".into()
+                } else {
+                    "Shift+F10 Project actions".into()
+                },
+            );
+        }
         if self.suggestion_row().is_some() {
             hints.push("Shift+F10 Suggestion actions".into());
         }
-        if let Some(key) = &keys.copy_here {
+        if let Some(key) = &keys
+            .copy_here
+            .as_ref()
+            .filter(|_| self.pure_project_row().is_none())
+        {
             hints.push(format!("{key} Copy here"));
         }
-        if let Some(key) = &keys.move_here {
+        if let Some(key) = &keys
+            .move_here
+            .as_ref()
+            .filter(|_| self.pure_project_row().is_none())
+        {
             hints.push(format!("{key} Move here"));
         }
         hints.extend([
@@ -1190,8 +1273,25 @@ impl FavoritesPicker {
             && self.source == FolderSearchSource::All
             && window.rows.iter().any(is_suggestion);
         let mut in_band = false;
+        let mut project_header = false;
         let mut recent_header = false;
         for row in &window.rows {
+            if let Some(project) = &row.project {
+                if !project_header {
+                    let root = project
+                        .project_root
+                        .as_str()
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("");
+                    blocks.push(Block::single(
+                        false,
+                        styled(format!("Project · {root}"), LineKind::Muted),
+                    ));
+                    project_header = true;
+                }
+            }
             if show_band && is_suggestion(row) && !in_band {
                 blocks.push(Block::single(
                     false,
@@ -1204,7 +1304,7 @@ impl FavoritesPicker {
                 recent_header = true;
             }
             let selected = self.selected == Some(Selected::Row(row.id.clone()));
-            let path = if selected {
+            let path = if selected && row.project.is_none() {
                 format!(" {}", row.path.as_str())
             } else {
                 String::new()
@@ -1212,16 +1312,22 @@ impl FavoritesPicker {
             let mut block = Block::single(
                 selected,
                 styled(
-                    format!(
-                        "Id:{} {}{}{path}",
-                        row.id,
-                        row.name,
-                        if is_suggestion(row) {
-                            "  Suggested"
-                        } else {
-                            ""
-                        }
-                    ),
+                    if row.project.is_some() && row.favorite_id.is_none() {
+                        format!("{}  Project", row.name)
+                    } else {
+                        format!(
+                            "Id:{} {}{}{path}",
+                            row.id,
+                            row.name,
+                            if row.project.is_some() {
+                                "  Project"
+                            } else if is_suggestion(row) {
+                                "  Suggested"
+                            } else {
+                                ""
+                            }
+                        )
+                    },
                     if selected {
                         LineKind::Selected
                     } else {
@@ -1229,6 +1335,18 @@ impl FavoritesPicker {
                     },
                 ),
             );
+            if let Some(project) = &row.project {
+                let group = row
+                    .group
+                    .as_ref()
+                    .map(|group| format!(" · {group}"))
+                    .unwrap_or_default();
+                block.detail.extend(detail_lines(
+                    &format!("{}{group}", project.relative_target),
+                    cells,
+                    LineKind::Muted,
+                ));
+            }
             if let Some(dynamic) = &row.dynamic {
                 block.detail.extend(detail_lines(
                     &format!("Dynamic: {}", dynamic.template),
@@ -1410,6 +1528,48 @@ impl FavoritesPicker {
             styled(format!("Search: {}_", self.query), LineKind::Plain),
             styled(format!("Rows:{}", self.requested_len), LineKind::Muted),
         ];
+        if let Some(state) = self.project_state() {
+            use helm_api::ProjectPlacesStatus as Status;
+            let status = match state.status {
+                Status::Pending => Some(("pending", LineKind::Muted)),
+                Status::Invalid => Some(("invalid", LineKind::Warning)),
+                Status::Disabled => Some(("disabled", LineKind::Muted)),
+                Status::Unavailable => Some(("unavailable", LineKind::Warning)),
+                _ => None,
+            };
+            if let Some((status, kind)) = status {
+                let root = state
+                    .root
+                    .as_ref()
+                    .map(|root| {
+                        format!(
+                            " · {}",
+                            root.as_str()
+                                .trim_end_matches('/')
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or("")
+                        )
+                    })
+                    .unwrap_or_default();
+                lines.push(styled(format!("Project{root}: {status}"), kind));
+            }
+        }
+        if self.project_actions {
+            let add = if self.pure_project_row().is_some() {
+                "a Add to favorites · "
+            } else {
+                ""
+            };
+            lines.extend(
+                presentation::wrap(
+                    &format!("Project actions: {add}d Diagnostics · s Show file · Esc Cancel"),
+                    cells,
+                )
+                .into_iter()
+                .map(|line| styled(line, LineKind::Muted)),
+            );
+        }
         if let Some(ask) = &self.truncation {
             lines.extend(
                 presentation::wrap(&Self::truncation_prompt(ask), cells)
@@ -1419,10 +1579,15 @@ impl FavoritesPicker {
         }
         if self.suggestion_actions {
             if let Some(row) = self.suggestion_row() {
+                let project = if self.project_visible() {
+                    " · d Project diagnostics · s Show file"
+                } else {
+                    ""
+                };
                 lines.extend(
                     presentation::wrap(
                         &format!(
-                    "Suggested: {} — f Forget · n Never suggest · a Add to favorites · Esc Cancel",
+                    "Suggested: {} — f Forget · n Never suggest · a Add to favorites{project} · Esc Cancel",
                     row.name,
                 ),
                         cells,
@@ -1439,11 +1604,34 @@ impl FavoritesPicker {
                     .map(|text| styled(text, notice.kind)),
             );
         }
-        let feedback = self
+        let mut feedback = self
             .feedback
             .as_ref()
             .map(|feedback| feedback_lines(feedback, cells))
             .unwrap_or_default();
+        if self.project_diagnostics {
+            feedback.push(styled("Project diagnostics · Esc Back", LineKind::Warning));
+            if let Some(state) = self.project_state() {
+                for diagnostic in &state.diagnostics {
+                    let entry = diagnostic
+                        .index
+                        .map(|index| format!("place {} · ", index + 1))
+                        .unwrap_or_default();
+                    let line = diagnostic
+                        .line
+                        .map(|line| format!(" · line {line}"))
+                        .unwrap_or_default();
+                    feedback.extend(detail_lines(
+                        &format!(
+                            "{entry}{:?}{line}: {}",
+                            diagnostic.field, diagnostic.message
+                        ),
+                        cells,
+                        LineKind::Warning,
+                    ));
+                }
+            }
+        }
         let footer_for = |paging: bool| -> Vec<StyledLine> {
             places::wrap_items(&self.place_hints(paging), cells)
                 .into_iter()
@@ -1479,7 +1667,7 @@ impl FavoritesPicker {
 }
 
 fn is_suggestion(row: &FolderSearchRow) -> bool {
-    row.suggested && row.favorite_id.is_none()
+    row.suggested && row.favorite_id.is_none() && row.project.is_none()
 }
 
 pub(crate) fn alias_expectation(

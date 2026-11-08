@@ -19,7 +19,7 @@
     },
     {
       "name": "Verify current native PTY execution receipts against actual terminal listing, personal favorites store and source/binary provenance",
-      "cmd": "powershell.exe -NoProfile -File design/workspace-refresh/evidence/project-places/tui-native/verify-execution.ps1",
+      "cmd": "powershell.exe -NoProfile -File design/workspace-refresh/evidence/project-places/tui-native/verify-execution.ps1 -Run current",
       "timeoutMs": 60000
     }
   ]

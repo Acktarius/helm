@@ -45,8 +45,8 @@
 
 ## 8. TUI
 
-- [ ] 8.1 Render the Project section in order 9's terminal picker from the same queries (header, marker, relative target, group, one status line for pending/invalid/disabled, diagnostics view, show-file) and wire activation/add-to-favorites through shared commands. Verify: cell/style snapshot tests and exhaustive match updates compile.
-- [ ] 8.2 Extend the PTY product loop: open picker inside a fixture project, filter Project, activate a place, add one to favorites, and view an invalid project's diagnostics. Verify: PTY assertions on pane listing and favorites store contents.
+- [x] 8.1 Render the Project section in order 9's terminal picker from the same queries (header, marker, relative target, group, one status line for pending/invalid/disabled, diagnostics view, show-file) and wire activation/add-to-favorites through shared commands. Verify: cell/style snapshot tests and exhaustive match updates compile.
+- [x] 8.2 Extend the PTY product loop: open picker inside a fixture project, filter Project, activate a place, add one to favorites, and view an invalid project's diagnostics. Verify: PTY assertions on pane listing and favorites store contents.
 
 ## 9. Docs and examples
 

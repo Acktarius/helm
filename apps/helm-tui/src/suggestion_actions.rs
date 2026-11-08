@@ -95,6 +95,11 @@ impl App {
                 picker.ask_suggestion_actions(false);
                 return Some(self.mutate_suggestion(action));
             }
+            if matches!(action, 'd' | 's') && picker.project_visible() {
+                picker.ask_suggestion_actions(false);
+                picker.project_actions = true;
+                return self.handle_project_key(event);
+            }
             return Some(FeedOutcome::Ignored);
         }
         if picker.forget_offer().is_some()

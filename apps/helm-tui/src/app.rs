@@ -78,6 +78,11 @@ mod favorites_picker_tests;
 mod parent_entry_tui_tests;
 #[path = "place_actions.rs"]
 mod place_actions;
+#[path = "project_actions.rs"]
+mod project_actions;
+#[cfg(test)]
+#[path = "project_places_tui_tests.rs"]
+mod project_places_tui_tests;
 #[cfg(test)]
 #[path = "quick_access_cells_tests.rs"]
 mod quick_access_cells_tests;
@@ -844,6 +849,7 @@ impl App {
         let mut saw_offscreen_job = false;
         let mut saw_listing = false;
         let mut attempt_notice_changed = false;
+        let mut project_changed = false;
         for event in events {
             match event {
                 ApiEvent::JobUpdated { job, generation } => {
@@ -881,9 +887,17 @@ impl App {
                     // observation on the next draw; this notice never
                     // resumes a job or starts a provider retry.
                 }
-                // Project presentation consumes this invalidation in its own
-                // wiring task; older views safely ignore the additive event.
-                ApiEvent::ProjectPlacesChanged { .. } => {}
+                ApiEvent::ProjectPlacesChanged { pane, .. } => {
+                    project_changed |= self
+                        .favorites
+                        .as_ref()
+                        .is_some_and(|picker| picker.context().source.pane == pane);
+                }
+            }
+        }
+        if project_changed {
+            if let Err(error) = self.refresh_favorites_search() {
+                self.last_error = Some(format_folder_error(&error));
             }
         }
         jobs.retain(|job, generation| {
@@ -897,7 +911,7 @@ impl App {
             attempt_notice_changed |= self.observe_connection_recovery();
         }
         if !saw_job || (jobs.is_empty() && !saw_offscreen_job) {
-            return saw_listing || search_changed || attempt_notice_changed;
+            return saw_listing || search_changed || attempt_notice_changed || project_changed;
         }
         if !self.queue_surface_visible() {
             self.prune_job_caches();
@@ -1210,6 +1224,12 @@ impl App {
                 }),
             };
         }
+        if matches!(
+            id.as_str(),
+            "hotlist.project_show_file" | "hotlist.project_add_favorite"
+        ) {
+            return self.route_project_command(id, args, binding_chord);
+        }
         if id == "hotlist.quick_menu" {
             return match self.open_quick_menu(args) {
                 Ok(()) => self.record_outcome(FeedOutcome::Executed { id }),
@@ -1415,6 +1435,7 @@ impl App {
         &mut self,
         context: helm_api::FolderOpenContext,
     ) -> Result<(), ApiError> {
+        self.cancel_picker_folder_open();
         let len = favorites_query_len(self.favorites_height.get());
         let mut picker = FavoritesPicker::new(context, len);
         picker.apply_suggestions_status(&self.query_suggestions_status()?);
@@ -1554,10 +1575,14 @@ impl App {
         if let Some(outcome) = self.handle_suggestion_key(event) {
             return outcome;
         }
+        if let Some(outcome) = self.handle_project_key(event) {
+            return outcome;
+        }
         if event.code == KeyCode::F(7) && self.dynamic_missing.is_some() {
             return self.prompt_dynamic_missing();
         }
         if event.code == KeyCode::Esc {
+            self.cancel_picker_folder_open();
             self.cancel_dynamic_detail(false);
             self.cancel_dynamic_command();
             self.pending_chords.clear();
