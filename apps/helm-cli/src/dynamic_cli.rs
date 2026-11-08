@@ -187,6 +187,22 @@ fn activation_error(mut error: ApiError, id: &str, chord: Option<&str>) -> ApiEr
     error
 }
 
+pub(super) fn project_open_ticket(
+    ws: &mut Workspace,
+    registry: &Registry<Workspace>,
+    command: &Command,
+) -> Result<Option<helm_core::ProjectPlaceActivation>, ApiError> {
+    let Some(args) = helm_core::project_folder_open_args(command) else {
+        return Ok(None);
+    };
+    let Command::Execute { id, args: raw, .. } = command else {
+        return Ok(None);
+    };
+    registry.validate_args(id, raw)?;
+    ws.prepare_project_place_activation(args)
+        .map_err(ApiError::from)
+}
+
 pub(super) fn dispatch(
     ws: &mut Workspace,
     registry: &Registry<Workspace>,
@@ -284,7 +300,7 @@ impl PendingGroups {
         ctx: &DispatchContext,
         command: Command,
         settle: bool,
-    ) -> Result<Option<QueryResult>, CliError> {
+    ) -> Result<WorkspaceCommandRun, CliError> {
         binding_chord(&command).map_err(CliApiError::from)?;
         let command = group_intent(command)?;
         if !settle {
@@ -300,7 +316,9 @@ impl PendingGroups {
                             .name("cli-group".into())
                             .spawn(move || prepared.perform())?;
                         self.0.push(PendingGroup { intent, worker });
-                        return Ok(Some(QueryResult::GroupOpenStatus(Box::new(status))));
+                        return Ok(WorkspaceCommandRun::Finished(Ok(Some(
+                            QueryResult::GroupOpenStatus(Box::new(status)),
+                        ))));
                     }
                 }
             }

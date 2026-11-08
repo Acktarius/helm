@@ -298,6 +298,9 @@ impl ShellState {
         &self,
         command: helm_api::Command,
     ) -> Result<Option<helm_api::QueryResult>, helm_api::ApiError> {
+        if let Some(args) = helm_core::project_folder_open_args(&command) {
+            return self.dispatch_project_folder_open(command, args);
+        }
         if let helm_api::Command::ConfirmTransfer {
             alias_expectation,
             capture,
@@ -377,6 +380,50 @@ impl ShellState {
             inner.keymap = composed.keymap;
         }
         result
+    }
+
+    fn dispatch_project_folder_open(
+        &self,
+        command: helm_api::Command,
+        args: helm_api::FolderOpenArgs,
+    ) -> Result<Option<helm_api::QueryResult>, helm_api::ApiError> {
+        let (id, raw) = match &command {
+            helm_api::Command::Execute { id, args, .. } => (id.clone(), args.clone()),
+            _ => {
+                return Err(helm_api::ApiError::from(
+                    helm_core::CoreError::InvalidArguments {
+                        id: "folders.open".into(),
+                        message: "Project places open through folders.open".into(),
+                    },
+                ))
+            }
+        };
+        let prepared = self.with_workspace(|workspace, registry, _| {
+            registry
+                .validate_args(&id, &raw)
+                .map_err(helm_api::ApiError::from)?;
+            workspace
+                .prepare_project_place_activation(args)
+                .map_err(helm_api::ApiError::from)
+        })?;
+        let Some(ticket) = prepared else {
+            return Err(helm_api::ApiError::from(
+                helm_core::CoreError::InvalidArguments {
+                    id: "folders.open".into(),
+                    message: "The project place did not resolve".into(),
+                },
+            ));
+        };
+        // The shell mutex is not held while the copied mount is probed.
+        let probed = ticket.probe();
+        let (result, pending) = self.with_workspace_mut_keymap(|workspace, _, _| {
+            let result = workspace
+                .commit_project_place_activation(probed)
+                .map(|result| Some(helm_api::QueryResult::FolderOpen(result)))
+                .map_err(helm_api::ApiError::from);
+            (result, workspace.take_pending_executable_launch())
+        });
+        helm_core::merge_pending_executable_launch(result, pending)
     }
 
     pub fn with_workspace_mut<T>(

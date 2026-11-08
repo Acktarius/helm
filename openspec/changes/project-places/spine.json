@@ -6,24 +6,24 @@
       "capability": "project-places: bounded local discovery, strict schema, cache and setting",
       "library": "implemented: project_places::parse_places, project_discovery::discover_project, workspace project_places_cache and project_places_runtime; VfsProvider strict methods, LocalProvider/platform fs_no_follow, Mounted routing and FakeVfs links/counters",
       "runtimeOwner": "Workspace::note_project_places on construction, successful navigation, tab switch and session restore; navigation.project_places through settings update. helm-cli project-places list/check still planned",
-      "writes": "session-only bounded cache and per-pane ProjectPlaces observation; no project-file writes. hotlist.project_reload remains CommandNotWired until task 5.4",
+      "writes": "session-only bounded cache and per-pane ProjectPlaces observation; no project-file writes. hotlist.project_reload, hotlist.project_show_file and hotlist.project_add_favorite are registered and do not write the project file",
       "reads": "nearest local .helm/places.toml through strict metadata_no_follow (no ordinary target-kind enrichment) and bounded regular-file read",
       "uiConsumer": "Event::ProjectPlacesChanged is emitted from the workspace. Query::ProjectPlaces and the desktop/TUI pickers still planned",
       "evidence": "Tasks 2.1-2.2, 3.1-3.2 and 4.1-4.4 have red/green stamps. Group 4 re-review APPROVED 2026-11-07, including the disable race, stale .helm link and shared metadata bound. Group-tier command is stamped at this close. PENDING: design/workspace-refresh/evidence/project-places/"
     },
     {
       "capability": "folder-navigation: project search, dedupe, provenance and guarded activation",
-      "library": "crates/helm-core/src/workspace/folders.rs and folder_navigation.rs (extensions planned)",
-      "runtimeOwner": "Workspace::folder_search, Workspace::resolve_folder_destination and Workspace::begin_folder_open (project integration planned)",
-      "writes": "planned: merged bounded search rows, pick-only provenance, destination pane listings and personal favorite transactions",
-      "reads": "captured pane/tab context, project cache, typed logical targets and bounded non-following activation probes",
-      "uiConsumer": "desktop Favorites picker and quick menu; helm-tui picker; helm-cli workspace",
-      "evidence": "PENDING: task 5.1-5.4 query/activation/store regressions and task 6.3 executable workspace listing/store loop"
+      "library": "implemented: folder_search reads the session cache; prepare_project_place_activation copies the mount; ProjectPlaceActivation::probe is the only link walk; commit_project_place_activation opens or returns the typed error",
+      "runtimeOwner": "Workspace::folder_search and the prepare/probe/commit split. Desktop and TUI dispatch_project_folder_open and helm-cli execute_workspace_command return before metadata_no_follow. begin_folder_open refuses a project destination",
+      "writes": "merged bounded search rows, pick-only provenance, destination pane listings and personal favorite transactions. No project-file writes",
+      "reads": "captured pane/tab context, project cache, typed logical targets and bounded non-following probes on the copied mount",
+      "uiConsumer": "desktop Favorites picker and quick menu; helm-tui picker; helm-cli workspace. Picker and workspace product loops still pending",
+      "evidence": "Group 5 review APPROVED 2026-11-08, including KF16. Query, rank, activation, command and public-command lock tests are red/green. PENDING: task 6.3 executable workspace listing/store loop"
     },
     {
       "capability": "frontend-api, command-registry and helm-cli-ls: shared typed project contracts",
       "library": "crates/helm-api/src; crates/helm-core/src/dispatch.rs and command/catalog.rs (additions planned)",
-      "runtimeOwner": "handle_query and handle_command_with_keymap; helm-cli project-places and workspace script parsers (additions planned)",
+      "runtimeOwner": "handle_query and handle_command_with_keymap. The three hotlist.project_* commands are registered. Query::ProjectPlaces and helm-cli project-places list/check are still planned",
       "writes": "planned: bounded typed query results, status invalidations and command outcomes",
       "reads": "live workspace project observations and frozen v1 project schema",
       "uiConsumer": "generated desktop TypeScript, desktop gateway, TUI exhaustive matches and CLI JSON/text output",

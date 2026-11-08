@@ -164,6 +164,9 @@ fn with_pick_paths<T>(
 }
 
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
+    if let Some(args) = helm_core::project_folder_open_args(&command) {
+        return dispatch_project_folder_open(state, command, args);
+    }
     let pick = state
         .with_workspace(|ws, _, _| ws.prepare_pick_command(&command).map_err(ApiError::from))?;
     if let Some(pick) = pick {
@@ -283,6 +286,44 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
             let result = dispatch_in_workspace(workspace, registry, keymap, command);
             (result, workspace.take_pending_executable_launch())
         });
+    helm_core::merge_pending_executable_launch(result, pending)
+}
+
+fn dispatch_project_folder_open(
+    state: &ShellState,
+    command: Command,
+    args: helm_api::FolderOpenArgs,
+) -> BridgeResult<Option<QueryResult>> {
+    let (id, raw) = match &command {
+        Command::Execute { id, args, .. } => (id.clone(), args.clone()),
+        _ => {
+            return Err(ApiError::from(helm_core::CoreError::InvalidArguments {
+                id: "folders.open".into(),
+                message: "Project places open through folders.open".into(),
+            }))
+        }
+    };
+    let prepared = state.with_workspace_mut(command.clone(), |workspace, registry, _| {
+        registry.validate_args(&id, &raw).map_err(ApiError::from)?;
+        workspace
+            .prepare_project_place_activation(args)
+            .map_err(ApiError::from)
+    })?;
+    let Some(ticket) = prepared else {
+        return Err(ApiError::from(helm_core::CoreError::InvalidArguments {
+            id: "folders.open".into(),
+            message: "The project place did not resolve".into(),
+        }));
+    };
+    // The shell mutex is not held while the copied mount is probed.
+    let probed = ticket.probe();
+    let (result, pending) = state.with_workspace_mut(command, |workspace, _, _| {
+        let result = workspace
+            .commit_project_place_activation(probed)
+            .map(|result| Some(QueryResult::FolderOpen(result)))
+            .map_err(ApiError::from);
+        (result, workspace.take_pending_executable_launch())
+    });
     helm_core::merge_pending_executable_launch(result, pending)
 }
 
@@ -622,6 +663,10 @@ pub async fn queue_status(state: State<'_, ShellState>) -> BridgeResult<QueueSta
 pub async fn config_diagnostics(state: State<'_, ShellState>) -> BridgeResult<ConfigDiagnostics> {
     Ok(ConfigDiagnostics::from_shell(&state))
 }
+
+#[cfg(test)]
+#[path = "project_place_lock_tests.rs"]
+mod project_place_lock_tests;
 
 #[cfg(test)]
 #[path = "transfer_validation_tests.rs"]

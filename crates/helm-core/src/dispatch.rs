@@ -1343,6 +1343,14 @@ fn handle_query_core(
                     {
                         command.unavailable_reason = reason.map(str::to_owned);
                     }
+                    if command.id == "hotlist.project_reload"
+                        || command.id == "hotlist.project_show_file"
+                        || command.id == "hotlist.project_add_favorite"
+                    {
+                        command.unavailable_reason = workspace
+                            .project_command_unavailable_reason(&command.id)
+                            .map(str::to_owned);
+                    }
                 }
             }
             Ok(QueryResult::Commands(commands))

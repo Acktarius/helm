@@ -6327,6 +6327,29 @@ pub struct WorkspaceFixtures {
     pub opener: Option<PathBuf>,
 }
 
+macro_rules! dispatch_releasing_project_probe {
+    ($ws:ident, $ctx:expr, $command:expr, $settle:expr, $groups:ident) => {{
+        let command = $command;
+        if let Some(ticket) = dynamic_cli::project_open_ticket(&mut $ws, &$ctx.registry, &command)
+            .map_err(|error| CliError::Msg(describe_api_error(&error)))?
+        {
+            let probed = ticket.probe();
+            finish_project_folder_open(&mut $ws, probed, $settle)
+        } else {
+            match $groups.execute(&mut $ws, &$ctx, command, $settle)? {
+                WorkspaceCommandRun::Finished(result) => result,
+                WorkspaceCommandRun::ProjectPlace {
+                    ticket,
+                    wait_folders,
+                } => {
+                    let probed = ticket.probe();
+                    finish_project_folder_open(&mut $ws, probed, wait_folders)
+                }
+            }
+        }
+    }};
+}
+
 /// [`run_workspace`] with an optional durable operation queue.
 #[allow(clippy::too_many_arguments)]
 pub fn run_workspace_with_queue(
@@ -6515,9 +6538,29 @@ pub fn run_workspace_with_queue(
             Directive::CommandRefused { command } => {
                 let command = dynamic_cli::group_intent(command)?;
                 let result =
-                    dynamic_cli::dispatch(&mut ws, &ctx.registry, Some(&ctx.keymap), command);
-                let pending = ws.take_pending_executable_launch();
-                match helm_core::merge_pending_executable_launch(result, pending) {
+                    match dynamic_cli::project_open_ticket(&mut ws, &ctx.registry, &command) {
+                        Ok(Some(ticket)) => {
+                            let probed = ticket.probe();
+                            finish_project_folder_open(&mut ws, probed, false).map_err(|error| {
+                                helm_api::ApiError::from(helm_core::CoreError::InvalidArguments {
+                                    id: "folders.open".into(),
+                                    message: error.to_string(),
+                                })
+                            })
+                        }
+                        Ok(None) => {
+                            let result = dynamic_cli::dispatch(
+                                &mut ws,
+                                &ctx.registry,
+                                Some(&ctx.keymap),
+                                command,
+                            );
+                            let pending = ws.take_pending_executable_launch();
+                            helm_core::merge_pending_executable_launch(result, pending)
+                        }
+                        Err(error) => Err(error),
+                    };
+                match result {
                     Err(error) => print!("{}", json_record("command-refused", &error)?),
                     Ok(_) => {
                         return Err(CliError::Msg(
@@ -6538,7 +6581,7 @@ pub fn run_workspace_with_queue(
                             ..
                         }
                 );
-                let result = groups.execute(&mut ws, &ctx, command, settle)?;
+                let result = dispatch_releasing_project_probe!(ws, ctx, command, settle, groups)?;
                 if refresh_keymap {
                     ctx =
                         DispatchContext::with_stores(ws.settings_store(), ws.user_keymap_store())?;
@@ -6563,7 +6606,9 @@ pub fn run_workspace_with_queue(
             }
             Directive::EnteredFavorite { edit, args } => {
                 let command = dynamic_cli::entered_command(&ws, edit, args)?;
-                if let Some(result) = groups.execute(&mut ws, &ctx, command, true)? {
+                if let Some(result) =
+                    dispatch_releasing_project_probe!(ws, ctx, command, true, groups)?
+                {
                     print!("{}", format_exec_result(&result)?);
                 }
             }
@@ -6679,15 +6724,16 @@ pub fn run_workspace_with_queue(
                 } else {
                     None
                 };
-                let outcome = groups.execute(
-                    &mut ws,
-                    &ctx,
+                let outcome = dispatch_releasing_project_probe!(
+                    ws,
+                    ctx,
                     Command::Execute {
                         id,
                         args,
                         binding_chord: None,
                     },
                     true,
+                    groups
                 )?;
                 if let Some(result) = outcome {
                     print!("{}", format_exec_result(&result)?);
@@ -6715,31 +6761,53 @@ pub fn run_workspace_with_queue(
                 } else {
                     args
                 };
-                let outcome = groups.execute(
-                    &mut ws,
-                    &ctx,
+                let outcome = dispatch_releasing_project_probe!(
+                    ws,
+                    ctx,
                     Command::Execute {
                         id,
                         args,
                         binding_chord: None,
                     },
                     false,
+                    groups
                 )?;
                 if let Some(result) = outcome {
                     print!("{}", format_exec_result(&result)?);
                 }
             }
             Directive::ExecRefused { id, args } => {
-                match execute_workspace_command_inner(
-                    &mut ws,
-                    Command::Execute {
-                        binding_chord: None,
-                        id: id.clone(),
-                        args,
-                    },
-                    true,
-                    Some(&ctx),
-                ) {
+                let command = Command::Execute {
+                    binding_chord: None,
+                    id: id.clone(),
+                    args,
+                };
+                let result =
+                    match dynamic_cli::project_open_ticket(&mut ws, &ctx.registry, &command) {
+                        Ok(Some(ticket)) => {
+                            let probed = ticket.probe();
+                            finish_project_folder_open(&mut ws, probed, true)
+                        }
+                        Ok(None) => {
+                            match execute_workspace_command_inner(
+                                &mut ws,
+                                command,
+                                true,
+                                Some(&ctx),
+                            )? {
+                                WorkspaceCommandRun::Finished(result) => result,
+                                WorkspaceCommandRun::ProjectPlace {
+                                    ticket,
+                                    wait_folders,
+                                } => {
+                                    let probed = ticket.probe();
+                                    finish_project_folder_open(&mut ws, probed, wait_folders)
+                                }
+                            }
+                        }
+                        Err(error) => Err(CliError::Msg(describe_api_error(&error))),
+                    };
+                match result {
                     Err(error) => print!(
                         "{}",
                         json_record(
@@ -10501,32 +10569,89 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
     }
 }
 
+/// A command that already finished, or a project place copied off the workspace.
+///
+/// Project activation is not probed inside [`execute_workspace_command`]. The
+/// caller walks [`ExecutedWorkspaceCommand::ProjectPlace`] with no workspace
+/// borrow, then [`commit_executed_project_place`].
+pub enum ExecutedWorkspaceCommand {
+    Finished(Option<QueryResult>),
+    ProjectPlace(helm_core::ProjectPlaceActivation),
+}
+
+impl fmt::Debug for ExecutedWorkspaceCommand {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Finished(result) => formatter.debug_tuple("Finished").field(result).finish(),
+            Self::ProjectPlace(_) => formatter.write_str("ProjectPlace(..)"),
+        }
+    }
+}
+
+impl ExecutedWorkspaceCommand {
+    /// Return a finished command. A project place still has to be probed.
+    pub fn finished(self) -> Result<Option<QueryResult>, CliError> {
+        match self {
+            Self::Finished(result) => Ok(result),
+            Self::ProjectPlace(_) => Err(CliError::Msg(
+                "Probe this project place before opening it".into(),
+            )),
+        }
+    }
+}
+
+enum WorkspaceCommandRun {
+    Finished(Result<Option<QueryResult>, CliError>),
+    ProjectPlace {
+        ticket: helm_core::ProjectPlaceActivation,
+        wait_folders: bool,
+    },
+}
+
 /// Execute without a held keymap. Binding-aware observations such as the new
 /// quick menu require the cache-aware gateway used by workspace `exec`.
+///
+/// A project `folders.open` comes back as [`ExecutedWorkspaceCommand::ProjectPlace`]
+/// before any link walk. Probe that ticket, then commit it.
 pub fn execute_workspace_command(
     workspace: &mut Workspace,
     command: Command,
-) -> Result<Option<QueryResult>, CliError> {
-    execute_workspace_command_inner(workspace, command, true, None)
+) -> Result<ExecutedWorkspaceCommand, CliError> {
+    match execute_workspace_command_inner(workspace, command, true, None)? {
+        WorkspaceCommandRun::Finished(result) => Ok(ExecutedWorkspaceCommand::Finished(result?)),
+        WorkspaceCommandRun::ProjectPlace { ticket, .. } => {
+            Ok(ExecutedWorkspaceCommand::ProjectPlace(ticket))
+        }
+    }
 }
 
-fn execute_workspace_command_inner(
+/// Open a project place after the caller probed its copied mount.
+pub fn commit_executed_project_place(
     workspace: &mut Workspace,
-    command: Command,
-    wait_folders: bool,
-    context: Option<&DispatchContext>,
+    probed: helm_core::ProjectPlaceProbe,
 ) -> Result<Option<QueryResult>, CliError> {
-    let command = dynamic_cli::group_intent(command)?;
-    let registry;
-    let result = if let Some(ctx) = context {
-        dynamic_cli::dispatch(workspace, &ctx.registry, Some(&ctx.keymap), command)
-    } else {
-        registry = build_registry()?;
-        dynamic_cli::dispatch(workspace, &registry, None, command)
-    };
+    finish_project_folder_open(workspace, probed, true)
+}
+
+fn finish_project_folder_open(
+    workspace: &mut Workspace,
+    probed: helm_core::ProjectPlaceProbe,
+    wait_folders: bool,
+) -> Result<Option<QueryResult>, CliError> {
+    let result = workspace
+        .commit_project_place_activation(probed)
+        .map(|result| Some(QueryResult::FolderOpen(result)))
+        .map_err(|error| CliError::Msg(describe_api_error(&helm_api::ApiError::from(error))));
     let pending = workspace.take_pending_executable_launch();
-    let outcome = helm_core::merge_pending_executable_launch(result, pending)
-        .map_err(|e| CliError::Msg(describe_api_error(&e)));
+    let outcome = helm_core::merge_pending_executable_launch(result, pending);
+    settle_executed_command(workspace, outcome, wait_folders)
+}
+
+fn settle_executed_command(
+    workspace: &mut Workspace,
+    outcome: Result<Option<QueryResult>, CliError>,
+    wait_folders: bool,
+) -> Result<Option<QueryResult>, CliError> {
     let mut outcome = match outcome {
         Ok(Some(QueryResult::FolderOpen(result)))
             if wait_folders && result.status == helm_api::FolderWorkStatus::Pending =>
@@ -10561,6 +10686,46 @@ fn execute_workspace_command_inner(
         (Ok(_), Some(failure)) => Err(failure),
         (Err(err), _) => Err(err),
     }
+}
+
+fn execute_workspace_command_inner(
+    workspace: &mut Workspace,
+    command: Command,
+    wait_folders: bool,
+    context: Option<&DispatchContext>,
+) -> Result<WorkspaceCommandRun, CliError> {
+    let command = dynamic_cli::group_intent(command)?;
+    let registry;
+    let result = if let Some(ctx) = context {
+        if let Some(ticket) = dynamic_cli::project_open_ticket(workspace, &ctx.registry, &command)
+            .map_err(|error| CliError::Msg(describe_api_error(&error)))?
+        {
+            return Ok(WorkspaceCommandRun::ProjectPlace {
+                ticket,
+                wait_folders,
+            });
+        }
+        dynamic_cli::dispatch(workspace, &ctx.registry, Some(&ctx.keymap), command)
+    } else {
+        registry = build_registry()?;
+        if let Some(ticket) = dynamic_cli::project_open_ticket(workspace, &registry, &command)
+            .map_err(|error| CliError::Msg(describe_api_error(&error)))?
+        {
+            return Ok(WorkspaceCommandRun::ProjectPlace {
+                ticket,
+                wait_folders,
+            });
+        }
+        dynamic_cli::dispatch(workspace, &registry, None, command)
+    };
+    let pending = workspace.take_pending_executable_launch();
+    let outcome = helm_core::merge_pending_executable_launch(result, pending)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)));
+    Ok(WorkspaceCommandRun::Finished(settle_executed_command(
+        workspace,
+        outcome,
+        wait_folders,
+    )))
 }
 /// Read cached shared state through the CLI workspace gateway.
 /// How long a scripted share query waits for outstanding browse workers.

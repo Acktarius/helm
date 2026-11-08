@@ -517,6 +517,18 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         ws.hotlist_refresh()
     })?;
     registry
+        .attach_handler::<NoArgs, _>(CommandId::new("hotlist.project_reload"), |ws, NoArgs| {
+            ws.project_places_reload()
+        })?;
+    registry.attach_handler::<helm_api::ProjectPlacesShowFileArgs, _>(
+        CommandId::new("hotlist.project_show_file"),
+        |ws, args| ws.project_places_show_file(args),
+    )?;
+    registry.attach_handler::<helm_api::ProjectPlaceAddFavoriteArgs, _>(
+        CommandId::new("hotlist.project_add_favorite"),
+        |ws, args| ws.project_places_add_favorite(args),
+    )?;
+    registry
         .attach_handler::<NoArgs, _>(CommandId::new("hotlist.manage_open"), |_ws, NoArgs| Ok(()))?;
     registry.attach_handler::<NoArgs, _>(
         CommandId::new("folders.recent_clear"),

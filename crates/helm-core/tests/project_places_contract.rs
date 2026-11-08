@@ -271,7 +271,7 @@ fn project_places_quick_menu_has_one_separate_bounded_project_section() {
 }
 
 #[test]
-fn project_places_unwired_paths_refuse_without_inventing_observations_or_navigation() {
+fn project_places_query_stays_unwired_and_a_missing_place_is_stale() {
     use helm_api::{FolderResolveArgs, PaneSide};
     use helm_core::{build_registry, default_keymap, handle_query, CoreError, Workspace};
     use helm_testkit::FakeVfs;
@@ -312,38 +312,46 @@ fn project_places_unwired_paths_refuse_without_inventing_observations_or_navigat
     )
     .unwrap_err();
     assert_eq!(refusal.kind, ApiErrorKind::CommandNotWired);
-    assert!(matches!(
-        workspace.folder_search(FolderSearchArgs {
-            source: helm_api::FolderSearchSource::Project,
-            context: Some(captured.source.clone()),
-            ..Default::default()
-        }),
-        Err(CoreError::CommandNotWired(_))
-    ));
-    assert!(matches!(
-        workspace.folder_search(FolderSearchArgs {
-            context: Some(captured.source.clone()),
-            ..Default::default()
-        }),
-        Err(CoreError::CommandNotWired(_))
-    ));
+    assert!(
+        workspace
+            .folder_search(FolderSearchArgs {
+                source: helm_api::FolderSearchSource::Project,
+                context: Some(captured.source.clone()),
+                ..Default::default()
+            })
+            .is_ok(),
+        "folder search reads the project cache"
+    );
+    assert!(
+        workspace
+            .folder_search(FolderSearchArgs {
+                context: Some(captured.source.clone()),
+                ..Default::default()
+            })
+            .is_ok(),
+        "a captured pane is a normal folder query"
+    );
     let args: FolderResolveArgs = serde_json::from_value(
         json!({"project":"stable-work","source":"project","context":captured}),
     )
     .unwrap();
     assert!(matches!(
         workspace.resolve_folder_destination(args),
-        Err(CoreError::CommandNotWired(_))
+        Err(CoreError::ProjectPlaceStale)
     ));
-    for id in [
-        "hotlist.project_reload",
-        "hotlist.project_show_file",
-        "hotlist.project_add_favorite",
-    ] {
-        assert!(matches!(
-            registry.dispatch(&mut workspace, id, Value::Null),
-            Err(CoreError::CommandNotWired(_))
-        ));
+    let reload = registry.dispatch(&mut workspace, "hotlist.project_reload", Value::Null);
+    assert!(
+        matches!(reload, Err(CoreError::ProjectPlacesUnsupportedRoute)),
+        "a virtual route refuses reload through shared dispatch: {reload:?}"
+    );
+    for id in ["hotlist.project_show_file", "hotlist.project_add_favorite"] {
+        assert!(
+            matches!(
+                registry.dispatch(&mut workspace, id, Value::Null),
+                Err(CoreError::InvalidArguments { .. })
+            ),
+            "{id} rejects an empty payload before it runs"
+        );
     }
     assert_eq!(
         workspace.capture_folder_context(Some(PaneSide::Right)),

@@ -10,7 +10,7 @@ use helm_api::{
     FolderCompletionWindow, FolderOpenArgs, FolderOpenMode, FolderOpenResult, FolderResolveArgs,
     FolderWorkStatus, ResolvedFolderDestination,
 };
-use helm_vfs::{ProviderKind, VPath, VfsName};
+use helm_vfs::{ProviderKind, VPath, VfsName, VfsProvider};
 use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -637,6 +637,20 @@ impl Drop for FolderWork {
         }
     }
 }
+/// `folders.open` arguments that name a project place.
+///
+/// A parse failure returns `None` so the command path can report it.
+pub fn project_folder_open_args(command: &helm_api::Command) -> Option<FolderOpenArgs> {
+    let helm_api::Command::Execute { id, args, .. } = command else {
+        return None;
+    };
+    if id != "folders.open" {
+        return None;
+    }
+    let parsed: FolderOpenArgs = serde_json::from_value(args.clone()).ok()?;
+    parsed.destination.project.is_some().then_some(parsed)
+}
+
 fn check_intent(intent: &str) -> Result<()> {
     if intent.is_empty() || intent.len() > 128 || intent.chars().any(char::is_control) {
         return Err(invalid(
@@ -647,6 +661,108 @@ fn check_intent(intent: &str) -> Result<()> {
     }
     Ok(())
 }
+enum FolderOpenAdmission {
+    Done(FolderOpenResult),
+    Ready {
+        args: Box<FolderOpenArgs>,
+        destination: Box<ResolvedFolderDestination>,
+    },
+}
+
+enum ProjectActivationBody {
+    Finished(FolderOpenResult),
+    Walk {
+        mounts: helm_vfs::MountedProvider,
+        root: VPath,
+        relative: String,
+        args: Box<FolderOpenArgs>,
+        destination: Box<ResolvedFolderDestination>,
+    },
+}
+
+/// Re-resolved project open, copied off the workspace before the link walk.
+pub struct ProjectPlaceActivation {
+    body: ProjectActivationBody,
+}
+
+enum ProjectProbeBody {
+    Finished(FolderOpenResult),
+    Checked {
+        args: Box<FolderOpenArgs>,
+        destination: Box<ResolvedFolderDestination>,
+        check: Result<()>,
+    },
+}
+
+/// Link-walk outcome. Commit opens the folder or returns the typed error.
+pub struct ProjectPlaceProbe {
+    body: ProjectProbeBody,
+}
+
+impl ProjectPlaceActivation {
+    /// Walk the copied mount. No workspace borrow.
+    pub fn probe(self) -> ProjectPlaceProbe {
+        match self.body {
+            ProjectActivationBody::Finished(result) => ProjectPlaceProbe {
+                body: ProjectProbeBody::Finished(result),
+            },
+            ProjectActivationBody::Walk {
+                mounts,
+                root,
+                relative,
+                args,
+                destination,
+            } => ProjectPlaceProbe {
+                body: ProjectProbeBody::Checked {
+                    args,
+                    destination,
+                    check: verify_project_component_links(&mounts, &root, &relative),
+                },
+            },
+        }
+    }
+}
+
+fn verify_project_component_links(
+    mounts: &helm_vfs::MountedProvider,
+    root: &VPath,
+    relative: &str,
+) -> Result<()> {
+    crate::project_places::append_target(root, relative).map_err(|_| {
+        invalid(
+            "relative_target",
+            "The project target is not a literal folder path",
+        )
+    })?;
+    if relative == "." {
+        return Ok(());
+    }
+    let mut path = root.clone();
+    let mut calls = 0usize;
+    for segment in relative.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if calls >= helm_api::PROJECT_PLACES_MAX_TARGET_SEGMENTS {
+            return Err(CoreError::ProjectPlaceLinkRefused {
+                segment: segment.to_owned(),
+            });
+        }
+        path.push(VfsName::from(segment));
+        calls += 1;
+        match mounts.metadata_no_follow(&path) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(CoreError::ProjectPlaceLinkRefused {
+                    segment: segment.to_owned(),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 fn target_capture(args: &FolderOpenArgs) -> &CapturedFolderPane {
     match args.mode {
         FolderOpenMode::Other | FolderOpenMode::OtherNewTab => &args.context.other,
@@ -1105,7 +1221,26 @@ impl Workspace {
     }
 
     pub(super) fn validate_folder_resolve(&self, args: &FolderResolveArgs) -> Result<()> {
-        if args.project.is_some() || args.source == helm_api::FolderSearchSource::Project {
+        if args.project.is_some() {
+            if args.favorite_id.is_some()
+                || args.target.is_some()
+                || args.path.is_some()
+                || args.side.is_some()
+            {
+                return Err(invalid(
+                    "destination",
+                    "Choose one favorite ID, typed target, explicit path, or project place",
+                )
+                .into());
+            }
+            let context = args
+                .context
+                .as_ref()
+                .ok_or_else(|| invalid("context", "Project places need a captured folder"))?;
+            self.captured_folder_context_index(context)?;
+            return Ok(());
+        }
+        if args.source == helm_api::FolderSearchSource::Project {
             return Err(CoreError::CommandNotWired("project_places.resolve".into()));
         }
         if let Some(context) = &args.context {
@@ -1131,6 +1266,77 @@ impl Workspace {
             return Err(invalid("side", "A side applies only to a pair favorite").into());
         }
         Ok(())
+    }
+
+    fn resolve_project_place(
+        &self,
+        args: &FolderResolveArgs,
+        identity: &str,
+    ) -> Result<ResolvedFolderDestination> {
+        let capture = &args
+            .context
+            .as_ref()
+            .ok_or_else(|| invalid("context", "Project places need a captured folder"))?
+            .source;
+        let place = self.offered_project_place(capture, identity)?;
+        let target = favorite_local_target(&place.destination);
+        validate_target(&target)?;
+        if self
+            .mounts
+            .resolve(&place.destination)
+            .is_ok_and(|(provider, _)| provider.kind() != ProviderKind::Local)
+        {
+            return Err(invalid(
+                "target",
+                "This runtime route has no durable local-folder identity",
+            )
+            .into());
+        }
+        Ok(ResolvedFolderDestination {
+            project: Some(helm_api::ProjectPlaceProvenance {
+                project_root: helm_api::VPathRepr::new(place.root.display()),
+                relative_target: place.relative_target,
+            }),
+            alias: None,
+            path: self.folder_target_display(&target).into(),
+            target,
+            source: args.source,
+        })
+    }
+
+    pub(super) fn offered_project_place(
+        &self,
+        capture: &CapturedFolderPane,
+        identity: &str,
+    ) -> Result<super::project_places_runtime::ProjectSearchPlace> {
+        let index = self.captured_folder_index(capture)?;
+        let folder = self
+            .column(capture.pane)
+            .tab(index)
+            .and_then(|tab| tab.file().ok())
+            .map(|file| file.path().clone())
+            .ok_or(CoreError::FolderTargetStale)?;
+        let kind = self
+            .mounts
+            .provider_kind_at(&folder)
+            .map_err(|_| CoreError::ProjectPlaceStale)?;
+        let locations = self.cached_drive_locations();
+        self.project_places
+            .offered_place(&folder, kind, &locations, identity)
+            .ok_or(CoreError::ProjectPlaceStale)
+    }
+
+    /// Link check for a picked project destination.
+    ///
+    /// The mount is cloned first. Probes do not take the discovery cache lock.
+    pub fn verify_project_place(
+        &self,
+        provenance: &helm_api::ProjectPlaceProvenance,
+    ) -> Result<()> {
+        let root = VPath::parse(provenance.project_root.as_str())
+            .map_err(|_| invalid("project_root", "The project root is not a folder path"))?;
+        let mounts = self.mounted_provider();
+        verify_project_component_links(&mounts, &root, &provenance.relative_target)
     }
 
     /// No provider I/O, recent observation or connection admission on this seam.
@@ -1166,6 +1372,9 @@ impl Workspace {
         checked: Option<&FavoriteTarget>,
     ) -> Result<ResolvedFolderDestination> {
         self.validate_folder_resolve(&args)?;
+        if let Some(identity) = &args.project {
+            return self.resolve_project_place(&args, &identity.0);
+        }
         let mut alias = fresh_alias;
         let favorite_id = args.favorite_id.clone();
         let target = if let Some(alias) = &alias {
@@ -1352,11 +1561,81 @@ impl Workspace {
         self.begin_checked_folder_open(args, None)
     }
 
+    /// Re-resolve a project place and copy the mount. No provider call.
+    pub fn prepare_project_place_activation(
+        &mut self,
+        args: FolderOpenArgs,
+    ) -> Result<Option<ProjectPlaceActivation>> {
+        if args.destination.project.is_none() {
+            return Ok(None);
+        }
+        match self.admit_folder_open(args, None)? {
+            FolderOpenAdmission::Done(result) => Ok(Some(ProjectPlaceActivation {
+                body: ProjectActivationBody::Finished(result),
+            })),
+            FolderOpenAdmission::Ready { args, destination } => {
+                let project = destination
+                    .project
+                    .clone()
+                    .ok_or_else(|| invalid("project", "The project place did not resolve"))?;
+                let root = VPath::parse(project.project_root.as_str()).map_err(|_| {
+                    invalid("project_root", "The project root is not a folder path")
+                })?;
+                Ok(Some(ProjectPlaceActivation {
+                    body: ProjectActivationBody::Walk {
+                        mounts: self.mounted_provider(),
+                        root,
+                        relative: project.relative_target,
+                        args,
+                        destination,
+                    },
+                }))
+            }
+        }
+    }
+
+    /// Open the folder, or return the link, missing-folder, or finished result.
+    /// No provider call.
+    pub fn commit_project_place_activation(
+        &mut self,
+        probe: ProjectPlaceProbe,
+    ) -> Result<FolderOpenResult> {
+        match probe.body {
+            ProjectProbeBody::Finished(result) => Ok(result),
+            ProjectProbeBody::Checked {
+                args,
+                destination,
+                check,
+            } => {
+                check?;
+                self.navigate_admitted_folder(*args, *destination)
+            }
+        }
+    }
+
     fn begin_checked_folder_open(
         &mut self,
         args: FolderOpenArgs,
         checked: Option<FavoriteTarget>,
     ) -> Result<FolderOpenResult> {
+        match self.admit_folder_open(args, checked)? {
+            FolderOpenAdmission::Done(result) => Ok(result),
+            FolderOpenAdmission::Ready { args, destination } => {
+                if destination.project.is_some() {
+                    return Err(
+                        invalid("project", "Check this project place before opening it").into(),
+                    );
+                }
+                self.navigate_admitted_folder(*args, *destination)
+            }
+        }
+    }
+
+    fn admit_folder_open(
+        &mut self,
+        args: FolderOpenArgs,
+        checked: Option<FavoriteTarget>,
+    ) -> Result<FolderOpenAdmission> {
         if !self.has_prepared_picks()
             && (args
                 .alias_expectation
@@ -1376,7 +1655,9 @@ impl Workspace {
                     message: "A resolution reference requires a saved dynamic alias".into(),
                 }
             })?;
-            return self.finish_pick(Some(prepared.perform()), |ws| ws.begin_folder_open(args))?;
+            return self
+                .finish_pick(Some(prepared.perform()), |ws| ws.begin_folder_open(args))?
+                .map(FolderOpenAdmission::Done);
         }
         if let Some(expected) = &args.expected {
             super::activation::validate_expected(expected)?;
@@ -1391,7 +1672,7 @@ impl Workspace {
             self.validate_open_tab_capture(&args)?;
         }
         if let Some(result) = self.begin_dynamic_open(&args)? {
-            return Ok(result);
+            return Ok(FolderOpenAdmission::Done(result));
         }
         check_intent(&args.intent)?;
         if args.alias_expectation.is_some() && args.destination.favorite_id.is_some() {
@@ -1440,7 +1721,7 @@ impl Workspace {
             {
                 if previous == &args {
                     if let Some(result) = pending_open(pending) {
-                        return Ok(result);
+                        return Ok(FolderOpenAdmission::Done(result));
                     }
                 }
             }
@@ -1453,7 +1734,7 @@ impl Workspace {
             .find(|(_, result, _)| result.intent == args.intent)
         {
             if previous == &args {
-                return Ok(result.clone());
+                return Ok(FolderOpenAdmission::Done(result.clone()));
             }
             return Err(invalid("intent", "Use a fresh identity for a different request").into());
         }
@@ -1478,7 +1759,7 @@ impl Workspace {
                 .then(|| pending_open(pending))
                 .flatten()
         }) {
-            return Ok(result);
+            return Ok(FolderOpenAdmission::Done(result));
         }
         self.captured_folder_context_index(&args.context)?;
         let mut destination_args = args.destination.clone();
@@ -1491,6 +1772,17 @@ impl Workspace {
             committed_alias,
             checked.as_ref(),
         )?;
+        Ok(FolderOpenAdmission::Ready {
+            args: Box::new(args),
+            destination: Box::new(destination),
+        })
+    }
+
+    fn navigate_admitted_folder(
+        &mut self,
+        args: FolderOpenArgs,
+        destination: ResolvedFolderDestination,
+    ) -> Result<FolderOpenResult> {
         // A folder favorite's activation carries its arrival preset.
         let preset = self.folder_favorite_preset(args.destination.favorite_id.as_deref());
         if args.mode == FolderOpenMode::SwitchTab {

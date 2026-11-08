@@ -62,6 +62,20 @@ struct Running {
 
 pub(super) type ProjectWatchHook = Arc<dyn Fn(&VPath) + Send + Sync>;
 
+pub(super) struct ProjectSearchPlace {
+    pub label: String,
+    pub group: Option<String>,
+    pub relative_target: String,
+    pub root: VPath,
+    pub destination: VPath,
+    pub order: usize,
+}
+
+pub(super) struct ProjectSearchCache {
+    pub state: ProjectPlacesState,
+    pub places: Vec<ProjectSearchPlace>,
+}
+
 pub(super) struct Runtime {
     shared: Arc<Shared>,
     threads: Mutex<Vec<JoinHandle<()>>>,
@@ -148,7 +162,6 @@ impl Runtime {
     }
 
     /// Drop every cached record and discover both panes again.
-    /// `hotlist.project_reload` is still unwired; this is the call it will make.
     pub(super) fn reload(&self) {
         lock_cache(&self.shared.cache).clear();
         let queued = {
@@ -176,7 +189,11 @@ impl Runtime {
     }
 
     fn observe(&self, side: PaneSide) -> ProjectPlacesState {
-        let (view, revision) = {
+        self.snapshot(side).0
+    }
+
+    fn snapshot(&self, side: PaneSide) -> (ProjectPlacesState, VPath, ProviderKind, Vec<Location>) {
+        let (view, revision, folder, kind, locations) = {
             let mut state = lock(&self.shared.inner);
             let pane = &mut state.panes[pane_index(side)];
             let expired = pane.view.status == ProjectPlacesStatus::Pending
@@ -195,10 +212,42 @@ impl Runtime {
             } else {
                 None
             };
-            (pane.view.clone(), revision)
+            (
+                pane.view.clone(),
+                revision,
+                pane.folder.clone(),
+                pane.kind,
+                pane.locations.clone(),
+            )
         };
         emit(&self.shared, side, revision);
-        view
+        (view, folder, kind, locations)
+    }
+
+    /// Pane status plus places copied from the discovery cache. No provider call.
+    pub(super) fn search_cache(&self, side: PaneSide) -> ProjectSearchCache {
+        let (state, folder, kind, locations) = self.snapshot(side);
+        let places = if state.status == ProjectPlacesStatus::Active {
+            cached_places(&self.shared.cache, &folder, kind, &locations)
+        } else {
+            Vec::new()
+        };
+        ProjectSearchCache { state, places }
+    }
+
+    /// One offered place for this folder's current cache. No provider call.
+    pub(super) fn offered_place(
+        &self,
+        folder: &VPath,
+        kind: ProviderKind,
+        locations: &[crate::Location],
+        identity: &str,
+    ) -> Option<ProjectSearchPlace> {
+        cached_places(&self.shared.cache, folder, kind, locations)
+            .into_iter()
+            .find(|place| {
+                super::folders::project_result_id(&place.root, &place.relative_target) == identity
+            })
     }
 
     fn workers(&self) -> usize {
@@ -288,10 +337,121 @@ impl Workspace {
 
     /// Clear the session cache and discover the current folders again.
     ///
-    /// `hotlist.project_reload` still returns [`crate::CoreError::CommandNotWired`].
-    /// That command is the missing caller of this method.
+    /// `hotlist.project_reload` is the shared-dispatch caller.
     pub fn reload_project_places(&self) {
         self.project_places.reload();
+    }
+
+    /// Palette availability for one project-places command. `None` means it can run.
+    pub(crate) fn project_command_unavailable_reason(&self, id: &str) -> Option<&'static str> {
+        if self.project_places_disabled() {
+            return Some(DISABLED_REASON);
+        }
+        if id == "hotlist.project_reload" {
+            return self.reload_unavailable_reason();
+        }
+        let status = self.project_places_state(self.active_side()).status;
+        match status {
+            ProjectPlacesStatus::NotApplicable => Some(ROUTE_REASON),
+            ProjectPlacesStatus::Invalid if id == "hotlist.project_show_file" => None,
+            ProjectPlacesStatus::Invalid => Some(INVALID_REASON),
+            ProjectPlacesStatus::Active
+                if id == "hotlist.project_add_favorite" && self.hotlist_store.is_none() =>
+            {
+                Some(STORE_REASON)
+            }
+            ProjectPlacesStatus::Active => None,
+            _ => Some(NO_PROJECT_REASON),
+        }
+    }
+
+    pub(super) fn project_places_reload(&self) -> crate::error::Result<()> {
+        if let Some(reason) = self.reload_unavailable_reason() {
+            return Err(reload_refusal(reason));
+        }
+        self.reload_project_places();
+        Ok(())
+    }
+
+    pub(super) fn project_places_show_file(
+        &mut self,
+        args: helm_api::ProjectPlacesShowFileArgs,
+    ) -> crate::error::Result<()> {
+        self.refuse_project_pane(args.context.pane, true)?;
+        let file = self
+            .project_places_state(args.context.pane)
+            .file
+            .ok_or_else(no_project)?;
+        let places = VPath::parse(file.as_str()).map_err(|_| no_project())?;
+        let helm = parent_folder(&places).ok_or_else(no_project)?;
+        let index = self.captured_folder_index(&args.context)?;
+        self.navigate_tab(
+            args.context.pane,
+            index,
+            helm,
+            super::history::HistoryMode::Push,
+        )?;
+        if let Some(tab) = self.column_mut(args.context.pane).tab_mut(index) {
+            tab.file_mut()?
+                .set_pending_cursor(super::tab::PendingCursor::Name("places.toml".to_owned()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn project_places_add_favorite(
+        &mut self,
+        args: helm_api::ProjectPlaceAddFavoriteArgs,
+    ) -> crate::error::Result<()> {
+        self.refuse_project_pane(args.context.pane, false)?;
+        let place = self.offered_project_place(&args.context, &args.id.0)?;
+        let fields = helm_api::HotlistAddFields {
+            record: Some(helm_api::FavoriteRecord::folder(
+                "",
+                place.label,
+                crate::favorite_local_target(&place.destination),
+            )),
+            ..Default::default()
+        };
+        let write = self.prepare_hotlist_add(helm_api::HotlistAddArgs::Fields(Box::new(fields)))?;
+        self.finish_favorite_write(write.perform()).map(|_| ())
+    }
+
+    fn project_places_disabled(&self) -> bool {
+        [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .any(|side| self.project_places_state(side).status == ProjectPlacesStatus::Disabled)
+    }
+
+    fn reload_unavailable_reason(&self) -> Option<&'static str> {
+        if self.project_places_disabled() {
+            return Some(DISABLED_REASON);
+        }
+        let both_unsupported = [PaneSide::Left, PaneSide::Right].into_iter().all(|side| {
+            self.project_places_state(side).status == ProjectPlacesStatus::NotApplicable
+        });
+        if both_unsupported {
+            return Some(ROUTE_REASON);
+        }
+        if self.project_places_state(self.active_side()).status == ProjectPlacesStatus::Invalid {
+            return Some(INVALID_REASON);
+        }
+        None
+    }
+
+    fn refuse_project_pane(&self, pane: PaneSide, show_file: bool) -> crate::error::Result<()> {
+        if self.project_places_disabled() {
+            return Err(crate::CoreError::ProjectPlacesDisabled);
+        }
+        match self.project_places_state(pane).status {
+            ProjectPlacesStatus::NotApplicable => {
+                Err(crate::CoreError::ProjectPlacesUnsupportedRoute)
+            }
+            ProjectPlacesStatus::Invalid if show_file => Ok(()),
+            ProjectPlacesStatus::Invalid => Err(invalid_project()),
+            ProjectPlacesStatus::Active => Ok(()),
+            ProjectPlacesStatus::Disabled => Err(crate::CoreError::ProjectPlacesDisabled),
+            _ => Err(no_project()),
+        }
     }
 
     /// The pane's project status. A running probe past the deadline becomes
@@ -309,6 +469,45 @@ impl Workspace {
     pub fn project_discovery_busy(&self) -> usize {
         self.project_places.busy()
     }
+}
+
+const DISABLED_REASON: &str = "Project places are disabled by navigation.project_places";
+const ROUTE_REASON: &str = "Project places are not supported on this route";
+const NO_PROJECT_REASON: &str = "This folder has no project places";
+const INVALID_REASON: &str = "The project places file is invalid";
+const STORE_REASON: &str = "no hotlist store configured";
+
+fn no_project() -> crate::CoreError {
+    crate::CoreError::InvalidArguments {
+        id: "hotlist.project_show_file".into(),
+        message: NO_PROJECT_REASON.into(),
+    }
+}
+
+fn invalid_project() -> crate::CoreError {
+    crate::CoreError::InvalidArguments {
+        id: "hotlist.project_add_favorite".into(),
+        message: INVALID_REASON.into(),
+    }
+}
+
+fn reload_refusal(reason: &'static str) -> crate::CoreError {
+    if reason == DISABLED_REASON {
+        crate::CoreError::ProjectPlacesDisabled
+    } else if reason == ROUTE_REASON {
+        crate::CoreError::ProjectPlacesUnsupportedRoute
+    } else {
+        crate::CoreError::InvalidArguments {
+            id: "hotlist.project_reload".into(),
+            message: reason.into(),
+        }
+    }
+}
+
+fn parent_folder(path: &VPath) -> Option<VPath> {
+    let mut segments = path.segments().to_vec();
+    segments.pop()?;
+    Some(VPath::from_segments(segments))
 }
 
 fn worker_loop(shared: Arc<Shared>) {
@@ -614,6 +813,36 @@ fn side_of(index: usize) -> PaneSide {
 
 fn lock_cache(cache: &Mutex<Cache>) -> MutexGuard<'_, Cache> {
     cache.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn cached_places(
+    cache: &Mutex<Cache>,
+    folder: &VPath,
+    kind: ProviderKind,
+    locations: &[crate::Location],
+) -> Vec<ProjectSearchPlace> {
+    let Some((root, document)) = ({
+        let cache = lock_cache(cache);
+        project_places_cache::read_cached_project(&cache, folder, kind, locations)
+    }) else {
+        return Vec::new();
+    };
+    document
+        .place
+        .into_iter()
+        .enumerate()
+        .filter_map(|(order, place)| {
+            let destination = crate::project_places::append_target(&root, &place.target).ok()?;
+            Some(ProjectSearchPlace {
+                label: place.label,
+                group: place.group,
+                relative_target: place.target,
+                root: root.clone(),
+                destination,
+                order,
+            })
+        })
+        .collect()
 }
 
 fn view(

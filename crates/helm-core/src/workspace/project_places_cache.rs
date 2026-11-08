@@ -346,6 +346,56 @@ pub(super) fn owning_folder(path: &VPath) -> Option<VPath> {
     None
 }
 
+/// Places already stored for `folder`, including a stale record.
+///
+/// Picker search must not refresh, evict, or probe. A miss or an invalid file
+/// stops the walk; discovery is the only writer.
+pub(super) fn read_cached_project(
+    cache: &Cache,
+    folder: &VPath,
+    kind: ProviderKind,
+    locations: &[Location],
+) -> Option<(VPath, helm_api::ProjectPlacesDocument)> {
+    if !discovery_applies(kind, folder, locations) {
+        return None;
+    }
+    let label = provider_identity(kind, folder, locations).label;
+    let mut current = folder.clone();
+    for _ in 0..PROJECT_DISCOVERY_MAX_FOLDERS {
+        if excluded_root(&current) {
+            break;
+        }
+        let key = FolderKey {
+            kind,
+            label: label.clone(),
+            folder: current.clone(),
+        };
+        match cache.folders.get(&key).map(|record| &record.kind) {
+            Some(SampleKind::Project { discovery, .. }) => {
+                return match discovery {
+                    ProjectDiscovery::Project {
+                        root,
+                        parsed: Ok(document),
+                        ..
+                    } => Some((root.clone(), document.clone())),
+                    _ => None,
+                };
+            }
+            Some(
+                SampleKind::NoHelm
+                | SampleKind::HelmNotDirectory { .. }
+                | SampleKind::HelmWithoutFile,
+            ) => {}
+            None => return None,
+        }
+        let Some(parent) = parent_of(&current) else {
+            break;
+        };
+        current = parent;
+    }
+    None
+}
+
 fn mentions(record: &Record, path: &VPath) -> bool {
     match &record.kind {
         SampleKind::Project {

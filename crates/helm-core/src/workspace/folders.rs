@@ -118,6 +118,8 @@ struct Candidate {
     exact: Vec<String>,
     order: usize,
     favorite_order: Option<usize>,
+    /// File order of a project place. `None` when this row is not one.
+    project_order: Option<usize>,
     /// Rank among live suggestions, best first. `None` when this folder is not suggested.
     suggestion_rank: Option<u32>,
 }
@@ -132,6 +134,7 @@ impl Candidate {
             fields: vec![name.to_lowercase(), path.to_lowercase()],
             order,
             favorite_order: None,
+            project_order: None,
             suggestion_rank: None,
             row: FolderSearchRow {
                 project: None,
@@ -498,11 +501,11 @@ impl Workspace {
         query: FolderSearchArgs,
         result_id: Option<&str>,
     ) -> Result<(FolderSearchWindow, Option<FolderSearchRow>)> {
-        if query.source == FolderSearchSource::Project || query.context.is_some() {
-            return Err(crate::CoreError::CommandNotWired(
-                "project_places.search".into(),
-            ));
-        }
+        let captured = if let Some(captured) = &query.context {
+            Some((captured.pane, self.captured_folder_index(captured)?))
+        } else {
+            None
+        };
         if query.text.starts_with('@') {
             let entry = self.folder_entry_observation(&query.text, query.alias_len)?;
             let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -638,6 +641,46 @@ impl Workspace {
             }
         }
         quick_keys.sort_by_key(|key| key.slot);
+        let project_pane = captured
+            .map(|(pane, _)| pane)
+            .unwrap_or_else(|| self.active_side());
+        let project_cache = if destination {
+            super::project_places_runtime::ProjectSearchCache {
+                state: self.project_places_state(project_pane),
+                places: Vec::new(),
+            }
+        } else {
+            self.project_places.search_cache(project_pane)
+        };
+        for place in project_cache.places {
+            let target = favorite_local_target(&place.destination);
+            let provenance = helm_api::ProjectPlaceProvenance {
+                project_root: helm_api::VPathRepr::new(place.root.display()),
+                relative_target: place.relative_target.clone(),
+            };
+            if let Some(&index) = identities.get(&target) {
+                let candidate = &mut candidates[index];
+                if candidate.row.favorite_id.is_some() && candidate.row.project.is_none() {
+                    candidate.row.project = Some(provenance);
+                    candidate.project_order = Some(place.order);
+                    push_project_fields(candidate, &place);
+                }
+                continue;
+            }
+            let index = candidates.len();
+            let mut candidate = Candidate::new(
+                project_result_id(&place.root, &place.relative_target),
+                place.label.clone(),
+                target.clone(),
+                place.order,
+            );
+            candidate.project_order = Some(place.order);
+            candidate.row.group = place.group.clone();
+            candidate.row.project = Some(provenance);
+            push_project_fields(&mut candidate, &place);
+            identities.insert(target, index);
+            candidates.push(candidate);
+        }
         for (order, target) in recent.iter().enumerate() {
             let index = *identities.entry(target.clone()).or_insert_with(|| {
                 let index = candidates.len();
@@ -659,6 +702,10 @@ impl Workspace {
         };
         let invoking = if destination {
             None
+        } else if let Some((pane, index)) = captured {
+            self.column(pane)
+                .tab(index)
+                .and_then(|tab| self.cached_folder_target(tab))
         } else {
             self.cached_folder_target(self.column(self.active_side()).active())
         };
@@ -883,7 +930,7 @@ impl Workspace {
             .collect();
         Ok((
             FolderSearchWindow {
-                project: None,
+                project: Some(project_cache.state),
                 entry: Some(self.folder_entry_observation(&query.text, query.alias_len)?),
                 pairs,
                 pairs_total,
@@ -939,7 +986,7 @@ fn suggestion_target(path: &SuggestionPath) -> FavoriteTarget {
     }
 }
 
-type RankedFolder = (u8, bool, u32, usize, FolderSearchRow, Option<usize>);
+type RankedFolder = (u8, u8, u32, usize, FolderSearchRow, Option<usize>);
 
 /// Shared production sections, matcher, and ordering.
 #[allow(clippy::too_many_arguments)]
@@ -1026,7 +1073,7 @@ fn order_folder_candidates(
     )
 }
 
-type RankedCandidate = (u8, bool, u32, usize, usize, Option<usize>);
+type RankedCandidate = (u8, u8, u32, usize, usize, Option<usize>);
 
 #[cfg(feature = "test-support")]
 std::thread_local! {
@@ -1080,8 +1127,10 @@ fn rank_folder_candidates(
                 FolderSearchSource::Favorites => candidate.row.favorite_id.is_some(),
                 FolderSearchSource::Recent => candidate.row.recent,
                 FolderSearchSource::Suggested => candidate.suggestion_rank.is_some(),
+                FolderSearchSource::Project => candidate.row.project.is_some(),
                 FolderSearchSource::All if query.text.trim().is_empty() => {
                     candidate.row.favorite_id.is_some()
+                        || candidate.row.project.is_some()
                         || suggested_kept.contains(&candidate.row.target)
                         || recent_kept.contains(&candidate.row.target)
                 }
@@ -1148,16 +1197,42 @@ fn rank_folder_candidates(
             let empty_all = words.is_empty() && query.source == FolderSearchSource::All;
             let empty_recent = words.is_empty() && query.source == FolderSearchSource::Recent;
             let in_suggested_band = empty_all && suggested_kept.contains(&candidate.row.target);
-            let suggestion_key = if favorite || empty_recent || (recency_only && !words.is_empty())
+            let project_only = candidate.row.project.is_some() && !favorite;
+            // Favorite, then Project, then Recent (and a learned suggestion),
+            // then an open tab. Suggestions stay beside recents so a learned
+            // folder still outranks a newer visit.
+            let source_rank = if favorite {
+                0
+            } else if candidate.row.project.is_some() {
+                1
+            } else if candidate.row.recent || candidate.suggestion_rank.is_some() {
+                2
+            } else {
+                3
+            };
+            // Empty All: favorites, then project file order, then the existing
+            // Suggested band, then the recent band. Suggested keys stay in rank
+            // order and remain ahead of recents.
+            let suggestion_key = if favorite
+                || empty_recent
+                || (recency_only && !words.is_empty())
+                || (empty_all && project_only)
             {
                 0
-            } else if empty_all && !in_suggested_band {
+            } else if empty_all && in_suggested_band {
+                candidate
+                    .suggestion_rank
+                    .unwrap_or(u32::MAX)
+                    .saturating_add(1)
+            } else if empty_all {
                 u32::MAX
             } else {
                 candidate.suggestion_rank.unwrap_or(u32::MAX)
             };
             let order = if suggested_source {
                 usize::try_from(candidate.suggestion_rank.unwrap_or(u32::MAX)).unwrap_or(usize::MAX)
+            } else if empty_all && project_only {
+                candidate.project_order.unwrap_or(usize::MAX)
             } else if query.source == FolderSearchSource::Recent
                 || (empty_all && !favorite && !in_suggested_band)
             {
@@ -1170,7 +1245,7 @@ fn rank_folder_candidates(
             };
             Some((
                 rank,
-                !favorite,
+                source_rank,
                 suggestion_key,
                 order,
                 index,
@@ -1187,7 +1262,7 @@ fn rank_folder_candidates(
             &candidates[b.4].row.id,
         ));
         #[cfg(feature = "test-support")]
-        if a.0 == b.0 && a.1 && b.1 && REVERSE_FOLDER_ORDER.with(|flag| flag.get()) {
+        if a.0 == b.0 && a.1 > 0 && b.1 > 0 && REVERSE_FOLDER_ORDER.with(|flag| flag.get()) {
             return order.reverse();
         }
         order
@@ -1337,6 +1412,7 @@ fn empty_suggested_section_refs(
         .filter(|candidate| {
             candidate.suggestion_rank.is_some()
                 && candidate.row.favorite_id.is_none()
+                && candidate.row.project.is_none()
                 && invoking != Some(&candidate.row.target)
         })
         .collect();
@@ -1362,10 +1438,11 @@ fn empty_recent_section(
         if suggested_kept.contains(target) {
             continue;
         }
-        let favorite = candidates.iter().any(|candidate| {
-            candidate.row.target == *target && candidate.row.favorite_id.is_some()
+        let represented = candidates.iter().any(|candidate| {
+            candidate.row.target == *target
+                && (candidate.row.favorite_id.is_some() || candidate.row.project.is_some())
         });
-        if favorite {
+        if represented {
             continue;
         }
         kept.insert(target.clone());
@@ -1375,6 +1452,31 @@ fn empty_recent_section(
 
 pub(crate) fn suggestion_result_id(target: &FavoriteTarget) -> String {
     target_id("recent", target)
+}
+
+fn push_project_fields(
+    candidate: &mut Candidate,
+    place: &super::project_places_runtime::ProjectSearchPlace,
+) {
+    candidate.fields.push(place.label.to_lowercase());
+    if let Some(group) = &place.group {
+        candidate.fields.push(group.to_lowercase());
+    }
+    if let Some(name) = place.root.segments().last() {
+        candidate.fields.push(name.display().to_lowercase());
+    }
+    for segment in place.relative_target.split('/') {
+        if !segment.is_empty() && segment != "." {
+            candidate.fields.push(segment.to_lowercase());
+        }
+    }
+}
+
+pub(super) fn project_result_id(root: &helm_vfs::VPath, relative: &str) -> String {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    favorite_local_target(root).hash(&mut hash);
+    relative.hash(&mut hash);
+    format!("project:{:016x}", hash.finish())
 }
 
 fn target_id(prefix: &str, target: &FavoriteTarget) -> String {
