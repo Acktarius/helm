@@ -167,6 +167,14 @@ pub enum CoreError {
     AliasPath(Box<helm_api::AliasPathError>),
     #[error("The captured folder tab closed, moved, or navigated. Open Favorites again.")]
     FolderTargetStale,
+    #[error("Project place component `{segment}` is a link or not a directory")]
+    ProjectPlaceLinkRefused { segment: String },
+    #[error("The project place is no longer offered. Open Favorites again.")]
+    ProjectPlaceStale,
+    #[error("Project places are disabled by navigation.project_places")]
+    ProjectPlacesDisabled,
+    #[error("Project places are not supported on this route")]
+    ProjectPlacesUnsupportedRoute,
     /// Pair activation refused before any pane changed (favorite-places).
     #[error("Pair `{id}` cannot open: {reason}")]
     PairSideInvalid {
@@ -1403,6 +1411,26 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("open Favorites again for the current tab"),
         ),
+        CoreError::ProjectPlaceLinkRefused { segment } => (
+            Kind::ProjectPlaceLinkRefused { segment: segment.clone() },
+            Some(segment.clone()),
+            Some("choose a project folder without links below its root"),
+        ),
+        CoreError::ProjectPlaceStale => (
+            Kind::ProjectPlaceStale,
+            None,
+            Some("open Favorites again for the current project"),
+        ),
+        CoreError::ProjectPlacesDisabled => (
+            Kind::ProjectPlacesDisabled,
+            None,
+            Some("enable navigation.project_places"),
+        ),
+        CoreError::ProjectPlacesUnsupportedRoute => (
+            Kind::ProjectPlacesUnsupportedRoute,
+            None,
+            Some("project places require a local filesystem route"),
+        ),
         CoreError::AliasPath(error) => (
             Kind::AliasPath {
                 error: error.clone(),
@@ -1962,7 +1990,9 @@ pub(crate) fn vfs_target(err: &VfsError) -> Option<String> {
         | VfsError::AlreadyExists { path }
         | VfsError::DirectoryNotEmpty { path }
         | VfsError::NotADirectory { path }
-        | VfsError::IsADirectory { path } => Some(path.clone()),
+        | VfsError::IsADirectory { path }
+        | VfsError::LinkRefused { path }
+        | VfsError::NotRegularFile { path } => Some(path.clone()),
         VfsError::Unsupported { op } => Some((*op).to_owned()),
         // The destination is the useful half: a caller told "cannot rename
         // across a boundary" wants to know where it was trying to land.

@@ -88,6 +88,18 @@ the searchable full picker; the toolbar's star/word body and each pane's star
 also open that picker. A filled pane star reports a saved folder and never
 toggles saving. More… in the quick menu opens the full picker for the same pane.
 
+Helm's [Project places](user-guide.md#project-places) are shared navigation
+data in a repository's `.helm/places.toml`, separate from your personal hotlist.
+The nearest file supplies a Project section in the picker and compact menu;
+nested files do not merge. Unlike TC hotlist command entries, project places
+cannot run commands or scripts: targets are literal folders inside the project
+root, with no alias, environment-variable or template expansion. They carry no
+hotkeys, Quick keys or view presets. **Add Project Place to Favorites** saves
+an independent personal favorite; it never edits the shared file. **Reload
+Project Places** and **Show Project Places File** are also available through
+command search. All three have no default chord, so Ctrl+D keeps its existing
+picker role.
+
 TC hotlist hotkeys map to Helm's per-favorite **Keyboard shortcut**, assigned
 in Manage favorites or through `helm-cli keymap set` with the stable favorite
 ID. For example, Alt+Shift+H can open the favorite named Helm. Review desktop

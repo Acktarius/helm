@@ -600,7 +600,11 @@ struct ReversedListing(FakeVfs);
 
 impl VfsProvider for ReversedListing {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.0.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.0.capabilities()
+        }
     }
 
     fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {
@@ -789,7 +793,11 @@ struct FailsOneEntry(FakeVfs);
 
 impl VfsProvider for FailsOneEntry {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.0.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.0.capabilities()
+        }
     }
 
     fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {

@@ -126,7 +126,9 @@ impl VfsProvider for SevenZArchiveProvider {
         Capabilities {
             list: true,
             metadata: true,
+            metadata_no_follow: false,
             read: true,
+            read_bounded_no_follow: false,
             write: false,
             mkdir: false,
             delete: false,

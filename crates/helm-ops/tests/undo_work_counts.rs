@@ -88,7 +88,11 @@ impl VfsProvider for CountingLocal {
     }
 
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
 }
 

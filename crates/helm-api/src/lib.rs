@@ -1,6 +1,21 @@
 //! Helm frontend API types (commands, queries, events) — v2.
 //!
 //! Versioned Command / Query / Event contract for all frontends.
+//!
+//! # Project places compatibility (project-places)
+//!
+//! Pane-addressed project observations, invalidations, Project search source and
+//! typed refusals extend API v2 / crate 0.2.0. Optional project provenance,
+//! stable activation identity and captured search context default absent and
+//! remain omitted for older payloads. Favorites, recents, suggestions, pairs,
+//! alias/dynamic observations, view presets, bindings and transfer destinations
+//! keep their existing meanings. New variants require the updated paired core
+//! and regenerated desktop types. The personal favorites store does not migrate;
+//! `.helm/places.toml` is a separate read-only version-1 document.
+//! [`Query::ProjectPlaces`] returns that pane's cached observation: status, root
+//! and file when known, revision, at most 100 entries and at most 16 diagnostics,
+//! with no raw file body. [`Event::ProjectPlacesChanged`] names the pane and
+//! revision only. There is no protocol version constant.
 //! Payloads are bounded by design — listings always carry an explicit window
 //! `len`; `Query::Workspace`/`Query::Commands` are bounded by tab count and
 //! registry size respectively, never by directory size (ADR-0002).
@@ -480,6 +495,8 @@ pub use suggestions::{
 };
 mod catalogue;
 mod favorites;
+mod project_places;
+pub use project_places::*;
 mod routes;
 pub use catalogue::{
     CatalogueCapabilities, CatalogueMount, CatalogueProtocol, CatalogueQuery, CatalogueResult,
@@ -1007,6 +1024,10 @@ pub enum Command {
         /// `[navigation] suggestion_exclusions`, a list of patterns.
         #[serde(default)]
         suggestion_exclusions: Option<Vec<String>>,
+        /// `[navigation] project_places`. Absent leaves the stored value
+        /// untouched. `false` stops discovery and clears the session cache.
+        #[serde(default)]
+        project_places: Option<bool>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -1382,6 +1403,10 @@ pub struct TransferValidation {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// Bounded cache-only project observation; requires a live workspace.
+    ProjectPlaces {
+        pane: PaneSide,
+    },
     GroupOpenStatus {
         intent: String,
         generation: u64,
@@ -2100,6 +2125,7 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    ProjectPlaces(ProjectPlacesSnapshot),
     GroupOpenStatus(Box<GroupOpenStatus>),
     MissingFolderCreation(Box<MissingFolderCreationResult>),
     FavoriteTargetResolution(DynamicTargetResolution),
@@ -4420,6 +4446,8 @@ pub enum ChordResolution {
 /// `helm_core::dispatch`'s event-recovery tests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Event {
+    /// Re-query the pane's project state; never carries project entries.
+    ProjectPlacesChanged { pane: PaneSide, revision: String },
     /// The listing for `pane`'s `tab` is no longer valid and should be
     /// refreshed via `Query::ListWindow`.
     ListingInvalidated { pane: PaneSide, tab: TabId },
@@ -6094,6 +6122,13 @@ pub struct NavigationSettingsSnapshot {
     pub suggest_removable_folders: bool,
     #[serde(default)]
     pub suggestion_exclusions: Vec<String>,
+    /// Local `.helm/places.toml` discovery. An absent value stays enabled.
+    #[serde(default = "default_project_places")]
+    pub project_places: bool,
+}
+
+fn default_project_places() -> bool {
+    true
 }
 
 impl Default for NavigationSettingsSnapshot {
@@ -6104,6 +6139,7 @@ impl Default for NavigationSettingsSnapshot {
             suggest_network_folders: false,
             suggest_removable_folders: false,
             suggestion_exclusions: Vec::new(),
+            project_places: true,
         }
     }
 }
@@ -6198,6 +6234,12 @@ pub struct PresentedHostKey {
 /// every failure into one stringly-typed variant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ApiErrorKind {
+    ProjectPlaceLinkRefused {
+        segment: String,
+    },
+    ProjectPlaceStale,
+    ProjectPlacesDisabled,
+    ProjectPlacesUnsupportedRoute,
     /// Alias-specific refusal; never reinterpret the raw entry as an ordinary path.
     AliasPath {
         error: Box<AliasPathError>,
@@ -6675,6 +6717,9 @@ pub struct ApiError {
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
+    pub project_places_contracts: ProjectPlacesContracts,
+    pub query_result_project_places: QueryResult,
+    pub event_project_places: Event,
     pub query_result_favorite_target_resolution: QueryResult,
     pub query_result_missing_folder_creation: QueryResult,
     pub query_result_group_open_status: QueryResult,
@@ -7683,6 +7728,7 @@ mod tests {
             },
         };
         let destination = FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: Some("favorite-projects".into()),
             target: None,
@@ -7692,6 +7738,7 @@ mod tests {
             side: Some(PairSide::Right),
         };
         let resolved_destination = ResolvedFolderDestination {
+            project: None,
             alias: None,
             target: favorite_entry("reports", "/home/me/reports/2027").target,
             path: "/home/me/reports/2027".into(),
@@ -7796,6 +7843,35 @@ mod tests {
             error: None,
         };
         let surface = PublicApiSurface {
+            query_result_project_places: QueryResult::ProjectPlaces(ProjectPlacesSnapshot {
+                state: ProjectPlacesState {
+                    status: ProjectPlacesStatus::Active,
+                    root: Some("/work/helm".into()),
+                    file: Some("/work/helm/.helm/places.toml".into()),
+                    revision: "project-7".into(),
+                    diagnostics: Vec::new(),
+                },
+                entries: vec![ProjectPlaceEntry {
+                    id: ProjectPlaceIdentity("project-docs".into()),
+                    label: "Docs".into(), group: Some("Build".into()),
+                    relative_target: "docs".into(), destination: "/work/helm/docs".into(),
+                }],
+            }),
+            event_project_places: Event::ProjectPlacesChanged {
+                pane: PaneSide::Left, revision: "project-7".into(),
+            },
+            project_places_contracts: ProjectPlacesContracts {
+                document: ProjectPlacesDocument {
+                    version: PROJECT_PLACES_VERSION,
+                    place: vec![ProjectPlaceDefinition {
+                        label: "Docs".into(), target: "docs".into(), group: Some("Build".into()),
+                    }],
+                },
+                show_file: ProjectPlacesShowFileArgs { context: context.source.clone() },
+                add_favorite: ProjectPlaceAddFavoriteArgs {
+                    context: context.source.clone(), id: ProjectPlaceIdentity("project-docs".into()),
+                },
+            },
             query_result_favorite_target_resolution: QueryResult::FavoriteTargetResolution(dynamic_resolution),
             query_result_missing_folder_creation: QueryResult::MissingFolderCreation(Box::new(missing_creation)),
             query_result_group_open_status: QueryResult::GroupOpenStatus(Box::new(group_open_status)),
@@ -7813,6 +7889,7 @@ mod tests {
                 id: "favorite-projects".into(),
             },
             query_result_folder_quick_menu: QueryResult::FolderQuickMenu(FolderQuickMenu {
+                project: None,
                 store_revision: "1:content".into(),
                 store: FavoriteStoreState::Loaded,
                 bindings: FolderPickerBindings::default(),
@@ -7820,6 +7897,8 @@ mod tests {
                     id: "work".into(),
                     name: "Work".into(),
                     rows: vec![FolderQuickMenuRow {
+                        project: None,
+                        group: None,
                         dynamic: None,
                         id: "favorite-projects".into(),
                         name: "Projects".into(),
@@ -7980,6 +8059,7 @@ mod tests {
             }),
             query_result_folder_destination: QueryResult::FolderDestination(
                 ResolvedFolderDestination {
+                    project: None,
                     alias: None,
                     target: favorite_entry("projects", "/home/me/projects").target,
                     path: "/home/me/projects".into(),
@@ -8131,6 +8211,7 @@ mod tests {
                 rows: vec![FolderCompletionRow {
                     name: "projects".into(),
                     destination: ResolvedFolderDestination {
+                        project: None,
                         alias: None,
                         target: favorite_entry("projects", "/home/me/projects").target,
                         path: "/home/me/projects".into(),
@@ -8143,6 +8224,7 @@ mod tests {
             }),
             query_result_folder_context: QueryResult::FolderContext(context),
             query_result_folder_search: QueryResult::FolderSearch(FolderSearchWindow {
+                project: None,
                 entry: Some(FolderEntryObservation::Search),
                 mode: FolderSearchMode::Browse,
                 generation: 0,
@@ -8153,6 +8235,7 @@ mod tests {
                 offset: 0,
                 total: 1,
                 rows: vec![FolderSearchRow {
+                    project: None,
                     dynamic: None,
                     alias_token: None,
                     bindings: vec!["Meta+H".into()],
@@ -9483,6 +9566,7 @@ mod tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             }
         );
 
@@ -9510,6 +9594,7 @@ mod tests {
             suggest_network_folders: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
+            project_places: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -9584,6 +9669,7 @@ mod tests {
             suggest_network_folders: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
+            project_places: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -9697,6 +9783,7 @@ mod tests {
             suggest_network_folders: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
+            project_places: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(

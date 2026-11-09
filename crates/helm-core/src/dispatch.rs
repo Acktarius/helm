@@ -41,7 +41,7 @@
 //! workspace exists, or `helm-cli commands list`/`keymap resolve`) can call
 //! `handle_query` with `None` rather than being forced to fabricate a real,
 //! directory-watching `Workspace` it would never otherwise need — see
-//! [`handle_query_core`]'s `Query::ListWindow`/`Workspace`/`Hotlist`/
+//! [`handle_query_core`]'s `Query::ProjectPlaces`/`ListWindow`/`Workspace`/`Hotlist`/
 //! `Locations`/`TabHistory`/`Jobs`/`Job`/`JobErrors` arms, which reject `None` with
 //! [`CoreError::NoWorkspace`]. The three job queries are on that list because
 //! the queue they read hangs off the workspace ([`Workspace::engine`]): with
@@ -409,6 +409,17 @@ fn handle_command_core(
                     .begin_favorite_open(args)
                     .map(|result| Some(QueryResult::FolderOpen(result)));
             }
+            if id == "hotlist.project_show_file" {
+                registry.validate_args(&id, &args)?;
+                let parsed =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id: id.clone(),
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .project_places_show_file(parsed)
+                    .map(|result| Some(QueryResult::FolderOpen(result)));
+            }
             if matches!(
                 id.as_str(),
                 "folders.resolve" | "folders.open" | "folders.complete" | "folders.cancel"
@@ -687,6 +698,7 @@ fn handle_command_core(
             suggest_network_folders,
             suggest_removable_folders,
             suggestion_exclusions,
+            project_places,
         } => {
             let report = workspace.update_settings(
                 theme,
@@ -712,6 +724,7 @@ fn handle_command_core(
                 suggest_network_folders,
                 suggest_removable_folders,
                 suggestion_exclusions,
+                project_places,
             )?;
             Ok(report.map(|report| QueryResult::SuggestionSettingsUpdated {
                 disabled: report.disabled,
@@ -970,6 +983,12 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
+        Query::ProjectPlaces { pane } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::ProjectPlaces(
+                workspace.project_places_snapshot(pane),
+            ))
+        }
         Query::GroupOpenStatus { intent, generation } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .group_open_status(&intent, generation)
@@ -1336,6 +1355,14 @@ fn handle_query_core(
                         || command.id == "folders.clear_suggestions"
                     {
                         command.unavailable_reason = reason.map(str::to_owned);
+                    }
+                    if command.id == "hotlist.project_reload"
+                        || command.id == "hotlist.project_show_file"
+                        || command.id == "hotlist.project_add_favorite"
+                    {
+                        command.unavailable_reason = workspace
+                            .project_command_unavailable_reason(&command.id)
+                            .map(str::to_owned);
                     }
                 }
             }
@@ -3623,6 +3650,10 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
             Some(Event::ConnectionAttemptsChanged { generation })
         }
         TaggedEvent::RecoveryChanged { generation } => Some(Event::RecoveryChanged { generation }),
+        TaggedEvent::ProjectPlacesChanged { pane, revision } => Some(Event::ProjectPlacesChanged {
+            pane,
+            revision: revision.to_string(),
+        }),
     }
 }
 
@@ -7445,6 +7476,7 @@ mod dispatch_tests {
             suggest_network_folders: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
+            project_places: None,
         }
     }
 
@@ -7680,6 +7712,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("valid pane split must update");
@@ -7778,6 +7811,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -7869,6 +7903,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("update quick-view wrap only");
@@ -7911,6 +7946,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -7975,6 +8011,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("update maximized_f3 only");
@@ -8020,6 +8057,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -8086,6 +8124,7 @@ mod dispatch_tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -8137,6 +8176,7 @@ mod dispatch_tests {
                     suggest_network_folders: None,
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
+                    project_places: None,
                 },
                 "keymap.preset",
             ),
@@ -8165,6 +8205,7 @@ mod dispatch_tests {
                     suggest_network_folders: None,
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
+                    project_places: None,
                 },
                 "viewer.default_mode",
             ),
@@ -8193,6 +8234,7 @@ mod dispatch_tests {
                     suggest_network_folders: None,
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
+                    project_places: None,
                 },
                 "panel.sort_key",
             ),
@@ -8221,6 +8263,7 @@ mod dispatch_tests {
                     suggest_network_folders: None,
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
+                    project_places: None,
                 },
                 "panel.sort_direction",
             ),

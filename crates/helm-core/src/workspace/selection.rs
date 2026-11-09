@@ -1766,7 +1766,11 @@ mod tests {
 
     impl VfsProvider for GatedAt {
         fn capabilities(&self) -> Capabilities {
-            self.inner.capabilities()
+            Capabilities {
+                metadata_no_follow: false,
+                read_bounded_no_follow: false,
+                ..self.inner.capabilities()
+            }
         }
 
         fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
@@ -1851,7 +1855,8 @@ mod tests {
             TaggedEvent::Job { .. }
             | TaggedEvent::LocationsChanged { .. }
             | TaggedEvent::ConnectionAttemptsChanged { .. }
-            | TaggedEvent::RecoveryChanged { .. } => false,
+            | TaggedEvent::RecoveryChanged { .. }
+            | TaggedEvent::ProjectPlacesChanged { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
             TaggedEvent::Listing {
@@ -1861,7 +1866,8 @@ mod tests {
             TaggedEvent::Job { .. }
             | TaggedEvent::LocationsChanged { .. }
             | TaggedEvent::ConnectionAttemptsChanged { .. }
-            | TaggedEvent::RecoveryChanged { .. } => None,
+            | TaggedEvent::RecoveryChanged { .. }
+            | TaggedEvent::ProjectPlacesChanged { .. } => None,
         }
     }
 

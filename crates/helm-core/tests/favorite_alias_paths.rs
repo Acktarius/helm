@@ -57,6 +57,7 @@ fn aliased(id: &str, alias: &str, target: FavoriteTarget) -> FavoriteRecord {
 }
 fn resolve(ws: &Workspace, text: &str) -> helm_core::Result<helm_api::ResolvedFolderDestination> {
     ws.resolve_folder_destination(FolderResolveArgs {
+        project: None,
         dynamic_resolution: None,
         path: Some(text.into()),
         favorite_id: None,

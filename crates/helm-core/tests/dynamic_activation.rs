@@ -1776,7 +1776,11 @@ fn group4_r2_real_destination_preflight_progress_resets_the_shared_stall_clock()
             ProviderKind::Local
         }
         fn capabilities(&self) -> helm_vfs::Capabilities {
-            self.fake.capabilities()
+            helm_vfs::Capabilities {
+                metadata_no_follow: false,
+                read_bounded_no_follow: false,
+                ..self.fake.capabilities()
+            }
         }
         fn list(
             &self,

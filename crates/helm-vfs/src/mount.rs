@@ -265,7 +265,9 @@ fn intersect_capabilities(
     crate::provider::Capabilities {
         list: a.list && b.list,
         metadata: a.metadata && b.metadata,
+        metadata_no_follow: a.metadata_no_follow && b.metadata_no_follow,
         read: a.read && b.read,
+        read_bounded_no_follow: a.read_bounded_no_follow && b.read_bounded_no_follow,
         write: a.write && b.write,
         mkdir: a.mkdir && b.mkdir,
         delete: a.delete && b.delete,
@@ -276,6 +278,20 @@ fn intersect_capabilities(
         strong_mutation_proof: a.strong_mutation_proof && b.strong_mutation_proof,
         undo_backup: a.undo_backup && b.undo_backup,
     }
+}
+
+/// Only strict-operation errors are rebased; ordinary routing keeps its contract.
+fn strict_error_at(mut error: VfsError, logical: &VPath) -> VfsError {
+    match &mut error {
+        VfsError::LinkRefused { path }
+        | VfsError::NotRegularFile { path }
+        | VfsError::IsADirectory { path }
+        | VfsError::NotADirectory { path }
+        | VfsError::NotFound { path }
+        | VfsError::NoMount { path } => *path = logical.display(),
+        _ => {}
+    }
+    error
 }
 
 /// A [`VfsProvider`] that routes every call through a shared [`MountTable`].
@@ -567,6 +583,20 @@ impl VfsProvider for MountedProvider {
     fn metadata(&self, path: &VPath) -> Result<crate::provider::Metadata> {
         let (provider, relative) = self.route(path)?;
         provider.metadata(&relative)
+    }
+
+    fn metadata_no_follow(&self, path: &VPath) -> Result<crate::provider::Metadata> {
+        let (provider, relative) = self.route(path)?;
+        provider
+            .metadata_no_follow(&relative)
+            .map_err(|error| strict_error_at(error, path))
+    }
+
+    fn read_bounded_no_follow(&self, path: &VPath, limit: usize) -> Result<Vec<u8>> {
+        let (provider, relative) = self.route(path)?;
+        provider
+            .read_bounded_no_follow(&relative, limit)
+            .map_err(|error| strict_error_at(error, path))
     }
 
     fn read(&self, path: &VPath) -> Result<crate::provider::ReadHandle> {
@@ -884,7 +914,9 @@ mod tests {
         Capabilities {
             list: true,
             metadata: true,
+            metadata_no_follow: false,
             read: true,
+            read_bounded_no_follow: false,
             write: true,
             mkdir: true,
             delete: true,
@@ -903,7 +935,9 @@ mod tests {
         Capabilities {
             list: true,
             metadata: true,
+            metadata_no_follow: false,
             read: true,
+            read_bounded_no_follow: false,
             write: true,
             mkdir: true,
             delete: true,

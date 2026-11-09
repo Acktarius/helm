@@ -85,7 +85,17 @@ mod provider_tests {
                 caps.metadata,
                 provider.metadata(path).map(|_| ()),
             ),
+            (
+                "metadata_no_follow",
+                caps.metadata_no_follow,
+                provider.metadata_no_follow(path).map(|_| ()),
+            ),
             ("read", caps.read, provider.read(path).map(|_| ())),
+            (
+                "read_bounded_no_follow",
+                caps.read_bounded_no_follow,
+                provider.read_bounded_no_follow(path, 0).map(|_| ()),
+            ),
             (
                 "write",
                 caps.write,

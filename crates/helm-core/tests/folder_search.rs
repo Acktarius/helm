@@ -319,6 +319,7 @@ fn remote_copy_path_roundtrip_open_tabs_retains_the_usable_saved_address() {
     let before = workspace.session_snapshot();
     let calls = vfs.fault_reports();
     let args = |target, path| FolderResolveArgs {
+        project: None,
         dynamic_resolution: None,
         target,
         path,

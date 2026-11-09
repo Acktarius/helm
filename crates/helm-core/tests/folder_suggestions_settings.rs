@@ -250,6 +250,7 @@ fn try_update(
             suggest_network_folders,
             suggest_removable_folders,
             suggestion_exclusions,
+            project_places: None,
         },
     )
 }
@@ -640,6 +641,7 @@ fn settings_standalone_transition_deletes_when_suggestions_turn_off() {
         suggest_network_folders: false,
         suggest_removable_folders: false,
         suggestion_exclusions: Vec::new(),
+        project_places: true,
     };
     let new = NavigationSettings {
         folder_suggestions: Some(false),

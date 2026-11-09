@@ -6,8 +6,8 @@ import {
   type ConfirmDeleteRequest,
 } from "./keys/confirmDelete";
 import { requiresInlineRename, requiresNamePrompt } from "./keys/namePrompt";
-import { requiresHotlistPicker } from "./overlays/hotlist";
-import { opensFindPanelWithoutExecute, opensQuickMenuWithoutExecute } from "./overlays/routing";
+import { captureFolderContext, requiresHotlistPicker, showProjectPlacesFile } from "./overlays/hotlist";
+import { opensFindPanelWithoutExecute, opensProjectPickerWithoutExecute, opensQuickMenuWithoutExecute } from "./overlays/routing";
 
 interface ShellConfirmDeleteGate {
   mark: (tab: number | null) => ChosenSetMark;
@@ -67,14 +67,17 @@ export async function routeShellCommand(
   }
   // Shell chrome invokes find.start with no args — open the panel, never
   // start a match-all walk (overlays/routing.ts, opensFindPanelWithoutExecute).
-  if (opensFindPanelWithoutExecute(id) || opensQuickMenuWithoutExecute(id)) {
+  if (opensFindPanelWithoutExecute(id) || opensQuickMenuWithoutExecute(id) || opensProjectPickerWithoutExecute(id)) {
     dependencies.onExecuted(id);
     return { kind: "executed" };
   }
 
   const mark = dependencies.confirmDelete.mark(dependencies.activeTab());
   try {
-    await dependencies.execute(id);
+    if (id === "hotlist.project_show_file") {
+      const context = await captureFolderContext();
+      await showProjectPlacesFile(context.source);
+    } else await dependencies.execute(id);
     dependencies.onExecuted(id);
     return { kind: "executed" };
   } catch (err) {

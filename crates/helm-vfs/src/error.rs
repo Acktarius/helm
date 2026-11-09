@@ -72,6 +72,20 @@ pub enum VfsError {
         path: String,
     },
 
+    /// A strict read refuses a symbolic link or link-type reparse point.
+    #[error("link refused: {path}")]
+    LinkRefused {
+        /// Logical display path of the refused node.
+        path: String,
+    },
+
+    /// A strict read refuses a FIFO, socket, device or other non-regular node.
+    #[error("not a regular file: {path}")]
+    NotRegularFile {
+        /// Logical display path of the refused node.
+        path: String,
+    },
+
     /// A rename or fast-copy cannot cross the boundary between the two paths.
     ///
     /// Distinct from [`Self::Io`] because it is **not** a hard failure for the

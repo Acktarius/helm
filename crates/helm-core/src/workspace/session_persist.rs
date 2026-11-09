@@ -268,6 +268,11 @@ impl Workspace {
         )?;
 
         let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
+        let project_places = super::project_places_runtime::Runtime::new(
+            mounts.share(),
+            Arc::clone(&clock),
+            bus.global_sender(),
+        );
         let mut ws = Self {
             environment: Arc::new(crate::SystemEnvLookup),
             known_folders: Arc::new(crate::OsKnownFolders),
@@ -295,6 +300,7 @@ impl Workspace {
             next_tab_id,
             size_jobs: std::collections::HashMap::new(),
             clock,
+            project_places,
             drives,
             remote_locations: std::collections::HashMap::new(),
             remote_route_identities: std::collections::HashMap::new(),
@@ -349,6 +355,8 @@ impl Workspace {
             live_retry_notice: std::collections::HashMap::new(),
         };
         ws.apply_pending_session_rebinds();
+        ws.note_project_places(PaneSide::Left);
+        ws.note_project_places(PaneSide::Right);
         Ok(ws)
     }
 
@@ -426,6 +434,8 @@ impl Workspace {
                 self.bump_recovery_generation();
                 self.publish_recovery_changed();
             }
+            self.note_project_places(PaneSide::Left);
+            self.note_project_places(PaneSide::Right);
             return Ok(WorkspaceRestoreReport {
                 auto_reconnect,
                 tab_failures: Vec::new(),
@@ -456,6 +466,8 @@ impl Workspace {
         self.session_dirty = false;
         self.session_load_error = load_error;
         self.apply_pending_session_rebinds();
+        self.note_project_places(PaneSide::Left);
+        self.note_project_places(PaneSide::Right);
         // Task 4.1: retain this restore's tab failures for the wire
         // (`Query::RestoreSnapshot`) — `restore_panes` returns them once and
         // this is otherwise the only place that ever sees them.

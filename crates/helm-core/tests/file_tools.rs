@@ -258,7 +258,11 @@ struct CountedVfs {
 }
 impl helm_vfs::VfsProvider for CountedVfs {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.inner.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(
         &self,
@@ -526,7 +530,11 @@ struct LongNativeVfs {
 }
 impl helm_vfs::VfsProvider for LongNativeVfs {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.inner.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(
         &self,

@@ -97,7 +97,11 @@ pub enum ProviderRecoveryOutcome {
 pub struct Capabilities {
     pub list: bool,
     pub metadata: bool,
+    /// Strict node metadata, with no following target-kind lookup.
+    pub metadata_no_follow: bool,
     pub read: bool,
+    /// Bounded regular-file read that refuses a final link or special file.
+    pub read_bounded_no_follow: bool,
     pub write: bool,
     pub mkdir: bool,
     pub delete: bool,
@@ -549,7 +553,8 @@ pub enum TargetKind {
 pub enum FileType {
     File,
     Dir,
-    /// `target: None` represents a broken link (target missing or unresolved).
+    /// `target: None` means missing, unresolved, or deliberately unprobed by
+    /// [`VfsProvider::metadata_no_follow`].
     Symlink {
         target: Option<TargetKind>,
     },
@@ -1548,6 +1553,32 @@ pub trait VfsProvider {
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
         let _ = path;
         unsupported("metadata")
+    }
+
+    /// Sample the final node without following it or probing its link target.
+    ///
+    /// Links report [`FileType::Symlink`] with `target: None`. Parent links
+    /// chosen through navigation remain allowed. All other metadata fields
+    /// describe the sampled node, as with [`Self::metadata`]. Implementations
+    /// must not call enriched metadata and discard its following target hint.
+    /// The default returns [`VfsError::Unsupported`] without a fallback.
+    fn metadata_no_follow(&self, path: &VPath) -> Result<Metadata> {
+        let _ = path;
+        unsupported("metadata_no_follow")
+    }
+
+    /// Read at most `limit + 1` bytes from a regular file, without following
+    /// the final component. The extra byte lets callers detect oversize data.
+    ///
+    /// The opened handle must be checked before reading. Links (including
+    /// name-surrogate reparse points) return [`VfsError::LinkRefused`],
+    /// directories [`VfsError::IsADirectory`], and other special files
+    /// [`VfsError::NotRegularFile`], without blocking for a writer. Parent
+    /// links remain allowed. `limit + 1` overflow is [`VfsError::InvalidInput`].
+    /// Unsupported providers never fall back to ordinary following reads.
+    fn read_bounded_no_follow(&self, path: &VPath, limit: usize) -> Result<Vec<u8>> {
+        let _ = (path, limit);
+        unsupported("read_bounded_no_follow")
     }
 
     /// Open `path` for reading.

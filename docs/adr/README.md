@@ -138,3 +138,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0132 | Dynamic favorites are explicit templates | Accepted | 2026-11-07 |
 | 0133 | Dynamic targets resolve only on open or explicit preview | Accepted | 2026-11-07 |
 | 0134 | Dynamic favorites raise the store to v4 | Accepted | 2026-11-07 |
+| 0135 | Project-local places are confined navigation data | Accepted | 2026-11-08 |

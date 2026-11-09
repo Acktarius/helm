@@ -117,6 +117,14 @@ export async function goToHotlistEntry(
   return waitForFolderOpen(response.FolderOpen, signal);
 }
 
+/** Showing a project file is ordinary navigation; Execute acceptance alone is not arrival. */
+export async function showProjectPlacesFile(context: CapturedFolderPane, signal?: AbortSignal): Promise<FolderOpenResult> {
+  if (signal?.aborted) throw new DOMException("Folder opening cancelled", "AbortError");
+  const response = await execute("hotlist.project_show_file", { context });
+  if (!response || !("FolderOpen" in response)) throw new Error("expected a FolderOpen result");
+  return waitForFolderOpen(response.FolderOpen, signal);
+}
+
 /** Keep the highlight index inside `[0, count)` (or `0` when empty). */
 export function clampHotlistIndex(index: number, count: number): number {
   if (count <= 0) return 0;
@@ -134,14 +142,16 @@ export interface FolderQuickMenuState {
   progress: FolderOpenResult | null;
   favoriteId: string | null;
 }
+type QuickMenuDestination = { id: string } | { project: string } | { target: FavoriteTarget; source: FolderQuickMenuRow["source"] };
 
-/** One observation per opening. Activation re-resolves IDs in core, never Browse tokens. */
+/** One snapshot per opening keeps rows stable under the pointer, including Project invalidations.
+ * Activation re-resolves IDs in core, so removed Project places refuse instead of using old targets. */
 export class FolderQuickMenuController {
   #state: FolderQuickMenuState = { model: null, loading: true, opening: false, error: null, refusal: null, progress: null, favoriteId: null };
   #current: FavoriteTarget | null = null;
   #alive = true;
   #opening: AbortController | null = null;
-  #retry: { destination: { id: string } | { target: FavoriteTarget; source: FolderQuickMenuRow["source"] }; mode: FolderOpenMode } | null = null;
+  #retry: { destination: QuickMenuDestination; mode: FolderOpenMode } | null = null;
   constructor(readonly context: FolderOpenContext, private readonly publish: (state: FolderQuickMenuState) => void) {}
   snapshot(): FolderQuickMenuState { return this.#state; }
   get activationMode(): FolderOpenMode { return this.#retry?.mode ?? "current"; }
@@ -178,13 +188,13 @@ export class FolderQuickMenuController {
     return false;
   }
   async activate(row: FolderQuickMenuRow, mode: FolderOpenMode = "current"): Promise<FolderOpenResult | null> {
-    return this.#open(row.favorite_id ? { id: row.favorite_id } : { target: row.target, source: row.source }, mode);
+    return this.#open(row.favorite_id ? { id: row.favorite_id } : row.project ? { project: row.id } : { target: row.target, source: row.source }, mode);
   }
   async activateSlot(slot: number): Promise<FolderOpenResult | null> {
     const key = this.#state.model?.quick_keys.find(key => key.slot === slot);
     return key ? this.#open({ id: key.id }, "current") : null;
   }
-  async #open(destination: { id: string } | { target: FavoriteTarget; source: FolderQuickMenuRow["source"] }, mode: FolderOpenMode): Promise<FolderOpenResult | null> {
+  async #open(destination: QuickMenuDestination, mode: FolderOpenMode): Promise<FolderOpenResult | null> {
     if (!this.#alive || this.#state.loading || this.#state.opening) return null;
     const abort = new AbortController(); this.#opening = abort;
     this.#retry = { destination, mode };
@@ -195,7 +205,8 @@ export class FolderQuickMenuController {
         const response = await execute("hotlist.go", { id: destination.id, context: this.context, mode });
         if (!response || !("FolderOpen" in response)) throw new Error("expected a FolderOpen result");
         result = await waitForFolderOpen(response.FolderOpen, abort.signal, progress => this.#change({ progress }));
-      } else result = await openFolder({ intent: `quick-menu-${crypto.randomUUID()}`, context: this.context, destination, mode }, abort.signal, progress => this.#change({ progress }));
+      } else result = await openFolder({ intent: `quick-menu-${crypto.randomUUID()}`, context: this.context,
+        destination: "project" in destination ? { ...destination, context: this.context } : destination, mode }, abort.signal, progress => this.#change({ progress }));
       return this.#alive && !abort.signal.aborted ? result : null;
     } catch (error) {
       if (!(error instanceof DOMException && error.name === "AbortError"))

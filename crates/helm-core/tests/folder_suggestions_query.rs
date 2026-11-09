@@ -425,6 +425,7 @@ fn query_quick_menu_appends_suggested_without_moving_rows() {
         .map(|section| match section {
             helm_api::FolderQuickMenuSection::Ungrouped { .. } => "favorites",
             helm_api::FolderQuickMenuSection::Group { .. } => "group",
+            helm_api::FolderQuickMenuSection::Project { .. } => "project",
             helm_api::FolderQuickMenuSection::Recent { .. } => "recent",
             helm_api::FolderQuickMenuSection::Suggested { .. } => "suggested",
         })
@@ -440,6 +441,7 @@ fn query_quick_menu_appends_suggested_without_moving_rows() {
                     helm_api::FolderQuickMenuSection::Recent { rows } => ("recent", rows),
                     helm_api::FolderQuickMenuSection::Suggested { rows } => ("suggested", rows),
                     helm_api::FolderQuickMenuSection::Group { .. } => return None,
+                    helm_api::FolderQuickMenuSection::Project { .. } => return None,
                 };
                 (name == kind).then(|| {
                     rows.iter()
@@ -666,6 +668,7 @@ fn ranking_pick_only_leaves_suggestions_and_recents_unchanged() {
     let resolved = built
         .workspace
         .resolve_folder_destination(FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: Some(target.clone()),
@@ -755,6 +758,7 @@ fn open_args(workspace: &Workspace, intent: &str, folder: &str) -> FolderOpenArg
         generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: Some(favorite_local_target(&path(folder))),

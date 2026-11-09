@@ -255,7 +255,11 @@ impl DatedVfs {
 
 impl VfsProvider for DatedVfs {
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
         let entries: Vec<_> = self

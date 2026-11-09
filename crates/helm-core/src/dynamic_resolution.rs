@@ -667,6 +667,7 @@ impl DynamicResolutionRequest {
         let path = favorite_target_display(&concrete).into();
         Ok(NoIoResolution {
             destination: ResolvedFolderDestination {
+                project: None,
                 alias: None,
                 target: concrete,
                 path,

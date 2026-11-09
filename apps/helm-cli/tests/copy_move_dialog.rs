@@ -662,7 +662,8 @@ mod gateway {
         ws: &mut Workspace,
         c: Value,
     ) -> Result<Option<helm_api::QueryResult>, helm_cli::CliError> {
-        helm_cli::execute_workspace_command(ws, serde_json::from_value::<ApiCommand>(c).unwrap())
+        helm_cli::execute_workspace_command(ws, serde_json::from_value::<ApiCommand>(c).unwrap())?
+            .finished()
     }
     fn query(ws: &mut Workspace, q: Value) -> Value {
         serde_json::to_value(

@@ -19,6 +19,7 @@ pub(super) struct PendingFolderOpen {
     command: String,
     binding_chord: Option<String>,
     menu_generation: Option<u64>,
+    picker_context: Option<FolderOpenContext>,
 }
 
 impl QuickMenu {
@@ -29,6 +30,7 @@ impl QuickMenu {
             .flat_map(|section| match section {
                 FolderQuickMenuSection::Ungrouped { rows }
                 | FolderQuickMenuSection::Group { rows, .. }
+                | FolderQuickMenuSection::Project { rows, .. }
                 | FolderQuickMenuSection::Recent { rows }
                 | FolderQuickMenuSection::Suggested { rows } => rows,
             })
@@ -54,6 +56,19 @@ impl QuickMenu {
 }
 
 impl App {
+    pub(super) fn cancel_picker_folder_open(&mut self) {
+        if let Some(owner) = self
+            .folder_open
+            .as_ref()
+            .filter(|owner| owner.picker_context.is_some())
+        {
+            let intent = owner.intent.clone();
+            let _ = self
+                .shell
+                .with_workspace_mut(|ws, _| ws.cancel_folder_work(&intent));
+            self.folder_open = None;
+        }
+    }
     pub(super) fn open_quick_menu(&mut self, args: serde_json::Value) -> Result<(), ApiError> {
         self.shell.with_workspace(|_, registry, _| {
             registry
@@ -300,7 +315,9 @@ impl App {
             (
                 "folders.open",
                 serde_json::json!({
-                    "destination": {"target":row.target,"source":row.source}, "context":context,
+                    "destination": if row.project.is_some() && row.favorite_id.is_none() {
+                        serde_json::json!({"project": row.id, "source":row.source, "context":context})
+                    } else { serde_json::json!({"target":row.target,"source":row.source}) }, "context":context,
                     "mode":mode,"intent":format!("tui-menu-{}",self.folder_intent)
                 }),
             )
@@ -414,6 +431,11 @@ impl App {
             return Err(api_internal(format!("expected FolderOpen, got {answer:?}")));
         };
         self.folder_open = Some(PendingFolderOpen {
+            picker_context: self
+                .favorites
+                .as_ref()
+                .filter(|_| self.mode == UiMode::Favorites)
+                .map(|picker| picker.context().clone()),
             intent: result.intent.clone(),
             command: id.into(),
             binding_chord,
@@ -442,6 +464,17 @@ impl App {
             | helm_api::FolderWorkStatus::Unchanged
             | helm_api::FolderWorkStatus::Switched => {
                 self.close_quick_menu_after_open(owner.menu_generation);
+                if owner.picker_context.as_ref().is_some_and(|context| {
+                    self.mode == UiMode::Favorites
+                        && self
+                            .favorites
+                            .as_ref()
+                            .is_some_and(|picker| picker.context() == context)
+                }) {
+                    self.cancel_dynamic_detail(true);
+                    self.favorites = None;
+                    self.mode = UiMode::Normal;
+                }
                 Ok(FeedOutcome::Executed { id: owner.command })
             }
             helm_api::FolderWorkStatus::Cancelled => Ok(FeedOutcome::Ignored),
@@ -528,10 +561,18 @@ impl App {
             let (name, rows) = match section {
                 FolderQuickMenuSection::Ungrouped { rows } => ("Favorites", rows),
                 FolderQuickMenuSection::Group { name, rows, .. } => (name.as_str(), rows),
+                FolderQuickMenuSection::Project { name, rows, .. } => (name.as_str(), rows),
                 FolderQuickMenuSection::Recent { rows } => ("Recent", rows),
                 FolderQuickMenuSection::Suggested { rows } => ("Suggested", rows),
             };
-            lines.push((name.to_string(), false));
+            lines.push((
+                if matches!(section, FolderQuickMenuSection::Project { .. }) {
+                    format!("Project · {name}")
+                } else {
+                    name.to_string()
+                },
+                false,
+            ));
             for row in rows {
                 let selected = menu.selected.as_deref() == Some(&row.id);
                 let slot = row
@@ -540,12 +581,32 @@ impl App {
                 let availability = availability_label(&row.availability);
                 lines.push((
                     format!(
-                        "{} {slot}{} {availability}",
+                        "{} {slot}{}{} {availability}",
                         if selected { '>' } else { ' ' },
-                        row.name
+                        row.name,
+                        if row.project.is_some() {
+                            "  Project"
+                        } else {
+                            ""
+                        }
                     ),
                     selected,
                 ));
+                if let Some(project) = &row.project {
+                    let group = row
+                        .group
+                        .as_ref()
+                        .map(|group| format!(" · {group}"))
+                        .unwrap_or_default();
+                    lines.extend(
+                        presentation::wrap(
+                            &format!("  {}{group}", project.relative_target),
+                            usize::from(anchor.width.min(72).saturating_sub(2)),
+                        )
+                        .into_iter()
+                        .map(|line| (line, false)),
+                    );
+                }
                 if let Some(dynamic) = &row.dynamic {
                     lines.push((format!("  Dynamic: {}", dynamic.template), selected));
                     if selected {

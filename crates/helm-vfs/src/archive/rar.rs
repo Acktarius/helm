@@ -169,7 +169,9 @@ impl VfsProvider for RarArchiveProvider {
         Capabilities {
             list: true,
             metadata: true,
+            metadata_no_follow: false,
             read: true,
+            read_bounded_no_follow: false,
             write: false,
             mkdir: false,
             delete: false,

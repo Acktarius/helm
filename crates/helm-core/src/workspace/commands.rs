@@ -517,6 +517,18 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         ws.hotlist_refresh()
     })?;
     registry
+        .attach_handler::<NoArgs, _>(CommandId::new("hotlist.project_reload"), |ws, NoArgs| {
+            ws.project_places_reload()
+        })?;
+    registry.attach_handler::<helm_api::ProjectPlacesShowFileArgs, _>(
+        CommandId::new("hotlist.project_show_file"),
+        |ws, args| ws.project_places_show_file(args).map(|_| ()),
+    )?;
+    registry.attach_handler::<helm_api::ProjectPlaceAddFavoriteArgs, _>(
+        CommandId::new("hotlist.project_add_favorite"),
+        |ws, args| ws.project_places_add_favorite(args),
+    )?;
+    registry
         .attach_handler::<NoArgs, _>(CommandId::new("hotlist.manage_open"), |_ws, NoArgs| Ok(()))?;
     registry.attach_handler::<NoArgs, _>(
         CommandId::new("folders.recent_clear"),
@@ -1703,6 +1715,7 @@ impl Workspace {
         suggest_network_folders: Option<bool>,
         suggest_removable_folders: Option<bool>,
         suggestion_exclusions: Option<Vec<String>>,
+        project_places: Option<bool>,
     ) -> Result<Option<crate::suggestions::TransitionReport>> {
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
@@ -1793,6 +1806,9 @@ impl Workspace {
         if let Some(patterns) = suggestion_exclusions {
             settings.navigation.suggestion_exclusions = patterns;
         }
+        if let Some(enabled) = project_places {
+            settings.navigation.project_places = enabled;
+        }
         let changed = Self::suggestion_controls_changed(&previous_navigation, &settings.navigation);
         let default = crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS;
         let enabling = !previous_navigation.suggestions_effective(default)
@@ -1821,6 +1837,9 @@ impl Workspace {
         }
         if let Some(enabled) = record_recent_folders {
             self.set_record_recent_folders(enabled);
+        }
+        if let Some(enabled) = project_places {
+            self.project_places.set_enabled(enabled);
         }
         if !changed {
             return Ok(None);
@@ -1859,6 +1878,7 @@ impl Workspace {
             .theme;
         self.update_settings(
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,

@@ -645,6 +645,7 @@ impl Workspace {
             None,
             None,
             Some(exclusions.clone()),
+            None,
         )?;
         if report.is_some() {
             return Ok(report);

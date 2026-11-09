@@ -189,6 +189,7 @@ fn alias_existing_tabs_native_child_and_stale_current_use_their_own_typed_target
 }
 fn destination(text: &str) -> FolderResolveArgs {
     FolderResolveArgs {
+        project: None,
         dynamic_resolution: None,
         path: Some(text.into()),
         favorite_id: None,

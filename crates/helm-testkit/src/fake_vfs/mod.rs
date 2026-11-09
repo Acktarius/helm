@@ -199,6 +199,13 @@ impl FakeVfs {
         lock_or_recover(&self.faults).reports()
     }
 
+    /// Attempts of `op` since construction, including refused, failed and
+    /// currently hung calls. Totals do not depend on scheduled fault rules.
+    /// Write chunks and no-replace publications have their own operation kinds.
+    pub fn call_count(&self, op: OpKind) -> u64 {
+        lock_or_recover(&self.faults).call_count(op)
+    }
+
     /// Scheduled faults whose effect was never applied.
     ///
     /// A schedule that silently never matched — misspelt path, wrong
@@ -341,7 +348,9 @@ impl VfsProvider for FakeVfs {
         Capabilities {
             list: true,
             metadata: true,
+            metadata_no_follow: true,
             read: true,
+            read_bounded_no_follow: true,
             write: true,
             mkdir: true,
             delete: true,
@@ -365,6 +374,16 @@ impl VfsProvider for FakeVfs {
     fn metadata(&self, path: &VPath) -> VfsResult<Metadata> {
         self.check(OpKind::Metadata, path)?;
         lock_or_recover(&self.tree).metadata(path)
+    }
+
+    fn metadata_no_follow(&self, path: &VPath) -> VfsResult<Metadata> {
+        self.check(OpKind::MetadataNoFollow, path)?;
+        lock_or_recover(&self.tree).metadata_no_follow(path)
+    }
+
+    fn read_bounded_no_follow(&self, path: &VPath, limit: usize) -> VfsResult<Vec<u8>> {
+        self.check(OpKind::ReadBoundedNoFollow, path)?;
+        lock_or_recover(&self.tree).read_bounded_no_follow(path, limit)
     }
 
     fn read(&self, path: &VPath) -> VfsResult<ReadHandle> {

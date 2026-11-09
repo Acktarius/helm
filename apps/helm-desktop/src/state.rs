@@ -744,6 +744,12 @@ impl ShellState {
     /// Takes `&mut Workspace` because [`helm_core::handle_query`] may apply
     /// settled session basename rebinds for [`helm_api::Query::Session`].
     /// The shell mutex already serializes access.
+    #[cfg(test)]
+    pub(crate) fn try_with_workspace<T>(&self, f: impl FnOnce(&mut Workspace) -> T) -> Option<T> {
+        let mut inner = self.inner.try_lock().ok()?;
+        Some(f(&mut inner.workspace))
+    }
+
     pub fn with_workspace<T>(
         &self,
         f: impl FnOnce(&mut Workspace, &Registry<Workspace>, &Keymap) -> T,
@@ -1129,6 +1135,7 @@ mod tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("settings update must succeed");

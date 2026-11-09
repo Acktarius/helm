@@ -22,6 +22,8 @@ mod local_calendar;
 mod locations;
 mod multi_rename;
 mod name_filter;
+pub mod project_discovery;
+pub mod project_places;
 mod provider_identity;
 mod saved_search_store;
 mod selection;
@@ -152,15 +154,16 @@ pub use viewer::{
 };
 pub use workspace::{
     commands::build_registry, merge_pending_executable_launch, normalize_discovered_result,
-    AutoReconnectOptions, AutoReconnectReport, ConnectionAttemptAction, ConnectionAttemptBeginArgs,
-    ConnectionAttemptCancelArgs, ConnectionAttemptError, ConnectionAttemptFailure,
-    ConnectionAttemptFolder, ConnectionAttemptKeychainArgs, ConnectionAttemptKind,
-    ConnectionAttemptOpen, ConnectionAttemptOpenArgs, ConnectionAttemptRetryArgs,
-    ConnectionAttemptSaveIntent, ConnectionAttemptStage, ConnectionAttempts, ConnectionEndpoint,
-    ContinuousDiscoveryOptions, CursorReconciliation, DiscoverServicesResult, DiscoveryCompletion,
-    DiscoveryObservations, DiscoveryRoundStatus, EventBus, EventSubscription, History, Hotlist,
-    HotlistEntry, OpenIntent, OpenOutcome, OperationReconciliation, PaneColumn,
-    PendingConnectionAttempt, PendingExecutableLaunch, PlaceOpenReceipt, ReconciliationOutcome,
+    project_folder_open_args, AutoReconnectOptions, AutoReconnectReport, ConnectionAttemptAction,
+    ConnectionAttemptBeginArgs, ConnectionAttemptCancelArgs, ConnectionAttemptError,
+    ConnectionAttemptFailure, ConnectionAttemptFolder, ConnectionAttemptKeychainArgs,
+    ConnectionAttemptKind, ConnectionAttemptOpen, ConnectionAttemptOpenArgs,
+    ConnectionAttemptRetryArgs, ConnectionAttemptSaveIntent, ConnectionAttemptStage,
+    ConnectionAttempts, ConnectionEndpoint, ContinuousDiscoveryOptions, CursorReconciliation,
+    DiscoverServicesResult, DiscoveryCompletion, DiscoveryObservations, DiscoveryRoundStatus,
+    EventBus, EventSubscription, History, Hotlist, HotlistEntry, OpenIntent, OpenOutcome,
+    OperationReconciliation, PaneColumn, PendingConnectionAttempt, PendingExecutableLaunch,
+    PlaceOpenReceipt, ProjectPlaceActivation, ProjectPlaceProbe, ReconciliationOutcome,
     RetainedObservation, SessionTabRestoreFailure, SubscriberId, Tab, TabId, TaggedEvent,
     TerminalConnectionAttempt, Workspace, WorkspaceEvent, WorkspaceRestoreReport,
     DEFAULT_ATTEMPT_WINDOW, MAX_ATTEMPT_SETTLE, MAX_ATTEMPT_SUBSCRIBERS, MAX_ATTEMPT_WINDOW,

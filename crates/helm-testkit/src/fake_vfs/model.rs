@@ -29,7 +29,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use helm_vfs::{
     DeleteMode, DirEntry, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
     GuardedRelocationOutcome, Metadata, MutationProof, ReadHandle, RenameOptions,
-    Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsError, VfsName,
+    Result as VfsResult, StagingTag, TargetKind, UndoBackupTag, VPath, VfsError, VfsName,
 };
 
 use super::handles::FakeReadSource;
@@ -98,6 +98,8 @@ impl FileBody {
 pub(crate) enum NodeKind {
     Dir,
     File(FileBody),
+    /// Metadata-only link: the target hint never names or resolves a path.
+    Symlink(Option<TargetKind>),
 }
 
 /// One node in the fake tree.
@@ -128,25 +130,48 @@ impl Node {
         }
     }
 
+    pub(crate) fn symlink(target: Option<TargetKind>, is_hidden: bool) -> Self {
+        Self {
+            kind: NodeKind::Symlink(target),
+            is_hidden,
+            revision: 0,
+            identity: 0,
+        }
+    }
+
     pub(crate) fn is_dir(&self) -> bool {
         matches!(self.kind, NodeKind::Dir)
     }
 
     fn size(&self) -> u64 {
         match &self.kind {
-            NodeKind::Dir => 0,
+            NodeKind::Dir | NodeKind::Symlink(_) => 0,
             NodeKind::File(body) => body.size(),
         }
     }
 
     pub(crate) fn metadata(&self) -> Metadata {
+        let file_type = match self.kind {
+            NodeKind::Dir => FileType::Dir,
+            NodeKind::File(_) => FileType::File,
+            NodeKind::Symlink(target) => FileType::Symlink { target },
+        };
+        self.metadata_with_type(file_type)
+    }
+
+    fn metadata_no_follow(&self) -> Metadata {
+        let file_type = match self.kind {
+            NodeKind::Dir => FileType::Dir,
+            NodeKind::File(_) => FileType::File,
+            NodeKind::Symlink(_) => FileType::Symlink { target: None },
+        };
+        self.metadata_with_type(file_type)
+    }
+
+    fn metadata_with_type(&self, file_type: FileType) -> Metadata {
         Metadata {
             object_identity: Some(helm_vfs::ObjectIdentity([self.identity, 0, 0, 0])),
-            file_type: if self.is_dir() {
-                FileType::Dir
-            } else {
-                FileType::File
-            },
+            file_type,
             is_hidden: self.is_hidden,
             size: self.size(),
             // The fake reports no mtime: a deterministic harness has no clock
@@ -245,6 +270,30 @@ impl Tree {
         Ok(self.require(path.segments(), path)?.metadata())
     }
 
+    pub(crate) fn metadata_no_follow(&self, path: &VPath) -> VfsResult<Metadata> {
+        Ok(self.require(path.segments(), path)?.metadata_no_follow())
+    }
+
+    pub(crate) fn read_bounded_no_follow(&self, path: &VPath, limit: usize) -> VfsResult<Vec<u8>> {
+        let max = limit.checked_add(1).ok_or_else(|| VfsError::InvalidInput {
+            message: "bounded read limit plus one overflows usize".into(),
+        })?;
+        let node = self.require(path.segments(), path)?;
+        match &node.kind {
+            NodeKind::Dir => Err(VfsError::IsADirectory {
+                path: path.display(),
+            }),
+            NodeKind::Symlink(_) => Err(VfsError::LinkRefused {
+                path: path.display(),
+            }),
+            NodeKind::File(FileBody::Declared(size)) => {
+                let take = usize::try_from(*size).unwrap_or(usize::MAX).min(max);
+                Ok(vec![0; take])
+            }
+            NodeKind::File(FileBody::Bytes(bytes)) => Ok(bytes[..bytes.len().min(max)].to_vec()),
+        }
+    }
+
     /// Open `path` for reading, snapshotting its content as of now.
     pub(crate) fn open_read(&self, path: &VPath) -> VfsResult<ReadHandle> {
         let node = self.require(path.segments(), path)?;
@@ -253,6 +302,9 @@ impl Tree {
                 path: path.display(),
             }),
             NodeKind::File(body) => Ok(ReadHandle::new(Box::new(FakeReadSource::new(body)))),
+            NodeKind::Symlink(_) => Err(VfsError::LinkRefused {
+                path: path.display(),
+            }),
         }
     }
 

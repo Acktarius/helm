@@ -214,6 +214,8 @@ fn err_variant(err: &VfsError) -> &'static str {
         VfsError::DirectoryNotEmpty { .. } => "DirectoryNotEmpty",
         VfsError::NotADirectory { .. } => "NotADirectory",
         VfsError::IsADirectory { .. } => "IsADirectory",
+        VfsError::LinkRefused { .. } => "LinkRefused",
+        VfsError::NotRegularFile { .. } => "NotRegularFile",
         VfsError::CrossDevice { .. } => "CrossDevice",
         VfsError::FastCopyFallback { .. } => "FastCopyFallback",
         VfsError::InvalidInput { .. } => "InvalidInput",
@@ -1462,7 +1464,11 @@ fn capability_flags_are_obligations(
         let outcome: VfsResult<()> = match capability {
             Capability::List => provider.list(&root, ListOptions::default()).map(|_| ()),
             Capability::Metadata => provider.metadata(&root).map(|_| ()),
+            Capability::MetadataNoFollow => provider.metadata_no_follow(&root).map(|_| ()),
             Capability::Read => provider.read(&fixture_file).map(|_| ()),
+            Capability::ReadBoundedNoFollow => provider
+                .read_bounded_no_follow(&fixture_file, 0)
+                .map(|_| ()),
             Capability::Write => provider
                 .write(&vp("/caps_refused.txt")?, WriteOptions::default())
                 .map(|_| ()),
@@ -1526,15 +1532,20 @@ fn capability_flags_are_obligations(
 
     // --- flags reported true: they work on a valid input -----------------
 
-    // `read`, `rename` and `delete` all need an entry to work on, and the only
+    // Both reads, `rename` and `delete` need an entry to work on, and the only
     // way to obtain one is the provider's own write side: a registered factory
     // hands back an **empty** medium by contract. A provider reporting any of
     // them true while reporting `write` false therefore leaves this half with
     // nothing to assert, and says which flag it was rather than vanishing.
     if !caps.write {
-        if let Some(stranded) = [Capability::Read, Capability::Rename, Capability::Delete]
-            .into_iter()
-            .find(|capability| capability.is_set(&caps))
+        if let Some(stranded) = [
+            Capability::Read,
+            Capability::ReadBoundedNoFollow,
+            Capability::Rename,
+            Capability::Delete,
+        ]
+        .into_iter()
+        .find(|capability| capability.is_set(&caps))
         {
             skip!(
                 "provider reports capabilities().{} = true but offers no way to obtain an entry \
@@ -1549,16 +1560,47 @@ fn capability_flags_are_obligations(
         expect_ok("mkdir on a free path", provider.mkdir(&vp("/caps_ok_dir")?))?;
     }
     // The skip above is what makes this unconditional: whenever any of the
-    // three operations below runs, `write` created this file.
+    // file operations below runs, `write` created this file.
     let mut movable = vp("/caps_ok.txt")?;
+    let supported = b"supported";
     if caps.write {
-        write_file(provider, &movable, b"supported")?;
+        write_file(provider, &movable, supported)?;
     }
     if caps.read {
         expect_ok("read of an existing file", provider.read(&movable))?;
     }
     if caps.metadata {
         expect_ok("metadata of the root", provider.metadata(&root))?;
+    }
+    if caps.metadata_no_follow {
+        let path = if caps.write { &movable } else { &root };
+        let sampled = expect_ok(
+            "metadata_no_follow of an existing node",
+            provider.metadata_no_follow(path),
+        )?;
+        if caps.write {
+            ensure_eq!(
+                sampled.file_type,
+                helm_vfs::FileType::File,
+                "strict metadata must identify the written regular file"
+            );
+            ensure_eq!(
+                sampled.size,
+                supported.len() as u64,
+                "strict metadata must report the written file's size"
+            );
+        }
+    }
+    if caps.read_bounded_no_follow {
+        let bytes = expect_ok(
+            "read_bounded_no_follow of an existing regular file",
+            provider.read_bounded_no_follow(&movable, supported.len()),
+        )?;
+        ensure_eq!(
+            bytes.as_slice(),
+            supported.as_slice(),
+            "bounded read must return the written regular file's bytes"
+        );
     }
     if caps.list {
         expect_ok(

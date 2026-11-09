@@ -195,7 +195,9 @@ impl VfsProvider for TarArchiveProvider {
         Capabilities {
             list: true,
             metadata: true,
+            metadata_no_follow: false,
             read: true,
+            read_bounded_no_follow: false,
             write: true,
             mkdir: true,
             delete: true,

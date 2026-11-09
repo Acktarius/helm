@@ -1,0 +1,26 @@
+{
+  "change": "project-places",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "CLI explicit list/check against owned valid, nested, invalid and unresolved project fixtures",
+      "cmd": "cargo.exe test -p helm-cli --test project_places_cli --jobs 2 -- --test-threads=2",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "Workspace query and project actions change destination listing and personal favorites while preserving source; reload and disable take effect",
+      "cmd": "cargo.exe test -p helm-cli --test project_places_workspace --jobs 2 -- --test-threads=2",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "Native Windows desktop project acceptance and four theme/size captures through the existing CDP harness",
+      "cmd": "powershell.exe -NoProfile -File design/workspace-refresh/evidence/project-places/native-acceptance/run-acceptance.ps1 -BuildReceipt .tmp/project-places-build-20261108-final-I1/build.json -OutputRoot design/workspace-refresh/evidence/project-places/native-acceptance/runs/20261108-final-I1",
+      "timeoutMs": 1200000
+    },
+    {
+      "name": "Verify current native PTY execution receipts against actual terminal listing, personal favorites store and source/binary provenance",
+      "cmd": "powershell.exe -NoProfile -File design/workspace-refresh/evidence/project-places/tui-native/verify-execution.ps1 -Run current",
+      "timeoutMs": 60000
+    }
+  ]
+}

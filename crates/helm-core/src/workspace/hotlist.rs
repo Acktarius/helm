@@ -1010,6 +1010,7 @@ impl Workspace {
         self.validate_favorite_side(&args)?;
         let id = self.favorite_for_go(&args)?.id.clone();
         self.resolve_folder_destination(helm_api::FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: Some(id),
             target: None,
@@ -1105,6 +1106,7 @@ impl Workspace {
             generation: args.generation,
             alias_expectation: None,
             destination: helm_api::FolderResolveArgs {
+                project: None,
                 dynamic_resolution: None,
                 favorite_id: Some(id),
                 target: None,

@@ -2817,6 +2817,7 @@ fn group7_r10_r11_find_escape_closes_completed_preview() {
 fn assert_find_draft_escape(preview: bool) {
     let (dir, mut app, id, _) = setup("ROOT/{yyyy}");
     std::fs::create_dir(dir.path().join("2026")).unwrap();
+    // The snapshot must start after both listings observe the fixture change.
     refresh_fixture(&mut app, dir.path());
     let current = app.query_hotlist("").unwrap();
     let mut record = FavoriteRecord::folder(id, "Date root", current.entries[0].target.clone());

@@ -1,8 +1,8 @@
 import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { coreCommands, execute } from "../coreCommandGateway";
-import { onFavoritesInvalidated } from "../events";
-import type { FavoriteGroupSummary, FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderDestinationInput, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, FolderSearchWindow, HotlistWindow, PairSide, PaneSide, PlaceAvailability, ResolvedFolderDestination, TransferOperation } from "../generated/api";
+import { onFavoritesInvalidated, onProjectPlacesChanged } from "../events";
+import type { FavoriteGroupSummary, FavoriteMutationResult, FavoriteRecord, FolderCompletionWindow, FolderDestinationInput, FolderFavoriteDraft, FolderOpenContext, FolderOpenMode, FolderSearchSource, FolderSearchWindow, HotlistWindow, PairSide, PaneSide, PlaceAvailability, ResolvedFolderDestination, TransferOperation } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { AddNetworkLocationOverlay } from "./AddNetworkLocationOverlay";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
@@ -12,7 +12,7 @@ import { closeShellDialog } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
 import { FolderPickerController, folderSources, folderDisplayPath, folderRowAction, folderRowSources, isSuggestion, suggestedHeadId, suggestionsVisible, type FolderPickerState } from "./folderPicker";
 import { aliasErrorText } from "./aliasPath";
-import { captureFolderContext } from "./hotlist";
+import { captureFolderContext, showProjectPlacesFile } from "./hotlist";
 import { pickerBindings } from "./pickerHint";
 import { loadFolderConnectionOptions } from "./folderConnectionOptions";
 import { loadPaletteCommands } from "./palette";
@@ -27,6 +27,7 @@ import { DynamicTemplate } from "./DynamicTemplate";
 import { DynamicTargetDetail } from "./DynamicTargetDetail";
 import { detailDestination, dynamicError, resolvedDestination } from "./dynamicTarget";
 import { NamePrompt } from "../keys/NamePromptDialog";
+import { ProjectPlacesNotice, ProjectRootDetails } from "./projectPlaces";
 import "../styles/favorites.css";
 
 export interface HotlistOverlayProps {
@@ -39,6 +40,7 @@ export interface HotlistOverlayProps {
   initialFeedback?: FavoriteMutationResult;
   initialAdd?: boolean;
   initialMode?: FolderOpenMode;
+  initialSource?: FolderSearchSource;
   onConfirm: (transferPane?: PaneSide) => void;
   onCancel: () => void;
   onLocations?: (pane: PaneSide) => void;
@@ -88,6 +90,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   const completionIntent = "favorite-complete-" + crypto.randomUUID();
   let completionIssued = false, pathRead = 0, confirmed = false, alive = true, composing = false;
   let controller: FolderPickerController | undefined;
+  let showFileAbort: AbortController | undefined;
   let dialog: HTMLDialogElement | undefined, search: HTMLInputElement | undefined;
   let menuElement: HTMLDivElement | undefined, footer: HTMLElement | undefined;
   let acceptedChild: ResolvedFolderDestination | null = null;
@@ -120,7 +123,8 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     return !!pair?.dynamic_errors?.length && pair.sides.every(side => pair.dynamic_errors!.some(failure => failure.side === side
       && dynamicError(state().details?.[side]?.error) === failure.error));
   };
-  const bannerError = () => actionError() ?? pathError() ?? (detailedRefusal() ? null : state().error);
+  const projectRowFailure = () => state().failedRowId && state().page?.rows.some(row => row.id === state().failedRowId && row.project);
+  const bannerError = () => actionError() ?? pathError() ?? (detailedRefusal() || projectRowFailure() ? null : state().error);
   const canOpen = () => !busy() && !state().loading && !!context() && (explicit() ? !!selectedDestination() : !!controller?.selected() || !!selectedPair());
   const addReason = () => unavailableReason(availability()?.add_both_panes);
   const visibleGroups = () => {
@@ -140,6 +144,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
       const destination = resolvedDestination(state().details?.folder?.resolution);
       return destination ? { kind: "target", target: destination.target, source: state().source } : null;
     }
+    if (row?.project && !row.favorite_id) return null;
     return page && row ? { kind: "search_result", id: row.id, revision: page.revision,
       query: { text: page.text, source: page.source, mode: "browse", offset: page.offset, len: 50 } } : null;
   }
@@ -148,6 +153,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     const read = ++transferRead;
     setTransferReason("Checking selection and destination…");
     if (selectedPair()) { setTransferReason("Copy and Move need one folder; a pair has two."); return; }
+    if (selectedRow()?.project && !selectedRow()?.favorite_id) { setTransferReason("Project places are for navigation. Choose a favorite or folder path to copy or move."); return; }
     if (!captured || !target || loading) return;
     const current = () => alive && read === transferRead;
     void coreCommands.capture(async () => {
@@ -193,7 +199,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     const captured = context();
     if (!captured || controller) return;
     controller = new FolderPickerController(captured, setState);
-    void controller.search("", "all"); position(); queueMicrotask(() => search?.focus());
+    void controller.search("", props.initialSource ?? "all"); position(); queueMicrotask(() => search?.focus());
     void refreshCurrent(); void refreshSuggestions();
     if (props.initialAdd) void addCurrent();
   });
@@ -224,14 +230,17 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     window.addEventListener("resize", position);
     const observer = new ResizeObserver(position);
     let unlisten: (() => void) | undefined;
+    let unlistenProject: (() => void) | undefined;
     void onFavoritesInvalidated(() => { void controller?.refresh(); void refreshCurrent(); })
       .then(stop => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
+    void onProjectPlacesChanged(pane => { if (pane === context()?.source.pane) void controller?.refresh(); })
+      .then(stop => { if (alive) unlistenProject = stop; else stop(); }).catch(() => {});
     if (dialog) observer.observe(dialog);
     if (footer) observer.observe(footer);
-    onCleanup(() => { unlisten?.(); observer.disconnect(); window.removeEventListener("resize", position); });
+    onCleanup(() => { unlisten?.(); unlistenProject?.(); observer.disconnect(); window.removeEventListener("resize", position); });
   });
   onCleanup(() => {
-    alive = false; pathRead += 1; controller?.dispose();
+    alive = false; pathRead += 1; controller?.dispose(); showFileAbort?.abort();
     if (transferOwner !== undefined) coreCommands.transfers.dismiss(transferOwner);
     if (completionIssued) void execute("folders.cancel", { intent: completionIntent }).catch(() => {});
   });
@@ -294,6 +303,27 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     } catch (error) {
       if (alive) setRowError({ id: row.id, message: error instanceof Error ? error.message : String(error) });
     } finally { if (alive) { setSaving(false); search?.focus(); } }
+  }
+  async function addProjectFavorite() {
+    const row = selectedRow(), captured = context();
+    if (!row?.project || row.favorite_id || !captured || busy()) return;
+    setMenu(false); setRowError(null); setSaving(true);
+    try {
+      const result = await execute("hotlist.project_add_favorite", { context: captured.source, id: row.id });
+      if (!result || !("FavoriteMutation" in result)) throw new Error("expected a persisted favorite result");
+      if (!alive) return;
+      setFeedback(result.FavoriteMutation);
+      await controller?.refresh(result.FavoriteMutation.record_id ?? undefined); await refreshCurrent();
+    } catch (error) { if (alive) setRowError({ id: row.id, message: error instanceof Error ? error.message : String(error) }); }
+    finally { if (alive) { setSaving(false); search?.focus(); } }
+  }
+  async function showProjectFile() {
+    const captured = context(); if (!captured || busy()) return;
+    const abort = new AbortController(); showFileAbort = abort;
+    setActionError(null); setSaving(true);
+    try { await showProjectPlacesFile(captured.source, abort.signal); if (alive && dialog?.open) { confirmed = true; close(); } }
+    catch (error) { if (alive) setActionError(error instanceof Error ? error.message : String(error)); }
+    finally { showFileAbort = undefined; if (alive) setSaving(false); }
   }
   async function refreshCurrent() {
     const captured = context(); if (!captured) return;
@@ -577,7 +607,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="favorites-results" aria-activedescendant={selectedOption()}
           aria-label="Search favorites or enter a folder path" placeholder="Search favorites, enter a path or @alias/sub" value={text()} disabled={!context()} readOnly={state().opening}
           onInput={event => { if (!state().opening) void input(event.currentTarget.value); }} onCompositionStart={() => { composing = true; }} onCompositionEnd={() => { composing = false; }} />
-        <div class="favorites-picker__sources" aria-label="Folder sources"><For each={folderSources(suggestions())}>{source =>
+        <div class="favorites-picker__sources" aria-label="Folder sources"><For each={folderSources(suggestions(), state().page?.project?.status === "active" || state().page?.project?.status === "invalid")}>{source =>
           <button type="button" aria-pressed={state().source === source.id} disabled={busy()}
             onClick={() => { void controller?.search(text(), source.id); search?.focus(); }}>{source.label}</button>
         }</For></div>
@@ -585,8 +615,12 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
       <div class="favorites-picker__results" aria-busy={state().loading}>
         <Show when={context.error}><p class="shell-overlay__error" role="alert">{String(context.error)}</p></Show>
         <Show when={state().page?.diagnostic}><p class="shell-overlay__error" role="alert">{state().page?.diagnostic}</p></Show>
+        <ProjectPlacesNotice project={state().page?.project} disabled={busy()} onShowFile={() => void showProjectFile()} />
         <ul id="favorites-results" role="listbox" aria-label="Folder results">
           <Show when={explicit()} fallback={<><For each={state().page?.rows ?? []}>{row => <>
+            <Show when={row.project && (!row.favorite_id || state().source === "project") && state().page?.rows.find(item => item.project && (!item.favorite_id || state().source === "project"))?.id === row.id}>
+              <li role="presentation" class="favorites-picker__section" data-testid="favorites-section-project"><ProjectRootDetails root={row.project?.project_root} /></li>
+            </Show>
             <Show when={sectionHead(row.id)}>{head => <li role="presentation" class="favorites-picker__section" data-testid={"favorites-section-" + head().toLowerCase()}>
               <span class="favorites-picker__section-label">{head()}</span>
               <Show when={head() === "Suggested"}><button type="button" class="favorites-picker__link" data-testid="why-suggested"
@@ -594,13 +628,14 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             <li id={optionId(row.id)} role="option" aria-selected={row.id === state().selectedId} class="favorites-picker__row"
               classList={{ "favorites-picker__row--selected": row.id === state().selectedId, "favorites-picker__row--suggested": isSuggestion(row) }} title={row.path}
               data-suggested={isSuggestion(row) ? "true" : undefined}
-              aria-label={[row.name, row.path, folderRowSources(row), folderRowAction(row, context()?.source.pane), presetSummary(row.view)].filter(Boolean).join(", ")}
+              aria-label={[row.name, row.project?.relative_target, row.path, folderRowSources(row), folderRowAction(row, context()?.source.pane), presetSummary(row.view)].filter(Boolean).join(", ")}
               onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(row.id); if (!row.dynamic) void activate(); }}
               onContextMenu={event => { event.preventDefault(); controller?.select(row.id); openRowMenu(); }}>
               <Glyph path={row.favorite_id ? phosphorPaths.star : isSuggestion(row) ? phosphorPaths.compass : phosphorPaths.dir} />
-              <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path"><Show when={row.dynamic} fallback={folderDisplayPath(row.path)}>{dynamic => <DynamicTemplate template={dynamic().template} />}</Show></span>
+              <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path"><Show when={row.dynamic} fallback={row.project?.relative_target ?? folderDisplayPath(row.path)}>{dynamic => <DynamicTemplate template={dynamic().template} />}</Show></span>
                 <Show when={presetSummary(row.view)}>{summary => <span class="favorites-picker__preset">{summary()}</span>}</Show>
-                <Show when={rowError()?.id === row.id ? rowError() : null}>{failure => <span class="favorites-picker__row-error" role="alert" data-testid="suggestion-row-error">{failure().message}</span>}</Show></span>
+                <Show when={rowError()?.id === row.id ? rowError() : null}>{failure => <span class="favorites-picker__row-error" role="alert" data-testid={row.project ? "project-row-error" : "suggestion-row-error"}>{failure().message}</span>}</Show>
+                <Show when={row.project && state().failedRowId === row.id && state().error}>{message => <span class="favorites-picker__row-error" role="alert" data-testid="project-row-error">{message()}</span>}</Show></span>
               <span class="favorites-picker__badges">{row.group ? row.group + " · " : ""}{folderRowSources(row)}
                 <Show when={row.quick_key}><kbd>{bindings()?.quick_key_modifier}+{row.quick_key}</kbd></Show><Show when={row.switch_tab}><span>{folderRowAction(row)}</span></Show></span>
             </li>
@@ -722,6 +757,9 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             <button type="button" disabled={busy()} data-testid="never-suggest" onClick={() => void forgetSelected(true)}>Never suggest this folder</button>
             <button type="button" disabled={busy() || !store()?.mutations_available} data-testid="promote-suggestion" onClick={() => void promoteSelected()}>Add to favorites</button>
           </div></Show>
+          <Show when={!explicit() && selectedRow()?.project && !selectedRow()?.favorite_id}>
+            <button type="button" disabled={busy() || !store()?.mutations_available} onClick={() => void addProjectFavorite()}>Add to favorites</button>
+          </Show>
           <Show when={selectedPair()} fallback={<>
             <For each={[["new_tab", "New tab"], ["other", "Other pane"], ["other_new_tab", "New tab in other pane"]] as const}>{([mode, label]) =>
               <button type="button" disabled={!canOpen()} onClick={() => void activate(mode)}>{label}</button>}</For>

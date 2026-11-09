@@ -127,7 +127,8 @@ The toolbar chevron opens the **Favorites menu** for the active pane captured
 when it opens. **Favorites quick menu** (`hotlist.quick_menu`) also opens it
 from Commands; it has no default chord, and Ctrl+D still opens the full picker.
 The menu shows up to 12 distinct favorites in saved order: Ungrouped first,
-then groups in saved group order. Recent folders follow, up to five, excluding
+then groups in saved group order. A separate [Project section](#project-places)
+appears when available. Recent folders follow, up to five, excluding
 displayed favorites and the captured folder. Usage does not reorder favorites.
 **More…** opens the full picker for the same pane, with **All** and an empty
 query. An empty store shows **No favorites yet** and More; an unavailable store
@@ -142,7 +143,8 @@ press closes without clicking through. Menu keys do not run workspace commands.
 
 In the full picker, type a name, alias, group or part of a path. **All**, **Favorites**, **Recent**
 and **Open tabs** select the source; **Suggested** also appears when enabled and
-there are learned folders. Arrow keys choose a result; its full path
+there are learned folders, and **Project** appears for an active or invalid
+project. Arrow keys choose a result; its full path
 appears below the list. **Enter**, a row click or **Open** opens in the captured
 pane. **Ctrl+Enter** opens a new tab, and **Alt+Enter** opens in the other pane
 while preserving source focus and marks. The Open menu also offers a new tab
@@ -598,6 +600,127 @@ file as `hotlist.toml.v2.bak`. An older Helm cannot read version 3. To go back,
 remove every pair and preset first, or restore that backup and lose later
 edits; see [Favorites storage](favorites-store.md#pairs-and-view-presets-version-3).
 [Dynamic favorites](#dynamic-favorites) require version 4 and its rollback rules.
+
+### Project places
+
+A repository can share folder shortcuts in `.helm/places.toml`. After a
+successful folder change, tab switch or session restore, Helm looks for the
+nearest such file in the current local folder and its ancestors. The nearest
+file wins: nested projects do not merge, and an invalid inner file does not
+fall back to an outer one. Discovery applies only to Local/System folders,
+not network locations, SFTP, archives or virtual folders. It checks at most
+32 folders and does not treat a filesystem or drive root as a project root.
+
+Open the existing **Favorites & folders** picker with **Ctrl+D**. Its
+**Project** section follows saved favorites and names the project root folder;
+details show the full root path. Rows show the label, relative target, group
+when present, and a Project badge. Search matches these fields and the root
+folder name. The **Project** filter appears only for an active or invalid
+project. The terminal picker uses the same project data, and the compact
+Favorites menu has its own Project section of at most 12 rows; its More action
+opens the full Project picker.
+
+In the terminal picker, **F2** cycles source filters. Use **Shift+F10** for
+Project actions: **a** adds the selected place to favorites, **d** shows
+diagnostics, and **s** shows the places file. **Escape** returns from diagnostics
+or closes the action menu. These actions use the pane that opened the picker.
+
+Project rows offer the four ordinary Open modes: current pane, new tab,
+other pane and a new tab in the other pane. **Copy path** copies the resolved
+path. **Add to favorites** saves an independent absolute logical target in
+your personal store, initially using the project label. If that target is
+already saved, Helm reveals the existing favorite unchanged. A combined
+favorite/project row keeps your favorite's identity, label, shortcuts and
+activation behavior, with a Project badge. Project files supply no Quick keys,
+key bindings or view presets.
+
+Opening or searching the picker reads the session cache, not storage. A
+pending discovery shows one quiet checking line; an invalid file shows a
+warning with diagnostics while other sources remain usable. Use **Reload
+Project Places** after editing the file to refresh both panes. A missing,
+linked or stale target leaves the panes unchanged and keeps the picker and
+query available with an error beside the row.
+
+#### Authoring and sharing
+
+Create `.helm/places.toml` in the folder you want to use as the project root.
+For example:
+
+```toml
+version = 1
+
+[[place]]
+label = "Project root"
+target = "."
+
+[[place]]
+label = "Docs"
+target = "docs"
+
+[[place]]
+label = "Release build"
+target = "target/release"
+group = "Build"
+```
+
+`version = 1` is required. Each `[[place]]` needs `label` and `target`;
+`group` is optional. Zero entries are allowed. Validate the file before
+sharing it:
+
+```bash
+helm-cli project-places check .helm/places.toml
+```
+
+Review the diff and commit `.helm/places.toml` with Git to share it with the
+team. Targets use the checkout's own root, so teammates do not need the same
+absolute path. **Show Project Places File** navigates the pane that invoked
+it to `.helm` and focuses `places.toml`, including when the file is invalid.
+From there, use the existing **F4** external editor. Helm's project commands
+never create, edit or delete the shared file; Add to favorites writes only
+your personal favorites store.
+
+The file must be UTF-8 TOML and obey these limits:
+
+| Item | Limit |
+| --- | --- |
+| File | 64 KiB |
+| Places / distinct groups | 100 / 16 |
+| Label / group | 1–128 / 1–64 UTF-8 bytes; neither may be blank |
+| Target | 1,024 UTF-8 bytes, at most 32 segments, each at most 255 bytes |
+
+Unknown fields invalidate the entire file, including `name`, commands,
+scripts, keys and views. Labels and groups reject control and bidirectional
+formatting characters. Duplicate labels are allowed; duplicate targets are
+invalid. Any error contributes zero places and at most 16 bounded diagnostics
+of 256 bytes each, identifying the field and entry, and the line when known.
+
+#### Target and safety rules
+
+Use literal paths relative to the project root, with `/` between segments.
+Only a whole target of `.` means the root. Do not use empty, `.` or `..`
+segments, absolute paths, backslashes, colons, or a leading `~`, `@`, `$` or
+`%`. Aliases, environment variables and templates are never expanded.
+Targets also reject `<>"|?*`, controls, trailing spaces or dots in a segment,
+and reserved device basenames (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`,
+`LPT1`–`LPT9`, with or without an extension, in any case). The same rules
+apply on every platform.
+
+A valid target may name a folder that does not exist yet; it stays listed,
+and opening it reports the missing folder without moving either pane.
+Symbolic links and junctions below the project root are refused when opening
+a place. The root may have been reached through a link you chose yourself.
+Discovery refuses a linked `.helm` directory or linked/special `places.toml`
+file. Project places only navigate and cannot run commands; there is no
+per-folder trust prompt.
+
+#### Disabling project places
+
+In Settings, search for `project`, `places` or `.helm` to find the navigation
+toggle. `navigation.project_places` defaults to `true`; turning it off takes
+effect immediately, persists, clears the session cache, stops automatic
+discovery and hides the Project section. Turning it back on discovers the
+current folders again. Explicit CLI `project-places list` and `check` still
+work on paths you name. See [CLI usage](running-helm.md#project-places).
 
 ### Shortcut bar (desktop)
 
@@ -1366,6 +1489,12 @@ reopen Help; there is no separate shortcut list that can drift.
 Its **Favorites & folders picker** section shows the live scoped Copy selection
 here / Move selection here bindings (F5/F6 by default). They apply only while
 the picker owns keyboard input, separately from the ordinary workspace actions.
+
+Search Help or the palette for *project places*, *favorites*, *bookmarks* or
+*hotlist* to find **Reload Project Places**, **Show Project Places File** and
+**Add Project Place to Favorites**. These commands have no default bindings;
+use the existing picker, menus and palette. See [Project places](#project-places)
+for shared files and their safety rules.
 
 Help leads with the action name and its keys:
 

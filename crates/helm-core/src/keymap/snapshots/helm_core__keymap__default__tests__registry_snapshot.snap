@@ -4840,6 +4840,17 @@ expression: rendered
                 "null"
               ]
             },
+            "project": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ProjectPlaceIdentity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pure project activation resolves this stable identity in the captured pane's current project, rather than trusting a supplied absolute target. Favorite-owned merged rows keep `favorite_id` and omit this field."
+            },
             "side": {
               "anyOf": [
                 {
@@ -4880,7 +4891,8 @@ expression: rendered
             "favorites",
             "recent",
             "open_tabs",
-            "suggested"
+            "suggested",
+            "project"
           ],
           "type": "string"
         },
@@ -4910,6 +4922,10 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "ProjectPlaceIdentity": {
+          "description": "Opaque identity derived from the logical project root and target segments. File order, labels and cache revisions do not participate in identity.",
+          "type": "string"
         }
       },
       "properties": {
@@ -5227,7 +5243,8 @@ expression: rendered
             "favorites",
             "recent",
             "open_tabs",
-            "suggested"
+            "suggested",
+            "project"
           ],
           "type": "string"
         },
@@ -5257,6 +5274,10 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "ProjectPlaceIdentity": {
+          "description": "Opaque identity derived from the logical project root and target segments. File order, labels and cache revisions do not participate in identity.",
+          "type": "string"
         }
       },
       "properties": {
@@ -5294,6 +5315,17 @@ expression: rendered
             "string",
             "null"
           ]
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProjectPlaceIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pure project activation resolves this stable identity in the captured pane's current project, rather than trusting a supplied absolute target. Favorite-owned merged rows keep `favorite_id` and omit this field."
         },
         "side": {
           "anyOf": [
@@ -9299,6 +9331,155 @@ expression: rendered
         "group_id"
       ],
       "title": "HotlistOpenGroupArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "hotlist.project_add_favorite",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "CapturedFolderPane": {
+          "additionalProperties": false,
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "route_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "route_generation",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "ProjectPlaceIdentity": {
+          "description": "Opaque identity derived from the logical project root and target segments. File order, labels and cache revisions do not participate in identity.",
+          "type": "string"
+        }
+      },
+      "description": "Resolve the stable identity against the captured pane's current project cache, then use the existing personal favorites Add semantics.",
+      "properties": {
+        "context": {
+          "$ref": "#/definitions/CapturedFolderPane"
+        },
+        "id": {
+          "$ref": "#/definitions/ProjectPlaceIdentity"
+        }
+      },
+      "required": [
+        "context",
+        "id"
+      ],
+      "title": "ProjectPlaceAddFavoriteArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "hotlist.project_reload",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "hotlist.project_show_file",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "CapturedFolderPane": {
+          "additionalProperties": false,
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "route_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "route_generation",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Show the cached project's file in this exact captured pane/tab, even if invalid.",
+      "properties": {
+        "context": {
+          "$ref": "#/definitions/CapturedFolderPane"
+        }
+      },
+      "required": [
+        "context"
+      ],
+      "title": "ProjectPlacesShowFileArgs",
       "type": "object"
     },
     "binding_args_schema": null,

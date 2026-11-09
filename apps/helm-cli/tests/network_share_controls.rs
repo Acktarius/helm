@@ -92,7 +92,9 @@ fn send(ws: &mut Workspace, id: &str, args: serde_json::Value) {
             args,
         },
     )
-    .expect("command");
+    .expect("command")
+    .finished()
+    .expect("command finished");
 }
 #[test]
 fn share_controls_browse_disconnect_and_keep_sibling_contents() {
@@ -601,7 +603,8 @@ impl NetworkFixture {
                 id: "locations.disconnect".into(),
                 args: json!({"id":id}),
             },
-        )
+        )?
+        .finished()
     }
 }
 struct ReleaseGate(helm_testkit::HangGate);

@@ -71,7 +71,11 @@ impl CountingVfs {
 
 impl VfsProvider for CountingVfs {
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
         self.listed.lock().unwrap().push(path.display());
@@ -662,7 +666,11 @@ impl CaseFoldingVfs {
 
 impl VfsProvider for CaseFoldingVfs {
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
     fn case_insensitive_names(&self, _path: &VPath) -> bool {
         true

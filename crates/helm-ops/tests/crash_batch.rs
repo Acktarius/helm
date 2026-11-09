@@ -310,6 +310,8 @@ impl VfsProvider for Medium {
             fast_copy: false,
             strong_mutation_proof: true,
             undo_backup: false,
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
             ..self.inner.capabilities()
         }
     }

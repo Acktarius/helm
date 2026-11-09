@@ -105,6 +105,8 @@ impl VfsProvider for Timed {
     fn capabilities(&self) -> helm_vfs::Capabilities {
         helm_vfs::Capabilities {
             watch: false,
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
             ..self.inner.capabilities()
         }
     }

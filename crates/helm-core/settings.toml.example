@@ -8,6 +8,9 @@ version = 1
 # An explicit false stays false if that default ever changes.
 [navigation]
 record_recent_folders = true
+# Local .helm/places.toml navigation, independent of recents/suggestions; applies
+# immediately. Off clears the cache/stops discovery; explicit CLI list/check work.
+project_places = true
 # folder_suggestions = false
 suggest_network_folders = false
 suggest_removable_folders = false

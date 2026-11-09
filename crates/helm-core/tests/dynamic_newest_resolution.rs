@@ -145,7 +145,11 @@ struct Fixture {
 }
 impl VfsProvider for Fixture {
     fn capabilities(&self) -> Capabilities {
-        self.fake.capabilities()
+        Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.fake.capabilities()
+        }
     }
     fn kind(&self) -> ProviderKind {
         self.fake.kind()

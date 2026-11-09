@@ -1,5 +1,6 @@
 ---
 source: crates/helm-api/src/lib.rs
+assertion_line: 10207
 expression: rendered
 ---
 {
@@ -13,11 +14,13 @@ expression: rendered
     "error",
     "event",
     "event_job",
+    "event_project_places",
     "favorite_binding_args",
     "favorite_commands",
     "find_alias_expectation",
     "job_submission",
     "path",
+    "project_places_contracts",
     "provider_kind",
     "query",
     "query_result_binding_preview",
@@ -61,6 +64,7 @@ expression: rendered
     "query_result_pair_open",
     "query_result_pane_chrome",
     "query_result_place_availability",
+    "query_result_project_places",
     "query_result_queue_summary",
     "query_result_queue_window",
     "query_result_recent_search",
@@ -102,6 +106,9 @@ expression: rendered
     "event_job": {
       "$ref": "#/definitions/Event"
     },
+    "event_project_places": {
+      "$ref": "#/definitions/Event"
+    },
     "favorite_binding_args": {
       "$ref": "#/definitions/FavoriteBindingArgs"
     },
@@ -121,6 +128,9 @@ expression: rendered
     },
     "path": {
       "type": "string"
+    },
+    "project_places_contracts": {
+      "$ref": "#/definitions/ProjectPlacesContracts"
     },
     "provider_kind": {
       "$ref": "#/definitions/ProviderKind"
@@ -259,6 +269,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_place_availability": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_project_places": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_queue_summary": {
@@ -912,6 +925,9 @@ expression: rendered
         {
           "type": "string",
           "enum": [
+            "ProjectPlaceStale",
+            "ProjectPlacesDisabled",
+            "ProjectPlacesUnsupportedRoute",
             "FavoriteBusy",
             "FavoriteConflict",
             "FavoriteNotFound",
@@ -919,6 +935,26 @@ expression: rendered
             "FolderTargetStale",
             "TransferCaptureBusy"
           ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "ProjectPlaceLinkRefused"
+          ],
+          "properties": {
+            "ProjectPlaceLinkRefused": {
+              "type": "object",
+              "required": [
+                "segment"
+              ],
+              "properties": {
+                "segment": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "Alias-specific refusal; never reinterpret the raw entry as an ordinary path.",
@@ -3701,6 +3737,14 @@ expression: rendered
                     "null"
                   ]
                 },
+                "project_places": {
+                  "description": "`[navigation] project_places`. Absent leaves the stored value untouched. `false` stops discovery and clears the session cache.",
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "record_recent_folders": {
                   "description": "`[navigation] record_recent_folders`; disabling clears session recents.",
                   "default": null,
@@ -6184,6 +6228,31 @@ expression: rendered
     "Event": {
       "description": "Subscription events pushed from core to frontends.\n\nEvery variant is strictly invalidation-shaped: it carries only the address of queryable state and, where needed, a monotonic generation. Listing variants name a pane/tab; global state must not invent either. No event carries data a consumer could not recover by re-issuing its matching query, which is what keeps a missed event recoverable (ADR-0004) — see `helm_core::dispatch`'s event-recovery tests.",
       "oneOf": [
+        {
+          "description": "Re-query the pane's project state; never carries project entries.",
+          "type": "object",
+          "required": [
+            "ProjectPlacesChanged"
+          ],
+          "properties": {
+            "ProjectPlacesChanged": {
+              "type": "object",
+              "required": [
+                "pane",
+                "revision"
+              ],
+              "properties": {
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "revision": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "The listing for `pane`'s `tab` is no longer valid and should be refreshed via `Query::ListWindow`.",
           "type": "object",
@@ -10768,6 +10837,16 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProjectPlacesState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "quick_keys": {
           "type": "array",
           "items": {
@@ -10780,7 +10859,7 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/FolderQuickMenuSection"
           },
-          "maxItems": 14
+          "maxItems": 15
         },
         "store": {
           "$ref": "#/definitions/FavoriteStoreState"
@@ -10828,6 +10907,13 @@ expression: rendered
             "null"
           ]
         },
+        "group": {
+          "description": "Project-defined display group; personal groups already have sections.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -10836,6 +10922,16 @@ expression: rendered
         },
         "path": {
           "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProjectPlaceProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "quick_key": {
           "type": [
@@ -10856,6 +10952,46 @@ expression: rendered
     },
     "FolderQuickMenuSection": {
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "name",
+            "omitted",
+            "rows",
+            "total"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "project"
+              ]
+            },
+            "name": {
+              "description": "The logical root folder's name, never a name supplied by the file.",
+              "type": "string"
+            },
+            "omitted": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/FolderQuickMenuRow"
+              },
+              "maxItems": 12
+            },
+            "total": {
+              "description": "Eligible deduplicated section rows before the cap.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        },
         {
           "type": "object",
           "required": [
@@ -11037,6 +11173,17 @@ expression: rendered
             "null"
           ]
         },
+        "project": {
+          "description": "Pure project activation resolves this stable identity in the captured pane's current project, rather than trusting a supplied absolute target. Favorite-owned merged rows keep `favorite_id` and omit this field.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProjectPlaceIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "side": {
           "description": "Required with a pair `favorite_id`; refused otherwise. The answer is that side's typed target without its view preset.",
           "default": null,
@@ -11079,6 +11226,17 @@ expression: rendered
           "format": "uint32",
           "maximum": 50.0,
           "minimum": 1.0
+        },
+        "context": {
+          "description": "Exact invoking pane/tab route; absent retains the active-pane legacy behavior.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CapturedFolderPane"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "expected_revision": {
           "default": null,
@@ -11281,6 +11439,17 @@ expression: rendered
         "path": {
           "type": "string"
         },
+        "project": {
+          "description": "Shared-project badge and provenance can coexist with every saved/recent field.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProjectPlaceProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "quick_key": {
           "type": [
             "integer",
@@ -11329,7 +11498,8 @@ expression: rendered
         "favorites",
         "recent",
         "open_tabs",
-        "suggested"
+        "suggested",
+        "project"
       ]
     },
     "FolderSearchWindow": {
@@ -11433,6 +11603,17 @@ expression: rendered
         "path_input": {
           "default": false,
           "type": "boolean"
+        },
+        "project": {
+          "description": "Cache-only status for the invoking pane; entries remain in the paged rows.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProjectPlacesState"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "quick_keys": {
           "description": "Fixed ID assignments, at most nine, independent of the current page.",
@@ -13417,6 +13598,11 @@ expression: rendered
           "default": false,
           "type": "boolean"
         },
+        "project_places": {
+          "description": "Local `.helm/places.toml` discovery. An absent value stays enabled.",
+          "default": true,
+          "type": "boolean"
+        },
         "record_recent_folders": {
           "type": "boolean"
         },
@@ -14569,6 +14755,306 @@ expression: rendered
         }
       }
     },
+    "ProjectPlaceAddFavoriteArgs": {
+      "description": "Resolve the stable identity against the captured pane's current project cache, then use the existing personal favorites Add semantics.",
+      "type": "object",
+      "required": [
+        "context",
+        "id"
+      ],
+      "properties": {
+        "context": {
+          "$ref": "#/definitions/CapturedFolderPane"
+        },
+        "id": {
+          "$ref": "#/definitions/ProjectPlaceIdentity"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectPlaceDefinition": {
+      "type": "object",
+      "required": [
+        "label",
+        "target"
+      ],
+      "properties": {
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "target": {
+          "type": "string",
+          "maxLength": 1024,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectPlaceEntry": {
+      "type": "object",
+      "required": [
+        "destination",
+        "id",
+        "label",
+        "relative_target"
+      ],
+      "properties": {
+        "destination": {
+          "description": "Absolute logical VFS destination, never a canonical/native expansion.",
+          "type": "string"
+        },
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "id": {
+          "$ref": "#/definitions/ProjectPlaceIdentity"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "relative_target": {
+          "type": "string",
+          "maxLength": 1024,
+          "minLength": 1
+        }
+      }
+    },
+    "ProjectPlaceIdentity": {
+      "description": "Opaque identity derived from the logical project root and target segments. File order, labels and cache revisions do not participate in identity.",
+      "type": "string"
+    },
+    "ProjectPlaceProvenance": {
+      "description": "Pick-only provenance. Consumers verify links separately before acting.",
+      "type": "object",
+      "required": [
+        "project_root",
+        "relative_target"
+      ],
+      "properties": {
+        "project_root": {
+          "type": "string"
+        },
+        "relative_target": {
+          "type": "string",
+          "maxLength": 1024,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectPlacesContracts": {
+      "description": "Schema inventory for Execute's typed JSON arguments and the read-only file.",
+      "type": "object",
+      "required": [
+        "add_favorite",
+        "document",
+        "show_file"
+      ],
+      "properties": {
+        "add_favorite": {
+          "$ref": "#/definitions/ProjectPlaceAddFavoriteArgs"
+        },
+        "document": {
+          "$ref": "#/definitions/ProjectPlacesDocument"
+        },
+        "show_file": {
+          "$ref": "#/definitions/ProjectPlacesShowFileArgs"
+        }
+      }
+    },
+    "ProjectPlacesDiagnostic": {
+      "description": "Bounded text includes any excerpt; raw file content is never a separate field. `index` is zero-based; `line` is one-based when a TOML span is available.",
+      "type": "object",
+      "required": [
+        "field",
+        "message"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/definitions/ProjectPlacesField"
+        },
+        "index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectPlacesDocument": {
+      "description": "File shape, not a validation certificate. Use core's parser for untrusted bytes.",
+      "type": "object",
+      "required": [
+        "version"
+      ],
+      "properties": {
+        "place": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectPlaceDefinition"
+          },
+          "maxItems": 100
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "enum": [
+            1
+          ],
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectPlacesField": {
+      "type": "string",
+      "enum": [
+        "file",
+        "version",
+        "place",
+        "label",
+        "group",
+        "target"
+      ]
+    },
+    "ProjectPlacesShowFileArgs": {
+      "description": "Show the cached project's file in this exact captured pane/tab, even if invalid.",
+      "type": "object",
+      "required": [
+        "context"
+      ],
+      "properties": {
+        "context": {
+          "$ref": "#/definitions/CapturedFolderPane"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectPlacesSnapshot": {
+      "description": "Cache-only pane observation, also carried beside a folder-search window. Invalid/unavailable states explain their reason through bounded diagnostics.",
+      "type": "object",
+      "required": [
+        "diagnostics",
+        "entries",
+        "revision",
+        "status"
+      ],
+      "properties": {
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectPlacesDiagnostic"
+          },
+          "maxItems": 16
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectPlaceEntry"
+          },
+          "maxItems": 100
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        },
+        "root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/ProjectPlacesStatus"
+        }
+      }
+    },
+    "ProjectPlacesState": {
+      "description": "Cache-only pane observation, also carried beside a folder-search window. Invalid/unavailable states explain their reason through bounded diagnostics.",
+      "type": "object",
+      "required": [
+        "diagnostics",
+        "revision",
+        "status"
+      ],
+      "properties": {
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectPlacesDiagnostic"
+          },
+          "maxItems": 16
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        },
+        "root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/ProjectPlacesStatus"
+        }
+      }
+    },
+    "ProjectPlacesStatus": {
+      "type": "string",
+      "enum": [
+        "disabled",
+        "not_applicable",
+        "pending",
+        "none",
+        "active",
+        "invalid",
+        "unavailable"
+      ]
+    },
     "PropertiesRoute": {
       "description": "The decided Properties route for one chosen set — see [`Query::PropertiesRoute`], which computes it without opening anything.\n\nAll-or-nothing by construction: [`Self::paths`] is either every entry's exact OS path or empty. A caller can neither split one request across both dialogs nor drop an entry to make the system route apply, because it is never handed a partial list.",
       "type": "object",
@@ -14671,6 +15157,27 @@ expression: rendered
     "Query": {
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
+        {
+          "description": "Bounded cache-only project observation; requires a live workspace.",
+          "type": "object",
+          "required": [
+            "ProjectPlaces"
+          ],
+          "properties": {
+            "ProjectPlaces": {
+              "type": "object",
+              "required": [
+                "pane"
+              ],
+              "properties": {
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [
@@ -16316,6 +16823,18 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "ProjectPlaces"
+          ],
+          "properties": {
+            "ProjectPlaces": {
+              "$ref": "#/definitions/ProjectPlacesSnapshot"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [
@@ -18189,6 +18708,16 @@ expression: rendered
         "path": {
           "type": "string"
         },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProjectPlaceProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "source": {
           "$ref": "#/definitions/FolderSearchSource"
         },
@@ -18930,6 +19459,7 @@ expression: rendered
         "navigation": {
           "default": {
             "folder_suggestions": false,
+            "project_places": true,
             "record_recent_folders": true,
             "suggest_network_folders": false,
             "suggest_removable_folders": false,

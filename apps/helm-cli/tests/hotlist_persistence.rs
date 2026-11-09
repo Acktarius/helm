@@ -526,6 +526,7 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
             "marked.txt must be the selected row"
         );
         let resolve = FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: None,
@@ -554,6 +555,7 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
             generation: 0,
             alias_expectation: None,
             destination: FolderResolveArgs {
+                project: None,
                 dynamic_resolution: None,
                 target: Some(helm_core::favorite_local_target(
                     &helm_vfs::VPath::parse(&canonical(&source)).expect("path"),
@@ -668,6 +670,7 @@ fn cli_folder_modes_pick_only_and_same_folder_preserve_exact_domain_state() {
             generation: 0,
             alias_expectation: None,
             destination: FolderResolveArgs {
+                project: None,
                 dynamic_resolution: None,
                 favorite_id: None,
                 target: Some(row.target.clone()),

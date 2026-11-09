@@ -1035,6 +1035,7 @@ impl SettingsScreen {
             suggest_network_folders: self.edits.suggest_network_folders,
             suggest_removable_folders: self.edits.suggest_removable_folders,
             suggestion_exclusions: self.edits.suggestion_exclusions.clone(),
+            project_places: None,
         })
     }
 

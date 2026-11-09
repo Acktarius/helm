@@ -114,7 +114,11 @@ struct GatedProvider {
 
 impl VfsProvider for GatedProvider {
     fn capabilities(&self) -> helm_vfs::Capabilities {
-        self.inner.capabilities()
+        helm_vfs::Capabilities {
+            metadata_no_follow: false,
+            read_bounded_no_follow: false,
+            ..self.inner.capabilities()
+        }
     }
 
     fn metadata(&self, path: &VPath) -> Result<helm_vfs::Metadata, VfsError> {

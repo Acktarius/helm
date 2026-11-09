@@ -150,6 +150,7 @@ fn place_open_args(
         generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            project: None,
             dynamic_resolution: None,
             favorite_id: None,
             target: Some(target),
@@ -408,6 +409,7 @@ impl Workspace {
                     }
                     self.resolve_prepared_folder_destination(
                         FolderResolveArgs {
+                            project: None,
                             dynamic_resolution: None,
                             target: Some(p.place.target.clone()),
                             favorite_id: None,
@@ -809,6 +811,7 @@ impl Workspace {
         let pane = context.source.pane;
         let target = match self.resolve_prepared_folder_destination(
             FolderResolveArgs {
+                project: None,
                 dynamic_resolution: None,
                 favorite_id: None,
                 target: Some(place.target.clone()),
@@ -985,6 +988,7 @@ impl Workspace {
         let target = self
             .resolve_prepared_folder_destination(
                 FolderResolveArgs {
+                    project: None,
                     dynamic_resolution: None,
                     favorite_id: None,
                     target: Some(place.target.clone()),
@@ -1133,6 +1137,7 @@ impl Workspace {
         if self.column(pane).active_index() != index {
             self.column_mut(pane).set_active(index)?;
             self.mark_session_dirty();
+            self.note_project_places(pane);
         }
         Ok(())
     }

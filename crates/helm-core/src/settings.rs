@@ -532,6 +532,8 @@ pub struct NavigationSettings {
     pub suggest_network_folders: bool,
     pub suggest_removable_folders: bool,
     pub suggestion_exclusions: Vec<String>,
+    /// Local `.helm/places.toml` discovery. An absent stored key stays enabled.
+    pub project_places: bool,
 }
 
 impl Default for NavigationSettings {
@@ -542,6 +544,7 @@ impl Default for NavigationSettings {
             suggest_network_folders: false,
             suggest_removable_folders: false,
             suggestion_exclusions: Vec::new(),
+            project_places: true,
         }
     }
 }
@@ -565,6 +568,7 @@ impl NavigationSettings {
             suggest_network_folders: self.suggest_network_folders,
             suggest_removable_folders: self.suggest_removable_folders,
             suggestion_exclusions: self.suggestion_exclusions.clone(),
+            project_places: self.project_places,
         }
     }
 }
@@ -703,6 +707,7 @@ impl SettingsStore {
             },
             navigation: RawNavigationSettingsOut {
                 record_recent_folders: settings.navigation.record_recent_folders,
+                project_places: settings.navigation.project_places,
                 folder_suggestions: settings.navigation.folder_suggestions,
                 suggest_network_folders: settings.navigation.suggest_network_folders,
                 suggest_removable_folders: settings.navigation.suggest_removable_folders,
@@ -847,6 +852,8 @@ struct RawNavigationSettings {
     suggest_removable_folders: Option<bool>,
     #[serde(default)]
     suggestion_exclusions: Option<Vec<String>>,
+    #[serde(default)]
+    project_places: Option<bool>,
 }
 
 /// Serialization writes every field — the file is meant to be hand-edited,
@@ -867,6 +874,7 @@ struct RawSettingsDocOut<'a> {
 #[derive(Debug, Serialize)]
 struct RawNavigationSettingsOut<'a> {
     record_recent_folders: bool,
+    project_places: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     folder_suggestions: Option<bool>,
     suggest_network_folders: bool,
@@ -1035,6 +1043,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             suggest_network_folders: doc.navigation.suggest_network_folders.unwrap_or(false),
             suggest_removable_folders: doc.navigation.suggest_removable_folders.unwrap_or(false),
             suggestion_exclusions: doc.navigation.suggestion_exclusions.unwrap_or_default(),
+            project_places: doc.navigation.project_places.unwrap_or(true),
         },
     };
     validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;

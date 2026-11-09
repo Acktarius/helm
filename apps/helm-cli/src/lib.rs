@@ -87,6 +87,7 @@ mod alias_paths;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
 mod dynamic_cli;
+mod project_places;
 mod suggestions;
 pub use suggestions::SuggestionsAction;
 #[cfg(test)]
@@ -960,6 +961,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: SuggestionsAction,
     },
+    /// Discover or check a local `.helm/places.toml` file.
+    #[command(name = "project-places")]
+    ProjectPlaces {
+        #[command(subcommand)]
+        action: project_places::ProjectPlacesAction,
+    },
     /// Copy paths into a destination directory, as a queued job.
     Copy {
         /// Sources first, then the destination directory last — the shape
@@ -1249,6 +1256,7 @@ Stdin grammar:
   wait                         # listings and viewer searches
   flush-session
   query window <left|right>
+  query project-places <left|right>
   query pane-chrome <left|right>
   query favorites-quick-menu <left|right>
   query selection-summary <left|right>
@@ -1992,6 +2000,7 @@ fn run_main_inner() -> Result<(), CliError> {
     alias_paths::resolve_content_paths(&mut cli.command)?;
     match cli.command {
         Commands::Suggestions { action } => suggestions::run(action),
+        Commands::ProjectPlaces { action } => project_places::run(action),
         Commands::Ls {
             path,
             provider,
@@ -4566,6 +4575,15 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::ProjectPlacesChanged { pane, revision }) => {
+                let pane = match pane {
+                    PaneSide::Left => "left",
+                    PaneSide::Right => "right",
+                };
+                println!("ProjectPlacesChanged pane={pane} revision={revision}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             None => {
                 // `to_api_event` returns `None` for a `WorkspaceEvent` kind
                 // with no wire representation — currently none exist
@@ -4663,6 +4681,11 @@ enum Directive {
     /// `query window <pane>`: print the pane's active tab's window rows and
     /// a deterministic JSON summary from the same result.
     QueryWindow {
+        pane: PaneSide,
+    },
+    /// `query project-places <pane>`: print the pane's cached project
+    /// observation. This read does not discover or touch the places file.
+    QueryProjectPlaces {
         pane: PaneSide,
     },
     /// `query selection <pane>`: print `selection: <name> <name> …` (sorted)
@@ -5459,6 +5482,10 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         .map(str::to_string);
                     Ok(Directive::QueryDestination { pane, row })
                 }
+                "project-places" => {
+                    let pane = parse_pane(it.next().unwrap_or("").trim())?;
+                    Ok(Directive::QueryProjectPlaces { pane })
+                }
                 "export" | "properties-route" | "window" | "pane-chrome" | "favorites-quick-menu" | "selection-summary" | "selection" | "cursor" | "path"
                 | "listing-status" | "pending-cut" | "restore-previous" | "reconciliation" => {
                     let pane = parse_pane(it.next().unwrap_or("").trim())?;
@@ -5480,7 +5507,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `project-places`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
@@ -6347,6 +6374,31 @@ pub struct WorkspaceFixtures {
     pub opener: Option<PathBuf>,
 }
 
+macro_rules! dispatch_releasing_project_probe {
+    ($ws:ident, $ctx:expr, $command:expr, $settle:expr, $groups:ident) => {{
+        let command = $command;
+        if let Some(ticket) = dynamic_cli::project_open_ticket(&mut $ws, &$ctx.registry, &command)
+            .map_err(|error| CliError::Msg(describe_api_error(&error)))?
+        {
+            let probed = ticket.probe();
+            finish_project_folder_open(&mut $ws, probed, $settle)
+        } else {
+            match $groups.execute(&mut $ws, &$ctx, command, $settle)? {
+                WorkspaceCommandRun::Finished(result) => {
+                    result.map(|result| result.map(|result| *result))
+                }
+                WorkspaceCommandRun::ProjectPlace {
+                    ticket,
+                    wait_folders,
+                } => {
+                    let probed = ticket.probe();
+                    finish_project_folder_open(&mut $ws, probed, wait_folders)
+                }
+            }
+        }
+    }};
+}
+
 /// [`run_workspace`] with an optional durable operation queue.
 #[allow(clippy::too_many_arguments)]
 pub fn run_workspace_with_queue(
@@ -6535,9 +6587,29 @@ pub fn run_workspace_with_queue(
             Directive::CommandRefused { command } => {
                 let command = dynamic_cli::group_intent(command)?;
                 let result =
-                    dynamic_cli::dispatch(&mut ws, &ctx.registry, Some(&ctx.keymap), command);
-                let pending = ws.take_pending_executable_launch();
-                match helm_core::merge_pending_executable_launch(result, pending) {
+                    match dynamic_cli::project_open_ticket(&mut ws, &ctx.registry, &command) {
+                        Ok(Some(ticket)) => {
+                            let probed = ticket.probe();
+                            finish_project_folder_open(&mut ws, probed, false).map_err(|error| {
+                                helm_api::ApiError::from(helm_core::CoreError::InvalidArguments {
+                                    id: "folders.open".into(),
+                                    message: error.to_string(),
+                                })
+                            })
+                        }
+                        Ok(None) => {
+                            let result = dynamic_cli::dispatch(
+                                &mut ws,
+                                &ctx.registry,
+                                Some(&ctx.keymap),
+                                command,
+                            );
+                            let pending = ws.take_pending_executable_launch();
+                            helm_core::merge_pending_executable_launch(result, pending)
+                        }
+                        Err(error) => Err(error),
+                    };
+                match result {
                     Err(error) => print!("{}", json_record("command-refused", &error)?),
                     Ok(_) => {
                         return Err(CliError::Msg(
@@ -6558,7 +6630,7 @@ pub fn run_workspace_with_queue(
                             ..
                         }
                 );
-                let result = groups.execute(&mut ws, &ctx, command, settle)?;
+                let result = dispatch_releasing_project_probe!(ws, ctx, command, settle, groups)?;
                 if refresh_keymap {
                     ctx =
                         DispatchContext::with_stores(ws.settings_store(), ws.user_keymap_store())?;
@@ -6583,7 +6655,9 @@ pub fn run_workspace_with_queue(
             }
             Directive::EnteredFavorite { edit, args } => {
                 let command = dynamic_cli::entered_command(&ws, edit, args)?;
-                if let Some(result) = groups.execute(&mut ws, &ctx, command, true)? {
+                if let Some(result) =
+                    dispatch_releasing_project_probe!(ws, ctx, command, true, groups)?
+                {
                     print!("{}", format_exec_result(&result)?);
                 }
             }
@@ -6699,15 +6773,16 @@ pub fn run_workspace_with_queue(
                 } else {
                     None
                 };
-                let outcome = groups.execute(
-                    &mut ws,
-                    &ctx,
+                let outcome = dispatch_releasing_project_probe!(
+                    ws,
+                    ctx,
                     Command::Execute {
                         id,
                         args,
                         binding_chord: None,
                     },
                     true,
+                    groups
                 )?;
                 if let Some(result) = outcome {
                     print!("{}", format_exec_result(&result)?);
@@ -6735,31 +6810,55 @@ pub fn run_workspace_with_queue(
                 } else {
                     args
                 };
-                let outcome = groups.execute(
-                    &mut ws,
-                    &ctx,
+                let outcome = dispatch_releasing_project_probe!(
+                    ws,
+                    ctx,
                     Command::Execute {
                         id,
                         args,
                         binding_chord: None,
                     },
                     false,
+                    groups
                 )?;
                 if let Some(result) = outcome {
                     print!("{}", format_exec_result(&result)?);
                 }
             }
             Directive::ExecRefused { id, args } => {
-                match execute_workspace_command_inner(
-                    &mut ws,
-                    Command::Execute {
-                        binding_chord: None,
-                        id: id.clone(),
-                        args,
-                    },
-                    true,
-                    Some(&ctx),
-                ) {
+                let command = Command::Execute {
+                    binding_chord: None,
+                    id: id.clone(),
+                    args,
+                };
+                let result =
+                    match dynamic_cli::project_open_ticket(&mut ws, &ctx.registry, &command) {
+                        Ok(Some(ticket)) => {
+                            let probed = ticket.probe();
+                            finish_project_folder_open(&mut ws, probed, true)
+                        }
+                        Ok(None) => {
+                            match execute_workspace_command_inner(
+                                &mut ws,
+                                command,
+                                true,
+                                Some(&ctx),
+                            )? {
+                                WorkspaceCommandRun::Finished(result) => {
+                                    result.map(|result| result.map(|result| *result))
+                                }
+                                WorkspaceCommandRun::ProjectPlace {
+                                    ticket,
+                                    wait_folders,
+                                } => {
+                                    let probed = ticket.probe();
+                                    finish_project_folder_open(&mut ws, probed, wait_folders)
+                                }
+                            }
+                        }
+                        Err(error) => Err(CliError::Msg(describe_api_error(&error))),
+                    };
+                match result {
                     Err(error) => print!(
                         "{}",
                         json_record(
@@ -6787,6 +6886,21 @@ pub fn run_workspace_with_queue(
             Directive::FlushSession => {
                 handle_command(&mut ws, &ctx.registry, Command::SessionFlush)
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+            }
+            Directive::QueryProjectPlaces { pane } => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::ProjectPlaces { pane },
+                )
+                .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let QueryResult::ProjectPlaces(snapshot) = result else {
+                    return Err(CliError::Msg(
+                        "project-places query returned an unexpected result".into(),
+                    ));
+                };
+                print!("{}", json_record("project-places", &snapshot)?);
             }
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;
@@ -7530,7 +7644,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          panel.sort_direction={} safety.confirm_permanent_delete={} \
          find.record_recent_searches={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
-         navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?}\n",
+         navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
+         navigation.project_places={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -7553,6 +7668,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.navigation.suggest_network_folders,
         snapshot.navigation.suggest_removable_folders,
         snapshot.navigation.suggestion_exclusions,
+        snapshot.navigation.project_places,
     ))
 }
 
@@ -7566,7 +7682,8 @@ const SETTINGS_FIELD_NAMES: &str =
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
      find.record_recent_searches, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
-     navigation.suggest_removable_folders, navigation.suggestion_exclusions";
+     navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
+     navigation.project_places";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -7689,6 +7806,7 @@ fn run_settings_set_with_suggestions(
     let mut suggest_network_folders = None;
     let mut suggest_removable_folders = None;
     let mut suggestion_exclusions = None;
+    let mut project_places = None;
 
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
@@ -7733,6 +7851,7 @@ fn run_settings_set_with_suggestions(
         "navigation.suggestion_exclusions" => {
             suggestion_exclusions = Some(parse_suggestion_exclusions_value(value)?)
         }
+        "navigation.project_places" => project_places = Some(parse_settings_bool(field, value)?),
         other => {
             return Err(CliError::Msg(format!(
                 "unknown settings field `{other}` (valid fields: {SETTINGS_FIELD_NAMES})"
@@ -7788,6 +7907,7 @@ fn run_settings_set_with_suggestions(
             suggest_network_folders,
             suggest_removable_folders,
             suggestion_exclusions,
+            project_places,
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)));
@@ -10515,32 +10635,89 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
     }
 }
 
+/// A command that already finished, or a project place copied off the workspace.
+///
+/// Project activation is not probed inside [`execute_workspace_command`]. The
+/// caller walks [`ExecutedWorkspaceCommand::ProjectPlace`] with no workspace
+/// borrow, then [`commit_executed_project_place`].
+pub enum ExecutedWorkspaceCommand {
+    Finished(Option<Box<QueryResult>>),
+    ProjectPlace(helm_core::ProjectPlaceActivation),
+}
+
+impl fmt::Debug for ExecutedWorkspaceCommand {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Finished(result) => formatter.debug_tuple("Finished").field(result).finish(),
+            Self::ProjectPlace(_) => formatter.write_str("ProjectPlace(..)"),
+        }
+    }
+}
+
+impl ExecutedWorkspaceCommand {
+    /// Return a finished command. A project place still has to be probed.
+    pub fn finished(self) -> Result<Option<QueryResult>, CliError> {
+        match self {
+            Self::Finished(result) => Ok(result.map(|result| *result)),
+            Self::ProjectPlace(_) => Err(CliError::Msg(
+                "Probe this project place before opening it".into(),
+            )),
+        }
+    }
+}
+
+enum WorkspaceCommandRun {
+    Finished(Result<Option<Box<QueryResult>>, CliError>),
+    ProjectPlace {
+        ticket: helm_core::ProjectPlaceActivation,
+        wait_folders: bool,
+    },
+}
+
 /// Execute without a held keymap. Binding-aware observations such as the new
 /// quick menu require the cache-aware gateway used by workspace `exec`.
+///
+/// A project `folders.open` comes back as [`ExecutedWorkspaceCommand::ProjectPlace`]
+/// before any link walk. Probe that ticket, then commit it.
 pub fn execute_workspace_command(
     workspace: &mut Workspace,
     command: Command,
-) -> Result<Option<QueryResult>, CliError> {
-    execute_workspace_command_inner(workspace, command, true, None)
+) -> Result<ExecutedWorkspaceCommand, CliError> {
+    match execute_workspace_command_inner(workspace, command, true, None)? {
+        WorkspaceCommandRun::Finished(result) => Ok(ExecutedWorkspaceCommand::Finished(result?)),
+        WorkspaceCommandRun::ProjectPlace { ticket, .. } => {
+            Ok(ExecutedWorkspaceCommand::ProjectPlace(ticket))
+        }
+    }
 }
 
-fn execute_workspace_command_inner(
+/// Open a project place after the caller probed its copied mount.
+pub fn commit_executed_project_place(
     workspace: &mut Workspace,
-    command: Command,
-    wait_folders: bool,
-    context: Option<&DispatchContext>,
+    probed: helm_core::ProjectPlaceProbe,
 ) -> Result<Option<QueryResult>, CliError> {
-    let command = dynamic_cli::group_intent(command)?;
-    let registry;
-    let result = if let Some(ctx) = context {
-        dynamic_cli::dispatch(workspace, &ctx.registry, Some(&ctx.keymap), command)
-    } else {
-        registry = build_registry()?;
-        dynamic_cli::dispatch(workspace, &registry, None, command)
-    };
+    finish_project_folder_open(workspace, probed, true)
+}
+
+fn finish_project_folder_open(
+    workspace: &mut Workspace,
+    probed: helm_core::ProjectPlaceProbe,
+    wait_folders: bool,
+) -> Result<Option<QueryResult>, CliError> {
+    let result = workspace
+        .commit_project_place_activation(probed)
+        .map(|result| Some(QueryResult::FolderOpen(result)))
+        .map_err(|error| CliError::Msg(describe_api_error(&helm_api::ApiError::from(error))));
     let pending = workspace.take_pending_executable_launch();
-    let outcome = helm_core::merge_pending_executable_launch(result, pending)
-        .map_err(|e| CliError::Msg(describe_api_error(&e)));
+    let outcome = helm_core::merge_pending_executable_launch(result, pending);
+    settle_executed_command(workspace, outcome, wait_folders)
+}
+
+fn settle_executed_command(
+    workspace: &mut Workspace,
+    outcome: Result<Option<QueryResult>, CliError>,
+    wait_folders: bool,
+) -> Result<Option<QueryResult>, CliError> {
     let mut outcome = match outcome {
         Ok(Some(QueryResult::FolderOpen(result)))
             if wait_folders && result.status == helm_api::FolderWorkStatus::Pending =>
@@ -10575,6 +10752,45 @@ fn execute_workspace_command_inner(
         (Ok(_), Some(failure)) => Err(failure),
         (Err(err), _) => Err(err),
     }
+}
+
+fn execute_workspace_command_inner(
+    workspace: &mut Workspace,
+    command: Command,
+    wait_folders: bool,
+    context: Option<&DispatchContext>,
+) -> Result<WorkspaceCommandRun, CliError> {
+    let command = dynamic_cli::group_intent(command)?;
+    let registry;
+    let result = if let Some(ctx) = context {
+        if let Some(ticket) = dynamic_cli::project_open_ticket(workspace, &ctx.registry, &command)
+            .map_err(|error| CliError::Msg(describe_api_error(&error)))?
+        {
+            return Ok(WorkspaceCommandRun::ProjectPlace {
+                ticket,
+                wait_folders,
+            });
+        }
+        dynamic_cli::dispatch(workspace, &ctx.registry, Some(&ctx.keymap), command)
+    } else {
+        registry = build_registry()?;
+        if let Some(ticket) = dynamic_cli::project_open_ticket(workspace, &registry, &command)
+            .map_err(|error| CliError::Msg(describe_api_error(&error)))?
+        {
+            return Ok(WorkspaceCommandRun::ProjectPlace {
+                ticket,
+                wait_folders,
+            });
+        }
+        dynamic_cli::dispatch(workspace, &registry, None, command)
+    };
+    let pending = workspace.take_pending_executable_launch();
+    let outcome = helm_core::merge_pending_executable_launch(result, pending)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)));
+    Ok(WorkspaceCommandRun::Finished(
+        settle_executed_command(workspace, outcome, wait_folders)
+            .map(|result| result.map(Box::new)),
+    ))
 }
 /// Read cached shared state through the CLI workspace gateway.
 /// How long a scripted share query waits for outstanding browse workers.
@@ -11652,6 +11868,7 @@ mod tests {
                 suggest_network_folders: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
+                project_places: None,
             },
         )
         .expect("settings update must succeed");

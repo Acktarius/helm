@@ -16,7 +16,7 @@ fn quick_access_schema_records_projection_bounds_without_capping_bindings() {
     for (path, expected) in [
         (
             "/definitions/FolderQuickMenu/properties/sections/maxItems",
-            14,
+            15,
         ),
         (
             "/definitions/FolderQuickMenu/properties/quick_keys/maxItems",
@@ -36,10 +36,14 @@ fn quick_access_schema_records_projection_bounds_without_capping_bindings() {
         ),
         (
             "/definitions/FolderQuickMenuSection/oneOf/2/properties/rows/maxItems",
-            5,
+            12,
         ),
         (
             "/definitions/FolderQuickMenuSection/oneOf/3/properties/rows/maxItems",
+            5,
+        ),
+        (
+            "/definitions/FolderQuickMenuSection/oneOf/4/properties/rows/maxItems",
             5,
         ),
         (

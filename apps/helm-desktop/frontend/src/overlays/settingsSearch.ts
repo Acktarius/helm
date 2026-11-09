@@ -104,6 +104,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["navigation", "recent", "privacy", "favorites", "history"],
   },
   {
+    id: "general.project-places",
+    section: "general",
+    label: "Project places",
+    description: "Project places are read from .helm/places.toml in local folders and only navigate.",
+    keywords: ["project", "places", ".helm", "favorites"],
+  },
+  {
     id: "general.folder-suggestions",
     section: "general",
     label: "Suggest frequently used folders",
