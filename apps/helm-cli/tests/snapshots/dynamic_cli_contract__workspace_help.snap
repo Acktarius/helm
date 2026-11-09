@@ -15,6 +15,7 @@ Stdin grammar:
   wait                         # listings and viewer searches
   flush-session
   query window <left|right>
+  query project-places <left|right>
   query pane-chrome <left|right>
   query favorites-quick-menu <left|right>
   query selection-summary <left|right>
