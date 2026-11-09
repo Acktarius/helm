@@ -595,8 +595,11 @@ fn visit_ignores_failed_cancelled_pick_only_and_restore() {
     let (rule, gate) = FaultRule::hang(OpKind::Metadata);
     vfs.schedule(rule.on_path(&path("/destination")));
     ws.begin_folder_open(FolderOpenArgs {
+        expected: None,
+        generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: None,
             target: Some(favorite_local_target(&path("/destination"))),
             path: None,
@@ -617,6 +620,7 @@ fn visit_ignores_failed_cancelled_pick_only_and_restore() {
 
     let resolved = ws
         .resolve_folder_destination(FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: None,
             target: None,
             path: Some("/design".into()),

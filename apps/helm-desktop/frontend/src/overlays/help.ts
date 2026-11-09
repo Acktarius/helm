@@ -144,6 +144,7 @@ export interface HelpTitleSegment {
 export interface HelpCommandRow {
   id: string;
   title: string;
+  description: string | null;
   /** Exactly what core registered — shown only inside details. */
   rawCategory: string;
   /** The fixed group this row is presented under. */
@@ -274,6 +275,7 @@ function toRow(command: CommandInfo, tokens: readonly string[]): HelpCommandRow 
   return {
     id: command.id,
     title: command.title,
+    description: command.description ?? null,
     rawCategory: command.category,
     groupId,
     groupLabel: groupLabel(groupId, command.category),

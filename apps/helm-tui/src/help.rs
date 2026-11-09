@@ -8,7 +8,12 @@ use ratatui::Frame;
 
 use crate::presentation;
 use crate::theme::TuiTheme;
+use std::cell::Cell;
 use std::collections::HashMap;
+
+#[cfg(test)]
+#[path = "help_dynamic_tests.rs"]
+mod dynamic_help_tests;
 
 const VIEWS: [HelpView; 12] = [
     HelpView::All,
@@ -90,12 +95,17 @@ pub(crate) fn picker_scoped_rows(bindings: &helm_api::FolderPickerBindings) -> V
             "Undo open (picker)",
             &bindings.undo_open,
         ),
+        (
+            "folders.show_target",
+            "Show target (picker)",
+            &bindings.show_target,
+        ),
     ]
     .into_iter()
     .map(|(id, title, binding)| CommandInfo {
         id: id.to_string(),
         title: title.to_string(),
-        description: None,
+        description: (id == "folders.show_target").then(|| "Preview a dynamic template, newest child or repo folder. Selecting a file-system favorite does not resolve it. Escape cancels pending resolution; review a changed destination before opening again.".into()),
         category: Category::Hotlist,
         bindings: binding.iter().cloned().collect(),
         binding_details: Vec::new(),
@@ -130,6 +140,7 @@ pub(crate) struct HelpScreen {
     commands: Vec<CommandInfo>,
     delivery: HashMap<String, String>,
     detail_scroll: usize,
+    detail_rows: Cell<usize>,
 }
 
 impl HelpScreen {
@@ -144,6 +155,7 @@ impl HelpScreen {
             commands,
             delivery: HashMap::new(),
             detail_scroll: 0,
+            detail_rows: Cell::new(0),
         }
     }
 
@@ -221,16 +233,7 @@ impl HelpScreen {
             return HelpAction::Close;
         }
         if self.details {
-            let max_scroll = self
-                .commands
-                .iter()
-                .find(|command| Some(&command.id) == self.selected.as_ref())
-                .map_or(0, |command| {
-                    (command.bindings.len().max(1)
-                        + 2
-                        + usize::from(terminal_unsupported(&command.id).is_some()))
-                    .saturating_sub(body_rows)
-                });
+            let max_scroll = self.detail_rows.get().saturating_sub(body_rows);
             self.detail_scroll = match event.code {
                 KeyCode::Up => self.detail_scroll.saturating_sub(1),
                 KeyCode::Down => self.detail_scroll.saturating_add(1),
@@ -517,6 +520,10 @@ fn paint_details(
         return;
     };
     let mut lines = vec![command.id.clone(), format!("{:?}", command.category)];
+    lines.push(command.title.clone());
+    if let Some(description) = &command.description {
+        lines.push(description.clone());
+    }
     for chord in &command.bindings {
         let target = command
             .binding_details
@@ -543,6 +550,11 @@ fn paint_details(
     if let Some(note) = terminal_unsupported(&command.id) {
         lines.push(note.to_string());
     }
+    let lines: Vec<_> = lines
+        .iter()
+        .flat_map(|line| presentation::wrap(line, usize::from(area.width)))
+        .collect();
+    screen.detail_rows.set(lines.len());
     let max_scroll = lines.len().saturating_sub(body_rows);
     for (offset, line) in lines
         .into_iter()

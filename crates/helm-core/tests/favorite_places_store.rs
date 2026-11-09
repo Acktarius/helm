@@ -315,8 +315,8 @@ fn unknown_fields_and_malformed_places_in_a_v3_file_fail_and_leave_it_untouched(
             valid.replacen("kind = \"pair\"", "kind = \"folder\"", 1),
         ),
         (
-            "version above 3",
-            valid.replacen("version = 3", "version = 4", 1),
+            "version above 4",
+            valid.replacen("version = 3", "version = 5", 1),
         ),
     ];
     for (label, document) in cases {
@@ -324,8 +324,8 @@ fn unknown_fields_and_malformed_places_in_a_v3_file_fail_and_leave_it_untouched(
         let store = FavoriteStore::at(dir.path().join("hotlist.toml"));
         std::fs::write(store.path(), &document).expect("seed");
         let error = store.load().expect_err(label);
-        let ok = if label == "version above 3" {
-            matches!(error, FavoriteError::UnsupportedVersion { found: 4, .. })
+        let ok = if label == "version above 4" {
+            matches!(error, FavoriteError::UnsupportedVersion { found: 5, .. })
         } else {
             matches!(error, FavoriteError::Syntax { .. })
         };
@@ -1392,17 +1392,17 @@ fn removing_the_last_pair_then_clearing_the_last_preset_returns_to_v2() {
     );
 }
 
-/// Version 4 is a typed unsupported version naming the supported maximum; a
+/// Version 5 is a typed unsupported version naming the supported maximum; a
 /// v2 document holding a pair or a preset is a typed syntax error. Neither a
 /// load nor a mutation replaces the file or creates a backup.
 #[test]
-fn version_four_and_v2_documents_with_places_are_refused_untouched() {
+fn version_five_and_v2_documents_with_places_are_refused_untouched() {
     let preset_folder = FavoriteRecord {
         place: FavoritePlace::Folder(with_view(local("/a"), partial_preset())),
         ..FavoriteRecord::folder("folder-a", "A", local("/unused"))
     };
     let cases = [
-        ("version 4", encode(4, &[group()], &place_records())),
+        ("version 5", encode(5, &[group()], &place_records())),
         (
             "v2 pair",
             encode(
@@ -1422,12 +1422,12 @@ fn version_four_and_v2_documents_with_places_are_refused_untouched() {
             .mutate(None, add(FavoriteRecord::folder("", "New", local("/new"))))
             .expect_err(label);
         for error in [loaded, mutated] {
-            let ok = if label == "version 4" {
+            let ok = if label == "version 5" {
                 matches!(
                     error,
                     FavoriteError::UnsupportedVersion {
-                        found: 4,
-                        supported: 3
+                        found: 5,
+                        supported: 4
                     }
                 )
             } else {

@@ -7,7 +7,10 @@ mod clock;
 mod command;
 mod connections;
 mod dispatch;
+mod dynamic_resolution;
+mod dynamic_targets;
 mod error;
+mod explicit_paths;
 mod favorite_store;
 mod favorites;
 mod find;
@@ -15,6 +18,7 @@ mod hotlist_store;
 mod keymap;
 mod listing;
 mod listing_deadline;
+mod local_calendar;
 mod locations;
 mod multi_rename;
 mod name_filter;
@@ -58,6 +62,14 @@ pub use dispatch::{
     commands_snapshot, handle_command, handle_command_with_keymap, handle_query,
     normalize_binding_chord, to_api_event,
 };
+pub(crate) use dynamic_resolution::resolve_dynamic_pick;
+pub use dynamic_resolution::{DynamicResolutionRequest, NoIoResolution};
+pub use dynamic_targets::{
+    parse_dynamic_template, prepare_dynamic_template_input, EnvLookup, ParsedTemplate,
+    PreparedTemplateInput, SystemEnvLookup, TemplatePart, TemplatePartKind, TemplateScope,
+    TemplateSegment, TemplateToken, MAX_TEMPLATE_BYTES, MAX_TEMPLATE_ENV_NAME_BYTES,
+    MAX_TEMPLATE_PATTERN_BYTES, MAX_TEMPLATE_TOKENS,
+};
 pub use error::{ConfirmationSubject, CoreError, Result};
 pub use favorite_store::FavoriteStore;
 pub use favorites::{
@@ -70,6 +82,9 @@ pub use find::{
     day_start, extension_group_table, resolve_modified, FindFilters, FindHit, FindOptions,
     FindQuery, FindSession, FindSummary, FindTarget, OsLocalZone, ResolvedModified, ZoneRules,
     EXTENSION_GROUPS_SCHEMA_VERSION, LOCAL_TIMEZONE,
+};
+pub use helm_platform::known_folders::{
+    KnownFolder as NativeKnownFolder, KnownFolderError, KnownFolders, OsKnownFolders,
 };
 pub use hotlist_store::{
     default_path as hotlist_default_path, HotlistError, HotlistStore,
@@ -84,9 +99,15 @@ pub use keymap::{
     Modifiers, Resolution, Resolver, UserKeymapStore, UserOverrides,
 };
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
+pub use local_calendar::{LocalCalendar, LocalDate, LocalDateError, SystemLocalCalendar};
 pub use selection::{summarize_selection_entries, SelectionEntryInput};
-pub use workspace::{DroppedFavoriteOutcome, PreparedDroppedFavorite};
-pub use workspace::{FavoriteWrite, FavoriteWriteFailure, FavoriteWriteOutcome};
+pub use workspace::{
+    DroppedFavoriteOutcome, PickControl, PickOutcome, PreparedDroppedFavorite, PreparedPick,
+};
+pub use workspace::{
+    FavoriteActivation, FavoriteActivationOutcome, FavoriteWrite, FavoriteWriteFailure,
+    FavoriteWriteOutcome, MissingFolderPreparation, MissingFolderPreparationOutcome,
+};
 pub use workspace::{PreparedTransferValidation, TransferValidationOutcome};
 // F77 diagnosis (group 1): dev/test-only size accessors — no cost, no
 // symbol, in a default production build (see `ListingTable::diag_sizes`'s

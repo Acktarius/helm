@@ -301,6 +301,7 @@ fn mutate(
 ) -> helm_api::FavoriteMutationResult {
     let write = ws
         .prepare_favorite_mutation(helm_api::FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: ws.hotlist().revision(),
             mutation,
         })

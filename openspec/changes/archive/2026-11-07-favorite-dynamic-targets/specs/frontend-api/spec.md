@@ -32,3 +32,14 @@ Favorite activation arguments SHALL accept an optional expected resolved destina
 #### Scenario: Missing folder carries a creation plan
 - **WHEN** activation of a date template finds two missing trailing segments
 - **THEN** the outcome lists the nearest existing ancestor, the two segments in order and creatable true, and nothing was created
+
+
+#### Scenario: Filesystem alias references preserve the existing query protocol
+- **WHEN** filesystem alias preview and commit carry DynamicResolutionRef with an intent and generation
+- **THEN** the existing explicit favorite query remains the resolution producer, the alias and destination/completion carriers default the optional reference absent, and the bounded retained owner supplies the original capture and permission
+- **AND** old literal/no-I/O payloads retain their meaning and missing or unrelated references never authorize provider work
+
+#### Scenario: Group preparation has public cancellation and progress ownership
+- **WHEN** a dynamic group activation is prepared with a caller-supplied intent and generation
+- **THEN** GroupOpenStatus observes that exact pending or retained terminal invocation without filesystem work, and folders.cancel addresses it while off-lock preparation is running
+- **AND** a cancelled completion cannot install group effects or release physical admission before it returns, and a dynamic group without a public invocation identity is refused before work

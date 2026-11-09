@@ -52,6 +52,7 @@ export async function waitForFolderOpen(
   initial: FolderOpenResult,
   signal?: AbortSignal,
   onProgress?: (result: FolderOpenResult) => void,
+  dynamicOutcomes = false,
 ): Promise<FolderOpenResult> {
   let result = initial;
   let cancellation: Promise<unknown> | undefined;
@@ -68,6 +69,7 @@ export async function waitForFolderOpen(
         throw new DOMException("Folder opening cancelled", "AbortError");
       }
       onProgress?.(result);
+      if (dynamicOutcomes && (result.status === "resolution_changed" || result.status === "missing_folder")) return result;
       if (result.error) throw new CoreError(result.error);
       if (["opened", "unchanged", "switched"].includes(result.status)) return result;
       if (result.status !== "pending") throw new Error(`Folder opening ${result.status}`);
@@ -90,11 +92,20 @@ export async function openFolder(
   args: FolderOpenArgs,
   signal?: AbortSignal,
   onProgress?: (result: FolderOpenResult) => void,
+  dynamicOutcomes = false,
 ): Promise<FolderOpenResult> {
   if (signal?.aborted) throw new DOMException("Folder opening cancelled", "AbortError");
-  const response = await execute("folders.open", { ...args });
-  if (!response || !("FolderOpen" in response)) throw new Error("expected a FolderOpen result");
-  return waitForFolderOpen(response.FolderOpen, signal, onProgress);
+  const cancel = () => { void execute("folders.cancel", { intent: args.intent }).catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const response = await execute("folders.open", { ...args });
+    if (signal?.aborted) { await execute("folders.cancel", { intent: args.intent }); throw new DOMException("Folder opening cancelled", "AbortError"); }
+    if (!response || !("FolderOpen" in response)) throw new Error("expected a FolderOpen result");
+    return await waitForFolderOpen(response.FolderOpen, signal, onProgress, dynamicOutcomes);
+  } catch (error) {
+    if (signal?.aborted) { await execute("folders.cancel", { intent: args.intent }).catch(() => {}); throw new DOMException("Folder opening cancelled", "AbortError"); }
+    throw error;
+  } finally { signal?.removeEventListener("abort", cancel); }
 }
 
 export async function goToHotlistEntry(

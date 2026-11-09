@@ -2,12 +2,15 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{PaneSide, TabId, VPathRepr};
+use crate::{DynamicPairExpectation, DynamicPairResolutions, PaneSide, TabId, VPathRepr};
 
-/// A cache-only alias resolution; display strings never reconstruct the target.
+/// An explicit alias resolution; display strings never reconstruct the target.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedAliasPath {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_resolution: Option<Box<crate::DynamicResolutionRef>>,
+
     pub text: String,
     pub alias: String,
     pub favorite_id: String,
@@ -30,6 +33,9 @@ pub struct ResolvedAliasPath {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AliasPathExpectation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_resolution: Option<Box<crate::DynamicResolutionRef>>,
+
     pub text: String,
     pub store_revision: String,
     pub target: FavoriteTarget,
@@ -75,6 +81,11 @@ pub enum AliasUnavailableCause {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AliasPathError {
+    DynamicTarget {
+        text: String,
+        favorite_id: String,
+        error: Box<crate::DynamicTargetError>,
+    },
     UnknownAlias {
         text: String,
         entered_name: String,
@@ -192,6 +203,15 @@ pub enum FavoriteTarget {
     SavedConnection {
         connection_id: String,
         relative_path: String,
+    },
+    Template {
+        #[schemars(length(max = 4096))]
+        template: String,
+    },
+    RemoteTemplate {
+        connection_id: String,
+        #[schemars(length(max = 4096))]
+        template: String,
     },
     UnresolvedLegacy {
         path: String,
@@ -534,6 +554,19 @@ enum FavoritePlaceTargetWire {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<FavoriteViewPreset>,
     },
+    Template {
+        #[schemars(length(max = 4096))]
+        template: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<FavoriteViewPreset>,
+    },
+    RemoteTemplate {
+        connection_id: String,
+        #[schemars(length(max = 4096))]
+        template: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<FavoriteViewPreset>,
+    },
     UnresolvedLegacy {
         path: String,
         reason: String,
@@ -564,6 +597,21 @@ impl From<FavoritePlaceTargetWire> for FavoritePlaceTarget {
                 target: FavoriteTarget::UnresolvedLegacy { path, reason },
                 view,
             },
+            FavoritePlaceTargetWire::Template { template, view } => Self {
+                target: FavoriteTarget::Template { template },
+                view,
+            },
+            FavoritePlaceTargetWire::RemoteTemplate {
+                connection_id,
+                template,
+                view,
+            } => Self {
+                target: FavoriteTarget::RemoteTemplate {
+                    connection_id,
+                    template,
+                },
+                view,
+            },
         }
     }
 }
@@ -584,6 +632,15 @@ impl From<FavoritePlaceTarget> for FavoritePlaceTargetWire {
             FavoriteTarget::UnresolvedLegacy { path, reason } => {
                 Self::UnresolvedLegacy { path, reason, view }
             }
+            FavoriteTarget::Template { template } => Self::Template { template, view },
+            FavoriteTarget::RemoteTemplate {
+                connection_id,
+                template,
+            } => Self::RemoteTemplate {
+                connection_id,
+                template,
+                view,
+            },
         }
     }
 }
@@ -643,7 +700,7 @@ pub enum FolderOpenMode {
     SwitchTab,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FolderSearchSource {
     #[default]
@@ -711,6 +768,8 @@ pub enum FolderDestinationInput {
         source: FolderSearchSource,
     },
     Path {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dynamic_resolution: Option<Box<crate::DynamicResolutionRef>>,
         text: String,
     },
 }
@@ -743,6 +802,9 @@ pub struct FolderExistingTab {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchRow {
+    /// Saved template and class only; opening or highlighting does not resolve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<crate::DynamicTargetObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_token: Option<AliasTokenObservation>,
     /// Live shortcuts for this row's canonical favorite ID, if any.
@@ -776,6 +838,8 @@ pub struct FolderSearchRow {
 /// its typed target, its arrival preset and its cache-only availability.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FavoritePairSideRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<crate::DynamicTargetObservation>,
     pub side: PairSide,
     /// Display only; activation uses the record ID.
     pub path: VPathRepr,
@@ -934,6 +998,8 @@ pub enum FolderQuickMenuSection {
 /// Favorite rows activate by current cached ID; recent rows use their target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderQuickMenuRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<crate::DynamicTargetObservation>,
     pub id: String,
     pub name: String,
     pub path: VPathRepr,
@@ -982,6 +1048,9 @@ pub struct FolderPickerBindings {
     /// Favorite places: Undo open (the last pair or group activation).
     #[serde(default)]
     pub undo_open: Option<String>,
+    /// Explicit dynamic target preview; scoped to the picker, never global.
+    #[serde(default)]
+    pub show_target: Option<String>,
 }
 
 impl Default for FolderPickerBindings {
@@ -997,6 +1066,7 @@ impl Default for FolderPickerBindings {
             pair_swapped: Some("F4".into()),
             add_both_panes: Some("F7".into()),
             undo_open: Some("F8".into()),
+            show_target: Some("F9".into()),
         }
     }
 }
@@ -1056,6 +1126,13 @@ pub enum FavoriteMutation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FavoriteMutationArgs {
+    /// Native input policy for explicit dynamic Add/Edit, never loaded records.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::NativeVariablePolicy::is_convert"
+    )]
+    #[schemars(skip_serializing_if = "crate::NativeVariablePolicy::schema_skips_default")]
+    pub native_variables: crate::NativeVariablePolicy,
     pub expected_revision: String,
     pub mutation: FavoriteMutation,
 }
@@ -1068,7 +1145,7 @@ pub struct FavoriteMutationResult {
     pub undo_token: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct ResolvedFolderDestination {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<ResolvedAliasPath>,
@@ -1089,6 +1166,13 @@ pub enum HotlistAddArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HotlistAddFields {
+    /// Only an explicitly supplied dynamic record uses native input conversion.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::NativeVariablePolicy::is_convert"
+    )]
+    #[schemars(skip_serializing_if = "crate::NativeVariablePolicy::schema_skips_default")]
+    pub native_variables: crate::NativeVariablePolicy,
     /// Classified dropped-folder offer. Save uses its core-owned target and revision.
     #[serde(default)]
     pub dropped_folder: Option<u64>,
@@ -1116,6 +1200,15 @@ pub struct HotlistAddFields {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HotlistGoArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<FavoriteTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_pair: Option<DynamicPairExpectation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    pub intent: Option<String>,
+    #[serde(default, skip_serializing_if = "generation_is_zero")]
+    pub generation: u64,
     #[serde(default)]
     pub id: Option<String>,
     #[serde(default)]
@@ -1158,12 +1251,34 @@ pub enum PairOpenMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HotlistOpenGroupArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    pub intent: Option<String>,
+    #[serde(default, skip_serializing_if = "generation_is_zero")]
+    pub generation: u64,
     pub group_id: String,
     #[serde(default)]
     pub context: Option<FolderOpenContext>,
     /// Required to open the first [`PLACE_GROUP_TAB_LIMIT`] of a larger group.
     #[serde(default)]
     pub accept_truncation: bool,
+}
+
+fn generation_is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// Exact observation of a caller-owned group preparation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GroupOpenStatus {
+    pub intent: String,
+    pub generation: u64,
+    pub status: crate::DynamicResolutionStatus,
+    pub progress: crate::DynamicResolutionProgress,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Box<GroupOpenResult>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<crate::ApiError>,
 }
 
 /// Most tabs one Open group as tabs activation may create or reuse.
@@ -1224,6 +1339,8 @@ pub struct PairSideOutcome {
 /// `hotlist.go` answer for a pair record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PairOpenResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolutions: Option<Box<DynamicPairResolutions>>,
     pub id: String,
     pub mode: PairOpenMode,
     pub swapped: bool,
@@ -1235,6 +1352,8 @@ pub struct PairOpenResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct GroupEntryOutcome {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Box<crate::DynamicTargetResolution>>,
     /// Favorite record ID.
     pub id: String,
     pub outcome: PlaceOpenOutcome,
@@ -1350,6 +1469,9 @@ pub struct PlaceAvailability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FolderResolveArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_resolution: Option<Box<crate::DynamicResolutionRef>>,
+
     #[serde(default)]
     pub favorite_id: Option<String>,
     #[serde(default)]
@@ -1370,6 +1492,10 @@ pub struct FolderResolveArgs {
 #[serde(deny_unknown_fields)]
 pub struct FolderOpenArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<FavoriteTarget>,
+    #[serde(default, skip_serializing_if = "generation_is_zero")]
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_expectation: Option<AliasPathExpectation>,
     pub destination: FolderResolveArgs,
     pub context: FolderOpenContext,
@@ -1385,7 +1511,7 @@ pub struct FolderOpenArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum HotlistGoCommandArgs {
-    Fields(HotlistGoArgs),
+    Fields(Box<HotlistGoArgs>),
     NoArgs(()),
 }
 
@@ -1407,7 +1533,7 @@ impl<'de> Deserialize<'de> for HotlistGoCommandArgs {
 impl HotlistGoCommandArgs {
     pub fn into_fields(self) -> HotlistGoArgs {
         match self {
-            Self::Fields(fields) => fields,
+            Self::Fields(fields) => *fields,
             Self::NoArgs(()) => HotlistGoArgs::default(),
         }
     }
@@ -1430,6 +1556,7 @@ pub struct FavoriteBindingArgs {
 /// frontend callers that registry handlers deserialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FavoriteCommandContracts {
+    pub create_missing_folder: crate::HotlistCreateMissingFolderArgs,
     pub add: HotlistAddArgs,
     pub go: HotlistGoCommandArgs,
     pub open_group: HotlistOpenGroupArgs,
@@ -1478,6 +1605,9 @@ pub struct DroppedFavoriteDraft {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FolderCompletionArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_resolution: Option<Box<crate::DynamicResolutionRef>>,
+
     pub intent: String,
     pub generation: u64,
     pub text: String,
@@ -1499,6 +1629,8 @@ pub struct FolderCancelArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FolderWorkStatus {
+    MissingFolder,
+    ResolutionChanged,
     Pending,
     Opened,
     Unchanged,
@@ -1512,6 +1644,8 @@ pub enum FolderWorkStatus {
 /// Acceptance of an open is separate from the listing's eventual outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderOpenResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Box<crate::DynamicTargetResolution>>,
     pub intent: String,
     pub status: FolderWorkStatus,
     pub tab: Option<TabId>,

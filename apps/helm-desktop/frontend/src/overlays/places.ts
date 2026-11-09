@@ -9,7 +9,7 @@ import { query } from "../api";
 import { execute } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
 import type {
-  ApiErrorKind, FavoritePairSideRow, FavoriteViewPreset, FolderOpenContext, FolderSearchPairRow, FolderSearchWindow, GroupOpenResult,
+  ApiErrorKind, DynamicPairExpectation, DynamicResolutionProgress, FavoritePairSideRow, FavoriteViewPreset, FolderOpenContext, FolderSearchPairRow, FolderSearchWindow, GroupOpenResult,
   PairOpenMode, PairOpenResult, PairSide, PaneSide, PlaceAvailability, PlaceCommandState, UndoOpenResult,
 } from "../generated/api";
 
@@ -40,7 +40,7 @@ export function availabilityNote(availability: FavoritePairSideRow["availability
 
 function sideText(row: FavoritePairSideRow, label: string): string {
   const detail = [presetSummary(row.view), availabilityNote(row.availability)].filter(Boolean).join(" · ");
-  return `${label}: ${row.path}${detail ? ` (${detail})` : ""}`;
+  return `${label}: ${row.dynamic ? "Dynamic " + row.dynamic.template : row.path}${detail ? ` (${detail})` : ""}`;
 }
 
 /** Row name for assistive technology: kind, label, both sides with targets and presets. */
@@ -118,12 +118,54 @@ function result<K extends string, T>(response: unknown, key: K): T {
   return (response as Record<K, T>)[key];
 }
 
-export async function openPair(id: string, context: FolderOpenContext, options: PairOptions = { mode: "new_tabs", swap: false }): Promise<PairOpenResult> {
-  return result(await execute("hotlist.go", { id, context, pair_mode: options.mode, ...(options.swap ? { swap: true } : {}) }), "PairOpen");
+export async function openPair(id: string, context: FolderOpenContext, options: PairOptions = { mode: "new_tabs", swap: false }, expected?: DynamicPairExpectation, signal?: AbortSignal, ownedIntent?: string): Promise<PairOpenResult> {
+  const intent = ownedIntent ?? (signal ? "favorite-pair-" + crypto.randomUUID() : undefined);
+  const cancel = () => { if (intent) void execute("folders.cancel", { intent }).catch(() => {}); };
+  if (signal?.aborted) throw new DOMException("Pair opening cancelled", "AbortError");
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const response = await execute("hotlist.go", { id, context, pair_mode: options.mode, ...(options.swap ? { swap: true } : {}), ...(expected ? { expected_pair: expected } : {}), ...(intent ? { intent, generation: 1 } : {}) });
+    if (signal?.aborted) { if (intent) await execute("folders.cancel", { intent }); throw new DOMException("Pair opening cancelled", "AbortError"); }
+    return result(response, "PairOpen");
+  } catch (error) {
+    if (signal?.aborted && intent) { await execute("folders.cancel", { intent }).catch(() => {}); throw new DOMException("Pair opening cancelled", "AbortError"); }
+    throw error;
+  } finally { signal?.removeEventListener("abort", cancel); }
 }
 
-export async function openGroup(groupId: string, context: FolderOpenContext, acceptTruncation: boolean): Promise<GroupOpenResult> {
-  return result(await execute("hotlist.open_group", { group_id: groupId, context, accept_truncation: acceptTruncation }), "GroupOpen");
+export async function openGroup(groupId: string, context: FolderOpenContext, acceptTruncation: boolean, owner?: {
+  signal: AbortSignal; explicit: boolean; onIntent: (intent: string) => void; onProgress: (progress: DynamicResolutionProgress) => void;
+}): Promise<GroupOpenResult> {
+  const args = { group_id: groupId, context, accept_truncation: acceptTruncation };
+  if (!owner?.explicit) {
+    try { return result(await execute("hotlist.open_group", args), "GroupOpen"); }
+    catch (error) {
+      // Older cached pages may not contain a group's dynamic member. Core's
+      // no-effect protocol refusal requests an explicit preparation owner.
+      if (!owner || !(error instanceof CoreError) || error.api.kind !== "InvalidArguments" || error.api.target !== "hotlist.open_group") throw error;
+    }
+  }
+  if (!owner || owner.signal.aborted) throw new DOMException("Group opening cancelled", "AbortError");
+  const intent = "favorite-group-" + crypto.randomUUID(), generation = 1;
+  owner.onIntent(intent);
+  const cancel = () => { void execute("folders.cancel", { intent }).catch(() => {}); };
+  owner.signal.addEventListener("abort", cancel, { once: true });
+  let busy = false, done = false;
+  const timer = setInterval(() => {
+    if (busy || done || owner.signal.aborted) return;
+    busy = true;
+    void query({ GroupOpenStatus: { intent, generation } }).then(reply => {
+      if (!done && !owner.signal.aborted && "GroupOpenStatus" in reply && reply.GroupOpenStatus.intent === intent && reply.GroupOpenStatus.generation === generation) owner.onProgress(reply.GroupOpenStatus.progress);
+    }).catch(() => {}).finally(() => { busy = false; }); // Execute owns the typed failure; an unadmitted status can expire.
+  }, 20);
+  try {
+    const response = await execute("hotlist.open_group", { ...args, intent, generation });
+    if (owner.signal.aborted) { await execute("folders.cancel", { intent }); throw new DOMException("Group opening cancelled", "AbortError"); }
+    return result(response, "GroupOpen");
+  } catch (error) {
+    if (owner.signal.aborted) { await execute("folders.cancel", { intent }).catch(() => {}); throw new DOMException("Group opening cancelled", "AbortError"); }
+    throw error;
+  } finally { done = true; clearInterval(timer); owner.signal.removeEventListener("abort", cancel); }
 }
 
 export async function undoOpen(): Promise<UndoOpenResult> {

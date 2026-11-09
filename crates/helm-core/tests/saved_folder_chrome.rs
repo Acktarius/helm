@@ -187,6 +187,7 @@ fn saved_chrome_navigation_and_real_mutation_undo_recover_without_events() {
     assert!(annotation(&mut workspace, PaneSide::Left).is_null());
     workspace
         .hotlist_mutate(helm_api::FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: workspace
                 .hotlist_window(0, 0, None)
                 .expect("revision")
@@ -202,6 +203,7 @@ fn saved_chrome_navigation_and_real_mutation_undo_recover_without_events() {
         .expect("mutation result");
     workspace
         .hotlist_mutate(helm_api::FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: result.revision,
             mutation: helm_api::FavoriteMutation::Undo {
                 token: result.undo_token.expect("undo token"),
@@ -340,6 +342,7 @@ fn saved_chrome_publication_and_diagnostic_changes_invalidate_existing_pane_even
     let before = vfs.fault_reports();
     workspace
         .hotlist_mutate(helm_api::FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: workspace
                 .hotlist_window(0, 0, None)
                 .expect("revision")
@@ -354,6 +357,7 @@ fn saved_chrome_publication_and_diagnostic_changes_invalidate_existing_pane_even
     let result = workspace.take_favorite_mutation_result().expect("receipt");
     workspace
         .hotlist_mutate(helm_api::FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: result.revision,
             mutation: helm_api::FavoriteMutation::Undo {
                 token: result.undo_token.expect("undo"),

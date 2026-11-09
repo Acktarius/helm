@@ -10,6 +10,20 @@
 //! no process-local references (ADR-0004) — see the
 //! `public_api_surface_round_trips_through_json` test.
 //!
+//! # Dynamic favorite targets compatibility (favorite-dynamic-targets)
+//!
+//! Explicit template targets, cache-only template/class observations, typed
+//! resolution, expected-destination guards, group progress and missing-folder
+//! creation extend API v2 / crate 0.2.0. New optional observations default absent
+//! and stay omitted for literal records. Native-input policy defaults to Convert;
+//! omitted/default Add/Edit policy preserves the previous payload bytes. Literal
+//! paths keep their meaning, including braces, percent, dollar and at signs.
+//! New query/result/error/target variants require the matching updated core and
+//! CLI/desktop/TUI consumers. Existing boxed envelopes and outer enum tags stay
+//! unchanged. The favorite-store v4 format is separate; there is no new protocol
+//! version constant or negotiation. Resolved native identity belongs only to an
+//! explicit resolution/activation result, never to a cached dynamic observation.
+//!
 //! # Favorite alias paths compatibility (favorite-alias-paths)
 //!
 //! Alias observations and preview expectations extend API v2 / crate 0.2.0.
@@ -472,6 +486,22 @@ pub use catalogue::{
     CatalogueRow, CatalogueWindow, DiscoveryCompletion, DiscoveryObservation, DiscoveryStatus,
     DiscoveryStatusSnapshot, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
 };
+mod dynamic_targets;
+pub use dynamic_targets::{
+    CreatedMissingFolder, DynamicDraftWarning, DynamicPairExpectation, DynamicPairResolutions,
+    DynamicPairSideError, DynamicResolutionFacts, DynamicResolutionOutcome,
+    DynamicResolutionProgress, DynamicResolutionRef, DynamicResolutionStatus, DynamicResolveArgs,
+    DynamicResolveSource, DynamicTargetClass, DynamicTargetError, DynamicTargetObservation,
+    DynamicTargetResolution, HotlistCreateMissingFolderArgs, InvalidResolvedPathCause, KnownFolder,
+    MissingFolderBlockedBy, MissingFolderCreationResult, MissingFolderCreationStatus,
+    MissingFolderPlan, NativeVariablePolicy, NewestResolutionFact, TemplateProblem,
+    UnsupportedLocationCause,
+};
+
+fn dynamic_pair_errors_empty(errors: &[DynamicPairSideError]) -> bool {
+    errors.is_empty()
+}
+
 pub use favorites::{
     AliasCompletion, AliasCompletionWindow, AliasPathError, AliasPathExpectation,
     AliasPathInvalidReason, AliasPathOutcome, AliasSuggestion, AliasTokenObservation,
@@ -492,7 +522,7 @@ pub use favorites::{
     FavoriteGroupSummary, FavoriteHiddenEntries, FavoriteLanding, FavoritePairKind,
     FavoritePairSideRow, FavoritePairSides, FavoritePlace, FavoritePlaceTarget, FavoriteRecordKind,
     FavoriteSortDirection, FavoriteSortKey, FavoriteViewPreset, FavoriteViewSort,
-    FolderSearchPairRow, GroupEntryOutcome, GroupNothingOpened, GroupOpenResult,
+    FolderSearchPairRow, GroupEntryOutcome, GroupNothingOpened, GroupOpenResult, GroupOpenStatus,
     HotlistOpenGroupArgs, PairOpenMode, PairOpenResult, PairSide, PairSideOutcome,
     PlaceAvailability, PlaceCommandState, PlaceOpenOutcome, PlaceSkipReason, PlaceUnavailable,
     UndoOpenResult, UndoOpenTab, UndoOpenTabOutcome, PLACE_GROUP_TAB_LIMIT,
@@ -1352,6 +1382,20 @@ pub struct TransferValidation {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    GroupOpenStatus {
+        intent: String,
+        generation: u64,
+    },
+    MissingFolderCreation {
+        intent: String,
+    },
+    ResolveFavoriteTarget {
+        query: DynamicResolveArgs,
+    },
+    FavoriteTargetResolution {
+        intent: String,
+        generation: u64,
+    },
     /// Read-only conflict audit over both attached-store keymap compositions.
     BindingPreview {
         chord: String,
@@ -2056,6 +2100,9 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    GroupOpenStatus(Box<GroupOpenStatus>),
+    MissingFolderCreation(Box<MissingFolderCreationResult>),
+    FavoriteTargetResolution(DynamicTargetResolution),
     BindingPreview(BindingPreview),
     FolderPickerBindings(FolderPickerBindings),
     TransferDraft(TransferDraft),
@@ -4756,6 +4803,9 @@ pub struct CommandInfo {
 /// One named hotlist shortcut — answers part of [`Query::Hotlist`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HotlistEntry {
+    /// For pairs this matches the left compatibility target; each side has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic: Option<DynamicTargetObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_token: Option<AliasTokenObservation>,
     pub id: String,
@@ -6217,11 +6267,19 @@ pub enum ApiErrorKind {
     },
     FavoriteNotFound,
     FavoriteAmbiguous,
+    DynamicTarget {
+        error: Box<DynamicTargetError>,
+    },
     FolderTargetStale,
     /// Pair activation refused before any pane changed: each listed side
     /// failed its synchronous checks. `reason` carries each side's cause.
     PairSideInvalid {
         sides: Vec<PairSide>,
+        #[serde(default, skip_serializing_if = "dynamic_pair_errors_empty")]
+        dynamic_errors: Box<[DynamicPairSideError]>,
+    },
+    PairResolutionChanged {
+        resolutions: Box<DynamicPairResolutions>,
     },
     /// Pick-only resolution of a pair without `side`; both display forms
     /// let the caller ask which one. Boxed like the host-key kinds so
@@ -6617,6 +6675,9 @@ pub struct ApiError {
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
+    pub query_result_favorite_target_resolution: QueryResult,
+    pub query_result_missing_folder_creation: QueryResult,
+    pub query_result_group_open_status: QueryResult,
     /// Schema inventory for the transient Find command argument owned by core.
     pub find_alias_expectation: FindAliasExpectation,
     pub favorite_binding_args: FavoriteBindingArgs,
@@ -6775,9 +6836,13 @@ pub struct ShareBrowseState {
 }
 
 #[cfg(test)]
+mod dynamic_target_contract_tests;
+
+#[cfg(test)]
 mod tests {
     fn favorite_entry(name: &str, path: &str) -> super::HotlistEntry {
         super::HotlistEntry {
+            dynamic: None,
             alias_token: None,
             id: format!("fixture-{name}"),
             name: name.into(),
@@ -7618,6 +7683,7 @@ mod tests {
             },
         };
         let destination = FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: Some("favorite-projects".into()),
             target: None,
             path: None,
@@ -7625,10 +7691,117 @@ mod tests {
             context: Some(context.clone()),
             side: Some(PairSide::Right),
         };
+        let resolved_destination = ResolvedFolderDestination {
+            alias: None,
+            target: favorite_entry("reports", "/home/me/reports/2027").target,
+            path: "/home/me/reports/2027".into(),
+            source: FolderSearchSource::Favorites,
+        };
+        let dynamic_resolution = DynamicTargetResolution {
+            intent: "preview-reports".into(),
+            generation: 2,
+            store_revision: "1:content".into(),
+            source: DynamicResolveSource::Favorite {
+                id: "reports".into(),
+                side: None,
+            },
+            canonical_target: Some(FavoriteTarget::Template {
+                template: "{home}/reports/{yyyy}".into(),
+            }),
+            canonical_template: Some("{home}/reports/{yyyy}".into()),
+            class: Some(DynamicTargetClass::NoIo),
+            status: DynamicResolutionStatus::Complete,
+            progress: DynamicResolutionProgress::Normal,
+            outcome: Some(DynamicResolutionOutcome::Resolved {
+                destination: Box::new(resolved_destination.clone()),
+            }),
+            facts: DynamicResolutionFacts {
+                local_date: Some("2027-01-01".into()),
+                known_folders: vec![KnownFolder::Home],
+                ..Default::default()
+            },
+            warnings: Vec::new(),
+        };
+        let missing_plan = MissingFolderPlan {
+            resolved: resolved_destination.clone(),
+            existing_ancestor: Some(favorite_entry("home", "/home/me").target),
+            missing: vec![
+                FavoritePathSegment::Text {
+                    value: "reports".into(),
+                },
+                FavoritePathSegment::Text {
+                    value: "2027".into(),
+                },
+            ],
+            base: Some(favorite_entry("home", "/home/me").target),
+            creatable: true,
+            blocked_by: None,
+        };
+        let missing_error = ApiError {
+            kind: ApiErrorKind::DynamicTarget {
+                error: Box::new(DynamicTargetError::MissingFolder {
+                    plan: Box::new(missing_plan.clone()),
+                }),
+            },
+            target: Some("reports".into()),
+            reason: "The resolved folder is missing".into(),
+            action: Some("Create missing folders".into()),
+        };
+        let missing_creation = MissingFolderCreationResult {
+            intent: "missing-reports".into(),
+            status: MissingFolderCreationStatus::Failed,
+            plan: missing_plan,
+            created: vec![CreatedMissingFolder {
+                segment: FavoritePathSegment::Text {
+                    value: "reports".into(),
+                },
+                target: favorite_entry("reports", "/home/me/reports").target,
+                job: JobId::new(7),
+            }],
+            current_job: Some(JobId::new(8)),
+            error: Some(ApiError {
+                kind: ApiErrorKind::Vfs,
+                target: Some("/home/me/reports/2027".into()),
+                reason: "Permission denied".into(),
+                action: None,
+            }),
+            open: None,
+            pair_open: None,
+            resolution: Some(DynamicTargetResolution {
+                outcome: Some(DynamicResolutionOutcome::Error {
+                    error: missing_error,
+                }),
+                ..dynamic_resolution.clone()
+            }),
+        };
+        let group_open_status = GroupOpenStatus {
+            intent: "group-work-1".into(),
+            generation: 3,
+            status: DynamicResolutionStatus::Complete,
+            progress: DynamicResolutionProgress::Normal,
+            result: Some(Box::new(GroupOpenResult {
+                group_id: "work".into(),
+                pane: PaneSide::Left,
+                eligible: 1,
+                entries: vec![GroupEntryOutcome {
+                    id: "reports".into(),
+                    resolution: None,
+                    outcome: PlaceOpenOutcome::Opened { tab: TabId::new(9) },
+                }],
+                not_attempted: 0,
+                skipped_pair_ids: Vec::new(),
+                skipped_pairs: 0,
+                undo_available: true,
+            })),
+            error: None,
+        };
         let surface = PublicApiSurface {
+            query_result_favorite_target_resolution: QueryResult::FavoriteTargetResolution(dynamic_resolution),
+            query_result_missing_folder_creation: QueryResult::MissingFolderCreation(Box::new(missing_creation)),
+            query_result_group_open_status: QueryResult::GroupOpenStatus(Box::new(group_open_status)),
             find_alias_expectation: FindAliasExpectation {
                 root_index: 0,
-                expectation: AliasPathExpectation {
+                expectation: AliasPathExpectation { dynamic_resolution: None,
                     text: "@projects/".into(),
                     store_revision: "1:content".into(),
                     target: favorite_entry("projects", "/home/me/projects").target,
@@ -7647,6 +7820,7 @@ mod tests {
                     id: "work".into(),
                     name: "Work".into(),
                     rows: vec![FolderQuickMenuRow {
+                        dynamic: None,
                         id: "favorite-projects".into(),
                         name: "Projects".into(),
                         path: "/home/me/projects".into(),
@@ -7702,7 +7876,19 @@ mod tests {
                 }],
             }),
             favorite_commands: FavoriteCommandContracts {
+                create_missing_folder: HotlistCreateMissingFolderArgs {
+                    id: "reports".into(),
+                    expected: resolved_destination.target,
+                    capture: context.clone(),
+                    intent: "missing-reports".into(),
+                    confirmed: true,
+                    mode: FolderOpenMode::Current,
+                    side: None,
+                    pair_mode: None,
+                    swap: false,
+                },
                 add: HotlistAddArgs::Fields(Box::new(HotlistAddFields {
+                    native_variables: NativeVariablePolicy::default(),
                     dropped_folder: None,
                     saved_connection_id: None,
                     folder_context: None,
@@ -7711,7 +7897,11 @@ mod tests {
                     both_panes: Some(context.clone()),
                     expected_revision: Some("1:content".into()),
                 })),
-                go: HotlistGoCommandArgs::Fields(HotlistGoArgs {
+                go: HotlistGoCommandArgs::Fields(Box::new(HotlistGoArgs {
+                    expected: None,
+                    expected_pair: None,
+                    intent: None,
+                    generation: 0,
                     id: Some("favorite-projects".into()),
                     name: None,
                     context: Some(context.clone()),
@@ -7719,13 +7909,16 @@ mod tests {
                     pair_mode: Some(PairOpenMode::CurrentTabs),
                     swap: true,
                     side: None,
-                }),
+                })),
                 open_group: HotlistOpenGroupArgs {
+                    intent: None,
+                    generation: 0,
                     group_id: "group-work".into(),
                     context: Some(context.clone()),
                     accept_truncation: true,
                 },
                 mutate: FavoriteMutationArgs {
+                    native_variables: NativeVariablePolicy::default(),
                     expected_revision: "1:content".into(),
                     mutation: FavoriteMutation::Edit {
                         record: FavoriteRecord {
@@ -7758,7 +7951,7 @@ mod tests {
                     },
                 },
                 resolve: destination.clone(),
-                complete: FolderCompletionArgs {
+                complete: FolderCompletionArgs { dynamic_resolution: None,
                     intent: "complete-projects".into(),
                     generation: 1,
                     text: "/home/me/pro".into(),
@@ -7769,6 +7962,8 @@ mod tests {
                     intent: "complete-projects".into(),
                 },
                 open: FolderOpenArgs {
+                    expected: None,
+                    generation: 0,
                     alias_expectation: None,
                     destination,
                     context: context.clone(),
@@ -7809,6 +8004,7 @@ mod tests {
                 },
             ),
             query_result_folder_open: QueryResult::FolderOpen(FolderOpenResult {
+                resolution: None,
                 intent: "open-projects-1".into(),
                 status: FolderWorkStatus::Pending,
                 tab: None,
@@ -7817,6 +8013,7 @@ mod tests {
                 offer_forget: false,
             }),
             query_result_pair_open: QueryResult::PairOpen(PairOpenResult {
+                resolutions: None,
                 id: "favorite-projects".into(),
                 mode: PairOpenMode::NewTabs,
                 swapped: false,
@@ -7840,10 +8037,12 @@ mod tests {
                 eligible: 20,
                 entries: vec![
                     GroupEntryOutcome {
+                        resolution: None,
                         id: "favorite-projects".into(),
                         outcome: PlaceOpenOutcome::Opened { tab: TabId::new(5) },
                     },
                     GroupEntryOutcome {
+                        resolution: None,
                         id: "favorite-legacy".into(),
                         outcome: PlaceOpenOutcome::Skipped {
                             reason: PlaceSkipReason::NeedsRepair {
@@ -7852,6 +8051,7 @@ mod tests {
                         },
                     },
                     GroupEntryOutcome {
+                        resolution: None,
                         id: "favorite-gone".into(),
                         outcome: PlaceOpenOutcome::Failed {
                             error: ApiError {
@@ -7864,10 +8064,12 @@ mod tests {
                         },
                     },
                     GroupEntryOutcome {
+                        resolution: None,
                         id: "favorite-stale".into(),
                         outcome: PlaceOpenOutcome::Stale { tab: None },
                     },
                     GroupEntryOutcome {
+                        resolution: None,
                         id: "favorite-remote".into(),
                         outcome: PlaceOpenOutcome::Failed {
                             error: ApiError {
@@ -7951,6 +8153,7 @@ mod tests {
                 offset: 0,
                 total: 1,
                 rows: vec![FolderSearchRow {
+                    dynamic: None,
                     alias_token: None,
                     bindings: vec!["Meta+H".into()],
                     destination: None,
@@ -7990,6 +8193,7 @@ mod tests {
                     quick_key: None,
                     bindings: Vec::new(),
                     left: FavoritePairSideRow {
+                        dynamic: None,
                         side: PairSide::Left,
                         path: "/home/me/projects".into(),
                         target: favorite_entry("projects", "/home/me/projects").target,
@@ -7997,6 +8201,7 @@ mod tests {
                         availability: FolderAvailability::Ready,
                     },
                     right: FavoritePairSideRow {
+                        dynamic: None,
                         side: PairSide::Right,
                         path: "/home/me/builds".into(),
                         target: favorite_entry("builds", "/home/me/builds").target,

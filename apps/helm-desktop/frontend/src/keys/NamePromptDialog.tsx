@@ -2,7 +2,10 @@
  * Minimal modal that collects a non-empty name for mkdir / rename.
  * Esc / Cancel → onCancel (no Execute). Confirm / Enter → onConfirm(name).
  */
-import { createSignal, onMount } from "solid-js";
+import { createSignal, For, onMount, Show } from "solid-js";
+import type { FavoritePathSegment, FavoriteTarget, MissingFolderCreationResult, MissingFolderPlan } from "../generated/api";
+import { trapTabFocus } from "../overlays/focusTrap";
+import { resolvedDestination } from "../overlays/dynamicTarget";
 
 import { namePromptTitle } from "./namePrompt";
 
@@ -10,18 +13,33 @@ export interface NamePromptProps {
   commandId: string;
   onConfirm: (name: string) => void;
   onCancel: () => void;
+  missing?: { plan: MissingFolderPlan; submitted: boolean; result?: MissingFolderCreationResult; error?: string; onOperations?: (job?: number) => void };
+}
+
+/** Presentation only. Native segments stay tagged; never turn this label into a target. */
+function Segment(props: { segment: FavoritePathSegment }) {
+  return <>{props.segment.kind === "text" ? props.segment.value : `[${props.segment.encoding}: ${props.segment.hex}]`}</>;
+}
+function ParentTarget(props: { target: FavoriteTarget }) {
+  return <Show when={props.target.kind === "local" ? props.target.segments : null} fallback={<span>See the retained target</span>}>
+    {segments => <span>/<For each={segments()}>{(segment, index) => <>{index() ? "/" : ""}<Segment segment={segment} /></>}</For></span>}
+  </Show>;
 }
 
 export function NamePrompt(props: NamePromptProps) {
   const [value, setValue] = createSignal("");
   let inputRef: HTMLInputElement | undefined;
+  let container: HTMLDivElement | undefined;
+  let cancelRef: HTMLButtonElement | undefined;
 
   onMount(() => {
     inputRef?.focus();
     inputRef?.select();
+    if (props.missing) cancelRef?.focus();
   });
 
   function submit() {
+    if (props.missing) { if (!props.missing.submitted) props.onConfirm(""); return; }
     const name = value().trim();
     if (name.length === 0) {
       return;
@@ -30,13 +48,16 @@ export function NamePrompt(props: NamePromptProps) {
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    event.stopPropagation();
+    if (event.isComposing || event.keyCode === 229) return;
+    trapTabFocus(container, event);
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       props.onCancel();
       return;
     }
-    if (event.key === "Enter") {
+    if (event.key === "Enter" && !props.missing) {
       event.preventDefault();
       event.stopPropagation();
       submit();
@@ -45,16 +66,17 @@ export function NamePrompt(props: NamePromptProps) {
 
   return (
     <div
+      ref={container}
       class="name-prompt"
       role="dialog"
       aria-modal="true"
-      aria-label={namePromptTitle(props.commandId)}
+      aria-label={props.missing ? "New folder" : namePromptTitle(props.commandId)}
       onKeyDown={onKeyDown}
     >
       <header class="name-prompt__header">
-        <h2 class="name-prompt__title">{namePromptTitle(props.commandId)}</h2>
+        <h2 class="name-prompt__title">{props.missing ? "New folder" : namePromptTitle(props.commandId)}</h2>
       </header>
-      <label class="name-prompt__field">
+      <Show when={props.missing} fallback={<label class="name-prompt__field">
         <span class="name-prompt__label">Name</span>
         <input
           ref={inputRef}
@@ -65,17 +87,31 @@ export function NamePrompt(props: NamePromptProps) {
           autocomplete="off"
           spellcheck={false}
         />
-      </label>
+      </label>}>{missing => <div class="name-prompt__missing">
+        <p>Full path: <span>{missing().plan.resolved.path}</span></p>
+        <p>Existing parent: <Show when={missing().plan.existing_ancestor}>{parent => <ParentTarget target={parent()} />}</Show></p>
+        <p>Folders to create, in order:</p><ol><For each={missing().plan.missing}>{segment => <li><Segment segment={segment} /></li>}</For></ol>
+        <Show when={missing().submitted}><p role="status">{missing().result ? `Creation ${missing().result!.status}` : missing().error ? "Creation refused" : "Submitting creation…"}
+          <Show when={missing().result?.current_job != null}> · Operation {missing().result?.current_job}</Show></p>
+          <Show when={missing().result?.created.length}><p>Created folders:</p><ol><For each={missing().result?.created}>{created => <li><Segment segment={created.segment} /> · Operation {created.job}</li>}</For></ol></Show>
+          <Show when={missing().result?.status === "resolution_changed"}><p role="alert">The target changed. Close this form and activate the favorite again to review a fresh plan.
+            <Show when={resolvedDestination(missing().result?.resolution)}>{destination => <> New target: {destination().path}</>}</Show></p></Show>
+          <p>Completed operations keep their normal queue and Undo status.</p>
+          <button type="button" class="name-prompt__btn" onClick={() => missing().onOperations?.(missing().result?.current_job ?? missing().result?.created.at(-1)?.job)}>{!missing().error && (!missing().result || missing().result!.status === "pending") ? "Stop and view operations" : "View operations"}</button>
+        </Show>
+        <Show when={missing().result?.error?.reason || missing().error}>{error => <p role="alert">{error()}</p>}</Show>
+      </div>}</Show>
       <div class="name-prompt__actions">
-        <button type="button" class="name-prompt__btn" onClick={() => props.onCancel()}>
-          Cancel
+        <button ref={cancelRef} type="button" class="name-prompt__btn" onClick={() => props.onCancel()}>
+          {props.missing?.submitted ? (!props.missing.result || props.missing.result.status === "pending") && !props.missing.error ? "Cancel creation" : "Close" : "Cancel"}
         </button>
         <button
           type="button"
           class="name-prompt__btn name-prompt__btn--primary"
           onClick={() => submit()}
+          disabled={props.missing?.submitted}
         >
-          OK
+          {props.missing ? "Confirm" : "OK"}
         </button>
       </div>
     </div>

@@ -721,6 +721,7 @@ fn pair_with_an_ambiguous_remote_side_changes_nothing_in_either_mode() {
         assert_eq!(
             error.kind,
             ApiErrorKind::PairSideInvalid {
+                dynamic_errors: Vec::new().into(),
                 sides: vec![PairSide::Right]
             },
             "{mode}: {error:?}"
@@ -775,6 +776,7 @@ fn pair_whose_second_remote_side_is_ambiguous_starts_no_attempt() {
     assert_eq!(
         error.kind,
         ApiErrorKind::PairSideInvalid {
+            dynamic_errors: Vec::new().into(),
             sides: vec![PairSide::Right]
         },
         "{error:?}"

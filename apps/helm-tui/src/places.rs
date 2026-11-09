@@ -198,7 +198,7 @@ pub(crate) fn place_error_text(error: &ApiError) -> Option<String> {
         ApiErrorKind::GroupExceedsTabLimit { eligible, limit } => Some(format!(
             "This group has {eligible} folders; only the first {limit} open as tabs. Open it from the Favorites picker to confirm."
         )),
-        ApiErrorKind::PairSideInvalid { sides } => {
+        ApiErrorKind::PairSideInvalid { sides, .. } => {
             let named = sides
                 .iter()
                 .map(|side| format!("{} side", side_name(*side)))
@@ -464,7 +464,7 @@ pub(crate) fn pair_failure(
     name: &str,
     paths: [&str; 2],
 ) -> Option<PlaceFeedback> {
-    let ApiErrorKind::PairSideInvalid { sides } = &error.kind else {
+    let ApiErrorKind::PairSideInvalid { sides, .. } = &error.kind else {
         return None;
     };
     let named = sides

@@ -359,6 +359,7 @@ fn favorites_invalid_draft_keeps_writes_available_but_invalid_store_disables_the
     record.alias = Some("x".repeat(65));
     let write = workspace
         .prepare_favorite_mutation(helm_api::FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: revision.clone(),
             mutation: helm_api::FavoriteMutation::Edit { record },
         })

@@ -134,6 +134,7 @@ impl Candidate {
             favorite_order: None,
             suggestion_rank: None,
             row: FolderSearchRow {
+                dynamic: None,
                 alias_token: None,
                 bindings: Vec::new(),
                 destination: None,
@@ -244,6 +245,7 @@ impl Workspace {
                     displayed.insert(target.clone());
                     let entry = self.cached_favorite_row(record, target, None);
                     rows.push(FolderQuickMenuRow {
+                        dynamic: entry.dynamic,
                         availability: self.cached_folder_availability(&entry.target),
                         bindings: bindings.get(entry.id.as_str()).cloned().unwrap_or_default(),
                         favorite_id: Some(entry.id.clone()),
@@ -280,6 +282,7 @@ impl Workspace {
                 .filter(|target| recent_seen.insert((*target).clone()))
                 .take(5)
                 .map(|target| FolderQuickMenuRow {
+                    dynamic: None,
                     id: target_id("recent", target),
                     name: folder_label(target),
                     path: self.folder_target_display(target).into(),
@@ -322,6 +325,7 @@ impl Workspace {
                 }
                 let availability = self.cached_folder_availability(&target);
                 rows.push(FolderQuickMenuRow {
+                    dynamic: None,
                     id: target_id("recent", &target),
                     name: folder_label(&target),
                     path: self.folder_target_display(&target).into(),
@@ -593,6 +597,7 @@ impl Workspace {
                     order,
                 );
                 candidate.row.favorite_id = Some(record.id.clone());
+                candidate.row.dynamic = self.cached_dynamic_target_observation(target);
                 candidate.row.group = group.map(str::to_owned);
                 candidate.row.quick_key = record.quick_key;
                 candidate.favorite_order = Some(order);
@@ -786,6 +791,7 @@ impl Workspace {
                 row.name = entry.name;
                 row.path = entry.path;
                 row.target = entry.target;
+                row.dynamic = entry.dynamic;
                 row.favorite_id = Some(entry.id);
                 row.alias_token = entry.alias_token;
                 row.view = entry.view;
@@ -949,6 +955,7 @@ fn order_folder_candidates(
                 candidate.exact = source.exact.clone();
                 candidate.row.path = source.row.path.clone();
                 candidate.row.favorite_id = source.row.favorite_id.clone();
+                candidate.row.dynamic = source.row.dynamic.clone();
                 candidate.favorite_order = source.favorite_order;
                 candidate.row.group = source.row.group.clone();
                 candidate.row.recent = source.row.recent;

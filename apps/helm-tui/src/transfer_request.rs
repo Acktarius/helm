@@ -31,6 +31,34 @@ pub(super) struct TransferWorker {
     interpretation: Option<TransferInterpretation>,
     receiver: Receiver<helm_core::TransferValidationOutcome>,
 }
+enum PickStage {
+    Suggestion(helm_api::FolderDestinationArgs),
+    Prepare(Option<TransferInterpretation>),
+    Finish {
+        outcome: Box<helm_core::TransferValidationOutcome>,
+        interpretation: Option<TransferInterpretation>,
+    },
+}
+pub(super) struct TransferPick {
+    control: helm_core::PickControl,
+    owner: u64,
+    revision: u64,
+    stage: PickStage,
+    receiver: Receiver<helm_core::PickOutcome>,
+}
+pub(super) struct FavoriteTransferPick {
+    control: helm_core::PickControl,
+    operation: TransferOperation,
+    args: helm_api::FolderDestinationArgs,
+    context: helm_api::FolderOpenContext,
+    displayed_alias: Option<helm_api::ResolvedAliasPath>,
+    receiver: Receiver<helm_core::PickOutcome>,
+}
+impl Drop for FavoriteTransferPick {
+    fn drop(&mut self) {
+        self.control.cancel();
+    }
+}
 
 impl TransferDialog {
     fn refuse(&mut self, error: ApiError) {
@@ -51,6 +79,121 @@ impl TransferDialog {
 }
 
 impl App {
+    pub(super) fn transfer_alias_field(&self) -> Option<(u64, u64, String)> {
+        let dialog = self.transfer_dialog.as_ref()?;
+        Some((dialog.owner, dialog.revision, dialog.destination.clone()))
+    }
+    pub(super) fn supersede_transfer_preview(&mut self, owner: u64, revision: u64) -> Option<u64> {
+        let has_work = self.transfer_worker.is_some() || self.transfer_pick.is_some();
+        let dialog = self
+            .transfer_dialog
+            .as_mut()
+            .filter(|dialog| dialog.owner == owner && dialog.revision == revision)?;
+        if has_work {
+            dialog.revision = dialog.revision.wrapping_add(1);
+        }
+        dialog.confirming = false;
+        dialog.validation = None;
+        dialog.preview_alias = None;
+        dialog.error = None;
+        dialog.dirty = false;
+        let revision = dialog.revision;
+        if let Some(pick) = self.transfer_pick.take() {
+            pick.control.cancel();
+        }
+        // A provider call keeps its one slot until return; its old revision cannot publish.
+        Some(revision)
+    }
+    pub(super) fn transfer_dynamic_suggestion(&self) -> Option<String> {
+        let dialog = self.transfer_dialog.as_ref()?;
+        let row = dialog
+            .suggestions
+            .as_ref()?
+            .rows
+            .get(dialog.suggestion_index?)?;
+        row.dynamic.as_ref()?;
+        row.favorite_id.clone()
+    }
+    pub(super) fn apply_transfer_target_error(
+        &mut self,
+        owner: u64,
+        revision: u64,
+        error: &ApiError,
+    ) {
+        if let Some(dialog) = self
+            .transfer_dialog
+            .as_mut()
+            .filter(|d| d.owner == owner && d.revision == revision)
+        {
+            dialog.error = Some(format_folder_error(error));
+            dialog.confirming = false;
+        }
+    }
+    pub(super) fn apply_transfer_picked_target(
+        &mut self,
+        owner: u64,
+        revision: u64,
+        target: helm_api::FavoriteTarget,
+    ) {
+        let query = Query::ResolveTransferDestination {
+            query: helm_api::FolderDestinationArgs {
+                input: helm_api::FolderDestinationInput::Target {
+                    target,
+                    source: helm_api::FolderSearchSource::Favorites,
+                },
+                context: None,
+                generation: revision,
+            },
+        };
+        let resolved = self
+            .shell
+            .with_workspace(|ws, reg, km| handle_query(Some(ws), reg, km, query));
+        if let Some(dialog) = self
+            .transfer_dialog
+            .as_mut()
+            .filter(|d| d.owner == owner && d.revision == revision)
+        {
+            match resolved {
+                Ok(QueryResult::TransferDestination(destination)) => {
+                    match destination_text(&destination.destination) {
+                        Ok(text) => {
+                            dialog.destination = text;
+                            dialog.cursor = dialog.destination.len();
+                            dialog.revision = dialog.revision.wrapping_add(1);
+                            dialog.validation = None;
+                            dialog.preview_alias = None;
+                            dialog.suggestions = None;
+                            dialog.suggestion_index = None;
+                            dialog.error = None;
+                            dialog.dirty = true;
+                        }
+                        Err(error) => dialog.error = Some(error),
+                    }
+                }
+                Err(error) => dialog.refuse(error),
+                _ => {}
+            }
+        }
+        self.start_transfer_probe(None);
+    }
+    pub(super) fn apply_transfer_alias(
+        &mut self,
+        owner: u64,
+        revision: u64,
+        alias: helm_api::ResolvedAliasPath,
+    ) {
+        if let Some(dialog) = self
+            .transfer_dialog
+            .as_mut()
+            .filter(|d| d.owner == owner && d.revision == revision)
+        {
+            dialog.preview_alias = Some(alias);
+            dialog.validation = None;
+            dialog.error = None;
+            dialog.dirty = true;
+        }
+        self.start_transfer_probe(None);
+    }
     pub(super) fn open_transfer(&mut self, operation: TransferOperation) -> FeedOutcome {
         self.dismiss_transfer();
         match self
@@ -104,56 +247,145 @@ impl App {
         }) else {
             return FeedOutcome::Ignored;
         };
-        let result = self.shell.with_workspace(|ws, reg, km| {
-            let QueryResult::FolderContext(current) = handle_query(
-                Some(ws),
-                reg,
-                km,
-                Query::FolderContext {
-                    pane: Some(context.source.pane),
-                },
-            )?
-            else {
-                return Err(api_internal("expected folder context".into()));
-            };
-            if current.source != context.source {
-                return Err(api_internal(
-                    "The source location changed. Reopen Favorites to choose it again.".into(),
-                ));
+        self.cancel_dynamic_detail(true);
+        self.cancel_dynamic_command();
+        let pick_query = Query::ResolveTransferDestination {
+            query: args.clone(),
+        };
+        let prepared = self
+            .shell
+            .with_workspace_mut(|ws, _| ws.prepare_pick_query(&pick_query).map_err(ApiError::from));
+        match prepared {
+            Ok(Some(prepared)) => {
+                let control = prepared.control();
+                let (sender, receiver) = mpsc::sync_channel(1);
+                self.favorite_transfer_pick = Some(FavoriteTransferPick {
+                    control,
+                    operation,
+                    args,
+                    context,
+                    displayed_alias,
+                    receiver,
+                });
+                std::thread::spawn(move || {
+                    let _ = sender.send(prepared.perform());
+                });
+                FeedOutcome::Pending
             }
-            let window = query_list_window(
-                ws,
-                reg,
-                km,
-                context.source.tab,
-                &WindowRequest { offset: 0, len: 0 },
-            )?;
-            let source = helm_api::FileSource {
-                source_id: window.source_id,
-                pane: context.source.pane,
-                tab: context.source.tab,
-                generation: window.generation,
-                fallback_index: window.cursor_index,
-            };
-            let QueryResult::TransferDestination(resolved) = handle_query(
-                Some(ws),
-                reg,
-                km,
-                Query::ResolveTransferDestination { query: args },
-            )?
-            else {
-                return Err(api_internal("expected destination".into()));
-            };
-            let destination = match &displayed_alias {
-                Some(alias) => alias.text.clone(),
-                None => destination_text(&resolved.destination).map_err(api_internal)?,
-            };
-            ws.prepare_recorded_transfer(
-                operation,
-                helm_api::RecordedTransferSource::Pane { source },
-                destination,
-            )
-            .map_err(ApiError::from)
+            Ok(None) => {
+                self.finish_favorite_transfer(operation, args, context, displayed_alias, None)
+            }
+            Err(error) => self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&error),
+            }),
+        }
+    }
+
+    pub(super) fn cancel_favorite_transfer_pick(&mut self) {
+        self.favorite_transfer_pick = None;
+    }
+
+    fn poll_favorite_transfer_pick(&mut self) {
+        let Some(pending) = self.favorite_transfer_pick.as_ref() else {
+            return;
+        };
+        let current = matches!(self.mode, UiMode::Favorites)
+            && self.favorites.as_ref().is_some_and(|p| {
+                p.context() == &pending.context
+                    && p.destination_args().as_ref() == Some(&pending.args)
+            });
+        if !current {
+            self.cancel_favorite_transfer_pick();
+            return;
+        }
+        let result = match pending.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => {
+                self.place_notice = Some(format!(
+                    "Resolving destination: {:?} · Esc Cancel",
+                    pending.control.progress()
+                ));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.cancel_favorite_transfer_pick();
+                self.last_error = Some("Destination worker stopped".into());
+                return;
+            }
+        };
+        let Some(pending) = self.favorite_transfer_pick.take() else {
+            return;
+        };
+        self.finish_favorite_transfer(
+            pending.operation,
+            pending.args.clone(),
+            pending.context.clone(),
+            pending.displayed_alias.clone(),
+            Some(result),
+        );
+    }
+
+    fn finish_favorite_transfer(
+        &mut self,
+        operation: TransferOperation,
+        args: helm_api::FolderDestinationArgs,
+        context: helm_api::FolderOpenContext,
+        displayed_alias: Option<helm_api::ResolvedAliasPath>,
+        outcome: Option<helm_core::PickOutcome>,
+    ) -> FeedOutcome {
+        let result = self.shell.with_workspace(|ws, reg, km| {
+            ws.finish_pick(outcome, |ws| {
+                let QueryResult::FolderContext(current) = handle_query(
+                    Some(ws),
+                    reg,
+                    km,
+                    Query::FolderContext {
+                        pane: Some(context.source.pane),
+                    },
+                )?
+                else {
+                    return Err(api_internal("expected folder context".into()));
+                };
+                if current.source != context.source {
+                    return Err(api_internal(
+                        "The source location changed. Reopen Favorites to choose it again.".into(),
+                    ));
+                }
+                let window = query_list_window(
+                    ws,
+                    reg,
+                    km,
+                    context.source.tab,
+                    &WindowRequest { offset: 0, len: 0 },
+                )?;
+                let source = helm_api::FileSource {
+                    source_id: window.source_id,
+                    pane: context.source.pane,
+                    tab: context.source.tab,
+                    generation: window.generation,
+                    fallback_index: window.cursor_index,
+                };
+                let QueryResult::TransferDestination(resolved) = handle_query(
+                    Some(ws),
+                    reg,
+                    km,
+                    Query::ResolveTransferDestination { query: args },
+                )?
+                else {
+                    return Err(api_internal("expected destination".into()));
+                };
+                let destination = match &displayed_alias {
+                    Some(alias) => alias.text.clone(),
+                    None => destination_text(&resolved.destination).map_err(api_internal)?,
+                };
+                ws.prepare_recorded_transfer(
+                    operation,
+                    helm_api::RecordedTransferSource::Pane { source },
+                    destination,
+                )
+                .map_err(ApiError::from)
+            })
+            .map_err(ApiError::from)?
         });
         match result {
             Ok(draft) => {
@@ -190,7 +422,11 @@ impl App {
         }
     }
 
-    fn dismiss_transfer(&mut self) {
+    pub(super) fn dismiss_transfer(&mut self) {
+        self.cancel_transfer_field_target();
+        if let Some(pick) = &self.transfer_pick {
+            pick.control.cancel();
+        }
         if let Some(dialog) = self.transfer_dialog.take() {
             self.shell
                 .with_workspace_mut(|ws, _| ws.release_transfer(dialog.draft.capture));
@@ -204,7 +440,7 @@ impl App {
     }
 
     fn start_transfer_probe(&mut self, interpretation: Option<TransferInterpretation>) {
-        if self.transfer_worker.is_some() {
+        if self.transfer_worker.is_some() || self.transfer_pick.is_some() {
             return;
         }
         let Some(dialog) = self.transfer_dialog.as_mut() else {
@@ -215,31 +451,81 @@ impl App {
         }
         dialog.dirty = false;
         dialog.confirming = interpretation.is_some();
-        let prepared = self.shell.with_workspace_mut(|ws, _| {
-            let expectation = dialog
-                .validation
-                .as_ref()
-                .and_then(|v| v.alias.as_ref())
-                .or(dialog.preview_alias.as_ref())
-                .map(alias_expectation);
-            if interpretation.is_some() {
-                ws.prepare_transfer_confirmation(
+        let alias = dialog
+            .validation
+            .as_ref()
+            .and_then(|v| v.alias.as_ref())
+            .or(dialog.preview_alias.as_ref());
+        {
+            let reference = alias.and_then(|a| a.dynamic_resolution.clone());
+            let result = self.shell.with_workspace_mut(|ws, _| {
+                ws.prepare_transfer_picks(
                     dialog.draft.capture,
-                    dialog.destination.clone(),
-                    expectation,
+                    &[(dialog.destination.clone(), reference)],
                 )
-            } else {
-                ws.prepare_transfer_preview(
-                    dialog.draft.capture,
-                    dialog.destination.clone(),
-                    expectation.as_ref(),
-                )
+                .map_err(ApiError::from)
+            });
+            match result {
+                Ok(Some(prepared)) => {
+                    let control = prepared.control();
+                    let (sender, receiver) = mpsc::sync_channel(1);
+                    self.transfer_pick = Some(TransferPick {
+                        control,
+                        owner: dialog.owner,
+                        revision: dialog.revision,
+                        stage: PickStage::Prepare(interpretation),
+                        receiver,
+                    });
+                    std::thread::spawn(move || {
+                        let _ = sender.send(prepared.perform());
+                    });
+                    return;
+                }
+                Err(error) => {
+                    dialog.refuse(error);
+                    return;
+                }
+                Ok(None) => {}
             }
-        });
+        }
+        let prepared = self.shell.with_pick_paths(
+            dialog.draft.capture,
+            &[(
+                dialog.destination.clone(),
+                dialog
+                    .validation
+                    .as_ref()
+                    .and_then(|v| v.alias.as_ref())
+                    .or(dialog.preview_alias.as_ref())
+                    .and_then(|a| a.dynamic_resolution.clone()),
+            )],
+            |ws, _, _| {
+                let expectation = dialog
+                    .validation
+                    .as_ref()
+                    .and_then(|v| v.alias.as_ref())
+                    .or(dialog.preview_alias.as_ref())
+                    .map(alias_expectation);
+                if interpretation.is_some() {
+                    ws.prepare_transfer_confirmation(
+                        dialog.draft.capture,
+                        dialog.destination.clone(),
+                        expectation,
+                    )
+                } else {
+                    ws.prepare_transfer_preview(
+                        dialog.draft.capture,
+                        dialog.destination.clone(),
+                        expectation.as_ref(),
+                    )
+                }
+                .map_err(ApiError::from)
+            },
+        );
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
-                dialog.refuse(ApiError::from(error));
+                dialog.refuse(error);
                 return;
             }
         };
@@ -260,6 +546,8 @@ impl App {
     }
 
     pub(super) fn poll_transfer(&mut self) {
+        self.poll_favorite_transfer_pick();
+        self.poll_transfer_pick();
         let result = self
             .transfer_worker
             .as_ref()
@@ -274,10 +562,57 @@ impl App {
                     .as_ref()
                     .is_some_and(|d| d.owner == worker.owner && d.revision == worker.revision);
                 if current {
+                    {
+                        let picked = self.shell.with_workspace_mut(|ws, _| {
+                            ws.prepare_transfer_picks(
+                                outcome.capture(),
+                                &[(
+                                    outcome.destination_text().to_owned(),
+                                    outcome.dynamic_resolution(),
+                                )],
+                            )
+                            .map_err(ApiError::from)
+                        });
+                        match picked {
+                            Ok(Some(prepared)) => {
+                                let control = prepared.control();
+                                let (sender, receiver) = mpsc::sync_channel(1);
+                                self.transfer_pick = Some(TransferPick {
+                                    control,
+                                    owner: worker.owner,
+                                    revision: worker.revision,
+                                    stage: PickStage::Finish {
+                                        outcome: Box::new(outcome),
+                                        interpretation: worker.interpretation,
+                                    },
+                                    receiver,
+                                });
+                                std::thread::spawn(move || {
+                                    let _ = sender.send(prepared.perform());
+                                });
+                                return;
+                            }
+                            Err(error) => {
+                                if let Some(dialog) = self.transfer_dialog.as_mut() {
+                                    dialog.refuse(error);
+                                }
+                                return;
+                            }
+                            Ok(None) => {}
+                        }
+                    }
                     if let Some(interpretation) = worker.interpretation {
-                        match self.shell.with_workspace_mut(|ws, _| {
-                            ws.finish_transfer_confirmation(outcome, interpretation)
-                        }) {
+                        match self.shell.with_pick_paths(
+                            outcome.capture(),
+                            &[(
+                                outcome.destination_text().to_owned(),
+                                outcome.dynamic_resolution(),
+                            )],
+                            |ws, _, _| {
+                                ws.finish_transfer_confirmation(outcome, interpretation)
+                                    .map_err(ApiError::from)
+                            },
+                        ) {
                             Ok(confirmation) if confirmation.job.is_some() => {
                                 if let Some(dialog) = &self.transfer_dialog {
                                     if let helm_api::TransferSourceOrigin::Pane { pane } =
@@ -300,18 +635,32 @@ impl App {
                             }
                             Err(error) => {
                                 if let Some(dialog) = &mut self.transfer_dialog {
-                                    dialog.refuse(ApiError::from(error));
+                                    dialog.refuse(error);
                                 }
                             }
                         }
                     } else {
-                        let validation = self
-                            .shell
-                            .with_workspace_mut(|ws, _| ws.finish_transfer_validation(outcome));
+                        let validation = self.shell.with_pick_paths(
+                            outcome.capture(),
+                            &[(
+                                outcome.destination_text().to_owned(),
+                                outcome.dynamic_resolution(),
+                            )],
+                            |ws, _, _| {
+                                ws.finish_transfer_validation_checked(outcome)
+                                    .map_err(ApiError::from)
+                            },
+                        );
                         if let Some(dialog) = &mut self.transfer_dialog {
-                            dialog.dirty = validation.refusal == Some(TransferRefusal::Busy);
-                            dialog.preview_alias = validation.alias.clone();
-                            dialog.validation = Some(validation);
+                            match validation {
+                                Ok(validation) => {
+                                    dialog.dirty =
+                                        validation.refusal == Some(TransferRefusal::Busy);
+                                    dialog.preview_alias = validation.alias.clone();
+                                    dialog.validation = Some(validation);
+                                }
+                                Err(error) => dialog.refuse(error),
+                            }
                         }
                     }
                 }
@@ -332,6 +681,132 @@ impl App {
             _ => {}
         }
         self.start_transfer_probe(None);
+    }
+
+    fn poll_transfer_pick(&mut self) {
+        let Some(pending) = self.transfer_pick.as_ref() else {
+            return;
+        };
+        if !self
+            .transfer_dialog
+            .as_ref()
+            .is_some_and(|d| d.owner == pending.owner && d.revision == pending.revision)
+        {
+            pending.control.cancel();
+        }
+        let result = match pending.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.transfer_pick = None;
+                return;
+            }
+        };
+        let Some(pending) = self.transfer_pick.take() else {
+            return;
+        };
+        if !self
+            .transfer_dialog
+            .as_ref()
+            .is_some_and(|d| d.owner == pending.owner && d.revision == pending.revision)
+        {
+            return;
+        }
+        match pending.stage {
+            PickStage::Suggestion(query) => {
+                self.finish_transfer_suggestion(
+                    pending.owner,
+                    pending.revision,
+                    query,
+                    Some(result),
+                );
+            }
+            PickStage::Prepare(interpretation) => {
+                let Some(dialog) = self.transfer_dialog.as_ref() else {
+                    return;
+                };
+                let expectation = dialog
+                    .validation
+                    .as_ref()
+                    .and_then(|v| v.alias.as_ref())
+                    .or(dialog.preview_alias.as_ref())
+                    .map(alias_expectation);
+                let prepared = self.shell.with_workspace_mut(|ws, _| {
+                    ws.finish_pick(Some(result), |ws| {
+                        if interpretation.is_some() {
+                            ws.prepare_transfer_confirmation(
+                                dialog.draft.capture,
+                                dialog.destination.clone(),
+                                expectation,
+                            )
+                        } else {
+                            ws.prepare_transfer_preview(
+                                dialog.draft.capture,
+                                dialog.destination.clone(),
+                                expectation.as_ref(),
+                            )
+                        }
+                    })
+                    .map_err(ApiError::from)
+                    .and_then(|r| r.map_err(ApiError::from))
+                });
+                match prepared {
+                    Ok(prepared) => {
+                        let (sender, receiver) = mpsc::sync_channel(1);
+                        self.transfer_worker = Some(TransferWorker {
+                            owner: pending.owner,
+                            revision: pending.revision,
+                            interpretation,
+                            receiver,
+                        });
+                        std::thread::spawn(move || {
+                            let _ = sender.send(prepared.perform());
+                        });
+                    }
+                    Err(error) => {
+                        if let Some(dialog) = self.transfer_dialog.as_mut() {
+                            dialog.refuse(error);
+                        }
+                    }
+                }
+            }
+            PickStage::Finish {
+                outcome,
+                interpretation,
+            } => {
+                let finished = self.shell.with_workspace_mut(|ws, _| {
+                    ws.finish_pick(Some(result), |ws| match interpretation {
+                        Some(interpretation) => ws
+                            .finish_transfer_confirmation(*outcome, interpretation)
+                            .map(|r| (r.job.is_some(), r.validation)),
+                        None => ws
+                            .finish_transfer_validation_checked(*outcome)
+                            .map(|v| (false, v)),
+                    })
+                    .map_err(ApiError::from)
+                    .and_then(|r| r.map_err(ApiError::from))
+                });
+                match finished {
+                    Ok((true, _)) => {
+                        self.favorites = None;
+                        self.dismiss_transfer();
+                    }
+                    Ok((false, validation)) => {
+                        if let Some(dialog) = self.transfer_dialog.as_mut() {
+                            dialog.dirty = validation.refusal == Some(TransferRefusal::Busy);
+                            dialog.preview_alias = validation.alias.clone();
+                            dialog.validation = Some(validation);
+                            dialog.confirming = false;
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(dialog) = self.transfer_dialog.as_mut() {
+                            dialog.refuse(error);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn refresh_transfer_suggestions(&mut self) {
@@ -378,7 +853,21 @@ impl App {
         }
     }
 
+    pub(super) fn cancel_transfer_suggestion_pick(&mut self) {
+        if self
+            .transfer_pick
+            .as_ref()
+            .is_some_and(|pick| matches!(&pick.stage, PickStage::Suggestion(_)))
+        {
+            if let Some(pick) = self.transfer_pick.take() {
+                pick.control.cancel();
+            }
+        }
+    }
+
     fn choose_transfer_suggestion(&mut self) {
+        self.cancel_transfer_field_target();
+        self.cancel_transfer_suggestion_pick();
         if let Some(text) = self.transfer_dialog.as_ref().and_then(|dialog| {
             let window = dialog.suggestions.as_ref()?;
             alias_completions(window)?
@@ -427,20 +916,65 @@ impl App {
         }) else {
             return;
         };
-        let result = self.shell.with_workspace(|ws, reg, km| {
-            match handle_query(
-                Some(ws),
-                reg,
-                km,
-                Query::ResolveTransferDestination { query },
-            )? {
-                QueryResult::TransferDestination(resolved) if resolved.generation == revision => {
-                    destination_text(&resolved.destination).map_err(api_internal)
+        let pick_query = Query::ResolveTransferDestination {
+            query: query.clone(),
+        };
+        match self
+            .shell
+            .with_workspace_mut(|ws, _| ws.prepare_pick_query(&pick_query).map_err(ApiError::from))
+        {
+            Ok(Some(prepared)) => {
+                if let Some(previous) = self.transfer_pick.take() {
+                    previous.control.cancel();
                 }
-                _ => Err(api_internal(
-                    "The destination changed. Choose it again.".into(),
-                )),
+                let control = prepared.control();
+                let (sender, receiver) = mpsc::sync_channel(1);
+                self.transfer_pick = Some(TransferPick {
+                    control,
+                    owner,
+                    revision,
+                    stage: PickStage::Suggestion(query),
+                    receiver,
+                });
+                std::thread::spawn(move || {
+                    let _ = sender.send(prepared.perform());
+                });
             }
+            Ok(None) => self.finish_transfer_suggestion(owner, revision, query, None),
+            Err(error) => {
+                if let Some(dialog) = self.transfer_dialog.as_mut() {
+                    dialog.refuse(error);
+                }
+            }
+        }
+    }
+
+    fn finish_transfer_suggestion(
+        &mut self,
+        owner: u64,
+        revision: u64,
+        query: helm_api::FolderDestinationArgs,
+        outcome: Option<helm_core::PickOutcome>,
+    ) {
+        let result = self.shell.with_workspace(|ws, reg, km| {
+            ws.finish_pick(outcome, |ws| {
+                match handle_query(
+                    Some(ws),
+                    reg,
+                    km,
+                    Query::ResolveTransferDestination { query },
+                )? {
+                    QueryResult::TransferDestination(resolved)
+                        if resolved.generation == revision =>
+                    {
+                        destination_text(&resolved.destination).map_err(api_internal)
+                    }
+                    _ => Err(api_internal(
+                        "The destination changed. Choose it again.".into(),
+                    )),
+                }
+            })
+            .map_err(ApiError::from)?
         });
         let Some(dialog) = &mut self.transfer_dialog else {
             return;
@@ -470,8 +1004,23 @@ impl App {
         if event.kind != crossterm::event::KeyEventKind::Press {
             return FeedOutcome::Ignored;
         }
+        if self.is_field_show_target(event) {
+            if let Some((owner, revision, text)) = self.transfer_alias_field() {
+                return self.begin_field_target(
+                    text,
+                    super::dynamic_targets::FieldOwner::Transfer { owner, revision },
+                );
+            }
+        }
+        if !self.dynamic_chords.is_empty() {
+            return FeedOutcome::Pending;
+        }
         match event.code {
             KeyCode::Esc => {
+                if self.transfer_pick.is_some() || self.transfer_field_pending() {
+                    self.dismiss_transfer();
+                    return FeedOutcome::Ignored;
+                }
                 if let Some(dialog) = self
                     .transfer_dialog
                     .as_mut()
@@ -484,8 +1033,10 @@ impl App {
                 }
             }
             KeyCode::Down | KeyCode::Up => {
+                let mut changed = false;
                 if let Some(dialog) = &mut self.transfer_dialog {
                     if let Some(window) = &dialog.suggestions {
+                        let previous = dialog.suggestion_index;
                         dialog.suggestion_index =
                             if event.code == KeyCode::Down {
                                 Some(dialog.suggestion_index.map_or(0, |index| {
@@ -496,7 +1047,12 @@ impl App {
                                     .suggestion_index
                                     .and_then(|index| index.checked_sub(1))
                             };
+                        changed = previous != dialog.suggestion_index;
                     }
+                }
+                if changed {
+                    self.cancel_transfer_field_target();
+                    self.cancel_transfer_suggestion_pick();
                 }
             }
             KeyCode::Enter => {
@@ -661,6 +1217,15 @@ impl App {
             if count == 1 { "item" } else { "items" },
             meaning,
         );
+        if let Some(pick) = &self.transfer_pick {
+            text.push_str(&format!(
+                "\nResolving target: {:?} · Esc Cancel",
+                pick.control.progress()
+            ));
+        }
+        if let Some(progress) = self.transfer_field_progress() {
+            text.push_str(&format!("\n{progress}"));
+        }
         if let Some(alias) = dialog
             .validation
             .as_ref()
@@ -759,6 +1324,7 @@ impl App {
 
 fn alias_expectation(alias: &helm_api::ResolvedAliasPath) -> helm_api::AliasPathExpectation {
     helm_api::AliasPathExpectation {
+        dynamic_resolution: alias.dynamic_resolution.clone(),
         text: alias.text.clone(),
         store_revision: alias.store_revision.clone(),
         target: alias.target.clone(),

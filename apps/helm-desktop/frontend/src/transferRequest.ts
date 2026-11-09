@@ -1,7 +1,8 @@
 import { createSignal } from "solid-js";
-import type { AliasCompletionWindow, Command, FolderSearchArgs, FolderSearchRow, FolderSearchWindow, Query, QueryResult, ResolvedAliasPath, TransferDraft, TransferOperation, TransferValidation } from "./generated/api";
+import type { AliasCompletionWindow, AliasPathError, Command, FolderSearchArgs, FolderSearchRow, FolderSearchWindow, Query, QueryResult, ResolvedAliasPath, TransferDraft, TransferOperation, TransferValidation } from "./generated/api";
 import { trackStarting } from "./queue/starting";
 import { aliasError, aliasErrorText, aliasExpectation } from "./overlays/aliasPath";
+import { DynamicTargetPreview, resolvedDestination, type DynamicDetail } from "./overlays/dynamicTarget";
 
 export type TransferQuery = (query: Query) => Promise<QueryResult>;
 export interface TransferRequestLifecycle {
@@ -23,6 +24,9 @@ export interface TransferRequestState {
   previewAlias?: ResolvedAliasPath;
   suggestionsError?: string;
   resolvingSuggestion?: boolean;
+  aliasFailure?: AliasPathError;
+  dynamicFavorite?: FolderSearchRow;
+  dynamicDetail?: DynamicDetail;
 }
 
 /** One workspace owner survives component dismissal, including an outstanding probe. */
@@ -37,6 +41,8 @@ export class TransferRequests {
   #suggestionGeneration = 0;
   #recording = false;
   #lifecycle: { owner: number; hooks: TransferRequestLifecycle } | undefined;
+  #dynamic: DynamicTargetPreview;
+  #detailGeneration = 0;
 
   constructor(
     private readonly capture: <T>(read: () => Promise<T>) => Promise<T>,
@@ -44,6 +50,7 @@ export class TransferRequests {
     private readonly send: (command: Command) => Promise<QueryResult | null>,
   ) {
     [this.state, this.#set] = createSignal<TransferRequestState | null>(null);
+    this.#dynamic = new DynamicTargetPreview(query, intent => send({ Execute: { id: "folders.cancel", args: { intent } } }));
   }
 
   async open(operation: TransferOperation): Promise<null> {
@@ -124,15 +131,17 @@ export class TransferRequests {
     const s = this.state();
     if (!s?.draft || s.confirming || s.accepted) return;
     this.closeSuggestions();
-    this.#set({ ...s, destination, revision: s.revision + 1, validation: undefined, previewAlias: undefined, error: undefined, suggestions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
+    this.#set({ ...s, destination, revision: s.revision + 1, validation: undefined, previewAlias: undefined, aliasFailure: undefined, dynamicFavorite: undefined, dynamicDetail: undefined, error: undefined, suggestions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
     this.#dirty = true;
     void this.#validate();
     if (suggest && destination.trim()) void this.#searchDestinations();
   }
 
   closeSuggestions(): void {
+    ++this.#detailGeneration;
+    this.#dynamic.retire();
     ++this.#suggestionGeneration;
-    this.#set(s => s && { ...s, suggestions: undefined, aliasCompletions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
+    this.#set(s => s && { ...s, suggestions: undefined, aliasCompletions: undefined, dynamicFavorite: undefined, dynamicDetail: undefined, suggestionsError: undefined, resolvingSuggestion: false });
   }
 
   async #searchDestinations(): Promise<void> {
@@ -166,6 +175,25 @@ export class TransferRequests {
 
   async chooseSuggestion(row: FolderSearchRow): Promise<boolean> {
     const s = this.state();
+    if (!s || s.confirming || s.accepted || s.resolvingSuggestion) return false;
+    if (row.dynamic && s?.suggestions?.rows.includes(row)) {
+      if (s.dynamicFavorite?.id !== row.id) { this.selectSuggestion(row); return false; }
+      const destination = resolvedDestination(s.dynamicDetail?.resolution);
+      if (!destination) return false;
+      const current = () => this.state()?.owner === s.owner && this.state()?.revision === s.revision && this.state()?.dynamicFavorite === row;
+      this.#set({ ...s, resolvingSuggestion: true });
+      try {
+        const result = await this.query({ ResolveTransferDestination: { query: { generation: s.revision, input: { kind: "target", source: "favorites", target: destination.target } } } });
+        if (!current()) return false;
+        if (typeof result === "string" || !("TransferDestination" in result) || result.TransferDestination.generation !== s.revision) return false;
+        const picked = result.TransferDestination.destination;
+        if (picked.availability.kind !== "available" || !picked.editable_text) { this.#set(value => value && { ...value, suggestionsError: "This target cannot be used in the destination field." }); return false; }
+        this.#edit(picked.editable_text, false); return true;
+      } catch (error) {
+        if (current()) this.#set(value => value && { ...value, suggestionsError: String(error) });
+        return false;
+      } finally { if (current()) this.#set(value => value && { ...value, resolvingSuggestion: false }); }
+    }
     if (!s?.suggestions?.rows.includes(row) || s.confirming || s.accepted || s.resolvingSuggestion || row.destination?.availability.kind !== "available") return false;
     const generation = ++this.#suggestionGeneration;
     this.#set({ ...s, resolvingSuggestion: true });
@@ -193,6 +221,44 @@ export class TransferRequests {
     }
   }
 
+  selectSuggestion(row: FolderSearchRow | undefined): void {
+    const s = this.state();
+    if (!s || s.confirming || s.accepted) return;
+    ++this.#detailGeneration;
+    this.#dynamic.retire();
+    this.#set({ ...s, dynamicFavorite: row?.dynamic ? row : undefined, dynamicDetail: undefined });
+    if (row?.dynamic?.class === "no_io") void this.showTarget(false);
+  }
+
+  async showTarget(allowFilesystem = true): Promise<void> {
+    const s = this.state();
+    const failure = s?.aliasFailure;
+    const id = s?.dynamicFavorite?.favorite_id ?? (failure?.kind === "dynamic_target" ? failure.favorite_id : undefined);
+    if (!s?.draft || !id || s.confirming || s.accepted) return;
+    const detailGeneration = ++this.#detailGeneration;
+    const current = () => this.#detailGeneration === detailGeneration && this.state()?.owner === s.owner && this.state()?.revision === s.revision && this.state()?.dynamicFavorite === s.dynamicFavorite;
+    try {
+      const captured = await this.query({ FolderContext: { pane: s.draft.origin.kind === "pane" ? s.draft.origin.pane : undefined } });
+      if (!current()) return;
+      if (typeof captured === "string" || !("FolderContext" in captured)) throw new Error("Expected the invoking folder context");
+      const result = await this.#dynamic.start({ source: { kind: "favorite", id }, context: captured.FolderContext, allow_filesystem: allowFilesystem }, detail => {
+        if (current()) this.#set(value => value && { ...value, dynamicDetail: detail });
+      });
+      if (!current() || !resolvedDestination(result) || s.dynamicFavorite) return;
+      const composed = await this.query({ ResolveTransferDestination: { query: { generation: s.revision, context: captured.FolderContext,
+        input: { kind: "path", text: s.destination, dynamic_resolution: { intent: result!.intent, generation: result!.generation } } } } });
+      if (!current()) return;
+      if (typeof composed === "string" || !("TransferDestination" in composed) || composed.TransferDestination.generation !== s.revision || !composed.TransferDestination.alias) throw new Error("Expected a resolved alias destination");
+      this.#set(value => value && { ...value, previewAlias: composed.TransferDestination.alias!, aliasFailure: undefined, error: undefined });
+      this.#dirty = true; void this.#validate();
+    } catch (error) { if (current()) this.#error(s.owner, error); }
+  }
+  cancelTarget(): void {
+    ++this.#detailGeneration;
+    this.#dynamic.retire();
+    this.#set(s => s && { ...s, dynamicDetail: { resolving: false, error: { kind: { DynamicTarget: { error: { kind: "cancelled" } } }, reason: "Cancellation requested", action: "Retry", target: null } } });
+  }
+
   async confirm(): Promise<void> {
     const s = this.state();
     // A changed meaning is acknowledged by another explicit, freshly checked confirmation.
@@ -217,7 +283,7 @@ export class TransferRequests {
     if (this.state()?.owner !== owner) return;
     const alias = aliasError(error);
     const current = alias?.kind === "stale_resolution" && alias.current.kind === "resolved" ? alias.current.resolution : undefined;
-    this.#set(s => s && { ...s, confirming: false, validation: alias ? undefined : s.validation, previewAlias: alias ? current : s.previewAlias, error: alias ? aliasErrorText(alias) : String(error) });
+    this.#set(s => s && { ...s, confirming: false, validation: alias ? undefined : s.validation, previewAlias: alias ? current : s.previewAlias, aliasFailure: alias ?? undefined, error: alias ? aliasErrorText(alias) : String(error) });
     // A stale refusal is an observation, never an implicit second submission.
     if (alias?.kind === "stale_resolution") this.#dirty = true;
   }
@@ -236,7 +302,7 @@ export class TransferRequests {
       if (typeof result === "string" || !("TransferValidation" in result)) throw new Error("Destination validation did not return a result.");
       this.#set({ ...current, validation: result.TransferValidation, previewAlias: result.TransferValidation.alias ?? undefined });
       if (result.TransferValidation.refusal === "Busy") this.#retryCurrent();
-    } catch (error) { this.#error(s.owner, error); }
+    } catch (error) { if (this.state()?.revision === s.revision) this.#error(s.owner, error); }
     finally {
       this.#probe = false;
       // Even an obsolete owner's completion must service the current dialog/input.

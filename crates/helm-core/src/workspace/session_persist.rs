@@ -269,6 +269,9 @@ impl Workspace {
 
         let (share_browse_tx, share_browse_rx) = std::sync::mpsc::channel();
         let mut ws = Self {
+            environment: Arc::new(crate::SystemEnvLookup),
+            known_folders: Arc::new(crate::OsKnownFolders),
+            local_calendar: Arc::new(crate::SystemLocalCalendar::default()),
             dropped_favorite: None,
             dropped_inspection: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             transfer: super::transfer::TransferState::default(),

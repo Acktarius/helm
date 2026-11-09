@@ -6,6 +6,7 @@ use helm_api::{
 };
 
 pub(super) struct QuickMenu {
+    pub(super) detail: Option<helm_api::DynamicTargetResolution>,
     pub(super) context: FolderOpenContext,
     pub(super) model: FolderQuickMenu,
     selected: Option<String>,
@@ -77,6 +78,7 @@ impl App {
         })?;
         self.folder_intent = self.folder_intent.saturating_add(1);
         let mut menu = QuickMenu {
+            detail: None,
             context,
             model,
             selected: None,
@@ -84,6 +86,7 @@ impl App {
             generation: self.folder_intent,
         };
         menu.selected = menu.rows().first().map(|row| row.id.clone());
+        self.cancel_quick_menu_open();
         self.quick_menu = Some(menu);
         self.pending_chords.clear();
         self.mode = UiMode::FolderQuickMenu;
@@ -91,9 +94,29 @@ impl App {
     }
 
     pub(super) fn close_quick_menu(&mut self) {
+        self.cancel_quick_menu_open();
+        self.cancel_dynamic_detail(false);
+        self.cancel_dynamic_command();
         self.quick_menu = None;
         self.pending_chords.clear();
         self.mode = UiMode::Normal;
+    }
+
+    /// Retire this menu's ordinary open without touching a shortcut or a
+    /// different menu invocation. Core retains the physical worker until exit.
+    fn cancel_quick_menu_open(&mut self) {
+        let generation = self.quick_menu.as_ref().map(|menu| menu.generation);
+        let intent = self
+            .folder_open
+            .as_ref()
+            .filter(|owner| generation.is_some() && owner.menu_generation == generation)
+            .map(|owner| owner.intent.clone());
+        if let Some(intent) = intent {
+            let _ = self
+                .shell
+                .with_workspace_mut(|ws, _| ws.cancel_folder_work(&intent));
+            self.folder_open = None;
+        }
     }
 
     pub(super) fn handle_quick_menu_key(&mut self, event: KeyEvent) -> FeedOutcome {
@@ -103,6 +126,12 @@ impl App {
         if event.code == KeyCode::Esc {
             self.close_quick_menu();
             return FeedOutcome::Ignored;
+        }
+        if event.code == KeyCode::F(7) && self.dynamic_missing.is_some() {
+            return self.prompt_dynamic_missing();
+        }
+        if self.is_field_show_target(event) {
+            return self.preview_quick_target(true);
         }
         let Some(menu) = self.quick_menu.as_mut() else {
             return FeedOutcome::Ignored;
@@ -175,7 +204,60 @@ impl App {
             }
             _ => {}
         }
+        if matches!(
+            event.code,
+            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End | KeyCode::Char(_)
+        ) {
+            return self.preview_quick_target(false);
+        }
         FeedOutcome::Ignored
+    }
+
+    fn preview_quick_target(&mut self, filesystem: bool) -> FeedOutcome {
+        self.cancel_quick_menu_open();
+        self.cancel_dynamic_command();
+        let Some(menu) = self.quick_menu.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        if let Some(old) = menu.detail.take() {
+            let _ = self
+                .shell
+                .with_workspace_mut(|ws, _| ws.cancel_folder_work(&old.intent));
+        }
+        let Some(row) = menu.selected_row().cloned() else {
+            return FeedOutcome::Ignored;
+        };
+        let Some(dynamic) = row.dynamic else {
+            return FeedOutcome::Ignored;
+        };
+        if dynamic.class == helm_api::DynamicTargetClass::FileSystem && !filesystem {
+            return FeedOutcome::Ignored;
+        }
+        let Some(id) = row.favorite_id else {
+            return FeedOutcome::Ignored;
+        };
+        self.folder_intent = self.folder_intent.saturating_add(1);
+        let args = helm_api::DynamicResolveArgs {
+            source: helm_api::DynamicResolveSource::Favorite { id, side: None },
+            context: menu.context.clone(),
+            intent: format!("tui-quick-detail-{}", self.folder_intent),
+            generation: self.folder_intent,
+            allow_filesystem: filesystem,
+            native_variables: helm_api::NativeVariablePolicy::Literal,
+            current_folder: None,
+        };
+        match self
+            .shell
+            .with_workspace_mut(|ws, _| ws.begin_dynamic_resolution(args).map_err(ApiError::from))
+        {
+            Ok(result) => {
+                menu.detail = Some(result);
+                FeedOutcome::Pending
+            }
+            Err(error) => self.record_outcome(FeedOutcome::Failed {
+                message: format_folder_error(&error),
+            }),
+        }
     }
 
     fn activate_quick_menu(&mut self, slot: Option<u8>, mode: FolderOpenMode) -> FeedOutcome {
@@ -194,6 +276,7 @@ impl App {
             menu.selected_row().and_then(|row| row.favorite_id.clone())
         };
         let row = menu.selected_row().cloned();
+        self.cancel_quick_menu_open();
         if slot.is_none() && row.is_none() {
             return match self.open_favorites_picker_at(context) {
                 Ok(()) => {
@@ -236,7 +319,7 @@ impl App {
     pub(super) fn run_folder_command(
         &mut self,
         id: &str,
-        args: serde_json::Value,
+        mut args: serde_json::Value,
         binding_chord: Option<String>,
     ) -> Result<FeedOutcome, ApiError> {
         self.poll_folder_open();
@@ -248,20 +331,69 @@ impl App {
                 action: Some("wait for the current folder request".into()),
             });
         }
-        let answer = self
-            .shell
-            .with_workspace_mut_keymap(|ws, registry, keymap| {
-                helm_core::handle_command_with_keymap(
-                    ws,
-                    registry,
-                    keymap,
-                    Command::Execute {
-                        binding_chord: binding_chord.clone(),
-                        id: id.into(),
-                        args,
-                    },
-                )
+        let binding_chord =
+            helm_core::normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?;
+        let favorite_id = args["id"]
+            .as_str()
+            .or_else(|| args["destination"]["favorite_id"].as_str())
+            .map(str::to_string);
+        let dynamic_group = id == "hotlist.open_group"
+            && args["group_id"].as_str().is_some_and(|group| {
+                self.shell.with_workspace(|ws, _, _| {
+                    ws.hotlist().entries().iter().any(|e| {
+                        e.group_id.as_deref() == Some(group)
+                            && e.place.targets().any(|p| {
+                                matches!(
+                                    p.target,
+                                    helm_api::FavoriteTarget::Template { .. }
+                                        | helm_api::FavoriteTarget::RemoteTemplate { .. }
+                                )
+                            })
+                    })
+                })
+            });
+        if dynamic_group
+            || favorite_id
+                .as_deref()
+                .and_then(|id| self.favorite_entry(id))
+                .is_some_and(|e| {
+                    e.dynamic.is_some()
+                        || e.pair
+                            .as_ref()
+                            .is_some_and(|p| p.left.dynamic.is_some() || p.right.dynamic.is_some())
+                })
+        {
+            self.folder_intent = self.folder_intent.saturating_add(1);
+            args["intent"] = serde_json::json!(format!("tui-command-{}", self.folder_intent));
+            args["generation"] = serde_json::json!(self.folder_intent);
+            if args.get("context").is_none() {
+                args["context"] = serde_json::json!(self.query_folder_context()?);
+            }
+            if let Some(detail) = self.quick_menu.as_ref().and_then(|m| m.detail.as_ref()).filter(|d| matches!(&d.source, helm_api::DynamicResolveSource::Favorite { id, side: None } if Some(id) == favorite_id.as_ref())) {
+                if let Some(helm_api::DynamicResolutionOutcome::Resolved { destination }) = &detail.outcome {
+                    args["expected"] = serde_json::json!(destination.target);
+                }
+            }
+            return Ok(self.start_dynamic_command_with_origin(id, args, binding_chord));
+        }
+        self.cancel_dynamic_command();
+        let prepared = self
+            .perform_place_activation(id, &args)
+            .map_err(|mut error| {
+                if let Some(chord) = &binding_chord {
+                    error.reason = format!("Shortcut `{chord}`: {}", error.reason);
+                }
+                error
             })?;
+        let answer = if let Some(answer) = prepared {
+            Ok(Some(answer))
+        } else {
+            self.shell.dispatch_command(Command::Execute {
+                binding_chord: binding_chord.clone(),
+                id: id.into(),
+                args,
+            })
+        }?;
         // A pair, group or Undo open finishes in one shared command: its
         // per-side outcome goes to the status line, and success closes the menu
         // like any finished favorite open.
@@ -331,6 +463,7 @@ impl App {
         if menu_generation.is_some()
             && self.quick_menu.as_ref().map(|menu| menu.generation) == menu_generation
         {
+            self.cancel_dynamic_detail(false);
             self.quick_menu = None;
             if matches!(self.mode, UiMode::FolderQuickMenu) {
                 self.mode = UiMode::Normal;
@@ -387,6 +520,7 @@ impl App {
             return;
         }
         let mut lines: Vec<(String, bool)> = Vec::new();
+        let mut detail_end = None;
         if let helm_api::FavoriteStoreState::Unavailable { diagnostic } = &menu.model.store {
             lines.push((format!("Favorites unavailable: {diagnostic}"), false));
         }
@@ -412,6 +546,22 @@ impl App {
                     ),
                     selected,
                 ));
+                if let Some(dynamic) = &row.dynamic {
+                    lines.push((format!("  Dynamic: {}", dynamic.template), selected));
+                    if selected {
+                        if let Some(detail) = &menu.detail {
+                            lines.extend(
+                                presentation::wrap(
+                                    &super::dynamic_targets::resolution_text(detail),
+                                    usize::from(anchor.width.min(72).saturating_sub(2)),
+                                )
+                                .into_iter()
+                                .map(|line| (line, false)),
+                            );
+                            detail_end = Some(lines.len());
+                        }
+                    }
+                }
             }
         }
         lines.push((
@@ -441,7 +591,10 @@ impl App {
             .iter()
             .position(|(_, selected)| *selected)
             .unwrap_or(0);
-        let offset = selected.saturating_sub(rows.saturating_sub(1));
+        let offset = detail_end
+            .unwrap_or(selected + 1)
+            .saturating_sub(rows)
+            .min(selected);
         for (index, (line, selected)) in lines.into_iter().skip(offset).take(rows).enumerate() {
             frame.render_widget(
                 Paragraph::new(presentation::clip(&line, usize::from(inner.width), "")).style(

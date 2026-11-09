@@ -194,6 +194,11 @@ impl Workspace {
             availability,
         };
         let path = match target {
+            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. } => {
+                return unavailable(Availability::Unsupported {
+                    reason: "Resolve this dynamic favorite before choosing a destination".into(),
+                });
+            }
             FavoriteTarget::UnresolvedLegacy { reason, .. } => {
                 return unavailable(Availability::NeedsRepair {
                     reason: reason.clone(),
@@ -324,6 +329,9 @@ impl Workspace {
         target: &FavoriteTarget,
     ) -> helm_api::FolderAvailability {
         match target {
+            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. } => {
+                helm_api::FolderAvailability::Ready
+            }
             FavoriteTarget::Local { .. } => helm_api::FolderAvailability::Ready,
             FavoriteTarget::UnresolvedLegacy { reason, .. } => {
                 helm_api::FolderAvailability::Repair {

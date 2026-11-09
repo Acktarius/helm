@@ -173,8 +173,11 @@ impl FavoriteWrite {
             FavoriteWriteAction::Undo { expected, previous } => {
                 let snapshot = self
                     .store
-                    .restore(&expected, &previous)
-                    .map_err(|error| FavoriteWriteFailure::new(error, false))?;
+                    .restore_transaction(&expected, &previous)
+                    .map_err(|failure| FavoriteWriteFailure {
+                        error: failure.error,
+                        store_invalid: failure.store_invalid,
+                    })?;
                 let result = FavoriteMutationResult {
                     revision: snapshot.revision(),
                     record_id: None,
@@ -419,7 +422,9 @@ impl Workspace {
     /// Cache-only checks that a target can be saved: a saved connection must
     /// be known, and a local path must not sit on a runtime-only route.
     fn check_add_target(&self, place: &helm_api::FavoritePlaceTarget) -> Result<()> {
-        if let helm_api::FavoriteTarget::SavedConnection { connection_id, .. } = &place.target {
+        if let helm_api::FavoriteTarget::SavedConnection { connection_id, .. }
+        | helm_api::FavoriteTarget::RemoteTemplate { connection_id, .. } = &place.target
+        {
             self.cached_saved_folder_connection(connection_id)?;
         }
         if matches!(&place.target, helm_api::FavoriteTarget::Local { .. }) {
@@ -531,7 +536,7 @@ impl Workspace {
                 return Err(CoreError::ContextScopeStale);
             }
         }
-        let record = match fields.record {
+        let mut record = match fields.record {
             Some(record) => record,
             None => {
                 let source = fields
@@ -552,9 +557,10 @@ impl Workspace {
                 FavoriteRecord::folder(String::new(), default_label(path), target)
             }
         };
+        canonicalize_record_input(&mut record, None, fields.native_variables)?;
         // Every side and preset is checked before the cache lookups below, so
         // the first problem is reported against its own field (`left`, `right`).
-        validate_place(&record.place)?;
+        validate_place(&record.place).map_err(|error| error.with_record_id(&record.id))?;
         match &record.place {
             helm_api::FavoritePlace::Folder(folder) => self.check_add_target(folder)?,
             // An unusable side rejects the whole pair and is named, like the
@@ -591,7 +597,24 @@ impl Workspace {
     }
 
     pub fn prepare_favorite_mutation(&self, args: FavoriteMutationArgs) -> Result<FavoriteWrite> {
-        let action = match args.mutation {
+        let mut mutation = args.mutation;
+        match &mut mutation {
+            FavoriteMutation::Add { record } => {
+                canonicalize_record_input(record, None, args.native_variables)?;
+            }
+            FavoriteMutation::Edit { record } => {
+                let previous = self.hotlist.get_id(&record.id);
+                canonicalize_record_input(record, previous, args.native_variables)?;
+            }
+            _ if args.native_variables != helm_api::NativeVariablePolicy::Convert => {
+                return Err(CoreError::InvalidArguments {
+                    id: "FavoriteMutation".into(),
+                    message: "Native-variable policy applies only to Add and Edit input".into(),
+                });
+            }
+            _ => {}
+        }
+        let action = match mutation {
             FavoriteMutation::Undo { token } => {
                 let undo = self
                     .favorite_state
@@ -905,6 +928,7 @@ impl Workspace {
             ),
         };
         helm_api::HotlistEntry {
+            dynamic: self.cached_dynamic_target_observation(target),
             alias_token: crate::alias_paths::alias_token_observation(record.alias.as_deref()),
             id: record.id.clone(),
             name: record.name.clone(),
@@ -930,12 +954,26 @@ impl Workspace {
         place: &helm_api::FavoritePlaceTarget,
     ) -> helm_api::FavoritePairSideRow {
         helm_api::FavoritePairSideRow {
+            dynamic: self.cached_dynamic_target_observation(&place.target),
             side,
             path: self.folder_target_display(&place.target).into(),
             target: place.target.clone(),
             view: place.view.clone(),
             availability: self.cached_folder_availability(&place.target),
         }
+    }
+
+    /// Observe validated syntax only; never parse or resolve during presentation.
+    pub(super) fn cached_dynamic_target_observation(
+        &self,
+        target: &helm_api::FavoriteTarget,
+    ) -> Option<helm_api::DynamicTargetObservation> {
+        self.hotlist
+            .parsed_template(target)
+            .map(|parsed| helm_api::DynamicTargetObservation {
+                template: parsed.canonical_text().to_owned(),
+                class: parsed.class(),
+            })
     }
 
     pub fn hotlist_go(&mut self, name: &str) -> Result<()> {
@@ -969,8 +1007,24 @@ impl Workspace {
         &self,
         args: HotlistGoArgs,
     ) -> Result<helm_api::ResolvedFolderDestination> {
+        self.validate_favorite_side(&args)?;
+        let id = self.favorite_for_go(&args)?.id.clone();
+        self.resolve_folder_destination(helm_api::FolderResolveArgs {
+            dynamic_resolution: None,
+            favorite_id: Some(id),
+            target: None,
+            path: None,
+            source: helm_api::FolderSearchSource::Favorites,
+            context: args.context,
+            side: args.side,
+        })
+    }
+
+    pub(super) fn validate_favorite_side(&self, args: &HotlistGoArgs) -> Result<()> {
         for (field, conflict) in [
             ("pair_mode", args.pair_mode.is_some()),
+            ("expected", args.expected.is_some()),
+            ("expected_pair", args.expected_pair.is_some()),
             ("swap", args.swap),
             ("mode", args.mode != helm_api::FolderOpenMode::Current),
         ] {
@@ -982,15 +1036,7 @@ impl Workspace {
                 .into());
             }
         }
-        let id = self.favorite_for_go(&args)?.id.clone();
-        self.resolve_folder_destination(helm_api::FolderResolveArgs {
-            favorite_id: Some(id),
-            target: None,
-            path: None,
-            source: helm_api::FolderSearchSource::Favorites,
-            context: args.context,
-            side: args.side,
-        })
+        Ok(())
     }
 
     /// The record `hotlist.go` names by stable ID or unambiguous name.
@@ -1041,7 +1087,11 @@ impl Workspace {
             )
             .into());
         }
-        for (field, present) in [("pair_mode", args.pair_mode.is_some()), ("swap", args.swap)] {
+        for (field, present) in [
+            ("pair_mode", args.pair_mode.is_some()),
+            ("swap", args.swap),
+            ("expected_pair", args.expected_pair.is_some()),
+        ] {
             if present {
                 return Err(invalid(field, "Only a pair favorite accepts this argument").into());
             }
@@ -1051,8 +1101,11 @@ impl Workspace {
             .context
             .unwrap_or_else(|| self.capture_folder_context(None));
         self.begin_folder_open(helm_api::FolderOpenArgs {
+            expected: args.expected,
+            generation: args.generation,
             alias_expectation: None,
             destination: helm_api::FolderResolveArgs {
+                dynamic_resolution: None,
                 favorite_id: Some(id),
                 target: None,
                 path: None,
@@ -1063,8 +1116,64 @@ impl Workspace {
             context,
             mode: args.mode,
             existing_tab: None,
-            intent: crate::connections::generate_record_id(&std::collections::HashSet::new()),
+            intent: args.intent.unwrap_or_else(|| {
+                crate::connections::generate_record_id(&std::collections::HashSet::new())
+            }),
         })
+    }
+}
+
+/// Only changed explicit target text is editor input. A hydrated canonical
+/// target remains inert through label, alias, group and preset-only edits.
+fn canonicalize_record_input(
+    record: &mut FavoriteRecord,
+    previous: Option<&FavoriteRecord>,
+    policy: helm_api::NativeVariablePolicy,
+) -> Result<()> {
+    use helm_api::FavoritePlace;
+    let canonicalize = |target: &mut helm_api::FavoriteTarget,
+                        previous: Option<&helm_api::FavoriteTarget>| {
+        if previous == Some(target) {
+            return Ok(());
+        }
+        let (template, scope) = match target {
+            helm_api::FavoriteTarget::Template { template } => {
+                (template, crate::TemplateScope::Local)
+            }
+            helm_api::FavoriteTarget::RemoteTemplate { template, .. } => {
+                (template, crate::TemplateScope::Remote)
+            }
+            _ => return Ok(()),
+        };
+        let parsed =
+            crate::dynamic_targets::canonicalize_dynamic_save_input(template, scope, policy)
+                .map_err(|error| {
+                    CoreError::from(
+                        FavoriteError::DynamicTarget {
+                            error: Box::new(error),
+                        }
+                        .with_record_id(&record.id),
+                    )
+                })?;
+        *template = parsed.canonical_text().to_owned();
+        Ok(())
+    };
+    match &mut record.place {
+        FavoritePlace::Folder(folder) => {
+            let previous = previous.and_then(|record| match &record.place {
+                FavoritePlace::Folder(folder) => Some(&folder.target),
+                _ => None,
+            });
+            canonicalize(&mut folder.target, previous)
+        }
+        FavoritePlace::Pair { left, right } => {
+            let previous = previous.and_then(|record| match &record.place {
+                FavoritePlace::Pair { left, right } => Some((left, right)),
+                _ => None,
+            });
+            canonicalize(&mut left.target, previous.map(|(left, _)| &left.target))?;
+            canonicalize(&mut right.target, previous.map(|(_, right)| &right.target))
+        }
     }
 }
 

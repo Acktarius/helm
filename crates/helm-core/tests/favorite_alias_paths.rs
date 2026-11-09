@@ -57,6 +57,7 @@ fn aliased(id: &str, alias: &str, target: FavoriteTarget) -> FavoriteRecord {
 }
 fn resolve(ws: &Workspace, text: &str) -> helm_core::Result<helm_api::ResolvedFolderDestination> {
     ws.resolve_folder_destination(FolderResolveArgs {
+        dynamic_resolution: None,
         path: Some(text.into()),
         favorite_id: None,
         target: None,
@@ -132,7 +133,10 @@ fn resolution_cached_thousand_aliases_both_pick_only_seams_and_remote() {
         assert!(!alias.bare);
         let transfer = ws
             .resolve_transfer_destination(helm_api::FolderDestinationArgs {
-                input: FolderDestinationInput::Path { text: text.clone() },
+                input: FolderDestinationInput::Path {
+                    dynamic_resolution: None,
+                    text: text.clone(),
+                },
                 context: None,
                 generation: 42,
             })
@@ -160,6 +164,7 @@ fn resolution_cached_thousand_aliases_both_pick_only_seams_and_remote() {
     let transfer = ws
         .resolve_transfer_destination(helm_api::FolderDestinationArgs {
             input: FolderDestinationInput::Path {
+                dynamic_resolution: None,
                 text: "@server/logs".into(),
             },
             context: None,
@@ -442,6 +447,7 @@ fn completion_local_child_retains_alias_text_typed_target_and_stale_generations(
     let (mut ws, _vfs, _temp, _) = fixture(vec![aliased("proj", "proj", local("/base"))]);
     let context = ws.capture_folder_context(None);
     let args = helm_api::FolderCompletionArgs {
+        dynamic_resolution: None,
         intent: "alias-child".into(),
         generation: 1,
         text: "@proj/s".into(),
@@ -579,6 +585,7 @@ fn completion_remote_child_returns_empty_without_provider_work() {
     let context = ws.capture_folder_context(None);
     let page = ws
         .begin_folder_completion(helm_api::FolderCompletionArgs {
+            dynamic_resolution: None,
             intent: "remote-no-children".into(),
             generation: 1,
             text: "@server/sub".into(),

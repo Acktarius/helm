@@ -211,6 +211,7 @@ fn add_folder(app: &mut App, name: &str, dir: &Path, group: Option<&str>) -> Str
 
 fn add_group(app: &mut App, name: &str) -> String {
     let args = helm_api::FavoriteMutationArgs {
+        native_variables: Default::default(),
         expected_revision: hotlist(app).revision,
         mutation: helm_api::FavoriteMutation::SaveGroup {
             group: helm_api::FavoriteGroup {
@@ -1384,6 +1385,7 @@ fn favorite_places_tui_feedback_names_come_from_the_ids_not_the_first_page() {
     let id = add_pair(&mut app, "Last", side(&camera, None), side(&library, None));
     let sides = pair_sides(&app, &id);
     let result = helm_api::PairOpenResult {
+        resolutions: None,
         id: id.clone(),
         mode: helm_api::PairOpenMode::NewTabs,
         swapped: false,
@@ -1656,6 +1658,7 @@ mod wording {
             (PaneSide::Left, PaneSide::Right)
         };
         PairOpenResult {
+            resolutions: None,
             id: "pair-1".into(),
             mode: PairOpenMode::NewTabs,
             swapped,
@@ -1768,10 +1771,12 @@ mod wording {
     fn favorite_places_tui_wording_counts_unopened_folders_and_names_skipped_pairs() {
         let entries = vec![
             GroupEntryOutcome {
+                resolution: None,
                 id: "a".into(),
                 outcome: PlaceOpenOutcome::Opened { tab: tab(1) },
             },
             GroupEntryOutcome {
+                resolution: None,
                 id: "b".into(),
                 outcome: PlaceOpenOutcome::Failed {
                     error: error("gone", None),
@@ -1818,10 +1823,12 @@ mod wording {
     fn favorite_places_tui_wording_counts_a_fully_reused_group_as_success() {
         let entries = vec![
             GroupEntryOutcome {
+                resolution: None,
                 id: "a".into(),
                 outcome: PlaceOpenOutcome::Reused { tab: tab(1) },
             },
             GroupEntryOutcome {
+                resolution: None,
                 id: "b".into(),
                 outcome: PlaceOpenOutcome::Reused { tab: tab(2) },
             },
@@ -1885,6 +1892,7 @@ mod wording {
     fn favorite_places_tui_wording_pair_side_invalid_names_every_failing_side() {
         let both = ApiError {
             kind: ApiErrorKind::PairSideInvalid {
+                dynamic_errors: Vec::new().into(),
                 sides: vec![PairSide::Left, PairSide::Right],
             },
             target: Some("pair-1".into()),

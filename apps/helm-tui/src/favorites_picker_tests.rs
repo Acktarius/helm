@@ -15,6 +15,9 @@ use std::str::FromStr;
 
 use super::{pane_snapshot, query_list_window, App, FeedOutcome, WindowRequest};
 
+#[path = "quick_menu_pending_tests.rs"]
+mod quick_menu_pending_tests;
+
 fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
     KeyEvent {
         code,
@@ -257,6 +260,7 @@ fn mutate_current_favorite(
             id: command.into(),
             binding_chord: None,
             args: serde_json::to_value(helm_api::FavoriteMutationArgs {
+                native_variables: Default::default(),
                 expected_revision,
                 mutation,
             })
@@ -957,8 +961,9 @@ fn quick_access_6_2_pending_folder_open_keeps_real_app_input_and_render_progress
         );
         if from_menu {
             assert!(render(&mut app, 80, 24).contains("Held favorite"));
-            app.handle_key(press(KeyCode::Esc, KeyModifiers::NONE));
         }
+        // Open Help directly: Escape now intentionally cancels a menu-owned
+        // pending open (R13), covered separately with a gated provider.
         app.route_resolved_command("ui.help_open".into(), serde_json::Value::Null);
         assert!(
             render(&mut app, 80, 24).starts_with("Help"),

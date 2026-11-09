@@ -167,6 +167,151 @@ Missing folders and stale captured tabs show a refusal and retain your query.
 **Escape**, Close or an outside click dismisses the picker; an outside click
 does not activate a file behind it.
 
+#### Dynamic favorites
+
+In **Manage favorites**, choose **Dynamic** as the target type to save a
+template such as `{documents}/Reports/{yyyy}/{mm}`. Helm works out its folder
+when you open it. **Folder** targets and **Add current folder** always save a
+literal path: braces, `%`, `$` and `@` in those paths keep their ordinary meaning.
+Either side of a pair can be dynamic, and a favorite's shortcuts use the same
+resolution as opening it from the picker.
+
+| Token | Meaning and placement |
+| --- | --- |
+| `{yyyy}` | Four-digit local year, such as `2040` |
+| `{mm}`, `{dd}` | Zero-padded month `01`–`12` and day `01`–`31` |
+| `{yyyy-mm}`, `{yyyy-mm-dd}` | Local year-month or full date, with hyphens |
+| `{home}` | Profile/home folder; whole first segment |
+| `{desktop}`, `{documents}`, `{downloads}` | Configured user folder; whole first segment |
+| `{env:NAME}` | Environment variable; may also appear within a segment |
+| `{repo}` | Nearest repository containing the invoking folder; whole first segment |
+| `{newest:PATTERN}` | Newest matching child folder; whole last segment |
+
+Names are lowercase and case-sensitive: `{YYYY}` is an error and suggests
+`{yyyy}`. Use at most one base token (`home`, `desktop`, `documents`, `downloads`
+or `repo`) and one newest token. Date and environment tokens can occur inside
+other segments. A local template starts with a base token, an environment token,
+or an absolute path for that platform; relative templates and `.`/`..` segments
+are invalid. Prefer `/` separators; Windows also accepts `\`. Use `{{` and `}}`
+for literal braces: `{home}/{{archive}}/{yyyy}` names `{archive}` under home,
+then the year folder. Templates do not expand `@alias`; alias paths can refer
+to a dynamic favorite and append their own literal sub-path.
+
+**Date and user folders.** All date tokens in one resolution use one snapshot
+of the local date and time zone on the machine running Helm's core, including
+for remote favorites. Crossing midnight cannot mix dates. An unavailable local
+date is an error, with no UTC fallback.
+
+| Platform | User-folder lookup |
+| --- | --- |
+| Windows | Shell known folders, including redirected Profile, Desktop, Documents and Downloads; lookup does not check existence |
+| Linux | Absolute `$HOME`; Desktop/Documents/Downloads use `$XDG_CONFIG_HOME/user-dirs.dirs` (default `$HOME/.config/user-dirs.dirs`), with the corresponding home subfolder as fallback |
+| macOS | Absolute `$HOME` and its fixed `Desktop`, `Documents` and `Downloads` subfolders |
+
+Linux reads at most 64 KiB of user-directory configuration and accepts quoted
+absolute paths or `$HOME` prefixes; missing, malformed or oversized configuration
+falls back to the home subfolder. No shell runs. Lookup never lists, verifies or
+creates the target folders. An unavailable home/known folder is an error; a
+Windows redirected UNC folder that the local path parser cannot represent is
+reported as an unsupported resolved path.
+
+**Environment input.** Stored templates use `{env:NAME}` on every platform.
+In explicit Dynamic editor/CLI input, Windows `%NAME%` and POSIX `$NAME` or
+`${NAME}` convert to that form by default. Review the canonical target before
+Save; choose **Keep native forms literal** to keep `%NAME%` or `$NAME` as text.
+Brace escaping still applies: a literal `${NAME}` is written `${{NAME}}`.
+Loaded canonical templates are never converted again. Windows variable names
+follow native case-insensitive rules; POSIX names are case-sensitive. Undefined
+variables warn but do not block saving valid syntax; opening fails if a variable
+is undefined or empty. Values retain native OS characters. There is no shell,
+command execution or recursive variable expansion.
+
+**Preview and opening.** Dynamic rows show a **Dynamic** marker and their
+canonical template. Opening/searching/filtering/paging the picker and its initial
+automatic highlight do no resolution. An explicit selection previews date,
+environment and known-folder templates without listing or probing target folders
+(platform configuration lookup is allowed). For `{newest:…}` or `{repo}`, use
+**Show target** (default **F9** inside the picker) or explicitly open the favorite.
+The effective key appears in Keyboard Help and follows rebinding/unbinding;
+there is no new global shortcut. Pair previews identify the saved left/right side.
+The editor also offers Show target for these templates. In the terminal manager,
+**Ctrl+T** switches Folder/Dynamic, **Ctrl+P** edits the target and **Ctrl+L**
+switches Convert/Literal while editing it. **Copy template** becomes
+**Copy path** when a resolved path is displayed.
+
+If fresh resolution differs from the displayed destination, Helm shows the new
+target and keeps the picker open; review it and activate again. Errors preserve
+the query, selection and panes. Moving selection, closing or cancelling pending
+work retires that request, so a late reply cannot open a folder or replace newer
+detail. Slow/stalled work remains cancellable; elapsed time alone does not fail
+it. Successful navigation records the concrete folder in recents and keeps the
+favorite dynamic. Destination and Find fields receive concrete paths; file-system
+aliases need explicit Show target before their guarded commit.
+
+**Newest and repository rules.** `{newest:release-*}` lists its parent once,
+without recursion or a metadata request for each child. Only folders whose whole
+names match the quick filter's case-insensitive `*`/`?` rules qualify. Dot-prefixed
+and provider-hidden entries are skipped unless the pattern starts with `.`.
+Latest modification time wins; ties use the greatest name in Unicode code-point
+order (non-Unicode names retain native ordering). Missing modification times are
+skipped and counted. More than 100,000
+parent entries refuses the request; no matching folder reports no-match.
+`{repo}` checks the captured invoking folder and its logical parents for an exact
+`.git` file or folder, stopping at the first match, provider root or 64 probes.
+It never reads `.git`, canonicalizes paths or runs Git. Both tokens are local-only;
+repo refuses saved remote, archive and virtual routes, and needs a current folder.
+Provider permission/I/O errors remain errors rather than becoming no-match.
+
+**Limits and errors.** A template allows 4,096 UTF-8 bytes and 32 tokens, within
+the existing 64 KiB per-target limit. Environment names allow 1–128 UTF-8 bytes,
+excluding `=`, braces, separators and controls; newest patterns allow 1–255 UTF-8
+bytes, excluding braces and separators. Environment values allow 32,767 native
+bytes and resolved paths 32,768 native bytes (Unix bytes or Windows UTF-16 storage
+bytes). Results must be absolute and reject substituted `.`/`..`, unsupported
+forms and invalid components. Nothing is truncated. Syntax errors identify a
+UTF-8 byte offset, with a record ID for invalid stored templates; the editor marks
+the entered text. Repair an invalid store and reload: the last valid collection
+stays visible, but writes remain disabled until reload succeeds.
+
+**Missing folders.** Resolution creates nothing. A missing target reports its
+full destination, nearest existing ancestor (within eight upward probes), ordered
+missing segments and whether creation is allowed. **Create folder…** is offered
+only for at most eight missing literal/date segments of a local template. Missing
+known-folder/environment/repository bases, environment-supplied suffixes,
+newest results and remote targets cannot be created this way. The New folder
+prompt shows the complete plan; Cancel creates nothing. Confirmation belongs to
+that captured favorite, destination and pane, and cannot be carried by a shortcut.
+Helm creates one segment at a time as ordinary New folder jobs, starting each
+after the previous succeeds. It opens the captured destination only after all
+succeed and the capture is still current. Failure, cancellation or a stale pane
+stops the chain and reports created segments; it does not silently roll them back.
+Queue/Undo follow the provider's ordinary support. Native Windows LocalProvider
+currently reports **UndoUnavailable** for these jobs; successful creation does
+not promise Undo on that provider.
+
+**Saved remote targets.** Choose a saved connection and a Dynamic target relative
+to its configured root/share, for example `var/log/{yyyy-mm-dd}`. Only date tokens,
+literals and escaped braces are supported; home, environment, repo and newest
+tokens are rejected. Canonical text uses `/`, without a leading/trailing slash,
+empty interior component, backslash, `.`/`..`, URI, drive or UNC prefix; empty text
+means the connection root. Explicit editor/CLI input strips one leading `/` and
+shows the result; loaded canonical data rejects it. Remote date preview/pick does
+not connect. Opening uses the normal saved-connection and recovery flow. Remote
+newest and missing-folder creation are unavailable.
+
+**Storage and rollback.** Any dynamic target, including a pair side, requires
+favorites schema **v4**. Removing the last one publishes the lowest version the
+remaining content needs: v3 for pairs/presets, otherwise v2. Before raising an
+existing vN file, Helm preserves `hotlist.toml.vN.bak`; an existing regular backup
+is kept, and backup failure aborts the save. A new store needs no backup. Resolved
+paths, preview facts and environment values are never saved. Older readers refuse
+unsupported versions without rewriting or substituting an empty store. To return
+to an older build, remove unsupported content in the current build first, or close
+Helm, preserve the current file separately and restore a supported backup (losing
+later edits). Changing just the version number is invalid. See the checked
+[store example](../crates/helm-core/hotlist.toml.example) and
+[CLI loop](running-helm.md#dynamic-favorite-cli-loop).
+
 #### Alias paths
 
 Give a single-folder favorite a personal **Alias** in Manage favorites, then type
@@ -447,11 +592,12 @@ remembers only the most recent activation, and only until Helm closes.
 The desktop picker and **Manage favorites** show pairs, groups and presets.
 In the terminal, the same actions use plain keys inside the picker and manager;
 see the [key table](running-helm.md#favorite-places-pairs-presets-group-tabs-and-undo-open).
-Helm stores a favorites file as version 2 unless it holds a pair or a preset;
-only then does it write version 3, and it keeps a one-time copy of the earlier
+Without dynamic targets, Helm stores a favorites file as version 2 unless it
+holds a pair or a preset; then it writes version 3 and keeps a copy of the earlier
 file as `hotlist.toml.v2.bak`. An older Helm cannot read version 3. To go back,
 remove every pair and preset first, or restore that backup and lose later
 edits; see [Favorites storage](favorites-store.md#pairs-and-view-presets-version-3).
+[Dynamic favorites](#dynamic-favorites) require version 4 and its rollback rules.
 
 ### Shortcut bar (desktop)
 

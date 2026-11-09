@@ -241,6 +241,20 @@ fn handle_command_api(
     } else {
         None
     };
+    if !workspace.has_prepared_picks() {
+        if let Some(prepared) = workspace
+            .prepare_pick_command(&cmd)
+            .map_err(ApiError::from)?
+        {
+            let outcome = prepared.perform();
+            return workspace
+                .finish_pick(Some(outcome), |ws| {
+                    handle_command_core(ws, registry, keymap, cmd)
+                })
+                .map_err(ApiError::from)?
+                .map_err(ApiError::from);
+        }
+    }
     let favorite = matches!(&cmd, Command::Execute { id, .. } if id == "hotlist.go");
     handle_command_core(workspace, registry, keymap, cmd).map_err(|error| {
         let needs_keymap =
@@ -334,6 +348,17 @@ fn handle_command_core(
             Ok(None)
         }
         Command::Execute { id, args, .. } => {
+            if id == "hotlist.create_missing_folder" {
+                registry.validate_args(&id, &args)?;
+                let args =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id,
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .create_missing_folder(args)
+                    .map(|r| Some(QueryResult::MissingFolderCreation(Box::new(r))));
+            }
             if id == "hotlist.quick_menu" {
                 registry.validate_args(&id, &args)?;
                 let keymap = keymap.ok_or_else(|| CoreError::CommandNotWired(id.clone()))?;
@@ -945,6 +970,22 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     match q {
+        Query::GroupOpenStatus { intent, generation } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .group_open_status(&intent, generation)
+            .map(|r| QueryResult::GroupOpenStatus(Box::new(r))),
+        Query::ResolveFavoriteTarget { query } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .begin_dynamic_resolution(query)
+            .map(QueryResult::FavoriteTargetResolution),
+        Query::MissingFolderCreation { intent } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .missing_folder_creation_status(&intent)
+            .map(|r| QueryResult::MissingFolderCreation(Box::new(r))),
+        Query::FavoriteTargetResolution { intent, generation } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .dynamic_resolution_status(&intent, generation)
+            .map(QueryResult::FavoriteTargetResolution),
         Query::BindingPreview {
             chord,
             command,
@@ -1010,7 +1051,7 @@ fn handle_query_core(
                 alias_expectation.as_ref(),
             )?;
             Ok(QueryResult::TransferValidation(
-                workspace.finish_transfer_validation(prepared.perform()),
+                workspace.finish_transfer_validation_checked(prepared.perform())?,
             ))
         }
         Query::ReleaseTransfer { capture } => {
@@ -1286,6 +1327,11 @@ fn handle_query_core(
             if let Some(workspace) = workspace {
                 let reason = workspace.suggestion_command_unavailable_reason();
                 for command in &mut commands {
+                    if command.id == "hotlist.create_missing_folder" {
+                        command.unavailable_reason = workspace
+                            .missing_folder_creation_unavailable_reason()
+                            .map(str::to_owned);
+                    }
                     if command.id == "folders.forget_suggestion"
                         || command.id == "folders.clear_suggestions"
                     {

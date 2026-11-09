@@ -11,19 +11,16 @@ impl App {
         id: &str,
         args: serde_json::Value,
     ) -> Result<Option<QueryResult>, ApiError> {
-        self.shell
-            .with_workspace_mut_keymap(|ws, registry, keymap| {
-                helm_core::handle_command_with_keymap(
-                    ws,
-                    registry,
-                    keymap,
-                    Command::Execute {
-                        binding_chord: None,
-                        id: id.into(),
-                        args,
-                    },
-                )
-            })
+        self.cancel_dynamic_command();
+        self.cancel_dynamic_detail(true);
+        if let Some(result) = self.perform_place_activation(id, &args)? {
+            return Ok(Some(result));
+        }
+        self.shell.dispatch_command(Command::Execute {
+            binding_chord: None,
+            id: id.into(),
+            args,
+        })
     }
 
     /// One record by its ID, however many records precede it in the store.
@@ -85,7 +82,7 @@ impl App {
         places::describe_group(summary, &name_of, &group)
     }
 
-    fn group_open_feedback(&self, result: &GroupOpenResult) -> PlaceFeedback {
+    pub(super) fn group_open_feedback(&self, result: &GroupOpenResult) -> PlaceFeedback {
         self.group_feedback(
             &GroupSummary {
                 entries: &result.entries,
@@ -100,7 +97,7 @@ impl App {
     }
 
     /// Where to find Undo open, from the effective scoped binding.
-    fn undo_hint(&self) -> String {
+    pub(super) fn undo_hint(&self) -> String {
         places::undo_open_hint(
             self.picker_bindings()
                 .and_then(|bindings| bindings.undo_open)
@@ -175,9 +172,46 @@ impl App {
             pair.left.path.as_str().to_string(),
             pair.right.path.as_str().to_string(),
         ];
-        let args = serde_json::json!({
+        let mut args = serde_json::json!({
             "id": pair.id, "context": context, "pair_mode": mode, "swap": swap,
         });
+        if pair.left.dynamic.is_some() || pair.right.dynamic.is_some() {
+            let expected = self.favorites.as_ref().and_then(|picker| {
+                let side_target = |side, row: &helm_api::FavoritePairSideRow| {
+                    if row.dynamic.is_none() {
+                        return Some(row.target.clone());
+                    }
+                    picker
+                        .resolutions
+                        .iter()
+                        .find_map(|r| match (&r.source, &r.outcome) {
+                            (
+                                helm_api::DynamicResolveSource::Favorite { id, side: Some(s) },
+                                Some(helm_api::DynamicResolutionOutcome::Resolved { destination }),
+                            ) if id == &pair.id && *s == side => Some(destination.target.clone()),
+                            _ => None,
+                        })
+                };
+                Some(helm_api::DynamicPairExpectation {
+                    left: side_target(helm_api::PairSide::Left, &pair.left)?,
+                    right: side_target(helm_api::PairSide::Right, &pair.right)?,
+                })
+            });
+            let displayed = self.favorites.as_ref().is_some_and(|picker| picker.resolutions.iter().any(|r| matches!(&r.source, helm_api::DynamicResolveSource::Favorite { id, side: Some(_) } if id == &pair.id) && matches!(r.outcome, Some(helm_api::DynamicResolutionOutcome::Resolved { .. }))));
+            if displayed && expected.is_none() {
+                let message = "Show both targets before opening this pair.".to_string();
+                if let Some(picker) = self.favorites.as_mut() {
+                    picker.set_feedback(Some(PlaceFeedback::notice(&message)));
+                }
+                self.last_error = None;
+                return FeedOutcome::Failed { message };
+            }
+            args["expected_pair"] = serde_json::json!(expected);
+            self.folder_intent = self.folder_intent.saturating_add(1);
+            args["intent"] = serde_json::json!(format!("tui-pair-{}", self.folder_intent));
+            args["generation"] = serde_json::json!(self.folder_intent);
+            return self.start_dynamic_command("hotlist.go", args);
+        }
         match self.place_answer("hotlist.go", args) {
             Ok(Some(QueryResult::PairOpen(result))) => {
                 let feedback = places::describe_pair(&result, &pair.name, [&paths[0], &paths[1]]);
@@ -230,9 +264,25 @@ impl App {
         else {
             return FeedOutcome::Ignored;
         };
+        self.folder_intent = self.folder_intent.saturating_add(1);
         let args = serde_json::json!({
             "group_id": group_id, "context": context, "accept_truncation": accept,
+            "intent": format!("tui-group-{}", self.folder_intent), "generation": self.folder_intent,
         });
+        if self.shell.with_workspace(|ws, _, _| {
+            ws.hotlist().entries().iter().any(|entry| {
+                entry.group_id.as_deref() == Some(group_id)
+                    && entry.folder_target().is_some_and(|target| {
+                        matches!(
+                            target,
+                            helm_api::FavoriteTarget::Template { .. }
+                                | helm_api::FavoriteTarget::RemoteTemplate { .. }
+                        )
+                    })
+            })
+        }) {
+            return self.start_dynamic_command("hotlist.open_group", args);
+        }
         match self.place_answer("hotlist.open_group", args) {
             Ok(Some(QueryResult::GroupOpen(result))) => {
                 let feedback = self.group_open_feedback(&result);

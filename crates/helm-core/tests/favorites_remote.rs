@@ -64,8 +64,11 @@ fn saved(server: &FixtureServer) -> SavedConnection {
 }
 fn remote_args(ws: &Workspace, id: &str, mode: FolderOpenMode) -> FolderOpenArgs {
     FolderOpenArgs {
+        expected: None,
+        generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            dynamic_resolution: None,
             target: Some(FavoriteTarget::SavedConnection {
                 connection_id: id.into(),
                 relative_path: "deep".into(),
@@ -127,6 +130,7 @@ fn assert_remote_copy_path_roundtrip(connection: SavedConnection, relative_path:
     let calls = vfs.fault_reports();
     let attempts = ws.connection_attempts().retained_count();
     let args = |target, path| FolderResolveArgs {
+        dynamic_resolution: None,
         target,
         path,
         favorite_id: None,
@@ -264,6 +268,7 @@ fn remote_pick_search_and_rename_use_cached_ids_without_provider_or_connection_w
     );
     let parsed = ws
         .resolve_folder_destination(FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: None,
             target: None,
             path: Some(address),
@@ -383,12 +388,12 @@ fn shared_save_connection_then_failed_favorite_retains_the_draft_and_retry_uses_
     let directory = tempfile::tempdir().expect("stores");
     let connections = ConnectionStore::at(directory.path().join("connections.toml"));
     let blocked = directory.path().join("blocked");
-    std::fs::write(&blocked, b"regular file").expect("blocked parent");
     let favorites = FavoriteStore::at(blocked.join("hotlist.toml"));
     let (mut ws, _) = local();
     ws.set_connection_store(connections.clone());
     ws.attach_hotlist_store(favorites.clone())
         .expect("missing store reads as empty without touching its parent");
+    std::fs::write(&blocked, b"regular file").expect("blocked parent");
     let location = ws
         .connect_sftp(helm_vfs::SftpConnectOptions {
             host: server.addr().ip().to_string(),

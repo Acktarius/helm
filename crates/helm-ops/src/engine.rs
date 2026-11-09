@@ -3340,11 +3340,12 @@ impl Engine {
         self.submit_inner(spec, false)
     }
 
-    /// Accept explicit copy/move/delete/trash intent without probing storage.
+    /// Accept explicit copy/move/delete/trash or mkdir intent without probing storage.
     /// Planning uses the same bounded worker admission as execution; failures
     /// become job state.
     pub fn submit_deferred(&self, spec: JobSpec) -> Result<JobId> {
         if !spec.request.has_exact_target()
+            && !matches!(&spec.request, JobRequest::Mkdir { .. })
             && !matches!(
                 &spec.request,
                 JobRequest::Copy { sources, .. }
@@ -3355,8 +3356,9 @@ impl Engine {
             )
         {
             return Err(OpsError::InvalidRequest {
-                message: "deferred submission requires a nonempty copy, move, delete or trash"
-                    .into(),
+                message:
+                    "deferred submission requires mkdir or a nonempty copy, move, delete or trash"
+                        .into(),
             });
         }
         self.submit_inner(spec, true)

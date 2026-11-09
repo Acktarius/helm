@@ -228,6 +228,8 @@ pub(crate) struct FolderActivation {
 
 #[derive(Debug, Clone)]
 pub(crate) struct FavoritesPicker {
+    pub(crate) resolutions: Vec<helm_api::DynamicTargetResolution>,
+    pub(crate) dynamic_side: helm_api::PairSide,
     pub(crate) open_mode: FolderOpenMode,
     pub(crate) pending_chords: Vec<String>,
     query: String,
@@ -263,6 +265,8 @@ pub(crate) struct FavoritesPicker {
 impl FavoritesPicker {
     pub(crate) fn new(context: FolderOpenContext, requested_len: u32) -> Self {
         Self {
+            resolutions: Vec::new(),
+            dynamic_side: helm_api::PairSide::Left,
             open_mode: FolderOpenMode::Current,
             pending_chords: Vec::new(),
             query: String::new(),
@@ -328,9 +332,23 @@ impl FavoritesPicker {
                 generation: 0,
             });
         }
+        if let Some(destination) = self.resolutions.iter().find_map(|r| match &r.outcome {
+            Some(helm_api::DynamicResolutionOutcome::Resolved { destination }) => Some(destination),
+            _ => None,
+        }) {
+            return Some(helm_api::FolderDestinationArgs {
+                input: helm_api::FolderDestinationInput::Target {
+                    target: destination.target.clone(),
+                    source: self.source,
+                },
+                context: Some(self.context.clone()),
+                generation: 0,
+            });
+        }
         if matches!(self.selected, Some(Selected::Path)) {
             return Some(helm_api::FolderDestinationArgs {
                 input: helm_api::FolderDestinationInput::Path {
+                    dynamic_resolution: None,
                     text: self.query.clone(),
                 },
                 context: Some(self.context.clone()),
@@ -562,6 +580,29 @@ impl FavoritesPicker {
             },
             _ => None,
         }
+    }
+
+    pub(crate) fn unresolved_dynamic_alias(&self) -> Option<(String, String)> {
+        let helm_api::FolderEntryObservation::Alias { outcome, .. } =
+            self.window.as_ref()?.entry.as_ref()?
+        else {
+            return None;
+        };
+        let helm_api::AliasPathOutcome::Error {
+            error:
+                helm_api::AliasPathError::DynamicTarget {
+                    text, favorite_id, ..
+                },
+        } = &**outcome
+        else {
+            return None;
+        };
+        Some((text.clone(), favorite_id.clone()))
+    }
+    pub(crate) fn dynamic_alias_entry(&self) -> Option<(String, String)> {
+        self.displayed_alias()
+            .map(|a| (a.text.clone(), a.favorite_id.clone()))
+            .or_else(|| self.unresolved_dynamic_alias())
     }
 
     fn selected_destination(&self) -> Option<&helm_api::ResolvedFolderDestination> {
@@ -905,7 +946,7 @@ impl FavoritesPicker {
         }
     }
 
-    fn selected_row(&self) -> Option<&FolderSearchRow> {
+    pub(crate) fn selected_row(&self) -> Option<&FolderSearchRow> {
         let window = self.window.as_ref()?;
         match &self.selected {
             Some(
@@ -922,6 +963,9 @@ impl FavoritesPicker {
 
     pub(crate) fn to_resolve(&self, activation: &FolderActivation) -> FolderResolveArgs {
         FolderResolveArgs {
+            dynamic_resolution: self
+                .displayed_alias()
+                .and_then(|a| a.dynamic_resolution.clone()),
             favorite_id: activation.favorite_id.clone(),
             target: activation.target.clone(),
             path: activation.path.clone(),
@@ -1159,7 +1203,7 @@ impl FavoritesPicker {
             } else {
                 String::new()
             };
-            blocks.push(Block::single(
+            let mut block = Block::single(
                 selected,
                 styled(
                     format!(
@@ -1178,7 +1222,31 @@ impl FavoritesPicker {
                         LineKind::Plain
                     },
                 ),
-            ));
+            );
+            if let Some(dynamic) = &row.dynamic {
+                block.detail.extend(detail_lines(
+                    &format!("Dynamic: {}", dynamic.template),
+                    cells,
+                    LineKind::Plain,
+                ));
+                if selected {
+                    if let Some(binding) = self.bindings().and_then(|b| b.show_target.as_deref()) {
+                        block.detail.extend(detail_lines(
+                            &format!("{binding} Show target"),
+                            cells,
+                            LineKind::Muted,
+                        ));
+                    }
+                    for result in &self.resolutions {
+                        block.detail.extend(detail_lines(
+                            &crate::app::dynamic_targets::resolution_text(result),
+                            cells,
+                            LineKind::Plain,
+                        ));
+                    }
+                }
+            }
+            blocks.push(block);
         }
         for pair in &window.pairs {
             let selected = self.selected == Some(Selected::Pair(pair.id.clone()));
@@ -1209,6 +1277,29 @@ impl FavoritesPicker {
                     cells,
                     LineKind::Plain,
                 ));
+                for (label, side) in [("Left", &pair.left), ("Right", &pair.right)] {
+                    if let Some(dynamic) = &side.dynamic {
+                        block.detail.extend(detail_lines(
+                            &format!("{label} Dynamic: {}", dynamic.template),
+                            cells,
+                            LineKind::Plain,
+                        ));
+                    }
+                }
+                for result in &self.resolutions {
+                    block.detail.extend(detail_lines(
+                        &crate::app::dynamic_targets::resolution_text(result),
+                        cells,
+                        LineKind::Plain,
+                    ));
+                }
+                if let Some(binding) = self.bindings().and_then(|b| b.show_target.as_deref()) {
+                    block.detail.extend(detail_lines(
+                        &format!("Left/Right select side · {binding} Show target"),
+                        cells,
+                        LineKind::Muted,
+                    ));
+                }
             }
             blocks.push(block);
         }
@@ -1389,6 +1480,7 @@ pub(crate) fn alias_expectation(
     alias: &helm_api::ResolvedAliasPath,
 ) -> helm_api::AliasPathExpectation {
     helm_api::AliasPathExpectation {
+        dynamic_resolution: alias.dynamic_resolution.clone(),
         text: alias.text.clone(),
         store_revision: alias.store_revision.clone(),
         target: alias.target.clone(),
@@ -1413,6 +1505,9 @@ pub(crate) fn alias_summary(alias: &helm_api::ResolvedAliasPath) -> String {
 
 pub(crate) fn alias_error(error: &helm_api::AliasPathError) -> String {
     match error {
+        helm_api::AliasPathError::DynamicTarget { error, .. } => {
+            crate::app::dynamic_targets::error_text(error)
+        }
         helm_api::AliasPathError::UnknownAlias {
             entered_name,
             suggestions,
@@ -1484,6 +1579,14 @@ pub(crate) fn availability_label(availability: &FolderAvailability) -> String {
 
 #[derive(Debug, Clone)]
 pub(crate) struct FavoritesManager {
+    pub(crate) target_input: Option<String>,
+    pub(crate) native_variables: helm_api::NativeVariablePolicy,
+    pub(crate) target_edited: bool,
+    pub(crate) show_target_binding: Option<String>,
+    pub(crate) target_retry: Option<helm_api::DynamicResolveArgs>,
+    pub(crate) target_preview: Option<helm_api::DynamicTargetResolution>,
+    pub(crate) target_dynamic: bool,
+    pub(crate) literal_preview: Option<FavoriteTarget>,
     revision: String,
     entries: Vec<HotlistEntry>,
     groups: Vec<FavoriteGroup>,
@@ -1542,6 +1645,14 @@ const SORT_CYCLE: [Option<FavoriteViewSort>; 9] = {
 impl FavoritesManager {
     pub(crate) fn new() -> Self {
         Self {
+            target_input: None,
+            native_variables: helm_api::NativeVariablePolicy::Convert,
+            target_edited: false,
+            show_target_binding: None,
+            target_retry: None,
+            target_preview: None,
+            target_dynamic: false,
+            literal_preview: None,
             revision: String::new(),
             entries: Vec::new(),
             groups: Vec::new(),
@@ -1583,6 +1694,84 @@ impl FavoritesManager {
         &self.revision
     }
 
+    pub(crate) fn begin_target(&mut self, toggle: bool) {
+        self.target_retry = None;
+        let Some(side) = self.draft_sides.get(self.focus) else {
+            return;
+        };
+        let dynamic = matches!(
+            side.target,
+            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. }
+        );
+        self.target_dynamic = if toggle { !dynamic } else { dynamic };
+        self.target_input = Some(match &side.target {
+            FavoriteTarget::Template { template }
+            | FavoriteTarget::RemoteTemplate { template, .. } => template.clone(),
+            FavoriteTarget::SavedConnection { relative_path, .. } => relative_path.clone(),
+            _ => side.path.clone(),
+        });
+        self.target_preview = None;
+        self.literal_preview = None;
+        self.native_variables = helm_api::NativeVariablePolicy::Convert;
+        self.target_edited = toggle;
+    }
+    pub(crate) fn focused_target(&self) -> Option<FavoriteTarget> {
+        self.draft_sides.get(self.focus).map(|s| s.target.clone())
+    }
+
+    pub(crate) fn draft_target(&self) -> Option<FavoriteTarget> {
+        let input = self.target_input.as_ref()?;
+        let side = self.draft_sides.get(self.focus)?;
+        Some(match &side.target {
+            FavoriteTarget::RemoteTemplate { connection_id, .. }
+            | FavoriteTarget::SavedConnection { connection_id, .. } => {
+                if self.target_dynamic {
+                    FavoriteTarget::RemoteTemplate {
+                        connection_id: connection_id.clone(),
+                        template: input.clone(),
+                    }
+                } else {
+                    FavoriteTarget::SavedConnection {
+                        connection_id: connection_id.clone(),
+                        relative_path: input.clone(),
+                    }
+                }
+            }
+            _ => FavoriteTarget::Template {
+                template: input.clone(),
+            },
+        })
+    }
+    pub(crate) fn keep_target(&mut self) -> bool {
+        let target = if self.target_dynamic {
+            self.target_preview
+                .as_ref()
+                .filter(|p| p.status == helm_api::DynamicResolutionStatus::Complete)
+                .and_then(|p| p.canonical_target.clone())
+        } else {
+            self.literal_preview.clone()
+        };
+        let Some(target) = target else { return false };
+        let Some(side) = self.draft_sides.get_mut(self.focus) else {
+            return false;
+        };
+        side.path = match &target {
+            FavoriteTarget::Template { template }
+            | FavoriteTarget::RemoteTemplate { template, .. } => template.clone(),
+            _ => self.target_input.clone().unwrap_or_default(),
+        };
+        side.target = target;
+        self.target_input = None;
+        self.dirty = true;
+        true
+    }
+    pub(crate) fn cancel_target(&mut self) {
+        self.target_retry = None;
+        self.target_input = None;
+        self.target_preview = None;
+        self.literal_preview = None;
+    }
+
     pub(crate) fn selected_id(&self) -> Option<&str> {
         self.selected.as_deref()
     }
@@ -1615,6 +1804,9 @@ impl FavoritesManager {
     }
 
     pub(crate) fn selected_record(&self) -> Option<FavoriteRecord> {
+        if self.target_input.is_some() {
+            return None;
+        }
         let entry = self.selected_entry()?;
         // The draft holds the observed place with the edits made to it: a pair
         // keeps both sides, every target keeps its preset unless it was edited.
@@ -1682,6 +1874,9 @@ impl FavoritesManager {
 
     pub(crate) fn fail(&mut self, message: String) {
         self.error = Some(message);
+    }
+    pub(crate) fn clear_error(&mut self) {
+        self.error = None;
     }
 
     pub(crate) fn begin_filter(&mut self) {
@@ -1784,6 +1979,8 @@ impl FavoritesManager {
     }
 
     fn reset_draft(&mut self) {
+        self.target_input = None;
+        self.target_preview = None;
         self.draft_name = self
             .selected_entry()
             .map(|entry| entry.name.clone())
@@ -1929,6 +2126,15 @@ impl FavoritesManager {
     }
 
     fn hints(&self, paging: bool) -> Vec<String> {
+        if self.target_input.is_some() {
+            let mut hints = vec![
+                "Enter Keep canonical target · Esc Cancel target · Ctrl+L Convert/Literal".into(),
+            ];
+            if let Some(binding) = &self.show_target_binding {
+                hints.push(format!("{binding} Show target"));
+            }
+            return hints;
+        }
         if self.view_filter_input.is_some() {
             return vec!["Enter Keep filter".into(), "Esc Cancel filter".into()];
         }
@@ -1952,6 +2158,7 @@ impl FavoritesManager {
             hints.push("F7 Swap sides".into());
         }
         hints.push("F8 Add both panes".into());
+        hints.push("Ctrl+P Target · Ctrl+T Folder/Dynamic".into());
         if paging {
             hints.push("PgUp/PgDn Details".into());
         }
@@ -1981,6 +2188,11 @@ impl FavoritesManager {
             };
             let target = places::side_text(label, &side.path, None, &side.availability);
             detail.extend(wrap_marked(marker, &target, cells));
+            if let FavoriteTarget::Template { template }
+            | FavoriteTarget::RemoteTemplate { template, .. } = &side.target
+            {
+                detail.extend(wrap_marked("    ", &format!("Dynamic: {template}"), cells));
+            }
             let summary = places::preset_summary(side.view.as_ref());
             let view = if summary.is_empty() {
                 "View: unchanged".to_string()
@@ -1988,6 +2200,51 @@ impl FavoritesManager {
                 format!("View: {summary}")
             };
             detail.extend(wrap_marked("    ", &view, cells));
+        }
+        if let Some(input) = &self.target_input {
+            detail.extend(wrap_marked(
+                "  ",
+                &format!(
+                    "Type: {} · Target: {input}_ · Native {:?}",
+                    if self.target_dynamic {
+                        "Dynamic"
+                    } else {
+                        "Folder"
+                    },
+                    self.native_variables
+                ),
+                cells,
+            ));
+            detail.extend(wrap_marked("  ", "Tokens: {yyyy} {mm} {dd} {yyyy-mm} {yyyy-mm-dd}; local first: {home} {desktop} {documents} {downloads} {repo}; {env:NAME}; local last: {newest:PATTERN}; {{ and }} literal braces. Absolute local path; one base and one newest; no dot or parent segments. Remote: dates and literals only. Limits: 4096 UTF-8 bytes, 32 tokens, 128-byte variable names, 255-byte patterns.", cells));
+        }
+        if self.target_retry.is_some() {
+            detail.extend(wrap_marked(
+                "  ",
+                "Waiting for a resolver slot · Esc Cancel",
+                cells,
+            ));
+        }
+        if let Some(result) = &self.target_preview {
+            if let Some(canonical) = &result.canonical_template {
+                detail.extend(wrap_marked(
+                    "  ",
+                    &format!("Canonical before Save: {canonical}"),
+                    cells,
+                ));
+            }
+            detail.extend(wrap_marked(
+                "  ",
+                &crate::app::dynamic_targets::resolution_text(result),
+                cells,
+            ));
+            for warning in &result.warnings {
+                let helm_api::DynamicDraftWarning::UndefinedVariable { name } = warning;
+                detail.extend(wrap_marked(
+                    "  ",
+                    &format!("Warning: {name} undefined here; valid syntax can still be saved"),
+                    cells,
+                ));
+            }
         }
         Some(PlaceLines {
             kind: styled(format!("Kind: {kind}"), LineKind::Plain),

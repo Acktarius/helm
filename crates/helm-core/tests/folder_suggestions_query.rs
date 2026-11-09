@@ -52,6 +52,8 @@ fn suggestion_path(display: &str) -> SuggestionPath {
     match favorite_local_target(&path(display)) {
         helm_api::FavoriteTarget::Local { segments } => SuggestionPath::Local { segments },
         helm_api::FavoriteTarget::SavedConnection { .. }
+        | helm_api::FavoriteTarget::Template { .. }
+        | helm_api::FavoriteTarget::RemoteTemplate { .. }
         | helm_api::FavoriteTarget::UnresolvedLegacy { .. } => SuggestionPath::Local {
             segments: Vec::new(),
         },
@@ -664,6 +666,7 @@ fn ranking_pick_only_leaves_suggestions_and_recents_unchanged() {
     let resolved = built
         .workspace
         .resolve_folder_destination(FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: None,
             target: Some(target.clone()),
             path: None,
@@ -748,8 +751,11 @@ fn ranking_forget_removes_the_folder_from_recents_and_the_file() {
 
 fn open_args(workspace: &Workspace, intent: &str, folder: &str) -> FolderOpenArgs {
     FolderOpenArgs {
+        expected: None,
+        generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: None,
             target: Some(favorite_local_target(&path(folder))),
             path: None,

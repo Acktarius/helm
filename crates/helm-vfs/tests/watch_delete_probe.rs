@@ -71,8 +71,18 @@ fn watch_events_while_moving_many_files() {
     }
     let provider = LocalProvider::new(root.path().to_path_buf());
     let streams = [
-        ("src", provider.watch(&VPath::parse("/src").expect("vpath")).expect("watch")),
-        ("dst", provider.watch(&VPath::parse("/dst").expect("vpath")).expect("watch")),
+        (
+            "src",
+            provider
+                .watch(&VPath::parse("/src").expect("vpath"))
+                .expect("watch"),
+        ),
+        (
+            "dst",
+            provider
+                .watch(&VPath::parse("/dst").expect("vpath"))
+                .expect("watch"),
+        ),
     ];
     std::thread::sleep(Duration::from_millis(200));
 

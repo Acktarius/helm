@@ -9,9 +9,10 @@ cause. Desktop keeps the last valid cached page and disables writes until a
 successful refresh; CLI startup reports the typed error.
 
 The checked [example](../crates/helm-core/hotlist.toml.example) is a valid
-version 2 document followed by a commented, valid version 3 document (see
-[Pairs and view presets](#pairs-and-view-presets-version-3)). A test loads both
-through the store's own validation.
+version 2 document followed by commented, valid version 3 and version 4 documents
+(see [Pairs and view presets](#pairs-and-view-presets-version-3) and
+[Dynamic targets](#dynamic-targets-version-4)). Tests load all three through the
+store's own validation.
 `version` and nonnegative numeric `revision` are required. Ordered `group` and
 `favorite` arrays default empty. Unknown document/record/target fields are
 rejected. Records carry opaque stable `id`, display `name`, typed `target`, and
@@ -72,10 +73,11 @@ rejected at record, target, `view` and `sort` level, and a v2 file holding
 `kind = "pair"` or a `view` table is refused with a syntax error and never
 replaced.
 
-**v3 is written only when needed.** Helm writes version 2 unless at least one
-favorite is a pair or any target has a non-empty `view`; then it writes
-version 3. Helm reads versions 1, 2 and 3 and refuses anything newer. Removing
-the last pair and the last preset makes the next write version 2 again.
+**The lowest required version is written.** Dynamic targets require version 4,
+including either side of a pair. Without dynamic targets, a pair or non-empty
+`view` requires version 3; otherwise Helm writes version 2. Helm reads versions
+1 through 4 and refuses anything newer. Removing the last dynamic target permits
+v3 again; removing every pair and preset as well permits v2 on the next write.
 
 **v2 backup.** Before the first version 3 write over a version 2 file, Helm
 creates `<file>.v2.bak` (for example `hotlist.toml.v2.bak`) holding the version 2
@@ -89,15 +91,79 @@ unchanged and keeps its identical-or-fail rule.
 **Downgrade to an older Helm build (v2 only).** Older builds reject version 3.
 Either:
 
-1. Remove every pair and every preset in a current Helm. The next write is
-   version 2, so the older build can read the file and only the removed pairs
-   and presets are lost; or
+1. Replace or remove every dynamic target, pair and preset in a current Helm.
+   The next write is version 2, so the older build can read the remaining
+   favorites; or
 2. Close every writer and explicitly restore `hotlist.toml.v2.bak` over
    `hotlist.toml`. This loses every edit made since the backup was taken,
    including favorites added after the upgrade. Keep the version 3 file
    elsewhere if you may want it back.
 
 Destination folders are unaffected either way.
+
+## Dynamic targets (version 4)
+
+Version 4 retains the v3 pair and view-preset schema. A folder or either pair
+side can additionally hold one of these targets:
+
+```toml
+version = 4
+revision = 0
+
+[[favorite]]
+id = "daily-reports"
+name = "Daily reports"
+[favorite.target]
+kind = "template"
+template = "{documents}/Reports/{yyyy}/{mm}"
+
+[[favorite]]
+id = "server-reports"
+name = "Server reports"
+[favorite.target]
+kind = "remote_template"
+connection_id = "reports-server"
+template = "Reports/{yyyy}/{mm}"
+```
+
+The connection identity is stable; loading a document does not connect or require
+that connection to be available. Remote templates are relative to its provider
+root and accept date tokens and brace escapes only. Local-only tokens are
+refused on either remote pair side. The canonical stored template has at most
+4,096 UTF-8 bytes and 32 tokens. Loaded invalid templates report the record ID
+and byte offset, including a remote local-only-token cause. See the
+[token and input rules](user-guide.md#dynamic-favorites) for all placement,
+escape, native-input and resolved-path limits.
+
+Loading preserves canonical text. It never converts `%NAME%`, `$NAME` or
+`${NAME}`, expands environment variables, resolves tokens, checks a destination
+or creates folders. Native-variable conversion belongs to explicit Dynamic
+add/edit/draft input. Literal `local` and `saved_connection` records retain their
+existing meaning. Template identity is its saved kind and canonical text (and
+connection for remote targets), not today's concrete result; distinct templates
+that resolve to the same folder remain distinct records.
+
+**Backup before a version raise.** Before replacing an existing v2 or v3 file
+with a higher version, Helm exclusively creates `<file>.v2.bak` or
+`<file>.v3.bak`, respectively, containing the prior bytes. A direct v2-to-v4
+raise therefore creates a v2 backup. Backup failure prevents publication. An
+existing regular backup is kept unchanged on a later re-upgrade; a directory at
+the backup path is an error. Failed publication does not adopt the proposed
+entries or revision. The v1 migration's byte-identical-or-fail backup rule below
+is unchanged.
+
+**Use an older build.** A v3-only reader rejects v4 without changing the file;
+the API version is separate from this store version. To keep pairs and presets,
+replace every dynamic target with a literal target or remove it in a current
+Helm. The next write uses v3 (or v2 when no pair or preset remains). To restore
+an earlier document instead, close every writer, preserve the current file, and
+explicitly restore the appropriate existing `.v3.bak` or `.v2.bak`. That backup
+may predate the latest upgrade and loses later metadata edits. This does not
+modify destination folders. Invalid-file refresh retains the previous valid
+entries and revision and disables mutation until the file is repaired; it does
+not partially adopt an earlier valid record from the corrupt document.
+
+## Legacy migration and transactions
 
 Versionless files are explicitly treated as version 1. Migration rechecks the
 complete document under an OS writer lock, validates all entries, then writes

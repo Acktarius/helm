@@ -54,7 +54,10 @@ fn setup(count: usize) -> (tempfile::TempDir, Arc<CountingTrash>, Engine, Vec<VP
 fn consecutive_trash_items_go_to_the_os_trash_in_groups_of_64() {
     let (dir, trash, engine, targets) = setup(150);
     let id = engine
-        .submit(JobSpec::new(JobRequest::Trash { targets }, ConflictPolicy::Fail))
+        .submit(JobSpec::new(
+            JobRequest::Trash { targets },
+            ConflictPolicy::Fail,
+        ))
         .expect("submit");
 
     assert_eq!(engine.wait(id), Some(JobState::Completed));
@@ -77,7 +80,10 @@ fn a_refused_item_fails_alone_and_the_rest_of_its_group_is_trashed() {
         .expect("os path");
     trash.inner.refuse_path(refused);
     let id = engine
-        .submit(JobSpec::new(JobRequest::Trash { targets }, ConflictPolicy::Fail))
+        .submit(JobSpec::new(
+            JobRequest::Trash { targets },
+            ConflictPolicy::Fail,
+        ))
         .expect("submit");
 
     assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
@@ -85,5 +91,8 @@ fn a_refused_item_fails_alone_and_the_rest_of_its_group_is_trashed() {
     assert_eq!(job.failure_count, 1);
     assert_eq!(job.progress.items_done, 10);
     assert_eq!(trash.inner.moved_paths().len(), 9);
-    assert!(dir.path().join("f0004.txt").exists(), "the refused file stays");
+    assert!(
+        dir.path().join("f0004.txt").exists(),
+        "the refused file stays"
+    );
 }

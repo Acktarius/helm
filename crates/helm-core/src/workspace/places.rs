@@ -23,9 +23,10 @@
 //! and gets no tab, and remote entries queue behind the first entry of their
 //! saved connection, so one activation makes at most one connection attempt
 //! per saved connection.
+use super::activation::PreparedPlace;
 use super::arrival::apply_arrival_view;
 use super::folder_navigation::Placeholder;
-use super::{history::HistoryMode, open_session, Tab, Workspace};
+use super::{history::HistoryMode, Tab, Workspace};
 use crate::error::{CoreError, Result};
 use crate::favorites::{favorite_local_path, invalid};
 use crate::ListingSession;
@@ -81,6 +82,7 @@ struct RemotePlace {
     target: FavoriteTarget,
     path: VPath,
     identity: helm_api::RemoteRouteIdentity,
+    resolution: Option<Box<helm_api::DynamicTargetResolution>>,
 }
 
 struct SidePlan {
@@ -144,8 +146,11 @@ fn place_open_args(
     mode: FolderOpenMode,
 ) -> FolderOpenArgs {
     FolderOpenArgs {
+        expected: None,
+        generation: 0,
         alias_expectation: None,
         destination: FolderResolveArgs {
+            dynamic_resolution: None,
             favorite_id: None,
             target: Some(target),
             path: None,
@@ -366,7 +371,95 @@ impl Workspace {
     /// [`CoreError::FolderTargetStale`] for a stale captured context, and a
     /// typed argument error for `side` or a single-folder `mode`.
     pub fn open_pair_favorite(&mut self, args: HotlistGoArgs) -> Result<PairOpenResult> {
-        let record = self.favorite_for_go(&args)?.clone();
+        let prepared = self.prepare_pair_activation(args)?;
+        match self.finish_favorite_activation(prepared.perform())? {
+            helm_api::QueryResult::PairOpen(r) => Ok(r),
+            _ => Err(CoreError::FolderTargetStale),
+        }
+    }
+
+    pub(super) fn open_prepared_pair(
+        &mut self,
+        args: HotlistGoArgs,
+        mut record: helm_api::FavoriteRecord,
+        mut prepared: Vec<PreparedPlace>,
+    ) -> Result<PairOpenResult> {
+        let resolutions = helm_api::DynamicPairResolutions {
+            left: prepared[0].resolution.clone(),
+            right: prepared[1].resolution.clone(),
+        };
+        let mut failures = Vec::new();
+        let mut dynamic_errors = Vec::new();
+        let preparing_failed = prepared
+            .iter()
+            .any(|p| p.error.is_some() || p.session.as_ref().is_some_and(Result::is_err));
+        for (side, p) in [
+            (PairSide::Left, &prepared[0]),
+            (PairSide::Right, &prepared[1]),
+        ] {
+            let error = p
+                .error
+                .as_ref()
+                .or_else(|| p.session.as_ref().and_then(|s| s.as_ref().err()))
+                .cloned()
+                .or_else(|| {
+                    if !preparing_failed {
+                        return None;
+                    }
+                    self.resolve_prepared_folder_destination(
+                        FolderResolveArgs {
+                            dynamic_resolution: None,
+                            target: Some(p.place.target.clone()),
+                            favorite_id: None,
+                            path: None,
+                            source: FolderSearchSource::Favorites,
+                            context: None,
+                            side: None,
+                        },
+                        p.resolution.as_deref(),
+                    )
+                    .and_then(|d| {
+                        if matches!(d.target, FavoriteTarget::SavedConnection { .. }) {
+                            self.plan_remote_place(&d.target).map(|_| ())
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .err()
+                });
+            if let Some(e) = &error {
+                failures.push((side, e.clone()));
+                if let CoreError::DynamicTarget { error } = e {
+                    dynamic_errors.push(helm_api::DynamicPairSideError {
+                        side,
+                        error: *error.clone(),
+                    });
+                }
+            }
+        }
+        if !failures.is_empty() {
+            return Err(CoreError::PairSideInvalid {
+                id: record.id,
+                sides: failures.iter().map(|(s, _)| *s).collect(),
+                dynamic_errors,
+                reason: failures
+                    .iter()
+                    .map(|(s, e)| format!("{} side: {e}", side_label(*s)))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            });
+        }
+        if args.expected_pair.as_ref().is_some_and(|e| {
+            e.left != prepared[0].place.target || e.right != prepared[1].place.target
+        }) {
+            return Err(CoreError::PairResolutionChanged {
+                resolutions: Box::new(resolutions),
+            });
+        }
+        record.place = FavoritePlace::Pair {
+            left: prepared[0].place.clone(),
+            right: prepared[1].place.clone(),
+        };
         let FavoritePlace::Pair { left, right } = record.place else {
             return Err(invalid("id", "Only a pair favorite opens both panes").into());
         };
@@ -391,6 +484,7 @@ impl Workspace {
         let mut plans = Vec::with_capacity(2);
         let mut failures = Vec::new();
         for (side, place) in [(PairSide::Left, left), (PairSide::Right, right)] {
+            let prepared = prepared.remove(0);
             let pane = if args.swap {
                 pane_of(side).other()
             } else {
@@ -401,7 +495,7 @@ impl Workspace {
             } else {
                 context.other.clone()
             };
-            match self.plan_pair_side(side, pane, capture, place, mode) {
+            match self.plan_pair_side(side, pane, capture, place, mode, prepared) {
                 Ok(plan) => plans.push(plan),
                 Err(error) => failures.push((side, error)),
             }
@@ -412,6 +506,7 @@ impl Workspace {
             drop(plans);
             return Err(CoreError::PairSideInvalid {
                 id: record.id,
+                dynamic_errors: Vec::new(),
                 sides: failures.iter().map(|(side, _)| *side).collect(),
                 reason: failures
                     .iter()
@@ -480,7 +575,11 @@ impl Workspace {
         }
         // Remote sides only after every local side is installed: each gets its
         // tab now, in the shared recovery route at the saved deep folder.
-        for (side, pane, capture, place, remote) in remotes {
+        for (side, pane, capture, place, mut remote) in remotes {
+            remote.resolution = match side {
+                PairSide::Left => resolutions.left.clone(),
+                PairSide::Right => resolutions.right.clone(),
+            };
             let navigate = match mode {
                 PairOpenMode::NewTabs => None,
                 PairOpenMode::CurrentTabs => Some(self.captured_folder_index(&capture)?),
@@ -503,6 +602,8 @@ impl Workspace {
         }
         let missing = || invalid("pair", "A pair side produced no outcome");
         Ok(PairOpenResult {
+            resolutions: (resolutions.left.is_some() || resolutions.right.is_some())
+                .then_some(Box::new(resolutions)),
             id: record.id,
             mode,
             swapped: args.swap,
@@ -524,6 +625,26 @@ impl Workspace {
     /// attempted entry's typed cause when no entry opens, is reused or is
     /// accepted; each changes nothing and records no receipt.
     pub fn open_group_tabs(&mut self, args: HotlistOpenGroupArgs) -> Result<GroupOpenResult> {
+        let prepared = self.prepare_group_activation(args)?;
+        match self.finish_favorite_activation(prepared.perform())? {
+            helm_api::QueryResult::GroupOpen(r) => Ok(r),
+            _ => Err(CoreError::FolderTargetStale),
+        }
+    }
+
+    pub(super) fn open_prepared_group(
+        &mut self,
+        args: HotlistOpenGroupArgs,
+        records: Vec<helm_api::FavoriteRecord>,
+        prepared: Vec<PreparedPlace>,
+    ) -> Result<GroupOpenResult> {
+        if records
+            .iter()
+            .any(|r| self.hotlist.get_id(&r.id) != Some(r))
+        {
+            return Err(CoreError::FolderTargetStale);
+        }
+        let mut prepared: std::collections::VecDeque<_> = prepared.into();
         self.check_favorite_cache()?;
         if !self
             .hotlist
@@ -591,8 +712,24 @@ impl Workspace {
         let mut leaders = ConnectionLeaders::new();
         let mut first_live: Option<PlaceOpenOutcome> = None;
         let mut entries = Vec::with_capacity(attempted.len());
-        for (id, place) in attempted {
-            let outcome = self.open_group_entry(place, &context, &mut leaders, &mut receipt);
+        for (id, _) in attempted {
+            let p = prepared.pop_front().ok_or(CoreError::FolderTargetStale)?;
+            let resolution = p.resolution.clone();
+            let outcome = if let Some(error) = p.error {
+                PlaceOpenOutcome::Failed {
+                    error: error.into(),
+                    tab: None,
+                }
+            } else {
+                self.open_group_entry(
+                    p.place,
+                    p.session,
+                    resolution.clone(),
+                    &context,
+                    &mut leaders,
+                    &mut receipt,
+                )
+            };
             if first_live.is_none()
                 && matches!(
                     outcome,
@@ -603,7 +740,11 @@ impl Workspace {
             {
                 first_live = Some(outcome.clone());
             }
-            entries.push(GroupEntryOutcome { id, outcome });
+            entries.push(GroupEntryOutcome {
+                id,
+                outcome,
+                resolution,
+            });
         }
 
         // Nothing opened, was reused or was accepted, and no tab was created:
@@ -659,19 +800,25 @@ impl Workspace {
     fn open_group_entry(
         &mut self,
         place: FavoritePlaceTarget,
+        prepared_session: Option<Result<ListingSession>>,
+        resolution: Option<Box<helm_api::DynamicTargetResolution>>,
         context: &FolderOpenContext,
         leaders: &mut ConnectionLeaders,
         receipt: &mut PlaceOpenReceipt,
     ) -> PlaceOpenOutcome {
         let pane = context.source.pane;
-        let target = match self.resolve_folder_destination(FolderResolveArgs {
-            favorite_id: None,
-            target: Some(place.target.clone()),
-            path: None,
-            source: FolderSearchSource::Favorites,
-            context: None,
-            side: None,
-        }) {
+        let target = match self.resolve_prepared_folder_destination(
+            FolderResolveArgs {
+                dynamic_resolution: None,
+                favorite_id: None,
+                target: Some(place.target.clone()),
+                path: None,
+                source: FolderSearchSource::Favorites,
+                context: None,
+                side: None,
+            },
+            resolution.as_deref(),
+        ) {
             Ok(destination) => destination.target,
             Err(error) => {
                 return PlaceOpenOutcome::Skipped {
@@ -700,12 +847,7 @@ impl Workspace {
             let opened = favorite_local_path(&target)
                 .map_err(CoreError::from)
                 .and_then(|path| {
-                    let session = open_session(
-                        &self.mounts,
-                        &path,
-                        &self.clock,
-                        &self.cached_drive_locations(),
-                    )?;
+                    let session = prepared_session.ok_or(CoreError::FolderTargetStale)??;
                     if let Some(settings) =
                         self.settings_store().and_then(|store| store.load().ok())
                     {
@@ -738,7 +880,8 @@ impl Workspace {
         let connection_id = connection_id.clone();
         let outcome = self
             .plan_remote_place(&target)
-            .and_then(|remote| {
+            .and_then(|mut remote| {
+                remote.resolution = resolution;
                 self.accept_remote_place(pane, None, remote, place.view, after, receipt)
             })
             .unwrap_or_else(|error| PlaceOpenOutcome::Failed {
@@ -817,12 +960,11 @@ impl Workspace {
         self.bump_recovery_generation();
         self.publish_recovery_changed();
         let context = self.capture_folder_context(Some(pane));
-        let outcome = place_outcome(self.begin_place_folder_open(
-            place_open_args(remote.target, context, mode),
-            view,
-            after,
-            placeholder,
-        ));
+        let args = place_open_args(remote.target, context, mode);
+        if let Some(resolution) = remote.resolution {
+            self.retain_place_resolution(&args.intent, *resolution);
+        }
+        let outcome = place_outcome(self.begin_place_folder_open(args, view, after, placeholder));
         if let PlaceOpenOutcome::PendingConnection { intent, .. } = &outcome {
             receipt.pending.push(intent.clone());
         }
@@ -838,16 +980,21 @@ impl Workspace {
         capture: CapturedFolderPane,
         place: FavoritePlaceTarget,
         mode: PairOpenMode,
+        prepared: PreparedPlace,
     ) -> Result<SidePlan> {
         let target = self
-            .resolve_folder_destination(FolderResolveArgs {
-                favorite_id: None,
-                target: Some(place.target.clone()),
-                path: None,
-                source: FolderSearchSource::Favorites,
-                context: None,
-                side: None,
-            })?
+            .resolve_prepared_folder_destination(
+                FolderResolveArgs {
+                    dynamic_resolution: None,
+                    favorite_id: None,
+                    target: Some(place.target.clone()),
+                    path: None,
+                    source: FolderSearchSource::Favorites,
+                    context: None,
+                    side: None,
+                },
+                prepared.resolution.as_deref(),
+            )?
             .target;
         let reuse = match mode {
             PairOpenMode::NewTabs => self.tab_at_target(pane, &target),
@@ -865,12 +1012,7 @@ impl Workspace {
             Arrival::Remote(self.plan_remote_place(&target)?)
         } else {
             let path = favorite_local_path(&target)?;
-            let session = open_session(
-                &self.mounts,
-                &path,
-                &self.clock,
-                &self.cached_drive_locations(),
-            )?;
+            let session = prepared.session.ok_or(CoreError::FolderTargetStale)??;
             if let Some(settings) = self.settings_store().and_then(|store| store.load().ok()) {
                 super::apply_configured_panel_defaults(&session, &settings);
             }
@@ -909,6 +1051,7 @@ impl Workspace {
             None => placeholder_path(&saved, relative_path)?,
         };
         Ok(RemotePlace {
+            resolution: None,
             target: target.clone(),
             path,
             identity: super::folder_remotes::saved_identity(&saved, relative_path.clone()),

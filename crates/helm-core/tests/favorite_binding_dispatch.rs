@@ -132,6 +132,7 @@ fn opened(ws: &mut Workspace, result: Option<QueryResult>) {
 fn mutate(ws: &mut Workspace, mutation: FavoriteMutation) -> helm_api::FavoriteMutationResult {
     let write = ws
         .prepare_favorite_mutation(FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: ws.hotlist().revision(),
             mutation,
         })

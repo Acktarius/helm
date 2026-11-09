@@ -272,6 +272,26 @@ impl ShellState {
         self.with_workspace(|ws, _, _| ws.engine().is_some())
     }
 
+    pub(crate) fn with_pick_paths<T>(
+        &self,
+        capture: u64,
+        paths: &[(String, Option<Box<helm_api::DynamicResolutionRef>>)],
+        action: impl FnOnce(
+            &mut Workspace,
+            &Registry<Workspace>,
+            &Keymap,
+        ) -> Result<T, helm_api::ApiError>,
+    ) -> Result<T, helm_api::ApiError> {
+        let prepared = self.with_workspace(|ws, _, _| {
+            ws.prepare_transfer_picks(capture, paths)
+                .map_err(helm_api::ApiError::from)
+        })?;
+        let outcome = prepared.map(|p| p.perform());
+        self.with_workspace(|ws, reg, km| {
+            ws.finish_pick(outcome, |ws| action(ws, reg, km))
+                .map_err(helm_api::ApiError::from)?
+        })
+    }
     /// Dispatch typed mutations and refresh the live terminal map after a
     /// successful rebind, mask, reset, or persisted preset change.
     pub fn dispatch_command(
@@ -285,16 +305,36 @@ impl ShellState {
             interpretation,
         } = command
         {
-            let prepared = self.with_workspace_mut(|ws, _| {
-                ws.prepare_transfer_confirmation(capture, destination, alias_expectation)
+            let prepared = self.with_pick_paths(
+                capture,
+                &[(
+                    destination.clone(),
+                    alias_expectation
+                        .as_ref()
+                        .and_then(|e| e.dynamic_resolution.clone()),
+                )],
+                |ws, _, _| {
+                    ws.prepare_transfer_confirmation(
+                        capture,
+                        destination.clone(),
+                        alias_expectation,
+                    )
                     .map_err(helm_api::ApiError::from)
-            })?;
+                },
+            )?;
             let outcome = prepared.perform();
-            return self.with_workspace_mut(|ws, _| {
-                ws.finish_transfer_confirmation(outcome, interpretation)
-                    .map(|result| Some(helm_api::QueryResult::TransferConfirmation(result)))
-                    .map_err(helm_api::ApiError::from)
-            });
+            return self.with_pick_paths(
+                outcome.capture(),
+                &[(
+                    outcome.destination_text().to_owned(),
+                    outcome.dynamic_resolution(),
+                )],
+                |ws, _, _| {
+                    ws.finish_transfer_confirmation(outcome, interpretation)
+                        .map(|result| Some(helm_api::QueryResult::TransferConfirmation(result)))
+                        .map_err(helm_api::ApiError::from)
+                },
+            );
         }
         let refresh = matches!(
             &command,
@@ -306,8 +346,21 @@ impl ShellState {
                     ..
                 }
         );
-        let result = self
-            .with_workspace_mut(|ws, registry| helm_core::handle_command(ws, registry, command));
+        let prepared = self.with_workspace(|ws, _, _| {
+            ws.prepare_pick_command(&command)
+                .map_err(helm_api::ApiError::from)
+        })?;
+        let outcome = prepared.map(|p| p.perform());
+        let (result, pending) = self.with_workspace_mut_keymap(|ws, registry, keymap| {
+            let result = ws
+                .finish_pick(outcome, |ws| {
+                    helm_core::handle_command_with_keymap(ws, registry, keymap, command)
+                })
+                .map_err(helm_api::ApiError::from)
+                .and_then(|result| result);
+            (result, ws.take_pending_executable_launch())
+        });
+        let result = helm_core::merge_pending_executable_launch(result, pending);
         if result.is_ok() && refresh {
             let mut inner = lock(&self.inner);
             let composed = default_keymap_from_attached_stores_with_variant(

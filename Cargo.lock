@@ -2387,6 +2387,7 @@ name = "helm-testkit"
 version = "0.1.0"
 dependencies = [
  "helm-core",
+ "helm-platform",
  "helm-vfs",
  "proptest",
  "serde",

@@ -12,11 +12,18 @@ pub(crate) const PAIR_CURRENT_TABS: &str = "folders.pair_current_tabs";
 pub(crate) const PAIR_SWAPPED: &str = "folders.pair_swapped";
 pub(crate) const ADD_BOTH_PANES: &str = "folders.add_both_panes";
 pub(crate) const UNDO_OPEN: &str = "folders.undo_open";
+pub(crate) const SHOW_TARGET: &str = "folders.show_target";
 
 pub(crate) fn is_picker_action(id: &str) -> bool {
     matches!(
         id,
-        COPY_HERE | MOVE_HERE | PAIR_CURRENT_TABS | PAIR_SWAPPED | ADD_BOTH_PANES | UNDO_OPEN
+        COPY_HERE
+            | MOVE_HERE
+            | PAIR_CURRENT_TABS
+            | PAIR_SWAPPED
+            | ADD_BOTH_PANES
+            | UNDO_OPEN
+            | SHOW_TARGET
     )
 }
 
@@ -79,6 +86,7 @@ pub(crate) fn compose_picker(user: &Keymap, _variant: KeymapVariant) -> Result<K
         (defaults.pair_swapped, PAIR_SWAPPED),
         (defaults.add_both_panes, ADD_BOTH_PANES),
         (defaults.undo_open, UNDO_OPEN),
+        (defaults.show_target, SHOW_TARGET),
     ] {
         let Some(chord) = chord else { continue };
         let sequence = parse_chord_sequence(&chord)?;
@@ -127,6 +135,7 @@ pub(crate) fn metadata(keymap: &Keymap) -> helm_api::FolderPickerBindings {
         pair_swapped: binding(PAIR_SWAPPED),
         add_both_panes: binding(ADD_BOTH_PANES),
         undo_open: binding(UNDO_OPEN),
+        show_target: binding(SHOW_TARGET),
         ..Default::default()
     }
 }

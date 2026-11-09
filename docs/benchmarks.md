@@ -181,3 +181,16 @@ the numbers above:
 
 The decision on whether the budgets themselves should change was deliberately
 deferred until this data existed. With 2.5×/2.8×/6.9× headroom, they stand.
+
+## Dynamic favorites measurement (2026-11-07)
+
+`helm-cli bench --dynamic-targets` is a separate measurement. It does not join
+`bench --check`, and the 150 / 50 / 30 ms Phase-1 budgets above are unchanged.
+
+On the recorded Windows VMware guest, release profile, 100,000 directory
+entries and 1,000 stored dynamic favorites, seven samples: enumerate median
+272.5 ms and `{newest:*}` median 303.5 ms, both over 150 ms on every sample
+(slowest sample 950.8 ms and 698.5 ms). Cached picker open median 7.5 ms and
+search median 6.0 ms, inside 100 ms and 50 ms. Raw samples, hardware and the
+aborted earlier build are in
+`design/workspace-refresh/evidence/favorite-dynamic-targets/measurements/`.

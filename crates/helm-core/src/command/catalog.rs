@@ -287,20 +287,21 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         // --- Hotlist -----------------------------------------------------
         CommandMeta::new::<helm_api::HotlistAddArgs>(
             CommandId::new("hotlist.add"),
-            "Add Current Folder to Favorites",
+            "Add Favorite — folder or dynamic template",
             Category::Hotlist,
             None,
-        ).with_description("Add the current folder to favorites (bookmarks, hotlist). With the both_panes capture it adds both panes' folders as one favorite pair."),
+        ).with_description("Add the current folder or an explicit dynamic template to favorites: a date folder or environment variable. Native variable input converts to the canonical template by default; choose literal to keep it. With the both_panes capture it adds both panes' folders as one favorite pair (bookmarks, hotlist)."),
         CommandMeta::new::<helm_api::HotlistGoCommandArgs>(
             CommandId::new("hotlist.go"),
             "Go to Favorite",
             Category::Hotlist,
             Some("Ctrl+D"),
-        ).with_description("Search Favorites & folders: bookmarks, hotlist, recent folders and open tabs; enter a path or choose where to open it. A favorite pair opens its two folders in both panes.")
+        ).with_description("Search Favorites & folders: bookmarks, hotlist, recent folders and open tabs; open a dynamic template, date folder or environment variable favorite. Enter a path or choose where to open it. A favorite pair opens its two folders in both panes.")
             .with_binding_args::<helm_api::FavoriteBindingArgs>(),
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.quick_menu"), "Favorites Quick Menu", Category::Hotlist, None)
             .with_description("Open the bookmarks menu: favorites, hotlist and recent folders."),
-        CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.edit"), "Edit Favorite", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.edit"), "Edit Favorite — template, date folder or environment variable", Category::Hotlist, None)
+            .with_description("Edit a folder or dynamic template favorite. Native environment variable input converts by default; choose literal to keep it. Unchanged saved templates keep their canonical text."),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.remove"), "Remove Favorite", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.reorder"), "Move Favorite", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.group_save"), "Save Favorite Group", Category::Hotlist, None),
@@ -314,6 +315,9 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.undo_open"), "Undo Open", Category::Hotlist, None)
             .with_description("Close the tabs the last favorite pair or group opened in both panes and return to the previous tabs."),
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.refresh"), "Refresh Favorites", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::HotlistCreateMissingFolderArgs>(CommandId::new("hotlist.create_missing_folder"), "Create Missing Dynamic Favorite Folder", Category::Hotlist, None)
+            .with_description("Create a missing dynamic template date folder after explicit confirmation. Remote targets, missing base folders, newest-child results and more than eight missing segments cannot be created.")
+            .with_unavailable_reason("No retained creatable missing dynamic folder"),
         CommandMeta::new::<NoArgs>(CommandId::new("hotlist.manage_open"), "Manage Favorites", Category::Hotlist, None),
         CommandMeta::new::<NoArgs>(CommandId::new("folders.recent_clear"), "Clear Recent Folders", Category::Hotlist, None),
         CommandMeta::new::<helm_api::ForgetSuggestionArgs>(

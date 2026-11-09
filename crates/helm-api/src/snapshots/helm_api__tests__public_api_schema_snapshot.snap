@@ -33,6 +33,7 @@ expression: rendered
     "query_result_cursor_path",
     "query_result_discovered_locations",
     "query_result_favorite_mutation",
+    "query_result_favorite_target_resolution",
     "query_result_file_outcome_window",
     "query_result_find",
     "query_result_find_extension_groups",
@@ -47,6 +48,7 @@ expression: rendered
     "query_result_folder_search",
     "query_result_forget_suggestion",
     "query_result_group_open",
+    "query_result_group_open_status",
     "query_result_hotlist",
     "query_result_job",
     "query_result_job_errors",
@@ -54,6 +56,7 @@ expression: rendered
     "query_result_jobs",
     "query_result_keymap_rebound",
     "query_result_locations",
+    "query_result_missing_folder_creation",
     "query_result_multi_rename_preview",
     "query_result_pair_open",
     "query_result_pane_chrome",
@@ -169,6 +172,9 @@ expression: rendered
     "query_result_favorite_mutation": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_favorite_target_resolution": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_file_outcome_window": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -216,6 +222,9 @@ expression: rendered
     "query_result_group_open": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_group_open_status": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_hotlist": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -235,6 +244,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_locations": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_missing_folder_creation": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_multi_rename_preview": {
@@ -452,6 +464,33 @@ expression: rendered
     },
     "AliasPathError": {
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "favorite_id",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/DynamicTargetError"
+            },
+            "favorite_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "dynamic_target"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [
@@ -707,6 +746,16 @@ expression: rendered
         },
         "directory_intent": {
           "type": "boolean"
+        },
+        "dynamic_resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicResolutionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "store_revision": {
           "type": "string"
@@ -1117,6 +1166,26 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "type": "object",
+          "required": [
+            "DynamicTarget"
+          ],
+          "properties": {
+            "DynamicTarget": {
+              "type": "object",
+              "required": [
+                "error"
+              ],
+              "properties": {
+                "error": {
+                  "$ref": "#/definitions/DynamicTargetError"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Pair activation refused before any pane changed: each listed side failed its synchronous checks. `reason` carries each side's cause.",
           "type": "object",
           "required": [
@@ -1129,11 +1198,37 @@ expression: rendered
                 "sides"
               ],
               "properties": {
+                "dynamic_errors": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/DynamicPairSideError"
+                  }
+                },
                 "sides": {
                   "type": "array",
                   "items": {
                     "$ref": "#/definitions/PairSide"
                   }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "PairResolutionChanged"
+          ],
+          "properties": {
+            "PairResolutionChanged": {
+              "type": "object",
+              "required": [
+                "resolutions"
+              ],
+              "properties": {
+                "resolutions": {
+                  "$ref": "#/definitions/DynamicPairResolutions"
                 }
               }
             }
@@ -4632,6 +4727,27 @@ expression: rendered
         }
       }
     },
+    "CreatedMissingFolder": {
+      "type": "object",
+      "required": [
+        "job",
+        "segment",
+        "target"
+      ],
+      "properties": {
+        "job": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "segment": {
+          "$ref": "#/definitions/FavoritePathSegment"
+        },
+        "target": {
+          "$ref": "#/definitions/FavoriteTarget"
+        }
+      }
+    },
     "CurrentItem": {
       "description": "Identity, size and transfer progress of the item a job is executing right now — wire mirror of `helm_ops::CurrentItem`.",
       "type": "object",
@@ -5157,6 +5273,815 @@ expression: rendered
       },
       "additionalProperties": false
     },
+    "DynamicDraftWarning": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "name"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "undefined_variable"
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DynamicPairExpectation": {
+      "description": "Expected destinations name the saved pair sides, before swapping panes.",
+      "type": "object",
+      "required": [
+        "left",
+        "right"
+      ],
+      "properties": {
+        "left": {
+          "$ref": "#/definitions/FavoriteTarget"
+        },
+        "right": {
+          "$ref": "#/definitions/FavoriteTarget"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DynamicPairResolutions": {
+      "type": "object",
+      "properties": {
+        "left": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicTargetResolution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "right": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicTargetResolution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "DynamicPairSideError": {
+      "type": "object",
+      "required": [
+        "error",
+        "side"
+      ],
+      "properties": {
+        "error": {
+          "$ref": "#/definitions/DynamicTargetError"
+        },
+        "side": {
+          "$ref": "#/definitions/PairSide"
+        }
+      }
+    },
+    "DynamicResolutionFacts": {
+      "description": "Names only: native environment values occur solely in the destination.",
+      "type": "object",
+      "properties": {
+        "known_folders": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/KnownFolder"
+          },
+          "maxItems": 32
+        },
+        "local_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "newest": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NewestResolutionFact"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repository_root": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "variables": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32
+        }
+      }
+    },
+    "DynamicResolutionOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "destination",
+            "kind"
+          ],
+          "properties": {
+            "destination": {
+              "$ref": "#/definitions/ResolvedFolderDestination"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "resolved"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "kind"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "error"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DynamicResolutionProgress": {
+      "type": "string",
+      "enum": [
+        "normal",
+        "slow",
+        "stalled"
+      ]
+    },
+    "DynamicResolutionRef": {
+      "description": "Exact retained explicit resolution; never an implicit permission grant.",
+      "type": "object",
+      "required": [
+        "generation",
+        "intent"
+      ],
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "intent": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "DynamicResolutionStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "complete",
+        "cancelled"
+      ]
+    },
+    "DynamicResolveArgs": {
+      "type": "object",
+      "required": [
+        "context",
+        "generation",
+        "intent",
+        "source"
+      ],
+      "properties": {
+        "allow_filesystem": {
+          "default": false,
+          "type": "boolean"
+        },
+        "context": {
+          "$ref": "#/definitions/FolderOpenContext"
+        },
+        "current_folder": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "intent": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "native_variables": {
+          "default": "convert",
+          "allOf": [
+            {
+              "$ref": "#/definitions/NativeVariablePolicy"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/definitions/DynamicResolveSource"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DynamicResolveSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "kind"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "favorite"
+              ]
+            },
+            "side": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/PairSide"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "target"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "draft"
+              ]
+            },
+            "target": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DynamicTargetClass": {
+      "type": "string",
+      "enum": [
+        "no_io",
+        "file_system"
+      ]
+    },
+    "DynamicTargetError": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "offset",
+            "problem"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "invalid_template"
+              ]
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "problem": {
+              "$ref": "#/definitions/TemplateProblem"
+            },
+            "record_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "suggestion": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "offset",
+            "token"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "local_only_token"
+              ]
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "record_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "token": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "name"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "undefined_variable"
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "name"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "empty_variable"
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "max",
+            "name"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "environment_value_too_long"
+              ]
+            },
+            "max": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "folder",
+            "kind"
+          ],
+          "properties": {
+            "folder": {
+              "$ref": "#/definitions/KnownFolder"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unavailable_known_folder"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "local_date_unavailable"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "cause",
+            "kind"
+          ],
+          "properties": {
+            "cause": {
+              "$ref": "#/definitions/InvalidResolvedPathCause"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "invalid_resolved_path"
+              ]
+            },
+            "token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "template"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "needs_resolution"
+              ]
+            },
+            "template": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "parent",
+            "pattern"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "no_match"
+              ]
+            },
+            "parent": {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            "pattern": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "examined",
+            "kind",
+            "limit",
+            "parent"
+          ],
+          "properties": {
+            "examined": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "too_many_entries"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "parent": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "cause",
+            "kind"
+          ],
+          "properties": {
+            "cause": {
+              "$ref": "#/definitions/UnsupportedLocationCause"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unsupported_location"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "cancelled"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "generation",
+            "intent",
+            "kind"
+          ],
+          "properties": {
+            "generation": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "intent": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "resolution_expired"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "start"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "no_repository"
+              ]
+            },
+            "start": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "no_current_folder"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "plan"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "missing_folder"
+              ]
+            },
+            "plan": {
+              "$ref": "#/definitions/MissingFolderPlan"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DynamicTargetObservation": {
+      "description": "Saved syntax from the parsed-template cache, never a resolved destination.",
+      "type": "object",
+      "required": [
+        "class",
+        "template"
+      ],
+      "properties": {
+        "class": {
+          "$ref": "#/definitions/DynamicTargetClass"
+        },
+        "template": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      },
+      "additionalProperties": false
+    },
+    "DynamicTargetResolution": {
+      "type": "object",
+      "required": [
+        "generation",
+        "intent",
+        "progress",
+        "source",
+        "status",
+        "store_revision"
+      ],
+      "properties": {
+        "canonical_target": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "canonical_template": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "class": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicTargetClass"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "facts": {
+          "default": {
+            "known_folders": [],
+            "variables": []
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/DynamicResolutionFacts"
+            }
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "intent": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicResolutionOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "progress": {
+          "$ref": "#/definitions/DynamicResolutionProgress"
+        },
+        "source": {
+          "$ref": "#/definitions/DynamicResolveSource"
+        },
+        "status": {
+          "$ref": "#/definitions/DynamicResolutionStatus"
+        },
+        "store_revision": {
+          "type": "string"
+        },
+        "warnings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DynamicDraftWarning"
+          }
+        }
+      }
+    },
     "ElapsedTime": {
       "description": "Elapsed time since a job's execution first started in this process — wire mirror of `helm_ops::ElapsedTime`.\n\n`std::time::Duration` derives an awkward `{\"secs\": u64, \"nanos\": u32}` object through `schemars` (checked against this workspace's pinned `schemars 0.8.22`: `json_schema_impls::time::impl JsonSchema for Duration`) — two required fields instead of one plain number, ambiguous for a TypeScript consumer expecting a duration. This carries a plain millisecond count instead, with the unit named directly in the variant rather than left to be inferred from a bare integer field.",
       "oneOf": [
@@ -5604,6 +6529,7 @@ expression: rendered
         "add",
         "cancel",
         "complete",
+        "create_missing_folder",
         "go",
         "mutate",
         "open",
@@ -5619,6 +6545,9 @@ expression: rendered
         },
         "complete": {
           "$ref": "#/definitions/FolderCompletionArgs"
+        },
+        "create_missing_folder": {
+          "$ref": "#/definitions/HotlistCreateMissingFolderArgs"
         },
         "go": {
           "$ref": "#/definitions/HotlistGoCommandArgs"
@@ -5878,6 +6807,15 @@ expression: rendered
         },
         "mutation": {
           "$ref": "#/definitions/FavoriteMutation"
+        },
+        "native_variables": {
+          "description": "Native input policy for explicit dynamic Add/Edit, never loaded records.",
+          "default": "convert",
+          "allOf": [
+            {
+              "$ref": "#/definitions/NativeVariablePolicy"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -5928,6 +6866,16 @@ expression: rendered
       "properties": {
         "availability": {
           "$ref": "#/definitions/FolderAvailability"
+        },
+        "dynamic": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicTargetObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "path": {
           "description": "Display only; activation uses the record ID.",
@@ -6069,6 +7017,70 @@ expression: rendered
             },
             "relative_path": {
               "type": "string"
+            },
+            "view": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FavoriteViewPreset"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "template"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "template"
+              ]
+            },
+            "template": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "view": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FavoriteViewPreset"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "connection_id",
+            "kind",
+            "template"
+          ],
+          "properties": {
+            "connection_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "remote_template"
+              ]
+            },
+            "template": {
+              "type": "string",
+              "maxLength": 4096
             },
             "view": {
               "anyOf": [
@@ -6352,6 +7364,50 @@ expression: rendered
             },
             "relative_path": {
               "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "template"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "template"
+              ]
+            },
+            "template": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "connection_id",
+            "kind",
+            "template"
+          ],
+          "properties": {
+            "connection_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "remote_template"
+              ]
+            },
+            "template": {
+              "type": "string",
+              "maxLength": 4096
             }
           },
           "additionalProperties": false
@@ -8951,6 +10007,16 @@ expression: rendered
         "context": {
           "$ref": "#/definitions/FolderOpenContext"
         },
+        "dynamic_resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicResolutionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "generation": {
           "type": "integer",
           "format": "uint64",
@@ -9251,6 +10317,16 @@ expression: rendered
             "text"
           ],
           "properties": {
+            "dynamic_resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/DynamicResolutionRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "kind": {
               "type": "string",
               "enum": [
@@ -9470,6 +10546,21 @@ expression: rendered
             }
           ]
         },
+        "expected": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "intent": {
           "description": "Caller-generated bounded intent identity; duplicate pending activation coalesces.",
           "type": "string"
@@ -9544,6 +10635,16 @@ expression: rendered
           "description": "The directory is gone and this row is Suggested but not a favorite. The caller may offer Forget. Helm does not forget on its own.",
           "type": "boolean"
         },
+        "resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicTargetResolution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "status": {
           "$ref": "#/definitions/FolderWorkStatus"
         },
@@ -9615,6 +10716,14 @@ expression: rendered
         },
         "quick_key_modifier": {
           "type": "string"
+        },
+        "show_target": {
+          "description": "Explicit dynamic target preview; scoped to the picker, never global.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "undo_open": {
           "description": "Favorite places: Undo open (the last pair or group activation).",
@@ -9702,6 +10811,16 @@ expression: rendered
           "items": {
             "type": "string"
           }
+        },
+        "dynamic": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicTargetObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "favorite_id": {
           "type": [
@@ -9888,6 +11007,16 @@ expression: rendered
           "anyOf": [
             {
               "$ref": "#/definitions/FolderOpenContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dynamic_resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicResolutionRef"
             },
             {
               "type": "null"
@@ -10114,6 +11243,17 @@ expression: rendered
             }
           ]
         },
+        "dynamic": {
+          "description": "Saved template and class only; opening or highlighting does not resolve it.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicTargetObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "existing_tabs": {
           "type": "array",
           "items": {
@@ -10218,6 +11358,7 @@ expression: rendered
             "pair_current_tabs": "F3",
             "pair_swapped": "F4",
             "quick_key_modifier": "Alt",
+            "show_target": "F9",
             "undo_open": "F8"
           },
           "allOf": [
@@ -10589,6 +11730,8 @@ expression: rendered
     "FolderWorkStatus": {
       "type": "string",
       "enum": [
+        "missing_folder",
+        "resolution_changed",
         "pending",
         "opened",
         "unchanged",
@@ -10651,6 +11794,16 @@ expression: rendered
         },
         "outcome": {
           "$ref": "#/definitions/PlaceOpenOutcome"
+        },
+        "resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicTargetResolution"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -10750,6 +11903,52 @@ expression: rendered
         }
       }
     },
+    "GroupOpenStatus": {
+      "description": "Exact observation of a caller-owned group preparation.",
+      "type": "object",
+      "required": [
+        "generation",
+        "intent",
+        "progress",
+        "status"
+      ],
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "intent": {
+          "type": "string"
+        },
+        "progress": {
+          "$ref": "#/definitions/DynamicResolutionProgress"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GroupOpenResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/DynamicResolutionStatus"
+        }
+      }
+    },
     "HotlistAddArgs": {
       "description": "Null retains the existing no-argument Add command; objects capture a pane or supply an explicit typed record from the manager.",
       "anyOf": [
@@ -10804,6 +12003,15 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "native_variables": {
+          "description": "Only an explicitly supplied dynamic record uses native input conversion.",
+          "default": "convert",
+          "allOf": [
+            {
+              "$ref": "#/definitions/NativeVariablePolicy"
+            }
+          ]
+        },
         "record": {
           "default": null,
           "anyOf": [
@@ -10833,6 +12041,68 @@ expression: rendered
               "type": "null"
             }
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "HotlistCreateMissingFolderArgs": {
+      "type": "object",
+      "required": [
+        "capture",
+        "expected",
+        "id",
+        "intent"
+      ],
+      "properties": {
+        "capture": {
+          "$ref": "#/definitions/FolderOpenContext"
+        },
+        "confirmed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "expected": {
+          "$ref": "#/definitions/FavoriteTarget"
+        },
+        "id": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "mode": {
+          "default": "current",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderOpenMode"
+            }
+          ]
+        },
+        "pair_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PairOpenMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PairSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "swap": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -10877,6 +12147,17 @@ expression: rendered
           "anyOf": [
             {
               "$ref": "#/definitions/FolderTransferDestination"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dynamic": {
+          "description": "For pairs this matches the left compatibility target; each side has its own.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicTargetObservation"
             },
             {
               "type": "null"
@@ -10956,12 +12237,45 @@ expression: rendered
             }
           ]
         },
+        "expected": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_pair": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicPairExpectation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "id": {
           "default": null,
           "type": [
             "string",
             "null"
           ]
+        },
+        "intent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128,
+          "minLength": 1
         },
         "mode": {
           "default": "current",
@@ -11044,8 +12358,21 @@ expression: rendered
             }
           ]
         },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "group_id": {
           "type": "string"
+        },
+        "intent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128,
+          "minLength": 1
         }
       },
       "additionalProperties": false
@@ -11122,6 +12449,16 @@ expression: rendered
             "large"
           ]
         }
+      ]
+    },
+    "InvalidResolvedPathCause": {
+      "type": "string",
+      "enum": [
+        "not_absolute",
+        "traversal",
+        "unsupported_form",
+        "too_long",
+        "invalid_component"
       ]
     },
     "JobConflict": {
@@ -11684,6 +13021,15 @@ expression: rendered
         }
       }
     },
+    "KnownFolder": {
+      "type": "string",
+      "enum": [
+        "home",
+        "desktop",
+        "documents",
+        "downloads"
+      ]
+    },
     "ListingKind": {
       "description": "What a tab's pane is currently showing — part of [`TabSnapshot`] and [`PaneChromeSnapshot`].\n\nA tab always keeps its real directory session underneath; [`ListingKind::FindResults`] is a view overlay (`find.feed_to_listbox`) showing the workspace find session's hits in place of that listing.",
       "oneOf": [
@@ -11807,6 +13153,155 @@ expression: rendered
         }
       ]
     },
+    "MissingFolderBlockedBy": {
+      "type": "string",
+      "enum": [
+        "remote",
+        "missing_base",
+        "newest",
+        "non_literal_or_date",
+        "probe_limit"
+      ]
+    },
+    "MissingFolderCreationResult": {
+      "type": "object",
+      "required": [
+        "created",
+        "intent",
+        "plan",
+        "status"
+      ],
+      "properties": {
+        "created": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CreatedMissingFolder"
+          },
+          "maxItems": 8
+        },
+        "current_job": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "intent": {
+          "type": "string"
+        },
+        "open": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FolderOpenResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pair_open": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PairOpenResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plan": {
+          "$ref": "#/definitions/MissingFolderPlan"
+        },
+        "resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicTargetResolution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/MissingFolderCreationStatus"
+        }
+      }
+    },
+    "MissingFolderCreationStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "opened",
+        "failed",
+        "cancelled",
+        "stale",
+        "resolution_changed"
+      ]
+    },
+    "MissingFolderPlan": {
+      "type": "object",
+      "required": [
+        "creatable",
+        "missing",
+        "resolved"
+      ],
+      "properties": {
+        "base": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "blocked_by": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MissingFolderBlockedBy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "creatable": {
+          "type": "boolean"
+        },
+        "existing_ancestor": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FavoritePathSegment"
+          },
+          "maxItems": 8
+        },
+        "resolved": {
+          "$ref": "#/definitions/ResolvedFolderDestination"
+        }
+      }
+    },
     "MultiRenamePreviewResult": {
       "description": "Wire answer for [`Query::MultiRenamePreview`].\n\nRows mirror core's last preview (source / destination / status). The apply id lets a dialog compare its operation with the workspace-global undo owner.",
       "type": "object",
@@ -11902,6 +13397,14 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "NativeVariablePolicy": {
+      "description": "Applies only to explicit editor/CLI dynamic input, never loaded templates.",
+      "type": "string",
+      "enum": [
+        "convert",
+        "literal"
+      ]
     },
     "NavigationSettingsSnapshot": {
       "type": "object",
@@ -12073,6 +13576,29 @@ expression: rendered
         },
         "truncated": {
           "type": "boolean"
+        }
+      }
+    },
+    "NewestResolutionFact": {
+      "type": "object",
+      "required": [
+        "examined",
+        "name",
+        "skipped_missing_mtime"
+      ],
+      "properties": {
+        "examined": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "name": {
+          "$ref": "#/definitions/FavoritePathSegment"
+        },
+        "skipped_missing_mtime": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },
@@ -12258,6 +13784,16 @@ expression: rendered
         },
         "mode": {
           "$ref": "#/definitions/PairOpenMode"
+        },
+        "resolutions": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicPairResolutions"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "right": {
           "$ref": "#/definitions/PairSideOutcome"
@@ -13135,6 +14671,98 @@ expression: rendered
     "Query": {
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "GroupOpenStatus"
+          ],
+          "properties": {
+            "GroupOpenStatus": {
+              "type": "object",
+              "required": [
+                "generation",
+                "intent"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "intent": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "MissingFolderCreation"
+          ],
+          "properties": {
+            "MissingFolderCreation": {
+              "type": "object",
+              "required": [
+                "intent"
+              ],
+              "properties": {
+                "intent": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ResolveFavoriteTarget"
+          ],
+          "properties": {
+            "ResolveFavoriteTarget": {
+              "type": "object",
+              "required": [
+                "query"
+              ],
+              "properties": {
+                "query": {
+                  "$ref": "#/definitions/DynamicResolveArgs"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoriteTargetResolution"
+          ],
+          "properties": {
+            "FavoriteTargetResolution": {
+              "type": "object",
+              "required": [
+                "generation",
+                "intent"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "intent": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "Read-only conflict audit over both attached-store keymap compositions.",
           "type": "object",
@@ -14688,6 +16316,42 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "GroupOpenStatus"
+          ],
+          "properties": {
+            "GroupOpenStatus": {
+              "$ref": "#/definitions/GroupOpenStatus"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "MissingFolderCreation"
+          ],
+          "properties": {
+            "MissingFolderCreation": {
+              "$ref": "#/definitions/MissingFolderCreationResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoriteTargetResolution"
+          ],
+          "properties": {
+            "FavoriteTargetResolution": {
+              "$ref": "#/definitions/DynamicTargetResolution"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [
@@ -16433,7 +18097,7 @@ expression: rendered
       }
     },
     "ResolvedAliasPath": {
-      "description": "A cache-only alias resolution; display strings never reconstruct the target.",
+      "description": "An explicit alias resolution; display strings never reconstruct the target.",
       "type": "object",
       "required": [
         "alias",
@@ -16465,6 +18129,16 @@ expression: rendered
         },
         "display": {
           "type": "string"
+        },
+        "dynamic_resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicResolutionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "existing_tabs": {
           "description": "Exact cached folder matches, bounded by the workspace's open tabs. Empty for pure, workspace-free alias resolution.",
@@ -17566,6 +19240,25 @@ expression: rendered
         }
       }
     },
+    "TemplateProblem": {
+      "type": "string",
+      "enum": [
+        "unknown_token",
+        "wrong_case",
+        "misplaced_token",
+        "repeated_base",
+        "repeated_newest",
+        "empty_token",
+        "unclosed_token",
+        "unescaped_brace",
+        "invalid_name",
+        "invalid_pattern",
+        "relative_template",
+        "traversal",
+        "limit_exceeded",
+        "invalid_remote_path"
+      ]
+    },
     "TerminalConnectionAttemptInfo": {
       "description": "The settled half of one attempt: separate connect / open / save / keychain / folder outcomes, so a frontend can tell \"connected but not saved\" from \"not connected\" without parsing a message.\n\nEvery text field here is sanitized (`sanitize_display_text`): control characters are neutralized, URL user-info and credential assignments are redacted, and a secret-bearing store error is reported as an opaque refusal rather than echoed.",
       "type": "object",
@@ -18174,6 +19867,14 @@ expression: rendered
             "Unavailable"
           ]
         }
+      ]
+    },
+    "UnsupportedLocationCause": {
+      "type": "string",
+      "enum": [
+        "remote",
+        "archive",
+        "virtual"
       ]
     },
     "ViewGotoLineArgs": {

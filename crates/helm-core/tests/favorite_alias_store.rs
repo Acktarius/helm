@@ -105,6 +105,7 @@ fn store_alias_add_and_changed_edit_refuse_invalid_tokens_atomically() {
             };
             let write = ws
                 .prepare_favorite_mutation(FavoriteMutationArgs {
+                    native_variables: Default::default(),
                     expected_revision: before.revision(),
                     mutation,
                 })
@@ -233,6 +234,7 @@ fn store_alias_legacy_v2_v3_load_search_unrelated_edit_and_undo() {
         edited.name = "Relabelled".into();
         let write = ws
             .prepare_favorite_mutation(FavoriteMutationArgs {
+                native_variables: Default::default(),
                 expected_revision: original.revision(),
                 mutation: FavoriteMutation::Edit { record: edited },
             })
@@ -241,6 +243,7 @@ fn store_alias_legacy_v2_v3_load_search_unrelated_edit_and_undo() {
         assert_eq!(ws.hotlist().entries()[0].alias.as_deref(), Some("my logs"));
         let write = ws
             .prepare_favorite_mutation(FavoriteMutationArgs {
+                native_variables: Default::default(),
                 expected_revision: receipt.revision,
                 mutation: FavoriteMutation::Undo {
                     token: receipt.undo_token.unwrap(),

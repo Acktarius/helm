@@ -315,6 +315,7 @@ fn cli_drives_every_place_action() {
     };
     let revision = session.revision();
     let edit = FavoriteMutationArgs {
+        native_variables: Default::default(),
         expected_revision: revision,
         mutation: FavoriteMutation::Edit { record: edited },
     };
@@ -335,6 +336,7 @@ fn cli_drives_every_place_action() {
     session.run(&format!(
         "exec hotlist.edit {}",
         serde_json::to_string(&FavoriteMutationArgs {
+            native_variables: Default::default(),
             expected_revision: revision,
             mutation: FavoriteMutation::Edit { record: cleared },
         })

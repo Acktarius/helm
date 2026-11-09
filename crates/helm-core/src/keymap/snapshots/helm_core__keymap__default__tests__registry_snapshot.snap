@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 357
 expression: rendered
 ---
 [
@@ -2328,6 +2327,16 @@ expression: rendered
             "directory_intent": {
               "type": "boolean"
             },
+            "dynamic_resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/DynamicResolutionRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "store_revision": {
               "type": "string"
             },
@@ -2344,6 +2353,27 @@ expression: rendered
             "store_revision",
             "target",
             "text"
+          ],
+          "type": "object"
+        },
+        "DynamicResolutionRef": {
+          "additionalProperties": false,
+          "description": "Exact retained explicit resolution; never an implicit permission grant.",
+          "properties": {
+            "generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "intent": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "generation",
+            "intent"
           ],
           "type": "object"
         },
@@ -2439,6 +2469,50 @@ expression: rendered
                 "connection_id",
                 "kind",
                 "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
               ],
               "type": "object"
             },
@@ -3192,6 +3266,16 @@ expression: rendered
             "directory_intent": {
               "type": "boolean"
             },
+            "dynamic_resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/DynamicResolutionRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "store_revision": {
               "type": "string"
             },
@@ -3208,6 +3292,27 @@ expression: rendered
             "store_revision",
             "target",
             "text"
+          ],
+          "type": "object"
+        },
+        "DynamicResolutionRef": {
+          "additionalProperties": false,
+          "description": "Exact retained explicit resolution; never an implicit permission grant.",
+          "properties": {
+            "generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "intent": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "generation",
+            "intent"
           ],
           "type": "object"
         },
@@ -3303,6 +3408,50 @@ expression: rendered
                 "connection_id",
                 "kind",
                 "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
               ],
               "type": "object"
             },
@@ -4056,6 +4205,27 @@ expression: rendered
           ],
           "type": "object"
         },
+        "DynamicResolutionRef": {
+          "additionalProperties": false,
+          "description": "Exact retained explicit resolution; never an implicit permission grant.",
+          "properties": {
+            "generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "intent": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "generation",
+            "intent"
+          ],
+          "type": "object"
+        },
         "FolderOpenContext": {
           "additionalProperties": false,
           "properties": {
@@ -4096,6 +4266,16 @@ expression: rendered
       "properties": {
         "context": {
           "$ref": "#/definitions/FolderOpenContext"
+        },
+        "dynamic_resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicResolutionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "generation": {
           "format": "uint64",
@@ -4233,6 +4413,50 @@ expression: rendered
               "properties": {
                 "kind": {
                   "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
                     "unresolved_legacy"
                   ],
                   "type": "string"
@@ -4291,6 +4515,16 @@ expression: rendered
             "directory_intent": {
               "type": "boolean"
             },
+            "dynamic_resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/DynamicResolutionRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "store_revision": {
               "type": "string"
             },
@@ -4331,6 +4565,27 @@ expression: rendered
             "pane",
             "route_generation",
             "tab"
+          ],
+          "type": "object"
+        },
+        "DynamicResolutionRef": {
+          "additionalProperties": false,
+          "description": "Exact retained explicit resolution; never an implicit permission grant.",
+          "properties": {
+            "generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "intent": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "generation",
+            "intent"
           ],
           "type": "object"
         },
@@ -4434,6 +4689,50 @@ expression: rendered
               "properties": {
                 "kind": {
                   "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
                     "unresolved_legacy"
                   ],
                   "type": "string"
@@ -4516,6 +4815,16 @@ expression: rendered
                 }
               ],
               "default": null
+            },
+            "dynamic_resolution": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/DynamicResolutionRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "favorite_id": {
               "default": null,
@@ -4631,6 +4940,21 @@ expression: rendered
           ],
           "default": null
         },
+        "expected": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
         "intent": {
           "description": "Caller-generated bounded intent identity; duplicate pending activation coalesces.",
           "type": "string"
@@ -4693,6 +5017,27 @@ expression: rendered
             "pane",
             "route_generation",
             "tab"
+          ],
+          "type": "object"
+        },
+        "DynamicResolutionRef": {
+          "additionalProperties": false,
+          "description": "Exact retained explicit resolution; never an implicit permission grant.",
+          "properties": {
+            "generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "intent": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "generation",
+            "intent"
           ],
           "type": "object"
         },
@@ -4796,6 +5141,50 @@ expression: rendered
               "properties": {
                 "kind": {
                   "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
                     "unresolved_legacy"
                   ],
                   "type": "string"
@@ -4881,6 +5270,16 @@ expression: rendered
             }
           ],
           "default": null
+        },
+        "dynamic_resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicResolutionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "favorite_id": {
           "default": null,
@@ -5104,6 +5503,70 @@ expression: rendered
                 "connection_id",
                 "kind",
                 "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
               ],
               "type": "object"
             },
@@ -5371,6 +5834,15 @@ expression: rendered
                 "null"
               ]
             },
+            "native_variables": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/NativeVariablePolicy"
+                }
+              ],
+              "default": "convert",
+              "description": "Only an explicitly supplied dynamic record uses native input conversion."
+            },
             "record": {
               "anyOf": [
                 {
@@ -5404,6 +5876,14 @@ expression: rendered
           },
           "type": "object"
         },
+        "NativeVariablePolicy": {
+          "description": "Applies only to explicit editor/CLI dynamic input, never loaded templates.",
+          "enum": [
+            "convert",
+            "literal"
+          ],
+          "type": "string"
+        },
         "PaneSide": {
           "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
           "oneOf": [
@@ -5426,6 +5906,337 @@ expression: rendered
       },
       "description": "Null retains the existing no-argument Add command; objects capture a pane or supply an explicit typed record from the manager.",
       "title": "HotlistAddArgs"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "hotlist.create_missing_folder",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "CapturedFolderPane": {
+          "additionalProperties": false,
+          "properties": {
+            "pane": {
+              "$ref": "#/definitions/PaneSide"
+            },
+            "route_generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "tab": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane",
+            "route_generation",
+            "tab"
+          ],
+          "type": "object"
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FolderOpenContext": {
+          "additionalProperties": false,
+          "properties": {
+            "other": {
+              "$ref": "#/definitions/CapturedFolderPane"
+            },
+            "source": {
+              "$ref": "#/definitions/CapturedFolderPane"
+            }
+          },
+          "required": [
+            "other",
+            "source"
+          ],
+          "type": "object"
+        },
+        "FolderOpenMode": {
+          "enum": [
+            "current",
+            "new_tab",
+            "other",
+            "other_new_tab",
+            "switch_tab"
+          ],
+          "type": "string"
+        },
+        "PairOpenMode": {
+          "description": "How a pair activation reaches its two panes.",
+          "oneOf": [
+            {
+              "description": "Reuse a tab already at the side's target in that pane, else append one.",
+              "enum": [
+                "new_tabs"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Navigate both panes' captured active tabs, with history entries.",
+              "enum": [
+                "current_tabs"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "PairSide": {
+          "description": "A pair's fixed side; also names one side for pick-only resolution.",
+          "enum": [
+            "left",
+            "right"
+          ],
+          "type": "string"
+        },
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "properties": {
+        "capture": {
+          "$ref": "#/definitions/FolderOpenContext"
+        },
+        "confirmed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "expected": {
+          "$ref": "#/definitions/FavoriteTarget"
+        },
+        "id": {
+          "type": "string"
+        },
+        "intent": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderOpenMode"
+            }
+          ],
+          "default": "current"
+        },
+        "pair_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PairOpenMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PairSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "swap": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "capture",
+        "expected",
+        "id",
+        "intent"
+      ],
+      "title": "HotlistCreateMissingFolderArgs",
+      "type": "object"
     },
     "binding_args_schema": null,
     "bindings": []
@@ -5762,6 +6573,70 @@ expression: rendered
               "properties": {
                 "kind": {
                   "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
                     "unresolved_legacy"
                   ],
                   "type": "string"
@@ -5961,6 +6836,14 @@ expression: rendered
             "key"
           ],
           "type": "object"
+        },
+        "NativeVariablePolicy": {
+          "description": "Applies only to explicit editor/CLI dynamic input, never loaded templates.",
+          "enum": [
+            "convert",
+            "literal"
+          ],
+          "type": "string"
         }
       },
       "properties": {
@@ -5969,6 +6852,15 @@ expression: rendered
         },
         "mutation": {
           "$ref": "#/definitions/FavoriteMutation"
+        },
+        "native_variables": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/NativeVariablePolicy"
+            }
+          ],
+          "default": "convert",
+          "description": "Native input policy for explicit dynamic Add/Edit, never loaded records."
         }
       },
       "required": [
@@ -6018,6 +6910,187 @@ expression: rendered
           ],
           "type": "object"
         },
+        "DynamicPairExpectation": {
+          "additionalProperties": false,
+          "description": "Expected destinations name the saved pair sides, before swapping panes.",
+          "properties": {
+            "left": {
+              "$ref": "#/definitions/FavoriteTarget"
+            },
+            "right": {
+              "$ref": "#/definitions/FavoriteTarget"
+            }
+          },
+          "required": [
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        "FavoritePathSegment": {
+          "description": "One exact native component. Non-UTF-8 data is tagged with its OS encoding.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "encoding": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "native"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "encoding",
+                "hex",
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "FavoriteTarget": {
+          "description": "Durable destination identity, independent of presentation and runtime mounts.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "local"
+                  ],
+                  "type": "string"
+                },
+                "segments": {
+                  "items": {
+                    "$ref": "#/definitions/FavoritePathSegment"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "segments"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "saved_connection"
+                  ],
+                  "type": "string"
+                },
+                "relative_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "relative_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "unresolved_legacy"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "FolderOpenContext": {
           "additionalProperties": false,
           "properties": {
@@ -6058,8 +7131,41 @@ expression: rendered
               ],
               "default": null
             },
+            "expected": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FavoriteTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "expected_pair": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/DynamicPairExpectation"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "generation": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
             "id": {
               "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "intent": {
+              "maxLength": 128,
+              "minLength": 1,
               "type": [
                 "string",
                 "null"
@@ -6513,6 +7619,70 @@ expression: rendered
               "properties": {
                 "kind": {
                   "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
                     "unresolved_legacy"
                   ],
                   "type": "string"
@@ -6712,6 +7882,14 @@ expression: rendered
             "key"
           ],
           "type": "object"
+        },
+        "NativeVariablePolicy": {
+          "description": "Applies only to explicit editor/CLI dynamic input, never loaded templates.",
+          "enum": [
+            "convert",
+            "literal"
+          ],
+          "type": "string"
         }
       },
       "properties": {
@@ -6720,6 +7898,15 @@ expression: rendered
         },
         "mutation": {
           "$ref": "#/definitions/FavoriteMutation"
+        },
+        "native_variables": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/NativeVariablePolicy"
+            }
+          ],
+          "default": "convert",
+          "description": "Native input policy for explicit dynamic Add/Edit, never loaded records."
         }
       },
       "required": [
@@ -7064,6 +8251,70 @@ expression: rendered
               "properties": {
                 "kind": {
                   "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
                     "unresolved_legacy"
                   ],
                   "type": "string"
@@ -7263,6 +8514,14 @@ expression: rendered
             "key"
           ],
           "type": "object"
+        },
+        "NativeVariablePolicy": {
+          "description": "Applies only to explicit editor/CLI dynamic input, never loaded templates.",
+          "enum": [
+            "convert",
+            "literal"
+          ],
+          "type": "string"
         }
       },
       "properties": {
@@ -7271,6 +8530,15 @@ expression: rendered
         },
         "mutation": {
           "$ref": "#/definitions/FavoriteMutation"
+        },
+        "native_variables": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/NativeVariablePolicy"
+            }
+          ],
+          "default": "convert",
+          "description": "Native input policy for explicit dynamic Add/Edit, never loaded records."
         }
       },
       "required": [
@@ -7615,6 +8883,70 @@ expression: rendered
               "properties": {
                 "kind": {
                   "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
                     "unresolved_legacy"
                   ],
                   "type": "string"
@@ -7814,6 +9146,14 @@ expression: rendered
             "key"
           ],
           "type": "object"
+        },
+        "NativeVariablePolicy": {
+          "description": "Applies only to explicit editor/CLI dynamic input, never loaded templates.",
+          "enum": [
+            "convert",
+            "literal"
+          ],
+          "type": "string"
         }
       },
       "properties": {
@@ -7822,6 +9162,15 @@ expression: rendered
         },
         "mutation": {
           "$ref": "#/definitions/FavoriteMutation"
+        },
+        "native_variables": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/NativeVariablePolicy"
+            }
+          ],
+          "default": "convert",
+          "description": "Native input policy for explicit dynamic Add/Edit, never loaded records."
         }
       },
       "required": [
@@ -7929,8 +9278,21 @@ expression: rendered
           ],
           "default": null
         },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
         "group_id": {
           "type": "string"
+        },
+        "intent": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -8296,6 +9658,70 @@ expression: rendered
               "properties": {
                 "kind": {
                   "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
                     "unresolved_legacy"
                   ],
                   "type": "string"
@@ -8495,6 +9921,14 @@ expression: rendered
             "key"
           ],
           "type": "object"
+        },
+        "NativeVariablePolicy": {
+          "description": "Applies only to explicit editor/CLI dynamic input, never loaded templates.",
+          "enum": [
+            "convert",
+            "literal"
+          ],
+          "type": "string"
         }
       },
       "properties": {
@@ -8503,6 +9937,15 @@ expression: rendered
         },
         "mutation": {
           "$ref": "#/definitions/FavoriteMutation"
+        },
+        "native_variables": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/NativeVariablePolicy"
+            }
+          ],
+          "default": "convert",
+          "description": "Native input policy for explicit dynamic Add/Edit, never loaded records."
         }
       },
       "required": [
@@ -8847,6 +10290,70 @@ expression: rendered
               "properties": {
                 "kind": {
                   "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
                     "unresolved_legacy"
                   ],
                   "type": "string"
@@ -9046,6 +10553,14 @@ expression: rendered
             "key"
           ],
           "type": "object"
+        },
+        "NativeVariablePolicy": {
+          "description": "Applies only to explicit editor/CLI dynamic input, never loaded templates.",
+          "enum": [
+            "convert",
+            "literal"
+          ],
+          "type": "string"
         }
       },
       "properties": {
@@ -9054,6 +10569,15 @@ expression: rendered
         },
         "mutation": {
           "$ref": "#/definitions/FavoriteMutation"
+        },
+        "native_variables": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/NativeVariablePolicy"
+            }
+          ],
+          "default": "convert",
+          "description": "Native input policy for explicit dynamic Add/Edit, never loaded records."
         }
       },
       "required": [
@@ -9398,6 +10922,70 @@ expression: rendered
               "properties": {
                 "kind": {
                   "enum": [
+                    "template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connection_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "remote_template"
+                  ],
+                  "type": "string"
+                },
+                "template": {
+                  "maxLength": 4096,
+                  "type": "string"
+                },
+                "view": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoriteViewPreset"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connection_id",
+                "kind",
+                "template"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
                     "unresolved_legacy"
                   ],
                   "type": "string"
@@ -9597,6 +11185,14 @@ expression: rendered
             "key"
           ],
           "type": "object"
+        },
+        "NativeVariablePolicy": {
+          "description": "Applies only to explicit editor/CLI dynamic input, never loaded templates.",
+          "enum": [
+            "convert",
+            "literal"
+          ],
+          "type": "string"
         }
       },
       "properties": {
@@ -9605,6 +11201,15 @@ expression: rendered
         },
         "mutation": {
           "$ref": "#/definitions/FavoriteMutation"
+        },
+        "native_variables": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/NativeVariablePolicy"
+            }
+          ],
+          "default": "convert",
+          "description": "Native input policy for explicit dynamic Add/Edit, never loaded records."
         }
       },
       "required": [

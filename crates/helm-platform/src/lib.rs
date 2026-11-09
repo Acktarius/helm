@@ -144,9 +144,11 @@ pub mod credentials;
 pub mod discovery;
 pub mod drives;
 pub mod editor;
+pub mod environment;
 pub mod file_properties;
 pub mod file_tools;
 pub mod file_type_icons;
+pub mod known_folders;
 pub mod launcher;
 pub mod local_time;
 #[cfg(windows)]

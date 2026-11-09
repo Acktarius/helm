@@ -260,6 +260,23 @@ impl AliasIndex {
         parsed: &ParsedAliasPath,
         connection_label: impl Fn(&str) -> Option<String>,
     ) -> Result<ResolvedAliasPath, AliasPathError> {
+        let mut request = crate::DynamicResolutionRequest::new(
+            std::sync::Arc::new(crate::SystemEnvLookup),
+            std::sync::Arc::new(crate::OsKnownFolders),
+            std::sync::Arc::new(crate::SystemLocalCalendar::default()),
+        );
+        self.resolve_with(parsed, connection_label, |target| {
+            crate::resolve_dynamic_pick(&mut request, target)
+        })
+    }
+
+    /// Resolve only the requested base, then append native literal components.
+    pub fn resolve_with(
+        &self,
+        parsed: &ParsedAliasPath,
+        connection_label: impl Fn(&str) -> Option<String>,
+        mut dynamic: impl FnMut(&FavoriteTarget) -> Result<FavoriteTarget, helm_api::DynamicTargetError>,
+    ) -> Result<ResolvedAliasPath, AliasPathError> {
         if self.revision.is_empty() {
             return Err(AliasPathError::AliasUnavailable {
                 text: parsed.text.clone(),
@@ -285,6 +302,18 @@ impl AliasIndex {
         }
         let mut target = crate::favorites::pick_only_target(record, None)
             .map_err(|_| repair("Choose one durable folder target".into()))?;
+        let is_dynamic = matches!(
+            target,
+            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. }
+        );
+        let dynamic_error = |error| AliasPathError::DynamicTarget {
+            text: parsed.text.clone(),
+            favorite_id: record.id.clone(),
+            error: Box::new(error),
+        };
+        if is_dynamic {
+            target = dynamic(&target).map_err(dynamic_error)?;
+        }
         let mut label = None;
         match &mut target {
             FavoriteTarget::Local { .. } => {
@@ -292,6 +321,16 @@ impl AliasIndex {
                     repair("The saved native folder cannot be represented on this platform".into())
                 })?;
                 for segment in &parsed.segments {
+                    if is_dynamic {
+                        crate::explicit_paths::validate_native_fragment(segment, false).map_err(
+                            |cause| {
+                                dynamic_error(helm_api::DynamicTargetError::InvalidResolvedPath {
+                                    cause,
+                                    token: None,
+                                })
+                            },
+                        )?;
+                    }
                     path.push(helm_vfs::VfsName::from(segment.clone()));
                 }
                 target = crate::favorite_local_target(&path);
@@ -316,14 +355,25 @@ impl AliasIndex {
                 }
             }
             FavoriteTarget::UnresolvedLegacy { reason, .. } => return Err(repair(reason.clone())),
-        }
-        crate::favorites::validate_target(&target).map_err(|_| {
-            AliasPathError::InvalidAliasPath {
-                text: parsed.text.clone(),
-                reason: AliasPathInvalidReason::ForbiddenCharacter,
+            FavoriteTarget::Template { .. } | FavoriteTarget::RemoteTemplate { .. } => {
+                return Err(repair(
+                    "Dynamic favorite resolution is not available yet".into(),
+                ));
             }
-        })?;
+        }
+        if is_dynamic {
+            crate::dynamic_resolution::validate_final_pick(&target).map_err(dynamic_error)?;
+        }
+        if !is_dynamic || !matches!(target, FavoriteTarget::Local { .. }) {
+            crate::favorites::validate_target(&target).map_err(|_| {
+                AliasPathError::InvalidAliasPath {
+                    text: parsed.text.clone(),
+                    reason: AliasPathInvalidReason::ForbiddenCharacter,
+                }
+            })?;
+        }
         Ok(ResolvedAliasPath {
+            dynamic_resolution: None,
             existing_tabs: Vec::new(),
             text: parsed.text.clone(),
             alias: record.alias.clone().unwrap_or_default(),

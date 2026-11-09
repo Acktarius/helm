@@ -32,7 +32,7 @@ mod skip_details_tests;
 
 pub(crate) use content::{ContentMatchOptions, ContentMatcher, LiteralFinder};
 
-pub(crate) use dates::calendar_day;
+pub(crate) use dates::{calendar_day, civil_from_days, month_length};
 pub use dates::{
     day_start, resolve_modified, OsLocalZone, ResolvedModified, ZoneRules, LOCAL_TIMEZONE,
 };

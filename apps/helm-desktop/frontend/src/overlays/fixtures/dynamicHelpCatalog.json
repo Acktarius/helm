@@ -1,0 +1,51 @@
+{
+  "commands": [
+    {
+      "id": "hotlist.add",
+      "title": "Add Favorite — folder or dynamic template",
+      "description": "Add the current folder or an explicit dynamic template to favorites: a date folder or environment variable. Native variable input converts to the canonical template by default; choose literal to keep it. With the both_panes capture it adds both panes' folders as one favorite pair (bookmarks, hotlist).",
+      "category": "Hotlist",
+      "bindings": [],
+      "args_schema": {}
+    },
+    {
+      "id": "hotlist.create_missing_folder",
+      "title": "Create Missing Dynamic Favorite Folder",
+      "description": "Create a missing dynamic template date folder after explicit confirmation. Remote targets, missing base folders, newest-child results and more than eight missing segments cannot be created.",
+      "category": "Hotlist",
+      "bindings": [],
+      "args_schema": {}
+    },
+    {
+      "id": "hotlist.edit",
+      "title": "Edit Favorite — template, date folder or environment variable",
+      "description": "Edit a folder or dynamic template favorite. Native environment variable input converts by default; choose literal to keep it. Unchanged saved templates keep their canonical text.",
+      "category": "Hotlist",
+      "bindings": [],
+      "args_schema": {}
+    },
+    {
+      "id": "hotlist.go",
+      "title": "Go to Favorite",
+      "description": "Search Favorites & folders: bookmarks, hotlist, recent folders and open tabs; open a dynamic template, date folder or environment variable favorite. Enter a path or choose where to open it. A favorite pair opens its two folders in both panes.",
+      "category": "Hotlist",
+      "bindings": [
+        "Ctrl+D"
+      ],
+      "args_schema": {}
+    }
+  ],
+  "bindings": {
+    "open": "Enter",
+    "new_tab": "Ctrl+Enter",
+    "other": "Alt+Enter",
+    "quick_key_modifier": "Alt",
+    "copy_here": "F5",
+    "move_here": "F6",
+    "pair_current_tabs": "F3",
+    "pair_swapped": "F4",
+    "add_both_panes": "F7",
+    "undo_open": "F8",
+    "show_target": "F9"
+  }
+}
