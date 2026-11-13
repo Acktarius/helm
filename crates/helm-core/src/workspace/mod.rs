@@ -75,6 +75,9 @@ mod events;
 mod file_properties;
 mod file_tools;
 mod find;
+mod folder_identity_work;
+#[cfg(test)]
+mod folder_identity_work_tests;
 mod folder_navigation;
 pub use folder_navigation::{project_folder_open_args, ProjectPlaceActivation, ProjectPlaceProbe};
 mod folder_remotes;

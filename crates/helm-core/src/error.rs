@@ -1986,6 +1986,7 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
 pub(crate) fn vfs_target(err: &VfsError) -> Option<String> {
     match err {
         VfsError::NotFound { path }
+        | VfsError::AccessDenied { path }
         | VfsError::NoMount { path }
         | VfsError::AlreadyExists { path }
         | VfsError::DirectoryNotEmpty { path }
@@ -1998,6 +1999,7 @@ pub(crate) fn vfs_target(err: &VfsError) -> Option<String> {
         // across a boundary" wants to know where it was trying to land.
         VfsError::CrossDevice { to, .. } => Some(to.clone()),
         VfsError::HostKeyUntrusted { host, port, .. }
+        | VfsError::AuthenticationFailed { host, port }
         | VfsError::HostKeyMismatch { host, port, .. } => Some(format!("{host}:{port}")),
         VfsError::FastCopyFallback { .. }
         | VfsError::InvalidInput { .. }

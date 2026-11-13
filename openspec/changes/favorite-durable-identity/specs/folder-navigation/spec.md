@@ -31,7 +31,7 @@ After a local folder favorite is durably saved, including an edit that changes i
 - **THEN** no sidecar write occurs
 
 ### Requirement: A missing local favorite offers a confirmed relocation
-When an explicit activation of a local favorite fails because its path or an ancestor is missing, and a valid identity is recorded for the current target, core SHALL run one bounded identity resolution. It SHALL return one of these typed outcomes: relocation offered, in trash, not found (optionally with limited coverage), ambiguous, volume unavailable, volume mismatch, or timed out. A relocation offer SHALL carry the favorite ID, the candidate display path, an opaque token bound to the favorite ID, target digest, store revision, candidate identity and the captured destination intent, and a statement that nothing changed. The offer SHALL expire when a newer activation starts, when the favorites revision changes, or after 5 minutes. No outcome SHALL navigate, create a tab or change the favorite before confirmation. Without a recorded identity, the existing missing-folder repair SHALL apply unchanged. Local failure SHALL keep the picker and its query available.
+When an explicit activation of a local favorite fails because its path or an ancestor is missing, and a valid identity is recorded for the current target, core SHALL run one bounded identity resolution. It SHALL return one of these typed outcomes: relocation offered, in trash, not found (optionally with limited coverage), ambiguous, volume unavailable, volume mismatch, or timed out. A relocation offer SHALL carry the favorite ID, the candidate display path, an opaque token bound to the favorite ID, target digest, store revision, candidate identity and the captured destination intent, and a statement that nothing changed. The whole offer SHALL expire when a newer activation starts, when the favorite is removed or its target changes, when candidate verification fails, or after 5 minutes. A metadata-only favorites revision change SHALL block Update through the ordinary revision conflict while leaving verified Open once available until normal expiry. No outcome SHALL navigate, create a tab or change the favorite before confirmation. Without a recorded identity, the existing missing-folder repair SHALL apply unchanged. Local failure SHALL keep the picker and its query available.
 
 #### Scenario: Renamed folder is offered, not applied
 - **WHEN** a favorite's folder was renamed on the same volume and the user explicitly opens the favorite
@@ -59,6 +59,11 @@ Confirming an offer SHALL take the token, a choice of Update and open or Open on
 #### Scenario: Open once leaves the store unchanged
 - **WHEN** the user confirms Open once
 - **THEN** the captured target tab shows the candidate folder and the favorites store revision is unchanged
+
+#### Scenario: Metadata conflict retains only Open once
+- **WHEN** an offer's favorite target is unchanged but another metadata edit changes the favorites revision before Update and open
+- **THEN** confirmation returns the revision conflict without updating or navigating, and the same verified candidate remains available for Open once until normal expiry
+- **AND** changing or removing that favorite's target invalidates both choices
 
 ### Requirement: Browsing favorites performs no identity or health I/O
 Opening the picker, searching, filtering, paging, quick menus and pick-only resolution SHALL present recorded health and identity status from already-loaded state. They SHALL perform no file-system, identity, platform or network calls to obtain it. Resolution SHALL start only from an explicit activation of a missing local favorite.

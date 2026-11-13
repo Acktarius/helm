@@ -494,7 +494,9 @@ pub use suggestions::{
     SuggestionSettingsTransition,
 };
 mod catalogue;
+mod favorite_health;
 mod favorites;
+pub use favorite_health::FavoriteFailureCause;
 mod project_places;
 pub use project_places::*;
 mod routes;

@@ -1,0 +1,33 @@
+{
+  "change": "favorite-durable-identity",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "folder-identity: explicit capture, confined resolution and cancellation",
+      "library": "helm_platform::folder_identity",
+      "runtimeOwner": "Workspace favorite save, listed favorite arrival, explicit missing favorite activation and hotlist.relocate confirmation",
+      "writes": "Machine-local identity bound to the canonical favorite target; workspace relocation offers",
+      "reads": "Explicitly requested local folder identity on the recorded volume",
+      "uiConsumer": "CLI, desktop and TUI shared activation observations",
+      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/README.md; Forge tasks 2.1-2.5 and 5.2"
+    },
+    {
+      "capability": "hotlist-store and settings-store: local identity and recorded health",
+      "library": "helm-core favorite state store and single-writer recorder",
+      "runtimeOwner": "Favorite mutations, favorite-sourced activation arrival/failure and favorites.record_health update",
+      "writes": "Bounded <favorites-stem>-state.toml and loaded observation cache",
+      "reads": "Valid favorite revision, target digest, explicit identity capture and dated activation outcomes",
+      "uiConsumer": "Paged favorites and folder search observations; picker rows and manager details",
+      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/README.md; Forge tasks 3.1-3.5 and 5.3"
+    },
+    {
+      "capability": "folder-navigation and command-registry: verified relocation and Undo",
+      "library": "helm-core shared activation and hotlist.relocate dispatch",
+      "runtimeOwner": "CLI workspace exec hotlist.go and hotlist.relocate, desktop gateway and TUI dispatch",
+      "writes": "Revision-checked favorite target plus Undo token and captured pane listing; open_once preserves store",
+      "reads": "Unexpired opaque offer, current revision, freshly verified same-volume candidate identity",
+      "uiConsumer": "Desktop and terminal relocation prompt, typed CLI output",
+      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/README.md; Forge tasks 4.1-4.3, 5.2, 6.3 and 7.1"
+    }
+  ]
+}

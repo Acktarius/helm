@@ -284,6 +284,7 @@ fn intersect_capabilities(
 fn strict_error_at(mut error: VfsError, logical: &VPath) -> VfsError {
     match &mut error {
         VfsError::LinkRefused { path }
+        | VfsError::AccessDenied { path }
         | VfsError::NotRegularFile { path }
         | VfsError::IsADirectory { path }
         | VfsError::NotADirectory { path }
@@ -293,6 +294,10 @@ fn strict_error_at(mut error: VfsError, logical: &VPath) -> VfsError {
     }
     error
 }
+
+#[cfg(test)]
+#[path = "favorite_mounted_error_tests.rs"]
+mod favorite_error_contract_tests;
 
 /// A [`VfsProvider`] that routes every call through a shared [`MountTable`].
 ///

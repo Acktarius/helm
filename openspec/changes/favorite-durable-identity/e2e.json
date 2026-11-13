@@ -1,0 +1,16 @@
+{
+  "change": "favorite-durable-identity",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "CLI rename, relocation update, real listing, Undo and open once",
+      "cmd": "cargo test -p helm-cli --test favorite_durable_identity_product_loop --jobs 2 -- --test-threads=2",
+      "timeoutMs": 1200000
+    },
+    {
+      "name": "CLI missing identity, trash rejection and disabled health survive fresh process",
+      "cmd": "cargo test -p helm-cli --test favorite_durable_identity_failures --jobs 2 -- --test-threads=2",
+      "timeoutMs": 1200000
+    }
+  ]
+}

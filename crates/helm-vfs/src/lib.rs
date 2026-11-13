@@ -21,6 +21,9 @@ mod sftp_conn;
 pub mod sftp_fixture;
 mod vpath;
 
+#[cfg(test)]
+mod favorite_auth_error_tests;
+
 #[cfg(feature = "unrar")]
 pub use archive::RarArchiveProvider;
 pub use archive::{

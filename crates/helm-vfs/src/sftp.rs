@@ -102,8 +102,8 @@ impl SftpProvider {
                 StatusCode::NoSuchFile => VfsError::NotFound {
                     path: path.display(),
                 },
-                StatusCode::PermissionDenied => VfsError::Io {
-                    message: format!("{}: permission denied", path.display()),
+                StatusCode::PermissionDenied => VfsError::AccessDenied {
+                    path: path.display(),
                 },
                 // SFTP has no FileAlreadyExists / DirectoryNotEmpty codes —
                 // callers that need those variants probe before/after Failure.
@@ -151,6 +151,10 @@ fn normalize_remote_root(root: &str) -> String {
         format!("/{trimmed}")
     }
 }
+
+#[cfg(test)]
+#[path = "favorite_sftp_error_tests.rs"]
+mod favorite_error_contract_tests;
 
 impl VfsProvider for SftpProvider {
     fn kind(&self) -> crate::ProviderKind {

@@ -148,6 +148,7 @@ pub mod environment;
 pub mod file_properties;
 pub mod file_tools;
 pub mod file_type_icons;
+pub mod folder_identity;
 pub mod fs_no_follow;
 pub mod known_folders;
 pub mod launcher;

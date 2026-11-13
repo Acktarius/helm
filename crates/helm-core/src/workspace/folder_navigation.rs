@@ -60,6 +60,7 @@ pub(super) fn normalize_folder_components(
 }
 
 pub(super) struct FolderWork {
+    pub(super) identity: super::folder_identity_work::IdentityWork,
     pub(super) missing: super::missing_creation::MissingState,
     original_records: std::collections::HashMap<String, Option<helm_api::FavoriteRecord>>,
     pub(super) connections: std::sync::Mutex<Vec<crate::SavedConnection>>,
@@ -165,6 +166,7 @@ impl Default for FolderWork {
     fn default() -> Self {
         let (tx, rx) = mpsc::sync_channel(MAX_PENDING);
         Self {
+            identity: Default::default(),
             missing: Default::default(),
             original_records: Default::default(),
             connections: std::sync::Mutex::new(Vec::new()),
@@ -273,6 +275,7 @@ impl Workspace {
         if self.folder_work.pending.len() >= MAX_PENDING {
             return Err(crate::FavoriteError::Busy.into());
         }
+        self.cancel_identity_resolution(None);
         let cancel = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         self.folder_work.pending.push(Pending {
@@ -430,6 +433,7 @@ impl Workspace {
             .as_ref()
             .and_then(|id| self.hotlist.get_id(id))
             .cloned();
+        self.cancel_identity_resolution(None);
         let resolution = self.begin_activation_resolution(
             helm_api::DynamicResolveArgs {
                 source,
@@ -1857,6 +1861,7 @@ impl Workspace {
             committed_alias,
             checked.as_ref(),
         )?;
+        self.cancel_identity_resolution(None);
         Ok(FolderOpenAdmission::Ready {
             args: Box::new(args),
             destination: Box::new(destination),
@@ -2730,6 +2735,7 @@ impl Workspace {
     /// Cancellation retains the worker's permit until it really exits.
     pub fn cancel_folder_work(&mut self, intent: &str) -> Result<()> {
         let mut found = self.cancel_missing_creation(intent)?;
+        found |= self.cancel_identity_resolution(Some(intent));
         found |= self.cancel_dynamic_resolution(intent);
         found |= self.cancel_group_preparation(intent);
         if let Some((args, _)) = self.folder_work.dynamic_opens.remove(intent) {
@@ -2828,6 +2834,7 @@ impl Workspace {
     }
 
     pub fn poll_folder_work(&mut self) {
+        self.poll_identity_resolution();
         self.retire_prepared_activations();
         self.poll_dynamic_worker_exits();
         self.poll_remote_folder_work();

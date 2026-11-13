@@ -686,7 +686,8 @@ fn sftp_default_known_hosts_and_bad_credentials_fail_closed() {
     });
     assert!(matches!(
         bad_password,
-        Err(VfsError::Other { message }) if message.contains("authentication rejected")
+        Err(VfsError::AuthenticationFailed { host, port })
+            if host == server.addr().ip().to_string() && port == server.addr().port()
     ));
 }
 

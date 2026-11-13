@@ -2983,6 +2983,9 @@ fn delete_resolved(real: &Path, path: &VPath, mode: DeleteMode) -> Result<()> {
 /// well past that.
 fn map_io_error(err: &io::Error, path: &VPath) -> VfsError {
     match err.kind() {
+        io::ErrorKind::PermissionDenied => VfsError::AccessDenied {
+            path: path.display(),
+        },
         io::ErrorKind::NotFound => VfsError::NotFound {
             path: path.display(),
         },
@@ -3006,6 +3009,10 @@ fn map_io_error(err: &io::Error, path: &VPath) -> VfsError {
         },
     }
 }
+
+#[cfg(test)]
+#[path = "favorite_local_error_tests.rs"]
+mod favorite_error_contract_tests;
 
 #[cfg(test)]
 thread_local! {

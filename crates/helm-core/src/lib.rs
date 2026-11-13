@@ -11,8 +11,15 @@ mod dynamic_resolution;
 mod dynamic_targets;
 mod error;
 mod explicit_paths;
+mod favorite_health;
 mod favorite_store;
 mod favorites;
+pub use favorite_health::{
+    favorite_connection_failure_cause, favorite_core_failure_cause, favorite_vfs_failure_cause,
+};
+
+#[cfg(test)]
+mod favorite_health_tests;
 mod find;
 mod hotlist_store;
 mod keymap;

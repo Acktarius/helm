@@ -1,0 +1,31 @@
+<!-- forge-brief-specs-hash:d89723c49a1691e6 -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Favorites that survive folder moves</title>
+<style>body{font:17px/1.55 system-ui,sans-serif;color:#20252b;background:#fafafa;max-width:48rem;margin:3rem auto;padding:0 1.5rem}h1{line-height:1.15}h2{font-size:1.25rem;margin-top:2rem}li{margin:.4rem 0}pre{white-space:pre-wrap}</style>
+<h1>Favorites that survive folder moves</h1>
+<h2>TL;DR</h2>
+<p>When a saved local folder is renamed or moved on the same volume, Helm can offer its verified new location instead of leaving you at a missing-folder message. You choose whether to update the favorite or open the folder once. Favorites also show dated results from real opens, without checking folders while you browse or search.</p>
+<h2>What you'll get</h2>
+<ul><li>A “Moved to … — update favorite?” prompt, with Update and open, Open once and Cancel.</li><li>Undo for the saved-path update, with verification again before any change.</li><li>Recorded success or failure days and a clear explanation when a filesystem cannot follow moves.</li><li>The same shared behavior in the desktop, terminal interface and command-line client.</li><li>A setting to clear and disable health recording while retaining folder identities.</li></ul>
+<h2>How it works</h2>
+<p>Saving or successfully opening an eligible local favorite records the operating system's folder identity in a separate machine-local file. An explicit open tries the saved path first. Only a missing path triggers a bounded lookup on the original volume. A verified candidate is offered for confirmation; browsing favorites never triggers this work.</p>
+<pre class="mermaid">flowchart TD
+  A[Explicitly open favorite] --> B{Saved path opens?}
+  B -->|Yes| C[Show folder and record dated outcome]
+  B -->|Missing, recorded identity| D[Bounded lookup on original volume]
+  D --> E{Unique verified folder outside trash?}
+  E -->|Yes| F[Ask: update and open, open once, or cancel]
+  E -->|No| G[Explain outcome and retain repair actions]
+  F --> H[Reverify candidate before acting]
+</pre>
+<h2>What changes for you</h2>
+<p>Favorites gain dated health text and a relocation prompt in the picker. The manager explains identity support. The shared unbound relocation command is available to the CLI and both interfaces. A metadata revision conflict blocks updating the favorite; a still-verified Open once remains available. Turning off favorite health recording clears those dates; it does not disable move recovery.</p>
+<h2>Risks and open questions</h2>
+<p>Windows NTFS/ReFS and supported macOS volumes use object IDs. Linux searches only nearby directories within strict depth, entry and time limits, so distant moves may remain unresolved. Network volumes and unsupported filesystems explicitly report their limits. A sleeping disk must not block the workspace; stale offers and changed candidates must fail without navigating or writing. Existing favorites and activation contracts must be reconciled before implementation. Native runtime evidence is limited to the platforms actually available; missing Linux/macOS execution will be stated explicitly.</p>
+<h2>Out of scope</h2>
+<p>No background scanning, automatic path rewrites, cross-volume following, remote identity, identity for pairs or dynamic/project places, destination-field relocation, or cross-device identity sharing. The separate state file is excluded from favorites export and sharing.</p>
+<h2>Work overview</h2>
+<ul><li>Reconcile foundations and freeze contracts: 3 tasks.</li><li>Platform identity and bounded worker: 5 tasks.</li><li>Persistent local state and outcome recording: 5 tasks.</li><li>Relocation offers, confirmation and shared API: 3 tasks.</li><li>CLI product loop: 3 tasks.</li><li>Desktop presentation and acceptance: 3 tasks.</li><li>Terminal consumer: 1 task.</li><li>Examples, documentation and help: 2 tasks.</li><li>Verification, measurements, native macOS execution, review and archive: 5 tasks.</li></ul>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script><script>mermaid.initialize({startOnLoad:true});</script>
+</html>

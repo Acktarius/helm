@@ -21,6 +21,23 @@ pub enum VfsError {
         path: String,
     },
 
+    /// The OS or protocol explicitly denied access to this path.
+    #[error("access denied: {path}")]
+    AccessDenied {
+        /// Display form of the path whose access was denied.
+        path: String,
+    },
+
+    /// The server explicitly rejected supplied authentication credentials.
+    /// Transport/protocol failures during authentication remain generic errors.
+    #[error("SFTP authentication rejected for {host}:{port}")]
+    AuthenticationFailed {
+        /// Server name, without credentials.
+        host: String,
+        /// Server port.
+        port: u16,
+    },
+
     /// The path already exists and the operation refuses to disturb it.
     ///
     /// Returned by [`crate::VfsProvider::mkdir`] onto any existing path, and
@@ -181,7 +198,7 @@ pub enum VfsError {
     },
 
     /// Underlying I/O failure that doesn't map to a more specific variant
-    /// (e.g. permission denied, not-a-directory). [`std::io::Error`] isn't
+    /// (e.g. an unclassified device failure). [`std::io::Error`] isn't
     /// `PartialEq`/`Eq`/`Clone`, so the message is captured as a string.
     #[error("I/O error: {message}")]
     Io {

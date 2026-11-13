@@ -1156,9 +1156,7 @@ async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
             message: format!("SFTP authentication failed: {err}"),
         })?;
     if !auth.success() {
-        return Err(VfsError::Other {
-            message: "SFTP authentication rejected".to_owned(),
-        });
+        return Err(VfsError::AuthenticationFailed { host, port });
     }
 
     let channel = ssh

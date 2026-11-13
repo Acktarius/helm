@@ -1,6 +1,6 @@
 ## Context
 
-Today `crates/helm-core/src/hotlist_store.rs` is a v1 name→`VPath` list with an unlocked temp+rename upsert, and `Workspace::hotlist_go` navigates by name. 8b (`workspace-favorites-navigation`) replaces that with stable favorite IDs, a v2 transactional `hotlist.toml` with revisions and Undo, typed activation results with missing/disconnected repair, session recents recorded at "successful listing of a navigation generation", and pick-only resolution. F7 builds only on those 8b contracts. The requirements in `specs/folder-navigation` are ADDED on top of 8b's capability of the same name. Implementation starts after 8b and order 9 (`workspace-tui-redesign`) complete and sync. See proposal.md for the motivation.
+The completed and synced 8b (`workspace-favorites-navigation`) foundation provides stable favorite IDs, transactional favorites with revisions and Undo, typed activation results with missing/disconnected repair, successfully enumerated recents and pick-only resolution. Order 9 (`workspace-tui-redesign`) is complete too. Current stores use the lowest required schema version 2–4, including pairs/presets and dynamic targets; F7 does not change those versions. Source reconciliation and the exact F7 contract are in `design/workspace-refresh/evidence/favorite-durable-identity/README.md` and `contract-freeze.md`. The requirements in `specs/folder-navigation` are additive to this shipped foundation.
 
 Identity code that exists today:
 
@@ -12,7 +12,7 @@ None of these is durable across reboots. `st_dev` is dynamically assigned (btrfs
 Platform facts that shape the design (checked against the locked crates):
 
 - `helm-platform` is the only crate allowed `#[cfg(target_os)]` branching (`paths.rs` header). It already depends on `windows` 0.61 with `Win32_Storage_FileSystem`, which provides `CreateFileW`, `GetFileInformationByHandleEx(FileIdInfo)`, `OpenFileById`, `GetFinalPathNameByHandleW` and `GetVolumeInformationByHandleW`. `FILE_SUPPORTS_OPEN_BY_FILE_ID` (0x0100_0000) lives in the non-enabled `Win32_System_SystemServices`, so the design uses a documented literal or a feature flag, not a new crate.
-- `libc` 0.2.189 provides macOS `getattrlist`, `ATTR_CMN_FILEID`, `ATTR_CMN_CRTIME`, `ATTR_VOL_UUID`, `statfs` and `F_GETPATH`, but not `fsgetpath`. It provides Linux `statx`/`STATX_BTIME`/`STATX_MNT_ID` (glibc only; `local.rs` already notes that musl lacks `statx`). It also provides `name_to_handle_at`/`open_by_handle_at`, but the latter requires `CAP_DAC_READ_SEARCH`.
+- `libc` 0.2.189 provides macOS `getattrlist`, `ATTR_CMN_FILEID`, `ATTR_CMN_CRTIME`, `ATTR_VOL_UUID`, `statfs` and `F_GETPATH`, but not `fsgetpath`. Its `statx` binding is gated to GNU, Android or conditional newer musl (`musl_v1_2_3`); the musl support boundary below is explicit. It also provides `name_to_handle_at`/`open_by_handle_at`, but the latter requires `CAP_DAC_READ_SEARCH`.
 - `drives.rs` classifies volumes only as `System`/`Local`/`Network`; there is no removable class.
 - Providers expose `to_os_path`, and `VPath::from_os_path` maps back.
 - Helm's own staging names are `.helm-staging.*` and `.helm-rename-aside.*`.
@@ -35,27 +35,17 @@ Activation always opens the stored path first, exactly as 8b does. Identity is c
 
 `<store stem>-state.toml` lives beside the resolved store: the default is `data_dir()/hotlist-state.toml`, and `HELM_HOTLIST_FILE=/x/fav.toml` gives `/x/fav-state.toml`. This pairs the sidecar 1:1 with a store and isolates tests automatically.
 
-```toml
-version = 1
-
-[[favorite]]
-id = "<8b favorite id>"
-target = "blake3:<hex digest of 8b's canonical encoded target>"
-last_outcome = "success"             # success | failure
-last_success = 2026-09-29            # local date
-last_failure = 2026-09-27
-last_failure_cause = "not_found"
-[favorite.identity]                  # or: identity_unsupported = "file_system"
-platform = "windows"                 # windows | macos | linux
-volume = "<hex>"                     # serial (8 B) / volume UUID (16 B) / f_fsid (8 B)
-object = "<hex>"                     # 128-bit file ID / file ID / inode
-guard_ns = 1727600000123456789       # macOS creation / Linux birth time; absent on Windows
-captured = 2026-09-29
-```
+The exact v1 TOML value model, high-resolution capture/event ordering, health
+epoch fence, native key widths and canonical target digest are frozen in
+`design/workspace-refresh/evidence/favorite-durable-identity/contract-freeze.md`
+and `sidecar-schema.draft.json`. The store task ships its checked TOML example;
+these planning drafts do not claim that a sidecar loader already exists.
 
 Bounds: 10,000 records (8b's favorite limit), 4 MiB per file, IDs within 8b's ID bound, volume ≤ 16 bytes, object ≤ 16 bytes, causes from a closed set. The target digest keeps records bounded even though 8b allows 64 KiB targets. It uses the workspace `blake3` crate that `helm-vfs` already uses, which is a new `helm-core` edge but not a new crate.
 
-Writes use their own `<sidecar>.lock` through the same lock primitive 8b selects, with a 2-second bounded wait, a unique temporary sibling and atomic rename. Merge rules: per field, the later day wins; the latest `captured` identity wins; unknown IDs are pruned only against a valid loaded store revision.
+Writes use their own `<sidecar>.lock` through the existing OS lock primitive, with a 2-second bounded wait, a unique temporary sibling and atomic replacement. The exact v1 schema and merge rules are frozen in `design/workspace-refresh/evidence/favorite-durable-identity/contract-freeze.md`: health keeps maximum-day events with their paired order/cause, identity captures use a high-resolution completion order rather than a calendar day, and pruning requires a valid loaded favorites revision. A persisted health epoch/enabled fence prevents queued or cross-process events from restoring cleared health; enable starts empty.
+
+Identity transactions hold this same state lock through physical capture and merge, off the workspace lock. This serializes newer unchanged captures against delayed raw results without writing unchanged state or introducing another lock protocol. A stuck capture can starve health writes; those writers retain their two-second wait and nonfatal diagnostic/drop behavior. Changed capture order advances above persisted order even after clock rollback. Health's latest outcome remains the latest durably recorded/coalesced outcome, not exact physical cross-process activation chronology.
 
 Failure policy:
 
@@ -63,7 +53,7 @@ Failure policy:
 - A newer version is left untouched and recording is disabled for the session.
 - Lock timeouts and I/O errors drop only that update.
 
-In each case a diagnostic is surfaced through 8b's store diagnostics channel.
+Each case has a separate nonfatal sidecar diagnostic; it never sets the blocking favorites-store diagnostic or disables ordinary favorite mutations.
 
 *Alternatives:*
 
@@ -73,15 +63,15 @@ In each case a diagnostic is surfaced through 8b's store diagnostics channel.
 
 ### 3. Health is three day-granular fields from real outcomes
 
-Each favorite records `last_success` (day), `last_failure` (day), `last_failure_cause` and `last_outcome`. `last_outcome` disambiguates when success and failure fall on the same day. Under the lock, a writer merges each day field by maximum and sets `last_outcome` from the outcome it is applying. Outcomes are written promptly after they happen, so the last writer approximates the latest outcome. A lost same-day ordering can only flip the badge until the next open.
+Each favorite records `last_success` (day), `last_failure` (day), `last_failure_cause` and derived `last_outcome`. Hidden per-event completion ordering disambiguates same-day outcomes and late writers. Merge each event atomically by maximum (local day, order), retaining its paired cause, and derive the latest outcome from those winning events. These bounded ordering fields are not an activity log.
 
-The cause set is `not_found`, `not_a_folder`, `access_denied`, `volume_unavailable`, `io_error`, `unsupported_target`, `connection_missing`, `unreachable`, `authentication_failed` and `host_key_rejected`. These map from `VfsError` (`NotFound`, `NotADirectory`, `Io` with a permission kind, `NoMount`, `HostKeyUntrusted`/`HostKeyMismatch`, `Unsupported`) and from 8b's connection results. The exact mapping table is frozen in task 1.3.
+The closed cause set and exhaustive mapping table are frozen in `contract-freeze.md`. Generic `VfsError::Io` retains only a message and always maps to `io_error`; native PermissionDenied and SFTP PermissionDenied preserve `VfsError::AccessDenied`. Only an explicit server rejection becomes `AuthenticationFailed`; generic provider/protocol strings never establish authentication rejection. Cancelled or pending prompts record nothing.
 
 Recording hooks 8b's recent-visit point (a listed navigation generation) and its typed failure paths. Only favorite-sourced activations record; cancellation, stale target, supersession, a same-folder no-op, pick-only and Open once record nothing.
 
 One recorder per workspace coalesces pending updates by favorite ID and keeps a single write in flight, off the workspace lock. A success is skipped when the record already shows success today and the identity is unchanged, so repeated successes cause at most one write per favorite per day. A failure writes when its day or cause changes. `favorites.record_health = false` clears health fields, keeps identity and stops recording.
 
-*Alternative:* second-precision timestamps plus an outcome history or failure counter. Rejected: that is an activity log. FAVORITES.md says favorites must not quietly become one, and Decision 4 keeps "last-visit day, not a visit log". It would also need more writes, and no display need justifies it.
+*Alternative:* a per-visit outcome history. Rejected: favorites must not quietly become an activity log. The bounded hidden ordering fields only keep concurrent merges truthful; they do not retain a history or change the day-granular observations.
 
 ### 4. A new `helm-platform` port owns OS identity; core maps routes
 
@@ -112,7 +102,7 @@ It follows the existing port pattern: `OsFolderIdentity` for production, and `Fa
 
 - *Capture.* `statx(AT_SYMLINK_NOFOLLOW, STATX_TYPE | STATX_INO | STATX_BTIME | STATX_MNT_ID)` must include `STATX_BTIME` and a directory type. `statfs` must give a nonzero `f_fsid` and an `f_type` outside the denylist: network types already recognized by `drives.rs`, FUSE (`0x65735546`) and overlayfs (`0x794c7630`).
 - *Resolve.* There is no unprivileged inode→path API, so resolution is a bounded search. Ascend at most 3 missing levels to the nearest existing ancestor. That folder's `f_fsid` must match. Search breadth-first to depth 3, over at most 10,000 entries and at most 500 ms. The search does not follow symlinks and does not cross a mount: `st_dev`, plus `stx_mnt_id` where available, must equal the start folder's. It skips `$XDG_DATA_HOME/Trash`, mount-root `.Trash-<uid>` and `.helm-staging.*`/`.helm-rename-aside.*`. A match means inode and birth time are equal. Two distinct paths matching gives ambiguous; hitting a bound gives not found with limited coverage.
-- *Limits.* The search finds renames in place, moves into or out of nearby folders, and ancestor renames up to 3 levels. Anything farther is reported as limited. musl builds have no `statx` from libc: task 1.3 chooses between a local raw-syscall declaration and reporting "no birth time" on musl (including the static TUI binary), and the support matrix documents the result.
+- *Limits.* The search finds renames in place, moves into or out of nearby folders, and ancestor renames up to 3 levels. Anything farther is reported as limited. Locked libc 0.2.189 conditionally exposes `statx` on newer musl via `musl_v1_2_3`; the present musl build without a supported binding reports typed `NoReuseGuard`, including the static TUI binary. No raw syscall ABI or weaker identity is introduced. Newer-musl binding/build support requires explicit verification.
 
 *Alternatives:* macOS bookmark data was rejected. It is an opaque blob of about 0.5 to 1 KiB per favorite (about 10 MiB at 10,000 favorites, against a 4 MiB sidecar), its resolution heuristics may consult other volumes, and cross-platform tests could not use one model. Linux `open_by_handle_at` requires `CAP_DAC_READ_SEARCH`; inotify/fanotify tracking and `locate` databases mean background work or external state, which P1 and Decision 6 exclude.
 
@@ -120,13 +110,14 @@ It follows the existing port pattern: `OsFolderIdentity` for production, and `Fa
 
 A missing local favorite with a digest-valid identity triggers one resolution. The activation result (spec: folder-navigation) is one of: offered, in trash, not found (with a limited-coverage flag), ambiguous, volume unavailable, volume mismatch, or timed out. The failure is also recorded as `not_found`.
 
-An offer is stored in a workspace-local table under a random 128-bit token. The entry holds the favorite ID, target digest, store revision, candidate OS path and `VPath`, candidate identity, 8b's captured destination intent and a 5-minute expiry. A newer activation or a revision change invalidates it. Tokens are opaque and never persisted, so a CLI `workspace` session, the desktop and the TUI all confirm within the process that received the offer.
+An offer is stored in a workspace-local table under a random 128-bit token. The entry holds the favorite ID, target digest, store revision, candidate OS path and `VPath`, candidate identity, captured destination intent and a 5-minute expiry. A newer activation, removed/changed favorite target, failed candidate verification or timeout invalidates the whole offer. A metadata-only revision change blocks Update through the ordinary revision conflict, while the still-verified Open once right remains until normal expiry. Tokens are opaque and never persisted, so confirmation must use the process that received the offer.
 
 `hotlist.relocate {id, token, choice, expected_revision}` re-captures the candidate by path before acting:
 
 - `update_and_open` performs 8b's revision-checked edit, which returns its Undo token. It then runs normal favorite activation, which records outcome and identity, in the original destination mode.
 - `open_once` runs a path activation in that mode, changes nothing in the store and records nothing.
 - A stale offer, failed verification or revision conflict returns a typed result with no navigation.
+- A metadata-only revision conflict preserves verified Open once until the original expiry; it never grants permission to silently substitute a new revision and update.
 
 The desktop shows the prompt inside the picker as a nested surface that follows 8b's Escape rules. For bindings fired outside the picker (for example F2's per-favorite keys), it opens the picker for the captured pane with the favorite selected.
 
@@ -170,7 +161,7 @@ The desktop shows the prompt inside the picker as a nested surface that follows 
 ## Open Questions
 
 - The exact 8b favorite ID format, target encoding, lock primitive and failure types are reconciled in task 1. They do not change the approach.
-- Whether musl builds use a local `statx` syscall declaration or report "no birth time" (task 1.3). The spec already requires the typed reason either way.
+- Task 1.3 resolved the musl boundary: unsupported binding means typed `NoReuseGuard`, with no new raw syscall implementation.
 
 ## Verification
 
