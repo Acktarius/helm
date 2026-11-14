@@ -6,6 +6,17 @@ use std::str::FromStr;
 fn key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
     app.handle_key(KeyEvent::new(code, modifiers));
 }
+fn settle_folder_open(app: &mut App) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.folder_open.is_some() {
+        app.handle_events([]);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "folder open did not settle"
+        );
+        std::thread::yield_now();
+    }
+}
 fn text(app: &mut App, value: &str) {
     for c in value.chars() {
         key(app, KeyCode::Char(c), KeyModifiers::NONE);
@@ -135,6 +146,7 @@ fn alias_tui_picker_previews_completes_errors_and_opens_exact_child() {
         }
     }
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    settle_folder_open(&mut app);
     assert!(app.favorites.is_none(), "{:?}", app.last_error);
     for _ in 0..100000 {
         if screen(&mut app, 120, 32).contains("exact-src") {
@@ -158,6 +170,7 @@ fn alias_tui_all_modes_and_stale_require_deliberate_second_action() {
         open(&mut app, "@proj/src");
         let before = root(&app, PaneSide::Left);
         key(&mut app, KeyCode::Enter, modifiers);
+        settle_folder_open(&mut app);
         let pane = if modifiers.contains(KeyModifiers::ALT) {
             PaneSide::Right
         } else {
@@ -201,6 +214,7 @@ fn alias_tui_all_modes_and_stale_require_deliberate_second_action() {
     let s = screen(&mut app, 120, 32);
     assert!(s.contains("changed"), "{s}");
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    settle_folder_open(&mut app);
     assert!(
         root(&app, PaneSide::Left).ends_with("/changed"),
         "root={} picker={:?} err={:?}",
@@ -549,6 +563,7 @@ fn alias_tui_ordinary_native_child_keeps_typed_selection_and_tab_identity() {
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !screen(&mut app, 120, 32).contains("native-only") {
+        app.handle_events([]);
         assert!(std::time::Instant::now() < deadline);
         std::thread::yield_now();
     }
@@ -674,6 +689,7 @@ fn alias_tui_native_picker_stale_retry_keeps_exact_current_child() {
                 assert_eq!(retry.existing_tab, Some(observed[1].clone()));
             }
             key(&mut app, code, modifiers);
+            settle_folder_open(&mut app);
             assert!(app.favorites.is_none(), "{:?}", app.last_error);
             app.shell.with_workspace(|ws, _, _| {
                 let pane = if switch {

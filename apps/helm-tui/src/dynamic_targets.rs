@@ -48,6 +48,7 @@ impl FieldResolution {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.join_relocation_command();
         self.cancel_dynamic_detail(false);
         self.cancel_dynamic_command();
         let intents = [

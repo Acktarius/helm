@@ -1267,7 +1267,10 @@ fn favorites_6_6_other_pane_keeps_source_folder_focus_and_selection() {
     open_picker(&mut app);
     type_text(&mut app, "Dest");
     app.handle_key(press(KeyCode::Char('o'), KeyModifiers::CONTROL));
-    wait_until(|| pane_facts(&app, PaneSide::Right).path.contains("dest-dir"));
+    wait_until(|| {
+        app.handle_events([]);
+        pane_facts(&app, PaneSide::Right).path.contains("dest-dir")
+    });
     settle(&app);
     let right = pane_facts(&app, PaneSide::Right);
     let left = pane_facts(&app, PaneSide::Left);
@@ -1359,6 +1362,7 @@ fn favorites_6_6_resize_keeps_duplicate_label_and_bounds_the_query() {
     );
     app.handle_key(press(KeyCode::Enter, KeyModifiers::NONE));
     wait_until(|| {
+        app.handle_events([]);
         pane_facts(&app, PaneSide::Left)
             .path
             .contains("marker-b-path")
@@ -1421,7 +1425,10 @@ fn favorites_6_6_quick_key_opens_off_page_favorite() {
         "the quick-key favorite must sit outside this viewport: {screen}"
     );
     app.handle_key(press(KeyCode::Char('1'), KeyModifiers::CONTROL));
-    wait_until(|| pane_facts(&app, PaneSide::Left).path.contains("slot-dir"));
+    wait_until(|| {
+        app.handle_events([]);
+        pane_facts(&app, PaneSide::Left).path.contains("slot-dir")
+    });
     assert!(
         right_or_left_has(&app, PaneSide::Left, "slot-only.txt"),
         "Ctrl+1 must open the saved quick-key target, not the visible row"
@@ -1453,12 +1460,14 @@ fn favorites_6_6_warm_search_does_not_call_the_target_provider() {
     );
     app.handle_key(press(KeyCode::Enter, KeyModifiers::NONE));
     wait_until(|| {
+        app.handle_events([]);
         counter.lists.load(Ordering::SeqCst) + counter.metadata.load(Ordering::SeqCst) > 0
     });
     let expected_path = VPath::from_os_path(&std::fs::canonicalize(&dest).expect("favorite path"))
         .expect("logical favorite path")
         .display();
     wait_until(|| {
+        app.handle_events([]);
         pane_facts(&app, PaneSide::Left).path == expected_path
             && right_or_left_has(&app, PaneSide::Left, "warm-file.txt")
     });
@@ -1718,6 +1727,7 @@ fn favorites_6_6_new_tab_and_existing_tab_use_captured_identity() {
     type_text(&mut app, "NewTab");
     app.handle_key(press(KeyCode::Char('n'), KeyModifiers::CONTROL));
     wait_until(|| {
+        app.handle_events([]);
         let snapshot = app.workspace_snapshot().expect("tabs");
         snapshot.left.tabs.len() > 2
             && pane_facts(&app, PaneSide::Left)
@@ -1742,6 +1752,7 @@ fn favorites_6_6_new_tab_and_existing_tab_use_captured_identity() {
     }
     app.handle_key(press(KeyCode::Char('e'), KeyModifiers::CONTROL));
     wait_until(|| {
+        app.handle_events([]);
         pane_facts(&app, PaneSide::Left)
             .path
             .contains("open-tab-dir")

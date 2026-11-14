@@ -42,7 +42,7 @@
 
 ## 7. TUI consumer
 
-- [ ] 7.1 Show compact health and identity status in order 9's terminal picker and manager, and add the relocation confirmation through `hotlist.relocate` with a message for each other outcome. Verify with TUI state tests and a real-binary run that updates a renamed favorite and checks a fresh CLI query.
+- [x] 7.1 Show compact health and identity status in order 9's terminal picker and manager, and add the relocation confirmation through `hotlist.relocate` with a message for each other outcome. Verify with TUI state tests and a real-binary run that updates a renamed favorite and checks a fresh CLI query.
 
 ## 8. Docs, examples and help
 

@@ -14,12 +14,17 @@ pub(super) struct QuickMenu {
     generation: u64,
 }
 
+#[derive(Clone)]
 pub(super) struct PendingFolderOpen {
     pub(super) intent: String,
     command: String,
-    binding_chord: Option<String>,
+    pub(super) binding_chord: Option<String>,
     menu_generation: Option<u64>,
     picker_context: Option<FolderOpenContext>,
+    pub(super) context: FolderOpenContext,
+    pub(super) mode: FolderOpenMode,
+    pub(super) revision: String,
+    pub(super) relocation_generation: Option<u64>,
 }
 
 impl QuickMenu {
@@ -56,6 +61,11 @@ impl QuickMenu {
 }
 
 impl App {
+    pub(super) fn picker_folder_open_pending(&self) -> bool {
+        self.folder_open
+            .as_ref()
+            .is_some_and(|owner| owner.picker_context.is_some())
+    }
     pub(super) fn cancel_picker_folder_open(&mut self) {
         if let Some(owner) = self
             .folder_open
@@ -394,6 +404,25 @@ impl App {
             return Ok(self.start_dynamic_command_with_origin(id, args, binding_chord));
         }
         self.cancel_dynamic_command();
+        let context = args
+            .get("context")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                serde_json::from_value(value.clone())
+                    .map_err(|error| api_internal(error.to_string()))
+            })
+            .transpose()?
+            .unwrap_or(self.query_folder_context()?);
+        let mode = args
+            .get("mode")
+            .map(|value| {
+                serde_json::from_value(value.clone())
+                    .map_err(|error| api_internal(error.to_string()))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let revision = self.favorite_metadata_revision()?;
+        self.relocation = None;
         let prepared = self
             .perform_place_activation(id, &args)
             .map_err(|mut error| {
@@ -431,6 +460,10 @@ impl App {
             return Err(api_internal(format!("expected FolderOpen, got {answer:?}")));
         };
         self.folder_open = Some(PendingFolderOpen {
+            context,
+            mode,
+            revision,
+            relocation_generation: None,
             picker_context: self
                 .favorites
                 .as_ref()
@@ -452,13 +485,48 @@ impl App {
         self.finish_folder_open(result)
     }
 
-    fn finish_folder_open(
+    pub(super) fn finish_folder_open(
         &mut self,
         result: helm_api::FolderOpenResult,
     ) -> Result<FeedOutcome, ApiError> {
         let Some(owner) = self.folder_open.take() else {
             return Ok(FeedOutcome::Ignored);
         };
+        if let Some(generation) = owner.relocation_generation {
+            return Ok(self.finish_relocation_open(generation, result));
+        }
+        if let Some(observation) = result.relocation {
+            if owner.picker_context.as_ref().is_some_and(|context| {
+                self.mode != UiMode::Favorites
+                    || self
+                        .favorites
+                        .as_ref()
+                        .is_none_or(|picker| picker.context() != context)
+            }) {
+                return Ok(FeedOutcome::Ignored);
+            }
+            self.adopt_relocation(owner, *observation);
+            return Ok(FeedOutcome::Ignored);
+        }
+        if result.offer_forget
+            && owner.picker_context.as_ref().is_some_and(|context| {
+                self.mode == UiMode::Favorites
+                    && self
+                        .favorites
+                        .as_ref()
+                        .is_some_and(|picker| picker.context() == context)
+            })
+        {
+            if let Some(picker) = self.favorites.as_mut() {
+                picker.offer_forget();
+                let reason = result
+                    .error
+                    .as_ref()
+                    .map(format_actionable_api_error)
+                    .unwrap_or_else(|| "Folder could not be opened".into());
+                picker.suggestion_notice(format!("{reason} · f Forget suggestion"), true);
+            }
+        }
         match result.status {
             helm_api::FolderWorkStatus::Opened
             | helm_api::FolderWorkStatus::Unchanged
@@ -492,7 +560,7 @@ impl App {
 
     /// Close the quick menu an open was started from, if it is still the same
     /// menu generation.
-    fn close_quick_menu_after_open(&mut self, menu_generation: Option<u64>) {
+    pub(super) fn close_quick_menu_after_open(&mut self, menu_generation: Option<u64>) {
         if menu_generation.is_some()
             && self.quick_menu.as_ref().map(|menu| menu.generation) == menu_generation
         {
@@ -516,6 +584,22 @@ impl App {
             Ok(result) => self.finish_folder_open(result),
             Err(mut error) => {
                 if let Some(owner) = self.folder_open.take() {
+                    if let Some(generation) = owner.relocation_generation {
+                        self.finish_relocation_open(
+                            generation,
+                            helm_api::FolderOpenResult {
+                                relocation: None,
+                                resolution: None,
+                                intent: owner.intent,
+                                status: helm_api::FolderWorkStatus::Failed,
+                                tab: None,
+                                error: Some(error),
+                                connection_attempt: None,
+                                offer_forget: false,
+                            },
+                        );
+                        return;
+                    }
                     if let Some(chord) = owner.binding_chord {
                         error.reason = format!("Shortcut `{chord}`: {}", error.reason);
                     }

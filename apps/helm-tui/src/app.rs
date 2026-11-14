@@ -67,6 +67,8 @@ mod favorite_alias_tui_tests;
 #[cfg(test)]
 #[path = "favorite_places_tui_tests.rs"]
 mod favorite_places_tui_tests;
+#[path = "favorite_relocation.rs"]
+mod favorite_relocation;
 #[cfg(test)]
 #[path = "favorites_manager_tests.rs"]
 mod favorites_manager_tests;
@@ -93,6 +95,10 @@ mod suggestion_actions;
 #[cfg(test)]
 #[path = "suggestions_tui_tests.rs"]
 mod suggestions_tui_tests;
+
+#[cfg(test)]
+#[path = "favorite_identity_tui_tests.rs"]
+mod favorite_identity_tui_tests;
 use quick_menu::QuickMenu;
 #[cfg(test)]
 #[path = "help_screen_tests.rs"]
@@ -559,6 +565,9 @@ pub struct App {
     favorites: Option<FavoritesPicker>,
     quick_menu: Option<QuickMenu>,
     folder_open: Option<quick_menu::PendingFolderOpen>,
+    relocation: Option<favorite_relocation::RelocationPrompt>,
+    relocation_command: Option<favorite_relocation::PendingRelocationCommand>,
+    favorite_observations_seen: u64,
     manager: Option<FavoritesManager>,
     /// The latest pair, group or Undo open result, shown in the status line
     /// until the next key (favorite-places 6.1).
@@ -719,6 +728,9 @@ impl App {
             favorites: None,
             quick_menu: None,
             folder_open: None,
+            relocation: None,
+            relocation_command: None,
+            favorite_observations_seen: 0,
             manager: None,
             place_notice: None,
             favorites_height: std::cell::Cell::new(24),
@@ -842,7 +854,9 @@ impl App {
     /// Apply a drained batch, refreshing each changed job at most once.
     pub fn handle_events(&mut self, events: impl IntoIterator<Item = ApiEvent>) -> bool {
         self.poll_dynamic_targets();
+        self.poll_relocation_command();
         self.poll_folder_open();
+        let observations_changed = self.observe_favorite_observations();
         let mut jobs = std::collections::HashMap::<JobId, u64>::new();
         let interests = self.visible_job_ids();
         let mut saw_job = false;
@@ -905,7 +919,8 @@ impl App {
                 .get(job)
                 .is_none_or(|seen| *generation > *seen)
         });
-        let search_changed = self.refresh_visible_search() | self.observe_suggestions();
+        let search_changed =
+            self.refresh_visible_search() | self.observe_suggestions() | observations_changed;
         if self.connections.is_some() {
             attempt_notice_changed |= self.observe_captured_attempt();
             attempt_notice_changed |= self.observe_connection_recovery();
@@ -1436,6 +1451,7 @@ impl App {
         context: helm_api::FolderOpenContext,
     ) -> Result<(), ApiError> {
         self.cancel_picker_folder_open();
+        self.sync_favorite_observation_generation();
         let len = favorites_query_len(self.favorites_height.get());
         let mut picker = FavoritesPicker::new(context, len);
         picker.apply_suggestions_status(&self.query_suggestions_status()?);
@@ -1567,6 +1583,12 @@ impl App {
 
         if event.kind != crossterm::event::KeyEventKind::Press {
             return FeedOutcome::Ignored;
+        }
+        if self.picker_folder_open_pending()
+            && event.code == KeyCode::Enter
+            && event.modifiers.is_empty()
+        {
+            return FeedOutcome::Pending;
         }
         // A group over the tab limit waits for y or n before anything else.
         if let Some(outcome) = self.handle_truncation_key(event) {
@@ -1729,6 +1751,7 @@ impl App {
                 FeedOutcome::Ignored
             }
             KeyCode::Up => {
+                self.cancel_picker_folder_open();
                 self.cancel_dynamic_detail(false);
                 self.cancel_dynamic_command();
                 if let Some(picker) = self.favorites.as_mut() {
@@ -1737,6 +1760,7 @@ impl App {
                 self.preview_dynamic_selection(false)
             }
             KeyCode::Down => {
+                self.cancel_picker_folder_open();
                 self.cancel_dynamic_detail(false);
                 self.cancel_dynamic_command();
                 if let Some(picker) = self.favorites.as_mut() {
@@ -1764,6 +1788,7 @@ impl App {
     }
 
     fn retarget_favorites(&mut self, change: impl FnOnce(&mut FavoritesPicker)) -> FeedOutcome {
+        self.cancel_picker_folder_open();
         self.cancel_dynamic_detail(false);
         self.cancel_dynamic_command();
         if let Some(picker) = self.favorites.as_mut() {
@@ -1852,7 +1877,7 @@ impl App {
             context,
             mode: activation.mode,
             existing_tab: activation.existing_tab,
-            intent: intent.clone(),
+            intent,
         };
         let value = match serde_json::to_value(args) {
             Ok(value) => value,
@@ -1875,24 +1900,13 @@ impl App {
         }
         self.cancel_dynamic_command();
         self.cancel_dynamic_detail(true);
-        if let Err(err) = self.dispatch_execute("folders.open", value) {
-            self.redisplay_picker_alias_error(&err);
-            return self.record_outcome(FeedOutcome::Failed {
-                message: format_folder_error(&err),
-            });
-        }
-        match self.settle_folder_open(&intent) {
-            Ok(_) => {
-                self.favorites = None;
-                self.mode = UiMode::Normal;
-                self.record_outcome(FeedOutcome::Executed {
-                    id: "folders.open".into(),
-                })
-            }
+        match self.run_folder_command("folders.open", value, None) {
+            Ok(outcome) => self.record_outcome(outcome),
             Err(err) => {
+                self.folder_open = None;
                 self.redisplay_picker_alias_error(&err);
                 self.record_outcome(FeedOutcome::Failed {
-                    message: format_api_error(&err),
+                    message: format_folder_error(&err),
                 })
             }
         }
@@ -1903,43 +1917,6 @@ impl App {
             if let helm_api::AliasPathError::StaleResolution { current, .. } = &**error {
                 if let Some(picker) = &mut self.favorites {
                     picker.redisplay_alias((**current).clone());
-                }
-            }
-        }
-    }
-
-    fn settle_folder_open(&mut self, intent: &str) -> Result<helm_api::FolderOpenResult, ApiError> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let result = self.shell.with_workspace_mut(|ws, _| {
-                ws.folder_open_result(intent).map_err(ApiError::from)
-            })?;
-            match result.status {
-                helm_api::FolderWorkStatus::Pending if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                helm_api::FolderWorkStatus::Pending => {
-                    return Err(api_internal("Folder open did not finish".into()));
-                }
-                helm_api::FolderWorkStatus::Opened
-                | helm_api::FolderWorkStatus::Unchanged
-                | helm_api::FolderWorkStatus::Switched => return Ok(result),
-                _ => {
-                    if result.offer_forget {
-                        if let Some(picker) = self.favorites.as_mut() {
-                            picker.offer_forget();
-                            let reason = result
-                                .error
-                                .as_ref()
-                                .map(format_actionable_api_error)
-                                .unwrap_or_else(|| "Folder could not be opened".into());
-                            picker
-                                .suggestion_notice(format!("{reason} · f Forget suggestion"), true);
-                        }
-                    }
-                    return Err(result.error.unwrap_or_else(|| {
-                        api_internal(format!("Folder open finished as {:?}", result.status))
-                    }));
                 }
             }
         }
@@ -1963,6 +1940,11 @@ impl App {
             };
             picker.styled_lines(area.width, area.height)
         };
+        if self.picker_folder_open_pending() {
+            if let Some(slot) = lines.iter_mut().find(|line| line.text.is_empty()) {
+                slot.text = "Opening folder… · Esc Cancel".into();
+            }
+        }
         if let Some(error) = &self.last_error {
             if let Some(slot) = lines.iter_mut().find(|line| line.text.is_empty()) {
                 slot.text = format!("Error: {error}");
@@ -1972,6 +1954,7 @@ impl App {
     }
 
     fn open_favorites_manager(&mut self) -> Result<(), ApiError> {
+        self.sync_favorite_observation_generation();
         self.cancel_dynamic_detail(false);
         let _ = self.query_connections();
         let mut manager = FavoritesManager::new();
@@ -3034,6 +3017,9 @@ impl App {
         use crossterm::event::{KeyCode, KeyModifiers};
 
         self.poll_transfer();
+        if self.relocation.is_some() {
+            return self.handle_relocation_key(event);
+        }
         if matches!(self.mode, UiMode::TransferRequest) {
             return self.handle_transfer_key(event);
         }
@@ -7287,6 +7273,10 @@ impl App {
             return;
         }
 
+        if self.relocation.is_some() {
+            self.draw_relocation(frame, area, &theme);
+            return;
+        }
         let viewer_layout = calculate_viewer_layout(area, ViewerSurface::Full);
         let viewer_rows = viewer_layout
             .view_area()

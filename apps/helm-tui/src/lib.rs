@@ -12,6 +12,7 @@ mod chord;
 mod connections;
 pub mod connections_file;
 mod error;
+mod favorite_observations;
 mod favorites;
 mod find_controls;
 pub mod hotlist_file;

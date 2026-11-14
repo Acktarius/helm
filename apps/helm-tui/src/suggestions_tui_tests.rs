@@ -276,6 +276,15 @@ fn suggestions_tui_missing_folder_offers_forget() {
     open_picker(&mut f.app);
     std::fs::remove_dir(&f.learned).unwrap();
     key(&mut f.app, KeyCode::Enter);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while f.app.folder_open.is_some() {
+        f.app.handle_events([]);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing suggestion open did not settle"
+        );
+        std::thread::yield_now();
+    }
     let text = render(&mut f.app);
     assert!(text.contains("f Forget suggestion"), "{text}");
     key(&mut f.app, KeyCode::Char('f'));

@@ -1335,6 +1335,13 @@ impl FavoritesPicker {
                     },
                 ),
             );
+            for text in
+                crate::favorite_observations::labels(row.health.as_ref(), row.identity.as_ref())
+            {
+                block
+                    .detail
+                    .extend(detail_lines(&text, cells, LineKind::Muted));
+            }
             if let Some(project) = &row.project {
                 let group = row
                     .group
@@ -1390,6 +1397,13 @@ impl FavoritesPicker {
                     },
                 ),
             );
+            for text in
+                crate::favorite_observations::labels(pair.health.as_ref(), pair.identity.as_ref())
+            {
+                block
+                    .detail
+                    .extend(detail_lines(&text, cells, LineKind::Muted));
+            }
             if selected {
                 block.detail.extend(detail_lines(
                     &places::side_line("Left", &pair.left),
@@ -2055,6 +2069,29 @@ impl FavoritesManager {
         self.availability = availability;
     }
 
+    /// A sidecar notification must not move the editor's metadata baseline,
+    /// revision, selected draft, conflict or Undo state.
+    pub(crate) fn apply_observations(&mut self, window: HotlistWindow) {
+        for entry in &mut self.entries {
+            if let Some(current) = window.entries.iter().find(|current| {
+                current.id == entry.id
+                    && current.target == entry.target
+                    && current.kind == entry.kind
+                    && current
+                        .pair
+                        .as_ref()
+                        .map(|pair| (&pair.left.target, &pair.right.target))
+                        == entry
+                            .pair
+                            .as_ref()
+                            .map(|pair| (&pair.left.target, &pair.right.target))
+            }) {
+                entry.health.clone_from(&current.health);
+                entry.identity.clone_from(&current.identity);
+            }
+        }
+    }
+
     pub(crate) fn note_mutation(&mut self, revision: String, undo_token: Option<String>) {
         self.revision = revision;
         if undo_token.is_some() {
@@ -2369,6 +2406,11 @@ impl FavoritesManager {
             helm_api::FavoriteRecordKind::Folder => "Folder",
         };
         let mut detail = Vec::new();
+        for text in
+            crate::favorite_observations::labels(entry.health.as_ref(), entry.identity.as_ref())
+        {
+            detail.extend(wrap_marked("  ", &text, cells));
+        }
         for (index, side) in self.draft_sides.iter().enumerate() {
             let label = match (pair, index) {
                 (false, _) => "Folder",
@@ -2520,8 +2562,16 @@ impl FavoritesManager {
                 selected,
                 styled(
                     format!(
-                        "Id:{} {}{kind} {} {}",
-                        entry.id, entry.name, availability, group
+                        "Id:{} {}{kind} {} {} {}",
+                        entry.id,
+                        entry.name,
+                        availability,
+                        group,
+                        crate::favorite_observations::labels(
+                            entry.health.as_ref(),
+                            entry.identity.as_ref()
+                        )
+                        .join(" · ")
                     ),
                     if selected {
                         LineKind::Selected
