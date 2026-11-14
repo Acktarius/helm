@@ -1,6 +1,6 @@
 # 0078. Hotlist favorites use a separate immediate-write store
 
-- **Status**: Accepted; identity and writer synchronization amended by [ADR-0119](0119-favorites-use-stable-typed-identity-and-serialized-v2-transactions.md)
+- **Status**: Accepted; identity and writer synchronization amended by [ADR-0119](0119-favorites-use-stable-typed-identity-and-serialized-v2-transactions.md); machine-local observations added by [ADR-0136](0136-favorite-observations-live-in-a-machine-local-sidecar.md)
 - **Date**: 2026-08-16
 - **Area**: core persistence / interactive shells / directory hotlist
 - **Related**: openspec/changes/archive/2026-08-16-persist-hotlist/, ADR-0047, ADR-0053, ADR-0060
@@ -12,6 +12,8 @@ Directory favorites previously lived only inside one `Workspace`, so closing Hel
 ## Decision
 
 Store the ordered directory hotlist in a core-owned, versioned `data_dir()/hotlist.toml`, separate from session and settings data. Every interactive shell attaches the same store policy, with an injectable full-path override for machine-local configuration and tests. `hotlist.add` reloads the latest complete file, updates the name in place or appends it, atomically replaces the file, and only then replaces live workspace state. A load or save failure returns a typed error and must not claim an in-memory success.
+
+ADR-0136 adds a separate machine-local sibling for recorded identity and health. Those observations do not change favorite metadata revisions and are excluded from favorite sharing.
 
 ## Alternatives considered
 

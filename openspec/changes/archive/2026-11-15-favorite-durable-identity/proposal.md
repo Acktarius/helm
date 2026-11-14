@@ -33,7 +33,7 @@ After `workspace-favorites-navigation` (8b), a local favorite is still only a pa
 - **Code:** `helm-platform` (new `folder_identity` port with an OS implementation and a Fake, using only APIs from dependencies it already has: `windows` 0.61 `Win32_Storage_FileSystem`, `libc` 0.2 on Unix, plus one `fsgetpath` FFI declaration on macOS because libc does not bind it); `helm-core` (sidecar store, outcome recording, relocation lookup off the workspace lock, confirm command; a new `helm-core` → workspace `blake3` edge for target digests, which adds no third-party crate); `helm-api` (observation and outcome shapes); `apps/helm-cli` (grammar, `query hotlist` output, product loop); desktop gateway, picker and manager; TUI picker from order 9.
 - **Docs and config:** `docs/user-guide.md`, `docs/running-helm.md`, the `hotlist-state.toml` example and schema beside `hotlist.toml.example`, the settings example, and the platform support matrix. API/catalog/insta snapshots and generated TypeScript are updated.
 - **Dependencies:** starts after 8b (`workspace-favorites-navigation`) and order 9 (`workspace-tui-redesign`) complete and sync. It consumes 8b's favorite IDs, target encoding, store lock primitive, revision-checked edit/Undo, activation results, repair states and pick-only resolution. No other change is required.
-- Planning-time product e2e was `notApplicable` while this change contained only planning artifacts. The implementation now has real Windows/Linux CLI, Linux desktop and Linux PTY evidence in the [coverage index](../../../design/workspace-refresh/evidence/favorite-durable-identity/coverage.md). Final verification and the current formal product loop are complete; independent integration/security review and archive remain pending. Native macOS execution and measurements are skipped by explicit user waiver, not passed.
+- Planning-time product e2e was `notApplicable` while this change contained only planning artifacts. The implementation now has real Windows/Linux CLI, Linux desktop and Linux PTY evidence in the [coverage index](../../../../design/workspace-refresh/evidence/favorite-durable-identity/coverage.md). Final verification and the current formal product loop are complete; independent Grok 4.7 integration/security review is READY and the change was archived on 2026-11-15. Native macOS execution and measurements are skipped by explicit user waiver, not passed.
 
 ## Non-goals
 
@@ -43,3 +43,7 @@ After `workspace-favorites-navigation` (8b), a local favorite is still only a pa
 - Detecting that a still-existing path now holds a different folder. The path stays authoritative.
 - Relocation inside destination fields (`favorites-as-destinations`), `@alias` paths (`favorite-alias-paths`) or project places.
 - Background health checks, automatic removal, and cross-device identity.
+
+## Decision record
+
+This change is recorded as [ADR-0136](../../../../docs/adr/0136-favorite-observations-live-in-a-machine-local-sidecar.md) (machine-local observations, amending ADR-0078) and [ADR-0137](../../../../docs/adr/0137-favorite-identity-is-an-explicit-confined-relocation-hint.md) (explicit, confined identity-based relocation).
