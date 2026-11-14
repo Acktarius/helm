@@ -60,7 +60,7 @@ export function audit(root) {
         if (ts.isNamespaceImport(clause.namedBindings)) errors.push(`${file}: namespace gateway imports are forbidden`);
         else for (const element of clause.namedBindings.elements) {
           const imported = element.propertyName?.text ?? element.name.text;
-          if (imported === "dispatch" || imported === "execute" || imported === "coreCommands") {
+          if (imported === "dispatch" || imported === "execute" || imported === "executeFavoriteActivation" || imported === "coreCommands") {
             gatewayBindings.set(element.name.text, imported);
             inventory.gatewayImports.push({ file, imported, local: element.name.text, ...location(source, element.name) });
           }

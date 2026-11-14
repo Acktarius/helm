@@ -404,9 +404,11 @@ impl App {
             return Ok(self.start_dynamic_command_with_origin(id, args, binding_chord));
         }
         self.cancel_dynamic_command();
+        // Project Show forwards its single-pane capture unchanged to Core;
+        // only favorite relocation uses a two-pane capture here.
         let context = args
             .get("context")
-            .filter(|value| !value.is_null())
+            .filter(|value| id != "hotlist.project_show_file" && !value.is_null())
             .map(|value| {
                 serde_json::from_value(value.clone())
                     .map_err(|error| api_internal(error.to_string()))

@@ -582,7 +582,7 @@ impl App {
             helm_api::FolderOpenMode::SwitchTab => "Existing tab",
         };
         let mut lines = vec![
-            "Favorite folder moved".to_owned(),
+            "Favorite folder relocation".to_owned(),
             format!("Destination {destination:?} pane · {mode}"),
         ];
         if let Observation::Offered { candidate, .. } = &prompt.observation {

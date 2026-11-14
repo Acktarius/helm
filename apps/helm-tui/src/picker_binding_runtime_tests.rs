@@ -15,7 +15,20 @@ fn picker_runtime_honors_supplied_navigation_binding() {
     window.bindings.new_tab = "Ctrl+T".into();
     app.favorites.as_mut().expect("picker").apply_search(window);
     let before = app.workspace_snapshot().expect("workspace").left.tabs.len();
-    app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)),
+        super::FeedOutcome::Pending
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.folder_open.is_some() {
+        app.handle_events([]);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the supplied binding did not finish"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(app.mode, super::UiMode::Normal);
     assert_eq!(
         app.workspace_snapshot().expect("workspace").left.tabs.len(),
         before + 1,

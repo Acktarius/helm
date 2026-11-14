@@ -33,6 +33,33 @@ fn pump_until(app: &mut App, predicate: impl Fn(&mut App) -> bool) {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+fn recorded_missing_hotlist(
+    app: &mut App,
+    mut expected: helm_api::HotlistWindow,
+) -> helm_api::HotlistWindow {
+    app.shell
+        .with_workspace(|ws, _, _| ws.favorite_health_flush_handle().unwrap())
+        .flush(Duration::from_secs(5))
+        .unwrap();
+    app.shell
+        .with_workspace_mut(|ws, _| ws.poll_favorite_health_cache());
+    let observed = app.query_hotlist("").unwrap();
+    assert!(expected.entries[0].health.is_none());
+    let health = observed.entries[0].health.clone().unwrap();
+    assert_eq!(
+        health.last_outcome,
+        helm_api::FavoriteHealthOutcome::Failure
+    );
+    assert_eq!(
+        health.last_failure_cause,
+        Some(helm_api::FavoriteFailureCause::NotFound)
+    );
+    assert!(health.last_failure.is_some());
+    assert!(health.last_success.is_none());
+    expected.entries[0].health = Some(health);
+    assert_eq!(expected, observed, "only recorded health may change");
+    expected
+}
 fn add(app: &mut App, target: FavoriteTarget) -> String {
     let args = helm_api::HotlistAddArgs::Fields(Box::new(helm_api::HotlistAddFields {
         record: Some(FavoriteRecord::folder("", "Dynamic test", target)),
@@ -1824,6 +1851,7 @@ fn group7_r4_normal_shortcut_missing_f7_preserves_original_plan_cancel_and_confi
     let helm_api::DynamicTargetError::MissingFolder { plan } = *error else {
         panic!("shortcut must retain a missing-folder plan");
     };
+    let hotlist = recorded_missing_hotlist(&mut app, hotlist);
     for cancel in [KeyCode::Char('n'), KeyCode::Esc] {
         key(&mut app, KeyCode::F(7));
         assert!(
@@ -2041,6 +2069,7 @@ fn group7_r6_noncreatable_plan_does_not_swallow_ordinary_normal_f7() {
         plan.blocked_by,
         Some(helm_api::MissingFolderBlockedBy::NonLiteralOrDate)
     );
+    let hotlist = recorded_missing_hotlist(&mut app, hotlist);
     assert!(matches!(app.mode, UiMode::Normal));
     assert_eq!(before, app.workspace_snapshot().unwrap());
     assert_eq!(

@@ -8,12 +8,13 @@ import { routeKeyDown, type KeyboardRouteDeps } from "./keyboardRoute";
 
 // Real resolver/route and serialized command queue; only the transport is held.
 // The original RED reported execution before the pending receipt was consumed.
-const { queryMock, executeMock, captureMock } = vi.hoisted(() => ({
-  queryMock: vi.fn(), executeMock: vi.fn(), captureMock: vi.fn(),
+const { queryMock, executeMock, captureMock, activationMock } = vi.hoisted(() => ({
+  queryMock: vi.fn(), executeMock: vi.fn(), captureMock: vi.fn(), activationMock: vi.fn(),
 }));
 vi.mock("../api", () => ({ query: (...args: unknown[]) => queryMock(...args) }));
 vi.mock("../coreCommandGateway", () => ({
   execute: (...args: unknown[]) => executeMock(...args),
+  executeFavoriteActivation: (...args: unknown[]) => activationMock(...args),
   coreCommands: { capture: (read: () => Promise<unknown>) => captureMock(read) },
 }));
 const { ChordResolver } = await import("./resolver");
@@ -56,7 +57,7 @@ const routes: Promise<void>[] = [];
 
 beforeEach(() => {
   vi.useFakeTimers(); routes.length = 0;
-  queryMock.mockReset(); executeMock.mockReset(); captureMock.mockReset(); sender.mockReset();
+  queryMock.mockReset(); executeMock.mockReset(); captureMock.mockReset(); activationMock.mockReset(); sender.mockReset();
   poll = deferred<QueryResult>(); currentContext = original; bindingArgs = { id: favoriteId };
   queryMock.mockImplementation(async (request: Query): Promise<QueryResult> => {
     if (typeof request === "object" && "ResolveChord" in request) {
@@ -77,6 +78,7 @@ beforeEach(() => {
   });
   gateway = new CoreCommandGateway(command => sender(command), request => queryMock(request));
   executeMock.mockImplementation((id: string, args?: unknown, origin?: string) => gateway.execute(id, args, origin));
+  activationMock.mockImplementation((args: HotlistGoArgs, origin?: string) => gateway.favoriteActivation(args, origin));
   captureMock.mockImplementation((read: () => Promise<unknown>) => gateway.capture(read));
 });
 afterEach(async () => {
@@ -113,8 +115,9 @@ function harness(options: ConstructorParameters<typeof ChordResolver>[0] = {}) {
 describe("5.4 bound favorite receipt completion through the real keyboard route", () => {
   it("does not report executed/refetch-ready or invalidate the chosen-set mark while the actual intent is Pending", async () => {
     const h = harness(); const route = h.press(); await settle();
-    expect(executeMock).toHaveBeenCalledWith("hotlist.go", { id: favoriteId }, chord);
-    expect(queryMock.mock.calls.some(([request]) => typeof request === "object" && "FolderContext" in request)).toBe(false);
+    expect(activationMock).toHaveBeenCalledWith({ id: favoriteId }, chord);
+    expect(sender).toHaveBeenCalledWith({ Execute: { id: "hotlist.go", args: { id: favoriteId }, binding_chord: chord } });
+    expect(queryMock.mock.calls.filter(([request]) => typeof request === "object" && "FolderContext" in request)).toEqual([[{ FolderContext: {} }]]);
     expect(h.onExecuted).not.toHaveBeenCalled(); expect(h.noteExecution).not.toHaveBeenCalled();
     await vi.runOnlyPendingTimersAsync();
     expect(queryMock).toHaveBeenCalledWith({ FolderOpen: { intent: pending.intent } });
@@ -147,7 +150,7 @@ describe("5.4 bound favorite receipt completion through the real keyboard route"
     bindingArgs = { id: favoriteId, context: original };
     const h = harness(); const route = h.press(); await settle(); await vi.runOnlyPendingTimersAsync();
     currentContext = later; poll.resolve({ FolderOpen: opened }); await route;
-    expect(executeMock).toHaveBeenCalledWith("hotlist.go", bindingArgs, chord);
+    expect(sender).toHaveBeenCalledWith({ Execute: { id: "hotlist.go", args: bindingArgs, binding_chord: chord } });
     expect(queryMock.mock.calls.some(([request]) => typeof request === "object" && "FolderContext" in request)).toBe(false);
   });
   it("retains the pending attempt and intent for connection options until actual completion", async () => {
@@ -176,6 +179,7 @@ describe("5.4 bound favorite receipt completion through the real keyboard route"
     const typed = failure.find(value => value instanceof CoreError);
     expect(typed).toBeInstanceOf(CoreError); expect((typed as CoreError).api).toEqual(refusal);
     expect(failure).toEqual(expect.arrayContaining([{ id: favoriteId }]));
-    expect(executeMock.mock.calls.filter(call => call[0] === "hotlist.go")).toEqual([["hotlist.go", { id: favoriteId }, chord]]);
+    expect(sender.mock.calls.filter(([command]) => typeof command === "object" && "Execute" in command && command.Execute.id === "hotlist.go"))
+      .toEqual([[{ Execute: { id: "hotlist.go", args: { id: favoriteId }, binding_chord: chord } }]]);
   });
 });

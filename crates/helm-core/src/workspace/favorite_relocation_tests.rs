@@ -1037,6 +1037,81 @@ fn confirmation_already_committed_edit_keeps_receipt_when_new_activation_prevent
 }
 
 #[test]
+fn missing_failure_can_be_deferred_until_lookup_finishes_or_cancelled_without_recording() {
+    // Exercise the production owner, rather than manually completing its deferral.
+    for record in [false, true] {
+        let mut f = Fixture::new();
+        let gate = IdentityGate::new();
+        f.fake.script_resolve(
+            &f.native,
+            FakeIdentityStep::gated(
+                Ok(IdentityResolution::NotFound {
+                    limited_coverage: true,
+                }),
+                gate.clone(),
+                false,
+            ),
+        );
+        let state = FavoriteStateStore::for_favorites(&f.store);
+        let sidecar = std::fs::read(state.path()).unwrap();
+        let identity = state.load().unwrap().favorite[0].identity.clone();
+        let metadata = std::fs::read(f.store.path()).unwrap();
+        let panes = f.ws.session_snapshot();
+        f.begin("deferred-health");
+        until(|| {
+            f.ws.poll_folder_work();
+            f.fake.resolve_count() == 1
+        });
+        assert_eq!(
+            f.ws.folder_open_result("deferred-health").unwrap().status,
+            FolderWorkStatus::Pending
+        );
+        f.ws.favorite_health_flush_handle()
+            .unwrap()
+            .flush(Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(std::fs::read(state.path()).unwrap(), sidecar);
+        if !record {
+            f.ws.cancel_folder_work("deferred-health").unwrap();
+        }
+        gate.release();
+        until(|| {
+            f.ws.poll_folder_work();
+            f.ws.folder_work.identity.physical.is_none()
+        });
+        assert_eq!(
+            f.result("deferred-health").status,
+            if record {
+                FolderWorkStatus::Failed
+            } else {
+                FolderWorkStatus::Cancelled
+            }
+        );
+        let recorder = f.ws.favorite_health_flush_handle().unwrap();
+        recorder.flush(Duration::from_secs(5)).unwrap();
+        f.ws.poll_favorite_health_cache();
+        assert_eq!(recorder.processed_updates(), u64::from(record));
+        if record {
+            let loaded = state.load().unwrap();
+            assert_eq!(loaded.favorite.len(), 1);
+            let health = loaded.favorite[0].health.as_ref().unwrap();
+            assert_eq!(
+                health.last_failure_cause,
+                Some(helm_api::FavoriteFailureCause::NotFound)
+            );
+            assert!(health.last_success.is_none());
+            assert_eq!(loaded.favorite[0].identity, identity);
+        } else {
+            assert_eq!(std::fs::read(state.path()).unwrap(), sidecar);
+            assert!(state.load().unwrap().favorite[0].health.is_none());
+        }
+        assert_eq!(f.fake.resolve_count(), 1);
+        assert_eq!(std::fs::read(f.store.path()).unwrap(), metadata);
+        assert_eq!(f.ws.session_snapshot(), panes);
+    }
+}
+
+#[test]
 fn cancellation_and_new_activation_discard_late_offer_and_deferred_failure() {
     for newer in [false, true] {
         let mut f = Fixture::new();

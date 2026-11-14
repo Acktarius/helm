@@ -511,19 +511,24 @@ impl FavoriteHealthFlushHandle {
                 max: FAVORITE_HEALTH_QUEUE_BYTES / FAVORITE_HEALTH_QUEUE_EVENTS,
             });
         }
-        if self
-            .counts
-            .watches
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < FAVORITE_HEALTH_QUEUE_EVENTS as u64).then_some(n + 1)
-            })
-            .is_err()
-        {
-            self.counts.dropped.fetch_add(1, Ordering::Relaxed);
-            return Err(FavoriteStateDiagnostic::Limit {
-                field: "health listing watches",
-                max: FAVORITE_HEALTH_QUEUE_EVENTS,
-            });
+        let mut watches = self.counts.watches.load(Ordering::Acquire);
+        loop {
+            if watches >= FAVORITE_HEALTH_QUEUE_EVENTS as u64 {
+                self.counts.dropped.fetch_add(1, Ordering::Relaxed);
+                return Err(FavoriteStateDiagnostic::Limit {
+                    field: "health listing watches",
+                    max: FAVORITE_HEALTH_QUEUE_EVENTS,
+                });
+            }
+            match self.counts.watches.compare_exchange_weak(
+                watches,
+                watches + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(current) => watches = current,
+            }
         }
         let result = (|| {
             let mut queue = self

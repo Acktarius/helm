@@ -888,54 +888,6 @@ fn terminal_listing_failure_after_opened_admission_records_its_typed_cause() {
 }
 
 #[test]
-fn missing_failure_can_be_deferred_until_lookup_finishes_or_cancelled_without_recording() {
-    let (_dir, store, mut ws) = setup();
-    store
-        .mutate(
-            None,
-            FavoriteMutation::Add {
-                record: FavoriteRecord::folder(
-                    "gone",
-                    "Gone",
-                    favorite_local_target(&path("/gone")),
-                ),
-            },
-        )
-        .expect("save");
-    let refresh = ws.prepare_favorites_refresh().expect("prepare").perform();
-    ws.finish_favorite_write(refresh).expect("refresh");
-    for (intent, record) in [("lookup-cancel", false), ("lookup-terminal", true)] {
-        ws.defer_favorite_health_failure(intent);
-        ws.begin_favorite_open(HotlistGoArgs {
-            id: Some("gone".into()),
-            intent: Some(intent.into()),
-            ..Default::default()
-        })
-        .expect("admit");
-        assert!(ws.wait_folder_open(intent, Duration::from_secs(5)).is_err());
-        flush(&mut ws);
-        assert!(FavoriteStateStore::for_favorites(&store)
-            .load()
-            .expect("state")
-            .favorite
-            .is_empty());
-        ws.finish_deferred_favorite_failure(intent, record);
-        flush(&mut ws);
-    }
-    let loaded = FavoriteStateStore::for_favorites(&store)
-        .load()
-        .expect("state");
-    assert_eq!(
-        loaded.favorite[0]
-            .health
-            .as_ref()
-            .expect("health")
-            .last_failure_cause,
-        Some(helm_api::FavoriteFailureCause::NotFound)
-    );
-}
-
-#[test]
 fn actual_name_search_quick_key_and_binding_routes_preserve_saved_favorite_id() {
     for source in ["name", "search", "quick-key", "binding"] {
         let (_dir, store, mut ws) = setup();
