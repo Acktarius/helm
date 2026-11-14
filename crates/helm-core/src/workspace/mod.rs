@@ -75,8 +75,12 @@ mod events;
 #[cfg(test)]
 mod favorite_capture_tests;
 mod favorite_health;
+#[cfg(test)]
+mod favorite_observation_tests;
 mod health_settings;
 pub use health_settings::{FavoriteHealthSettingsOutcome, PreparedFavoriteHealthSettings};
+mod favorite_relocation;
+pub use favorite_relocation::{FavoriteRelocationCompletion, FavoriteRelocationPreparation};
 mod file_properties;
 mod file_tools;
 mod find;

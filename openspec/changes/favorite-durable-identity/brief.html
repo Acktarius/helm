@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:d89723c49a1691e6 -->
+<!-- forge-brief-specs-hash:564d5c4bab8a686a -->
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Favorites that survive folder moves</title>
@@ -22,10 +22,10 @@
 <h2>What changes for you</h2>
 <p>Favorites gain dated health text and a relocation prompt in the picker. The manager explains identity support. The shared unbound relocation command is available to the CLI and both interfaces. A metadata revision conflict blocks updating the favorite; a still-verified Open once remains available. Turning off favorite health recording clears those dates; it does not disable move recovery.</p>
 <h2>Risks and open questions</h2>
-<p>Windows NTFS/ReFS and supported macOS volumes use object IDs. Linux searches only nearby directories within strict depth, entry and time limits, so distant moves may remain unresolved. Network volumes and unsupported filesystems explicitly report their limits. A sleeping disk must not block the workspace; stale offers and changed candidates must fail without navigating or writing. Existing favorites and activation contracts must be reconciled before implementation. Native runtime evidence is limited to the platforms actually available; missing Linux/macOS execution will be stated explicitly.</p>
+<p>Windows NTFS/ReFS and supported macOS volumes use object IDs. Linux searches only nearby directories within strict depth, entry and time limits, so distant moves may remain unresolved. Network volumes and unsupported filesystems explicitly report their limits. A sleeping disk must not block the workspace; stale offers and changed candidates must fail without navigating or writing. Native Windows and authorized WSL Linux checks remain required. On 2026-11-14 the user explicitly waived native macOS checks and measurements because no Mac is available. The macOS adapter has portable and compilation evidence; its native behavior remains unverified, and task 9.4 is marked skipped with that waiver.</p>
 <h2>Out of scope</h2>
 <p>No background scanning, automatic path rewrites, cross-volume following, remote identity, identity for pairs or dynamic/project places, destination-field relocation, or cross-device identity sharing. The separate state file is excluded from favorites export and sharing.</p>
 <h2>Work overview</h2>
-<ul><li>Reconcile foundations and freeze contracts: 3 tasks.</li><li>Platform identity and bounded worker: 5 tasks.</li><li>Persistent local state and outcome recording: 5 tasks.</li><li>Relocation offers, confirmation and shared API: 3 tasks.</li><li>CLI product loop: 3 tasks.</li><li>Desktop presentation and acceptance: 3 tasks.</li><li>Terminal consumer: 1 task.</li><li>Examples, documentation and help: 2 tasks.</li><li>Verification, measurements, native macOS execution, review and archive: 5 tasks.</li></ul>
+<ul><li>Reconcile foundations and freeze contracts: 3 tasks.</li><li>Platform identity and bounded worker: 5 tasks.</li><li>Persistent local state and outcome recording: 5 tasks.</li><li>Relocation offers, confirmation and shared API: 3 tasks.</li><li>CLI product loop: 3 tasks.</li><li>Desktop presentation and acceptance: 3 tasks.</li><li>Terminal consumer: 1 task.</li><li>Examples, documentation and help: 2 tasks.</li><li>Verification, measurements, recorded macOS waiver, review and archive: 5 tasks.</li></ul>
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script><script>mermaid.initialize({startOnLoad:true});</script>
 </html>

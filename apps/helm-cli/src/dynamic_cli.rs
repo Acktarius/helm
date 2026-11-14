@@ -211,6 +211,12 @@ pub(super) fn dispatch(
 ) -> Result<Option<QueryResult>, ApiError> {
     let chord = binding_chord(&command)?;
     if let Command::Execute { id, args, .. } = &command {
+        if let Some(prepared) = ws.prepare_favorite_relocation_command(registry, id, args)? {
+            return ws
+                .finish_favorite_relocation(prepared.perform())
+                .map(|r| Some(QueryResult::FavoriteRelocation(Box::new(r))))
+                .map_err(Into::into);
+        }
         if let Some(write) = ws.prepare_favorite_command(registry, id, args)? {
             return ws
                 .finish_favorite_write(write.perform())

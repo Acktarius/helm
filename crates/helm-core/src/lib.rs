@@ -115,7 +115,8 @@ pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDi
 pub use local_calendar::{LocalCalendar, LocalDate, LocalDateError, SystemLocalCalendar};
 pub use selection::{summarize_selection_entries, SelectionEntryInput};
 pub use workspace::{
-    DroppedFavoriteOutcome, PickControl, PickOutcome, PreparedDroppedFavorite, PreparedPick,
+    DroppedFavoriteOutcome, FavoriteRelocationCompletion, FavoriteRelocationPreparation,
+    PickControl, PickOutcome, PreparedDroppedFavorite, PreparedPick,
 };
 pub use workspace::{
     FavoriteActivation, FavoriteActivationOutcome, FavoriteHealthSettingsOutcome, FavoriteWrite,

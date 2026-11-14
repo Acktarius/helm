@@ -242,6 +242,21 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
     {
         if id.starts_with("hotlist.") {
             helm_core::normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?;
+            let relocation =
+                state.with_workspace_mut(command.clone(), |workspace, registry, _| {
+                    workspace
+                        .prepare_favorite_relocation_command(registry, id, args)
+                        .map_err(ApiError::from)
+                })?;
+            if let Some(relocation) = relocation {
+                let outcome = relocation.perform();
+                return state.with_workspace_mut(command, |workspace, _, _| {
+                    workspace
+                        .finish_favorite_relocation(outcome)
+                        .map(|r| Some(QueryResult::FavoriteRelocation(Box::new(r))))
+                        .map_err(ApiError::from)
+                });
+            }
             let missing = state.with_workspace_mut(command.clone(), |workspace, registry, _| {
                 workspace
                     .prepare_missing_folder_command(registry, id, args)

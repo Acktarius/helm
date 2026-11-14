@@ -300,6 +300,66 @@ impl Workspace {
             .get(id)
             .and_then(|&i| self.favorite_health.cache.favorite.get(i))
     }
+    /// Project only validated loaded winners and the current typed target.
+    /// Shared by every favorite row surface; no storage or provider work.
+    pub(super) fn cached_favorite_observations(
+        &self,
+        record: &FavoriteRecord,
+    ) -> (
+        Option<helm_api::FavoriteHealthObservation>,
+        helm_api::FavoriteIdentityStatus,
+    ) {
+        use helm_api::FavoriteIdentityUnsupportedReason as Reason;
+        use helm_api::{FavoriteHealthOutcome, FavoriteIdentityStatus as Status};
+        use helm_platform::folder_identity::IdentityUnsupported;
+        let state = self.cached_favorite_state(&record.id);
+        let health_permitted = self.favorite_health.cache.health_enabled
+            && self
+                .favorite_health
+                .permission
+                .as_ref()
+                .is_none_or(|permission| permission.load(Ordering::Acquire));
+        let health = state
+            .and_then(|state| state.health.as_ref())
+            .filter(|_| health_permitted)
+            .map(|health| helm_api::FavoriteHealthObservation {
+                last_success: health.last_success.as_ref().map(ToString::to_string),
+                last_failure: health.last_failure.as_ref().map(ToString::to_string),
+                last_failure_cause: health.last_failure_cause,
+                last_outcome: match health.last_outcome {
+                    crate::favorite_state_store::FavoriteRecordedOutcome::Success => {
+                        FavoriteHealthOutcome::Success
+                    }
+                    crate::favorite_state_store::FavoriteRecordedOutcome::Failure => {
+                        FavoriteHealthOutcome::Failure
+                    }
+                },
+            });
+        let Some(target @ helm_api::FavoriteTarget::Local { .. }) = record.folder_target() else {
+            return (health, Status::NotApplicable {});
+        };
+        let digest = crate::favorite_identity::FavoriteTargetDigest::for_target(target).ok();
+        let state = state.filter(|state| digest.is_some() && state.target == digest);
+        let identity = if state.is_some_and(|state| state.identity.is_some()) {
+            Status::Recorded {}
+        } else if let Some(reason) = state.and_then(|state| state.identity_unsupported) {
+            Status::Unsupported {
+                reason: match reason {
+                    IdentityUnsupported::FileSystem => Reason::FileSystem,
+                    IdentityUnsupported::NetworkVolume => Reason::NetworkVolume,
+                    IdentityUnsupported::NoVolumeKey => Reason::NoVolumeKey,
+                    IdentityUnsupported::NoReuseGuard => Reason::NoReuseGuard,
+                    IdentityUnsupported::NotAFolder => Reason::NotAFolder,
+                    IdentityUnsupported::AccessDenied => Reason::AccessDenied,
+                    IdentityUnsupported::NonLocalRoute => Reason::NonLocalRoute,
+                    IdentityUnsupported::ForeignPlatform => Reason::ForeignPlatform,
+                },
+            }
+        } else {
+            Status::NotYetRecorded {}
+        };
+        (health, identity)
+    }
     pub fn set_favorite_health_day_source(&mut self, source: DaySource) {
         self.favorite_health.source = Some(source);
     }

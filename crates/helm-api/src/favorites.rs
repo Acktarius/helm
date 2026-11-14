@@ -4,6 +4,61 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DynamicPairExpectation, DynamicPairResolutions, PaneSide, TabId, VPathRepr};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HotlistRelocateArgs {
+    #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{1,128}$"))]
+    pub id: String,
+    /// Opaque random 128-bit right. Echo unchanged; never decode or persist.
+    #[schemars(regex(pattern = r"^[0-9a-f]{32}$"))]
+    pub token: String,
+    pub choice: FavoriteRelocationChoice,
+    #[schemars(regex(pattern = r"^[0-9]{1,20}:[0-9a-f]{16}$"))]
+    pub expected_revision: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FavoriteRelocationChoice {
+    UpdateAndOpen,
+    OpenOnce,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelocationStaleReason {
+    UnknownToken,
+    Expired,
+    TargetChanged,
+    CandidateChanged,
+    Superseded,
+    ContextChanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HotlistRelocateResult {
+    Updated {
+        mutation: FavoriteMutationResult,
+        open: FolderOpenResult,
+    },
+    OpenOnce {
+        open: FolderOpenResult,
+    },
+    StaleOffer {
+        reason: RelocationStaleReason,
+    },
+    RevisionConflict {
+        error: crate::ApiError,
+        open_once_available: bool,
+        #[schemars(schema_with = "relocation_expiry_schema")]
+        expires_at: String,
+    },
+    VerificationFailed {
+        error: crate::ApiError,
+    },
+}
+
 /// An explicit alias resolution; display strings never reconstruct the target.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -803,6 +858,10 @@ pub struct FolderExistingTab {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<crate::FavoriteHealthObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::FavoriteIdentityStatus>,
     /// Shared-project badge and provenance can coexist with every saved/recent field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<crate::ProjectPlaceProvenance>,
@@ -864,6 +923,10 @@ pub struct FavoritePairSides {
 /// with the folder or recent row of either side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderSearchPairRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<crate::FavoriteHealthObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::FavoriteIdentityStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_token: Option<AliasTokenObservation>,
     pub id: String,
@@ -1017,6 +1080,10 @@ pub enum FolderQuickMenuSection {
 /// Favorite rows activate by current cached ID; recent rows use their target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderQuickMenuRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<crate::FavoriteHealthObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::FavoriteIdentityStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<crate::ProjectPlaceProvenance>,
     /// Project-defined display group; personal groups already have sections.
@@ -1590,6 +1657,7 @@ pub struct FavoriteBindingArgs {
 /// frontend callers that registry handlers deserialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FavoriteCommandContracts {
+    pub relocate: HotlistRelocateArgs,
     pub create_missing_folder: crate::HotlistCreateMissingFolderArgs,
     pub add: HotlistAddArgs,
     pub go: HotlistGoCommandArgs,
@@ -1679,6 +1747,8 @@ pub enum FolderWorkStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderOpenResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relocation: Option<Box<FavoriteRelocationObservation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<Box<crate::DynamicTargetResolution>>,
     pub intent: String,
     pub status: FolderWorkStatus,
@@ -1689,6 +1759,60 @@ pub struct FolderOpenResult {
     /// The caller may offer Forget. Helm does not forget on its own.
     #[serde(default, skip_serializing_if = "is_false")]
     pub offer_forget: bool,
+}
+
+/// A missing favorite lookup never changes its saved target or destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FavoriteRelocationObservation {
+    Offered {
+        #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{1,128}$"))]
+        favorite_id: String,
+        /// Full display path only. Confirmation authority is the opaque token.
+        #[schemars(length(max = 262144))]
+        candidate: String,
+        #[schemars(regex(pattern = r"^[0-9a-f]{32}$"))]
+        token: String,
+        #[schemars(schema_with = "relocation_expiry_schema")]
+        expires_at: String,
+    },
+    InTrash {
+        #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{1,128}$"))]
+        favorite_id: String,
+    },
+    NotFound {
+        #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{1,128}$"))]
+        favorite_id: String,
+        limited_coverage: bool,
+    },
+    Ambiguous {
+        #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{1,128}$"))]
+        favorite_id: String,
+    },
+    VolumeUnavailable {
+        #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{1,128}$"))]
+        favorite_id: String,
+    },
+    VolumeMismatch {
+        #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{1,128}$"))]
+        favorite_id: String,
+    },
+    TimedOut {
+        #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{1,128}$"))]
+        favorite_id: String,
+    },
+    Busy {
+        #[schemars(regex(pattern = r"^[A-Za-z0-9_-]{1,128}$"))]
+        favorite_id: String,
+    },
+}
+
+fn relocation_expiry_schema(
+    generator: &mut schemars::gen::SchemaGenerator,
+) -> schemars::schema::Schema {
+    let mut schema = String::json_schema(generator).into_object();
+    schema.format = Some("date-time".into());
+    schema.into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

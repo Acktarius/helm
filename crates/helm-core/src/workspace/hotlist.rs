@@ -159,6 +159,46 @@ pub struct FavoriteWriteFailure {
     store_invalid: bool,
 }
 
+impl FavoriteWriteOutcome {
+    pub(super) fn relocation_snapshot(snapshot: FavoriteSnapshot) -> Self {
+        let result = FavoriteMutationResult {
+            revision: snapshot.revision(),
+            record_id: None,
+            changed: false,
+            undo_token: None,
+        };
+        Self {
+            state: None,
+            snapshot: Some(snapshot),
+            previous: None,
+            result,
+            refresh_base: None,
+            stamp: None,
+        }
+    }
+    pub(super) fn relocation(
+        snapshot: FavoriteSnapshot,
+        previous: FavoriteSnapshot,
+        result: FavoriteMutationResult,
+        reader: Option<crate::favorite_health_recorder::FavoriteHealthFlushHandle>,
+        route: std::sync::Arc<crate::favorite_capture::CaptureRoute>,
+    ) -> Self {
+        let capture_error = capture_changed_targets(reader.as_ref(), &route, &previous, &snapshot);
+        let state = reader.map(|reader| {
+            let loaded = reader.refresh(std::time::Duration::from_secs(3));
+            capture_error.map_or(loaded, Err)
+        });
+        Self {
+            state,
+            snapshot: Some(snapshot),
+            previous: Some(std::sync::Arc::new(previous)),
+            result,
+            refresh_base: None,
+            stamp: None,
+        }
+    }
+}
+
 impl FavoriteWrite {
     pub fn perform(self) -> std::result::Result<FavoriteWriteOutcome, FavoriteWriteFailure> {
         let reader = self.state_reader;
@@ -992,6 +1032,7 @@ impl Workspace {
         target: &helm_api::FavoriteTarget,
         display: Option<String>,
     ) -> helm_api::HotlistEntry {
+        let (health, identity) = self.cached_favorite_observations(record);
         let (view, pair) = match &record.place {
             helm_api::FavoritePlace::Folder(folder) => (folder.view.clone(), None),
             helm_api::FavoritePlace::Pair { left, right } => (
@@ -1003,6 +1044,8 @@ impl Workspace {
             ),
         };
         helm_api::HotlistEntry {
+            health,
+            identity: Some(identity),
             dynamic: self.cached_dynamic_target_observation(target),
             alias_token: crate::alias_paths::alias_token_observation(record.alias.as_deref()),
             id: record.id.clone(),

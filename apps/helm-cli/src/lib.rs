@@ -5944,6 +5944,7 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
     match result {
         QueryResult::ContextScope(scope) => json_record("context-scope", scope),
         QueryResult::FavoriteMutation(result) => json_record("favorite-mutation", result),
+        QueryResult::FavoriteRelocation(result) => json_record("favorite-relocation", result),
         QueryResult::FavoriteTargetResolution(result) => {
             json_record("favorite-target-resolution", result)
         }

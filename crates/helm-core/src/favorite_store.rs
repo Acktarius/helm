@@ -24,6 +24,10 @@ const LOCK_WAIT: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone)]
 pub struct FavoriteStore {
     path: PathBuf,
+    #[cfg(test)]
+    pub(crate) lock_waits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    pub(crate) lock_wait_gate: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub(crate) struct FavoriteTransactionFailure {
@@ -65,7 +69,13 @@ impl FavoriteFileStamp {
 
 impl FavoriteStore {
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            #[cfg(test)]
+            lock_waits: std::sync::Arc::default(),
+            #[cfg(test)]
+            lock_wait_gate: std::sync::Arc::default(),
+        }
     }
     pub fn path(&self) -> &Path {
         &self.path
@@ -184,13 +194,41 @@ impl FavoriteStore {
         (FavoriteSnapshot, FavoriteSnapshot, FavoriteMutationResult),
         FavoriteTransactionFailure,
     > {
+        self.transaction_inner(expected_revision, mutation, || true, true)
+    }
+
+    pub(crate) fn transaction_admitted(
+        &self,
+        expected_revision: Option<&str>,
+        mutation: FavoriteMutation,
+        admit: impl FnOnce() -> bool,
+    ) -> Result<
+        (FavoriteSnapshot, FavoriteSnapshot, FavoriteMutationResult),
+        FavoriteTransactionFailure,
+    > {
+        self.transaction_inner(expected_revision, mutation, admit, false)
+    }
+
+    fn transaction_inner(
+        &self,
+        expected_revision: Option<&str>,
+        mutation: FavoriteMutation,
+        admit: impl FnOnce() -> bool,
+        migrate: bool,
+    ) -> Result<
+        (FavoriteSnapshot, FavoriteSnapshot, FavoriteMutationResult),
+        FavoriteTransactionFailure,
+    > {
         let _lock = self.lock()?;
-        let mut snapshot = self
-            .load_locked()
-            .map_err(|error| FavoriteTransactionFailure {
-                error,
-                store_invalid: true,
-            })?;
+        let mut snapshot = (if migrate {
+            self.load_locked()
+        } else {
+            self.load_current_snapshot()
+        })
+        .map_err(|error| FavoriteTransactionFailure {
+            error,
+            store_invalid: true,
+        })?;
         if expected_revision.is_some_and(|expected| snapshot.revision() != expected) {
             return Err(FavoriteError::Conflict.into());
         }
@@ -203,7 +241,7 @@ impl FavoriteStore {
                 .revision
                 .checked_add(1)
                 .ok_or_else(|| invalid("revision", "Store revision exhausted"))?;
-            self.publish_lowest_version(&mut snapshot, before.version)?;
+            self.publish_lowest_version_admitted(&mut snapshot, before.version, admit)?;
         }
         let result = FavoriteMutationResult {
             revision: snapshot.revision(),
@@ -548,6 +586,15 @@ impl FavoriteStore {
         snapshot: &mut FavoriteSnapshot,
         on_disk: u32,
     ) -> Result<(), FavoriteError> {
+        self.publish_lowest_version_admitted(snapshot, on_disk, || true)
+    }
+
+    fn publish_lowest_version_admitted(
+        &self,
+        snapshot: &mut FavoriteSnapshot,
+        on_disk: u32,
+        admit: impl FnOnce() -> bool,
+    ) -> Result<(), FavoriteError> {
         snapshot.version = snapshot.required_version();
         if snapshot.version > on_disk {
             // No file means no prior document to keep.
@@ -559,10 +606,18 @@ impl FavoriteStore {
                 )?;
             }
         }
-        self.publish(snapshot)
+        self.publish_admitted(snapshot, admit)
     }
 
     fn publish(&self, snapshot: &FavoriteSnapshot) -> Result<(), FavoriteError> {
+        self.publish_admitted(snapshot, || true)
+    }
+
+    fn publish_admitted(
+        &self,
+        snapshot: &FavoriteSnapshot,
+        admit: impl FnOnce() -> bool,
+    ) -> Result<(), FavoriteError> {
         let body =
             toml::to_string_pretty(snapshot).map_err(|error| self.syntax(error.to_string()))?;
         if body.len() as u64 > MAX_FAVORITES_FILE_BYTES {
@@ -571,7 +626,7 @@ impl FavoriteStore {
                 max: MAX_FAVORITES_FILE_BYTES,
             });
         }
-        crate::atomic_file::write(&self.path, body.as_bytes())
+        crate::atomic_file::write_admitted(&self.path, body.as_bytes(), admit)
             .map_err(|error| self.io(&self.path, error))
     }
 
@@ -586,12 +641,19 @@ impl FavoriteStore {
             std::fs::create_dir_all(parent).map_err(|error| self.io(parent, error))?;
         }
         let path = sibling(&self.path, ".lock");
-        match crate::store_lock::acquire_store_lock(
-            &path,
-            LOCK_WAIT,
-            Instant::now,
-            std::thread::sleep,
-        ) {
+        match crate::store_lock::acquire_store_lock(&path, LOCK_WAIT, Instant::now, |wait| {
+            #[cfg(test)]
+            self.lock_waits
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+            #[cfg(test)]
+            while self
+                .lock_wait_gate
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(wait);
+        }) {
             Ok(file) => Ok(file),
             Err(crate::store_lock::StoreLockError::Busy) => Err(FavoriteError::Busy),
             Err(crate::store_lock::StoreLockError::Io { path, message }) => {

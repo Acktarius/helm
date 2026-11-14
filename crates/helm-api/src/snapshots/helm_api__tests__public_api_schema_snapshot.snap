@@ -35,6 +35,7 @@ expression: rendered
     "query_result_cursor_path",
     "query_result_discovered_locations",
     "query_result_favorite_mutation",
+    "query_result_favorite_relocation",
     "query_result_favorite_target_resolution",
     "query_result_file_outcome_window",
     "query_result_find",
@@ -179,6 +180,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_favorite_mutation": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_favorite_relocation": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_favorite_target_resolution": {
@@ -6609,6 +6613,7 @@ expression: rendered
         "mutate",
         "open",
         "open_group",
+        "relocate",
         "resolve"
       ],
       "properties": {
@@ -6636,10 +6641,29 @@ expression: rendered
         "open_group": {
           "$ref": "#/definitions/HotlistOpenGroupArgs"
         },
+        "relocate": {
+          "$ref": "#/definitions/HotlistRelocateArgs"
+        },
         "resolve": {
           "$ref": "#/definitions/FolderResolveArgs"
         }
       }
+    },
+    "FavoriteFailureCause": {
+      "description": "Evidence from an actual failed saved-favorite activation, never a live probe.",
+      "type": "string",
+      "enum": [
+        "not_found",
+        "not_a_folder",
+        "access_denied",
+        "volume_unavailable",
+        "io_error",
+        "unsupported_target",
+        "connection_missing",
+        "unreachable",
+        "authentication_failed",
+        "host_key_rejected"
+      ]
     },
     "FavoriteGroup": {
       "type": "object",
@@ -6687,11 +6711,145 @@ expression: rendered
         }
       }
     },
+    "FavoriteHealthObservation": {
+      "type": "object",
+      "anyOf": [
+        {
+          "required": [
+            "last_success"
+          ]
+        },
+        {
+          "required": [
+            "last_failure"
+          ]
+        }
+      ],
+      "required": [
+        "last_outcome"
+      ],
+      "properties": {
+        "last_failure": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "last_failure_cause": {
+          "$ref": "#/definitions/FavoriteFailureCause"
+        },
+        "last_outcome": {
+          "$ref": "#/definitions/FavoriteHealthOutcome"
+        },
+        "last_success": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      },
+      "additionalProperties": false,
+      "dependencies": {
+        "last_failure": [
+          "last_failure_cause"
+        ],
+        "last_failure_cause": [
+          "last_failure"
+        ]
+      }
+    },
+    "FavoriteHealthOutcome": {
+      "type": "string",
+      "enum": [
+        "success",
+        "failure"
+      ]
+    },
     "FavoriteHiddenEntries": {
       "type": "string",
       "enum": [
         "show",
         "hide"
+      ]
+    },
+    "FavoriteIdentityStatus": {
+      "description": "Historical capture support for the current target, never a live probe.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "recorded"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "reason",
+            "status"
+          ],
+          "properties": {
+            "reason": {
+              "$ref": "#/definitions/FavoriteIdentityUnsupportedReason"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "unsupported"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "not_yet_recorded"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "not_applicable"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FavoriteIdentityUnsupportedReason": {
+      "type": "string",
+      "enum": [
+        "file_system",
+        "network_volume",
+        "no_volume_key",
+        "no_reuse_guard",
+        "not_a_folder",
+        "access_denied",
+        "non_local_route",
+        "foreign_platform"
       ]
     },
     "FavoriteLanding": {
@@ -7326,6 +7484,198 @@ expression: rendered
       "enum": [
         "folder",
         "pair"
+      ]
+    },
+    "FavoriteRelocationChoice": {
+      "type": "string",
+      "enum": [
+        "update_and_open",
+        "open_once"
+      ]
+    },
+    "FavoriteRelocationObservation": {
+      "description": "A missing favorite lookup never changes its saved target or destination.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "candidate",
+            "expires_at",
+            "favorite_id",
+            "status",
+            "token"
+          ],
+          "properties": {
+            "candidate": {
+              "description": "Full display path only. Confirmation authority is the opaque token.",
+              "type": "string",
+              "maxLength": 262144
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "favorite_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "offered"
+              ]
+            },
+            "token": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "favorite_id",
+            "status"
+          ],
+          "properties": {
+            "favorite_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "in_trash"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "favorite_id",
+            "limited_coverage",
+            "status"
+          ],
+          "properties": {
+            "favorite_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "limited_coverage": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "not_found"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "favorite_id",
+            "status"
+          ],
+          "properties": {
+            "favorite_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ambiguous"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "favorite_id",
+            "status"
+          ],
+          "properties": {
+            "favorite_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "volume_unavailable"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "favorite_id",
+            "status"
+          ],
+          "properties": {
+            "favorite_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "volume_mismatch"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "favorite_id",
+            "status"
+          ],
+          "properties": {
+            "favorite_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "timed_out"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "favorite_id",
+            "status"
+          ],
+          "properties": {
+            "favorite_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "busy"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
       ]
     },
     "FavoriteSortDirection": {
@@ -10720,6 +11070,16 @@ expression: rendered
           "description": "The directory is gone and this row is Suggested but not a favorite. The caller may offer Forget. Helm does not forget on its own.",
           "type": "boolean"
         },
+        "relocation": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteRelocationObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "resolution": {
           "anyOf": [
             {
@@ -10930,8 +11290,28 @@ expression: rendered
             "null"
           ]
         },
+        "health": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteHealthObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteIdentityStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "name": {
           "type": "string"
@@ -11350,8 +11730,28 @@ expression: rendered
             "null"
           ]
         },
+        "health": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteHealthObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteIdentityStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "left": {
           "$ref": "#/definitions/FavoritePairSideRow"
@@ -11446,8 +11846,28 @@ expression: rendered
             "null"
           ]
         },
+        "health": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteHealthObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteIdentityStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "name": {
           "type": "string"
@@ -12367,8 +12787,28 @@ expression: rendered
             "null"
           ]
         },
+        "health": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteHealthObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoriteIdentityStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "kind": {
           "description": "Record kind. For a pair, `target` and `path` repeat the left side only so decoders that predate pairs still decode; read `pair` instead, and activate or edit a pair by its ID and full place, never as a folder. Omitted for a folder, so folder rows keep their earlier bytes.",
@@ -12573,6 +13013,146 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "HotlistRelocateArgs": {
+      "type": "object",
+      "required": [
+        "choice",
+        "expected_revision",
+        "id",
+        "token"
+      ],
+      "properties": {
+        "choice": {
+          "$ref": "#/definitions/FavoriteRelocationChoice"
+        },
+        "expected_revision": {
+          "type": "string",
+          "pattern": "^[0-9]{1,20}:[0-9a-f]{16}$"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "token": {
+          "description": "Opaque random 128-bit right. Echo unchanged; never decode or persist.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HotlistRelocateResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "mutation",
+            "open",
+            "status"
+          ],
+          "properties": {
+            "mutation": {
+              "$ref": "#/definitions/FavoriteMutationResult"
+            },
+            "open": {
+              "$ref": "#/definitions/FolderOpenResult"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "updated"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "open",
+            "status"
+          ],
+          "properties": {
+            "open": {
+              "$ref": "#/definitions/FolderOpenResult"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "open_once"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "reason",
+            "status"
+          ],
+          "properties": {
+            "reason": {
+              "$ref": "#/definitions/RelocationStaleReason"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "stale_offer"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "expires_at",
+            "open_once_available",
+            "status"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "open_once_available": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "revision_conflict"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "status"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "verification_failed"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "HotlistWindow": {
       "type": "object",
@@ -16842,6 +17422,18 @@ expression: rendered
         {
           "type": "object",
           "required": [
+            "FavoriteRelocation"
+          ],
+          "properties": {
+            "FavoriteRelocation": {
+              "$ref": "#/definitions/HotlistRelocateResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
             "ProjectPlaces"
           ],
           "properties": {
@@ -18522,6 +19114,17 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "RelocationStaleReason": {
+      "type": "string",
+      "enum": [
+        "unknown_token",
+        "expired",
+        "target_changed",
+        "candidate_changed",
+        "superseded",
+        "context_changed"
+      ]
     },
     "RemoteRouteIdentity": {
       "description": "Authoritative remote identity captured from a provider or OS mount. Never construct this from a friendly label or a guessed legacy path.",

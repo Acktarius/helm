@@ -137,6 +137,8 @@ impl Candidate {
             project_order: None,
             suggestion_rank: None,
             row: FolderSearchRow {
+                health: None,
+                identity: None,
                 project: None,
                 dynamic: None,
                 alias_token: None,
@@ -249,6 +251,8 @@ impl Workspace {
                     displayed.insert(target.clone());
                     let entry = self.cached_favorite_row(record, target, None);
                     rows.push(FolderQuickMenuRow {
+                        health: entry.health,
+                        identity: entry.identity,
                         project: None,
                         group: None,
                         dynamic: entry.dynamic,
@@ -310,6 +314,8 @@ impl Workspace {
                 .into_iter()
                 .take(12)
                 .map(|(place, target)| FolderQuickMenuRow {
+                    health: None,
+                    identity: None,
                     project: Some(helm_api::ProjectPlaceProvenance {
                         project_root: helm_api::VPathRepr::new(place.root.display()),
                         relative_target: place.relative_target.clone(),
@@ -349,6 +355,8 @@ impl Workspace {
                 .filter(|target| recent_seen.insert((*target).clone()))
                 .take(5)
                 .map(|target| FolderQuickMenuRow {
+                    health: None,
+                    identity: None,
                     project: None,
                     group: None,
                     dynamic: None,
@@ -394,6 +402,8 @@ impl Workspace {
                 }
                 let availability = self.cached_folder_availability(&target);
                 rows.push(FolderQuickMenuRow {
+                    health: None,
+                    identity: None,
                     project: None,
                     group: None,
                     dynamic: None,
@@ -915,6 +925,8 @@ impl Workspace {
                 let entry =
                     self.cached_favorite_row(record, target, Some(row.path.as_str().to_owned()));
                 row.name = entry.name;
+                row.health = entry.health;
+                row.identity = entry.identity;
                 row.path = entry.path;
                 row.target = entry.target;
                 row.dynamic = entry.dynamic;
@@ -956,7 +968,10 @@ impl Workspace {
                 let helm_api::FavoritePlace::Pair { left, right } = &record.place else {
                     return None;
                 };
+                let (health, identity) = self.cached_favorite_observations(record);
                 Some(helm_api::FolderSearchPairRow {
+                    health,
+                    identity: Some(identity),
                     alias_token: crate::alias_paths::alias_token_observation(
                         record.alias.as_deref(),
                     ),

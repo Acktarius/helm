@@ -492,6 +492,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.quick_menu"), |_ws, NoArgs| {
         Err(CoreError::CommandNotWired("hotlist.quick_menu".into()))
     })?;
+    registry.attach_handler::<helm_api::HotlistRelocateArgs, _>(
+        CommandId::new("hotlist.relocate"),
+        |ws, args| {
+            let prepared = ws.prepare_favorite_relocation(args)?;
+            ws.finish_favorite_relocation(prepared.perform())
+                .map(|_| ())
+        },
+    )?;
     for id in [
         "hotlist.edit",
         "hotlist.remove",

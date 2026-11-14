@@ -2011,6 +2011,13 @@ pub trait VfsProvider {
         unsupported("to_os_path")
     }
 
+    /// Losslessly map a native path back into this provider's relative space.
+    /// Providers must refuse paths outside their own root and unsafe components.
+    fn native_path_to_relative(&self, path: &std::path::Path) -> Result<VPath> {
+        let _ = path;
+        unsupported("native_path_to_relative")
+    }
+
     /// Declare which operations this provider supports without selecting a
     /// path.
     ///

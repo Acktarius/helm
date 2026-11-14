@@ -304,6 +304,29 @@ impl ShellState {
         &self,
         command: helm_api::Command,
     ) -> Result<Option<helm_api::QueryResult>, helm_api::ApiError> {
+        if let helm_api::Command::Execute {
+            id,
+            args,
+            binding_chord,
+        } = &command
+        {
+            if id == "hotlist.relocate" {
+                helm_core::normalize_binding_chord(binding_chord.as_deref())
+                    .map_err(helm_api::ApiError::from)?;
+                let prepared = self.with_workspace(|ws, registry, _| {
+                    ws.prepare_favorite_relocation_command(registry, id, args)
+                        .map_err(helm_api::ApiError::from)
+                })?;
+                if let Some(prepared) = prepared {
+                    let outcome = prepared.perform();
+                    return self.with_workspace(|ws, _, _| {
+                        ws.finish_favorite_relocation(outcome)
+                            .map(|r| Some(helm_api::QueryResult::FavoriteRelocation(Box::new(r))))
+                            .map_err(helm_api::ApiError::from)
+                    });
+                }
+            }
+        }
         if let Some(args) = helm_core::project_folder_open_args(&command) {
             return self.dispatch_project_folder_open(command, args);
         }

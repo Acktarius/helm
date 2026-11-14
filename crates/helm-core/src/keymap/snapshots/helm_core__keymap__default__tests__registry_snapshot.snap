@@ -9508,6 +9508,50 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "hotlist.relocate",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoriteRelocationChoice": {
+          "enum": [
+            "update_and_open",
+            "open_once"
+          ],
+          "type": "string"
+        }
+      },
+      "properties": {
+        "choice": {
+          "$ref": "#/definitions/FavoriteRelocationChoice"
+        },
+        "expected_revision": {
+          "pattern": "^[0-9]{1,20}:[0-9a-f]{16}$",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[A-Za-z0-9_-]{1,128}$",
+          "type": "string"
+        },
+        "token": {
+          "description": "Opaque random 128-bit right. Echo unchanged; never decode or persist.",
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "choice",
+        "expected_revision",
+        "id",
+        "token"
+      ],
+      "title": "HotlistRelocateArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "hotlist.remove",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

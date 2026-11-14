@@ -480,6 +480,14 @@
 //! Until a suggestions store is attached, the observation is `not_attached`
 //! and those commands answer [`ApiErrorKind::SuggestionsStoreInactive`].
 
+//! Recorded favorite health, current-target identity status and typed relocation
+//! lookup/confirmation extend API v2 / crate 0.2.0 additively. Old rows omit the
+//! optional observations; new producers emit meaningful identity status. Health
+//! days are local YYYY-MM-DD strings, not UTC instants. Raw native identity stays
+//! private. Relocation tokens are opaque, workspace-local rights; clients echo
+//! them unchanged and use expires_at only for display. Updated results retain
+//! both ordinary mutation/Undo and the nested connection/listing open outcome.
+
 mod bindings;
 mod suggestions;
 pub use bindings::{
@@ -496,7 +504,10 @@ pub use suggestions::{
 mod catalogue;
 mod favorite_health;
 mod favorites;
-pub use favorite_health::FavoriteFailureCause;
+pub use favorite_health::{
+    FavoriteFailureCause, FavoriteHealthObservation, FavoriteHealthOutcome, FavoriteIdentityStatus,
+    FavoriteIdentityUnsupportedReason,
+};
 mod project_places;
 pub use project_places::*;
 mod routes;
@@ -527,15 +538,17 @@ pub use favorites::{
     AliasUnavailableCause, CapturedFolderPane, DroppedFavoriteDraft, FavoriteBindingArgs,
     FavoriteCommandContracts, FavoriteGroup, FavoriteMutation, FavoriteMutationArgs,
     FavoriteMutationResult, FavoritePathSegment, FavoriteQuickKey, FavoriteRecord,
-    FavoriteStoreState, FavoriteTarget, FindAliasExpectation, FolderAvailability, FolderCancelArgs,
-    FolderCompletionArgs, FolderCompletionRow, FolderCompletionWindow, FolderDestinationArgs,
+    FavoriteRelocationChoice, FavoriteRelocationObservation, FavoriteStoreState, FavoriteTarget,
+    FindAliasExpectation, FolderAvailability, FolderCancelArgs, FolderCompletionArgs,
+    FolderCompletionRow, FolderCompletionWindow, FolderDestinationArgs,
     FolderDestinationAvailability, FolderDestinationInput, FolderDestinationResolution,
     FolderEntryObservation, FolderExistingTab, FolderFavoriteDraft, FolderOpenArgs,
     FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderPickerBindings, FolderQuickMenu,
     FolderQuickMenuRow, FolderQuickMenuSection, FolderRemoteDraft, FolderResolveArgs,
     FolderSearchArgs, FolderSearchMode, FolderSearchRow, FolderSearchSource, FolderSearchWindow,
     FolderTransferDestination, FolderWorkStatus, HotlistAddArgs, HotlistAddFields, HotlistGoArgs,
-    HotlistGoCommandArgs, HotlistWindow, ResolvedAliasPath, ResolvedFolderDestination,
+    HotlistGoCommandArgs, HotlistRelocateArgs, HotlistRelocateResult, HotlistWindow,
+    RelocationStaleReason, ResolvedAliasPath, ResolvedFolderDestination,
 };
 pub use favorites::{
     FavoriteGroupSummary, FavoriteHiddenEntries, FavoriteLanding, FavoritePairKind,
@@ -2130,6 +2143,7 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    FavoriteRelocation(Box<HotlistRelocateResult>),
     ProjectPlaces(ProjectPlacesSnapshot),
     GroupOpenStatus(Box<GroupOpenStatus>),
     MissingFolderCreation(Box<MissingFolderCreationResult>),
@@ -4836,6 +4850,10 @@ pub struct CommandInfo {
 /// One named hotlist shortcut — answers part of [`Query::Hotlist`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HotlistEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<FavoriteHealthObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<FavoriteIdentityStatus>,
     /// For pairs this matches the left compatibility target; each side has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic: Option<DynamicTargetObservation>,
@@ -6754,6 +6772,7 @@ pub struct PublicApiSurface {
     pub query_result_binding_preview: QueryResult,
     pub favorite_commands: FavoriteCommandContracts,
     pub query_result_favorite_mutation: QueryResult,
+    pub query_result_favorite_relocation: QueryResult,
     pub query_result_folder_search: QueryResult,
     pub query_result_folder_context: QueryResult,
     pub query_result_folder_destination: QueryResult,
@@ -6911,6 +6930,8 @@ mod dynamic_target_contract_tests;
 mod tests {
     fn favorite_entry(name: &str, path: &str) -> super::HotlistEntry {
         super::HotlistEntry {
+            health: None,
+            identity: None,
             dynamic: None,
             alias_token: None,
             id: format!("fixture-{name}"),
@@ -7921,6 +7942,8 @@ mod tests {
                     id: "work".into(),
                     name: "Work".into(),
                     rows: vec![FolderQuickMenuRow {
+                        health: None,
+                        identity: None,
                         project: None,
                         group: None,
                         dynamic: None,
@@ -7979,6 +8002,12 @@ mod tests {
                 }],
             }),
             favorite_commands: FavoriteCommandContracts {
+                relocate: HotlistRelocateArgs {
+                    id: "favorite-projects".into(),
+                    token: "0123456789abcdef0123456789abcdef".into(),
+                    choice: FavoriteRelocationChoice::UpdateAndOpen,
+                    expected_revision: "7:0123456789abcdef".into(),
+                },
                 create_missing_folder: HotlistCreateMissingFolderArgs {
                     id: "reports".into(),
                     expected: resolved_destination.target,
@@ -8081,6 +8110,26 @@ mod tests {
                 changed: true,
                 undo_token: Some("undo-1".into()),
             }),
+            query_result_favorite_relocation: QueryResult::FavoriteRelocation(Box::new(
+                HotlistRelocateResult::Updated {
+                    mutation: FavoriteMutationResult {
+                        revision: "3:0123456789abcdef".into(),
+                        record_id: Some("favorite-projects".into()),
+                        changed: true,
+                        undo_token: Some("undo-relocation-3".into()),
+                    },
+                    open: FolderOpenResult {
+                        relocation: None,
+                        resolution: None,
+                        intent: "relocated-projects-1".into(),
+                        status: FolderWorkStatus::Pending,
+                        tab: Some(TabId::new(3)),
+                        error: None,
+                        connection_attempt: Some(9),
+                        offer_forget: false,
+                    },
+                },
+            )),
             query_result_folder_destination: QueryResult::FolderDestination(
                 ResolvedFolderDestination {
                     project: None,
@@ -8108,6 +8157,7 @@ mod tests {
                 },
             ),
             query_result_folder_open: QueryResult::FolderOpen(FolderOpenResult {
+                relocation: None,
                 resolution: None,
                 intent: "open-projects-1".into(),
                 status: FolderWorkStatus::Pending,
@@ -8259,6 +8309,8 @@ mod tests {
                 offset: 0,
                 total: 1,
                 rows: vec![FolderSearchRow {
+                    health: None,
+                    identity: None,
                     project: None,
                     dynamic: None,
                     alias_token: None,
@@ -8292,6 +8344,8 @@ mod tests {
                     name: "Projects".into(),
                 }],
                 pairs: vec![FolderSearchPairRow {
+                    health: None,
+                    identity: None,
                     alias_token: None,
                     id: "pair-projects".into(),
                     name: "Projects and builds".into(),

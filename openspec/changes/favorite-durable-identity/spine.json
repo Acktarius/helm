@@ -5,29 +5,29 @@
     {
       "capability": "folder-identity: explicit capture, confined resolution and cancellation",
       "library": "helm_platform::folder_identity",
-      "runtimeOwner": "FavoriteWrite::perform and completed literal-local HealthWatch capture jobs call FavoriteStateStore::capture_identity_projected; missing-favorite resolution and confirmation consumers remain registered under tasks 4.1 and 4.2",
+      "runtimeOwner": "FavoriteWrite::perform and completed literal-local HealthWatch jobs call FavoriteStateStore::capture_identity_projected; start_folder_listing and retain_folder_open admit missing saved-local lookup; poll_favorite_relocations publishes offers; FavoriteRelocationPreparation verifies exact path and physical placement on the same bounded worker before either action",
       "writes": "Machine-local identity bound to the canonical favorite target; workspace relocation offers",
       "reads": "Explicitly requested local folder identity on the recorded volume",
       "uiConsumer": "CLI, desktop and TUI shared activation observations",
-      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-identity-capture.md; reviewed platform tasks 2.1-2.5; relocation product loop remains task 5.2"
+      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-identity-capture.md and favorite-relocation-offers.md; executed task1.2 native rename/1k zero-I/O and task4.1 native deletion/lifecycle/worker tests; reviewed platform tasks2.1-2.5; full confirmation product loop remains task5.2"
     },
     {
       "capability": "hotlist-store and settings-store: local identity and recorded health",
       "library": "helm-core favorite state store and single-writer recorder",
-      "runtimeOwner": "Workspace saved-favorite admissions and terminal listing watches feed the bounded recorder; PreparedFavoriteHealthSettings::perform and Recording controls own explicit preference/epoch transitions; CLI and shared desktop/TUI gateways call prepare/perform/finish",
+      "runtimeOwner": "Workspace saved-favorite admissions and terminal listing watches feed the bounded recorder; PreparedFavoriteHealthSettings::perform and Recording controls own preference/epoch transitions; cached_favorite_observations projects validated indexed state through cached_favorite_row, late search/result-ID/pair projection and canonical quick menu without query I/O",
       "writes": "Bounded <favorites-stem>-state.toml and loaded observation cache",
       "reads": "Valid favorite revision, target digest, explicit identity capture and dated activation outcomes",
       "uiConsumer": "Paged favorites and folder search observations; picker rows and manager details",
-      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-state-store.md, favorite-state-recovery.md, favorite-health-runtime.md and favorite-health-settings.md; executed tasks 3.1-3.5 and group CLI acceptance; observation/rendering consumers remain tasks 4.3 and 6.1"
+      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-state-store.md, favorite-state-recovery.md, favorite-health-runtime.md, favorite-health-settings.md and favorite-observations.md; executed API contracts/snapshots/TS and loaded1k zero-I/O row observations; actual desktop wake/render consumer remains task6.1"
     },
     {
       "capability": "folder-navigation and command-registry: verified relocation and Undo",
       "library": "helm-core shared activation and hotlist.relocate dispatch",
-      "runtimeOwner": "CLI workspace exec hotlist.go and hotlist.relocate, desktop gateway and TUI dispatch",
+      "runtimeOwner": "Registered hotlist.relocate and Core/CLI/Desktop/TuiShellState gateways call prepare_favorite_relocation_command, FavoriteRelocationPreparation::perform and finish_favorite_relocation; native verification and metadata waits run on the dedicated worker; Desktop/TUI release the Workspace Mutex guard during perform, while synchronous Core/CLI retain an exclusive Workspace borrow while waiting; FavoriteStore admitted normal Edit plus finish_favorite_write produce Undo; captured explicit Open once has no favorite provenance",
       "writes": "Revision-checked favorite target plus Undo token and captured pane listing; open_once preserves store",
       "reads": "Unexpired opaque offer, current revision, freshly verified same-volume candidate identity",
       "uiConsumer": "Desktop and terminal relocation prompt, typed CLI output",
-      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/README.md; Forge tasks 4.1-4.3, 5.2, 6.3 and 7.1"
+      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-relocation-offers.md, favorite-relocation-confirmation.md and favorite-observations.md; executed native Windows rename/confirm/OtherNewTab/Undo, core publication/conflict/placement/sidecar-silence guards, actual wire fixtures/reviewed snapshots/generated TS and six-package Clippy; full CLI/UI loops5.2,6.3,7.1 remain pending"
     }
   ]
 }

@@ -249,6 +249,17 @@ fn handle_command_api(
     } else {
         None
     };
+    if let Command::Execute { id, args, .. } = &cmd {
+        if let Some(prepared) = workspace
+            .prepare_favorite_relocation_command(registry, id, args)
+            .map_err(ApiError::from)?
+        {
+            return workspace
+                .finish_favorite_relocation(prepared.perform())
+                .map(|result| Some(QueryResult::FavoriteRelocation(Box::new(result))))
+                .map_err(ApiError::from);
+        }
+    }
     if !workspace.has_prepared_picks() {
         if let Some(prepared) = workspace
             .prepare_pick_command(&cmd)
@@ -1355,6 +1366,11 @@ fn handle_query_core(
             if let Some(workspace) = workspace {
                 let reason = workspace.suggestion_command_unavailable_reason();
                 for command in &mut commands {
+                    if command.id == "hotlist.relocate" {
+                        command.unavailable_reason = workspace
+                            .favorite_relocation_unavailable_reason()
+                            .map(str::to_owned);
+                    }
                     if command.id == "hotlist.create_missing_folder" {
                         command.unavailable_reason = workspace
                             .missing_folder_creation_unavailable_reason()

@@ -2735,6 +2735,31 @@ impl VfsProvider for LocalProvider {
     fn to_os_path(&self, path: &VPath) -> Result<PathBuf> {
         self.resolve(path)
     }
+
+    fn native_path_to_relative(&self, path: &Path) -> Result<VPath> {
+        let root = self.resolve(&VPath::root())?;
+        let relative = path
+            .strip_prefix(&root)
+            .map_err(|_| VfsError::InvalidInput {
+                message: "native folder is outside the original local provider root".into(),
+            })?;
+        let mut segments = Vec::new();
+        for component in relative.components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err(VfsError::InvalidInput {
+                    message: "unsafe native folder component".into(),
+                });
+            };
+            segments.push(VfsName::from(name.to_os_string()));
+        }
+        let relative = VPath::from_segments(segments);
+        if self.resolve(&relative)? != path {
+            return Err(VfsError::InvalidInput {
+                message: "native folder does not round trip through the original provider".into(),
+            });
+        }
+        Ok(relative)
+    }
 }
 
 /// Map one raw `notify` callback invocation to zero or more [`WatchEvent`]s,

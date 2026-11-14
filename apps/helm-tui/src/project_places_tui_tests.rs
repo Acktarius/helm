@@ -45,6 +45,8 @@ fn state(status: ProjectPlacesStatus) -> ProjectPlacesState {
 
 fn project_row() -> FolderSearchRow {
     FolderSearchRow {
+        health: None,
+        identity: None,
         project: Some(ProjectPlaceProvenance {
             project_root: "/workspace/helm".into(),
             relative_target: "target/release".into(),
@@ -82,6 +84,8 @@ fn project_row() -> FolderSearchRow {
 
 fn saved_row() -> FolderSearchRow {
     FolderSearchRow {
+        health: None,
+        identity: None,
         project: None,
         id: FAVORITE_ID.into(),
         name: "Personal docs".into(),

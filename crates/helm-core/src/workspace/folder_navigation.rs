@@ -63,6 +63,7 @@ pub(super) fn normalize_folder_components(
 }
 
 pub(super) struct FolderWork {
+    pub(super) relocation: super::favorite_relocation::Runtime,
     pub(super) identity: super::folder_identity_work::IdentityWork,
     pub(super) missing: super::missing_creation::MissingState,
     original_records: std::collections::HashMap<String, Option<helm_api::FavoriteRecord>>,
@@ -177,6 +178,7 @@ impl Default for FolderWork {
     fn default() -> Self {
         let (tx, rx) = mpsc::sync_channel(MAX_PENDING);
         Self {
+            relocation: Default::default(),
             identity: Default::default(),
             missing: Default::default(),
             original_records: Default::default(),
@@ -290,7 +292,7 @@ impl Workspace {
         if self.folder_work.pending.len() >= MAX_PENDING {
             return Err(crate::FavoriteError::Busy.into());
         }
-        self.cancel_identity_resolution(None);
+        self.invalidate_favorite_relocations();
         let cancel = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         self.folder_work.pending.push(Pending {
@@ -452,7 +454,7 @@ impl Workspace {
             .as_ref()
             .and_then(|id| self.hotlist.get_id(id))
             .cloned();
-        self.cancel_identity_resolution(None);
+        self.invalidate_favorite_relocations();
         let resolution = self.begin_activation_resolution(
             helm_api::DynamicResolveArgs {
                 source,
@@ -830,13 +832,14 @@ fn target_capture(args: &FolderOpenArgs) -> &CapturedFolderPane {
         _ => &args.context.source,
     }
 }
-fn opened(
+pub(super) fn opened(
     args: &FolderOpenArgs,
     status: FolderWorkStatus,
     tab: Option<helm_api::TabId>,
     error: Option<CoreError>,
 ) -> FolderOpenResult {
     FolderOpenResult {
+        relocation: None,
         intent: args.intent.clone(),
         status,
         tab,
@@ -1641,6 +1644,22 @@ impl Workspace {
         result
     }
 
+    pub(super) fn begin_relocated_folder_open(
+        &mut self,
+        args: FolderOpenArgs,
+        preset: Option<helm_api::FavoriteViewPreset>,
+    ) -> Result<FolderOpenResult> {
+        let result = self.begin_folder_open(args.clone())?;
+        if let Some(preset) = preset {
+            if result.status == FolderWorkStatus::Pending {
+                self.folder_work.presets.insert(args.intent, preset);
+            } else if let Some(tab) = result.tab {
+                self.reapply_arrival_preset(tab, Some(&preset));
+            }
+        }
+        Ok(result)
+    }
+
     /// Show-file uses ordinary folder work, settling its named cursor before success.
     pub(super) fn begin_folder_open_with_cursor(
         &mut self,
@@ -1840,6 +1859,9 @@ impl Workspace {
             self.validate_open_tab_capture(&args)?;
         }
         self.poll_folder_work();
+        if let Some(result) = self.replay_favorite_relocation(&args)? {
+            return Ok(FolderOpenAdmission::Done(result));
+        }
         if let Some(pending) = self
             .folder_work
             .pending
@@ -1894,6 +1916,10 @@ impl Workspace {
         self.captured_folder_context_index(&args.context)?;
         let mut destination_args = args.destination.clone();
         destination_args.context = Some(args.context.clone());
+        // A valid new activation supersedes old relocation rights even if its
+        // saved destination cannot resolve (for example a missing connection).
+        self.validate_folder_resolve(&destination_args)?;
+        self.invalidate_favorite_relocations();
         // Carry the freshly compared final identity into arrival. AliasIndex
         // already applied runtime native bounds; stored-document JSON size is
         // not a bound on a dynamic native destination.
@@ -1902,7 +1928,6 @@ impl Workspace {
             committed_alias,
             checked.as_ref(),
         )?;
-        self.cancel_identity_resolution(None);
         Ok(FolderOpenAdmission::Ready {
             args: Box::new(args),
             destination: Box::new(destination),
@@ -2237,6 +2262,7 @@ impl Workspace {
             )
             .into());
         }
+        let relocation_route = local.then(|| (provider.clone(), relative.clone()));
         let policy =
             super::resolve_listing_policy(provider.kind(), &target, &self.cached_drive_locations());
         let clock = self.clock.clone();
@@ -2285,6 +2311,9 @@ impl Workspace {
                 let _ = tx.send(Finished::Open { intent, result });
             })
             .map_err(|error| invalid("open", error.to_string()))?;
+        if let Some((provider, relative)) = relocation_route {
+            self.capture_favorite_relocation(&args, &target, &provider, &relative);
+        }
         let mut result = opened(&args, FolderWorkStatus::Pending, None, None);
         result.connection_attempt = attempt;
         self.folder_work.pending.push(Pending {
@@ -2386,12 +2415,15 @@ impl Workspace {
         Ok(())
     }
 
-    fn retain_folder_open(
+    pub(super) fn retain_folder_open(
         &mut self,
         args: FolderOpenArgs,
         mut result: FolderOpenResult,
         error: Option<CoreError>,
     ) {
+        if self.begin_favorite_relocation_lookup(&args, &mut result, error.as_ref()) {
+            return;
+        }
         self.folder_work.cursors.remove(&args.intent);
         result.resolution = self
             .folder_work
@@ -2406,6 +2438,13 @@ impl Workspace {
         }
         self.finish_folder_health(&args, &result, error.as_ref());
         self.finish_place_health_intent(&result, error.as_ref());
+        self.finish_deferred_favorite_failure(
+            &args.intent,
+            matches!(
+                result.status,
+                FolderWorkStatus::Failed | FolderWorkStatus::MissingFolder
+            ),
+        );
         self.folder_work.opens.push_front((args, result, error));
         self.folder_work.opens.truncate(MAX_RETAINED);
         self.folder_work.terminal_failures.retain(|(intent, _)| {
@@ -2477,6 +2516,9 @@ impl Workspace {
 
     pub fn folder_open_result(&mut self, intent: &str) -> Result<FolderOpenResult> {
         self.poll_folder_work();
+        if let Some(result) = self.pending_favorite_relocation(intent) {
+            return Ok(result);
+        }
         if let Some((args, _)) = self.folder_work.dynamic_opens.get(intent) {
             let mut result = opened(args, FolderWorkStatus::Pending, None, None);
             result.resolution = Some(Box::new(
@@ -2810,6 +2852,7 @@ impl Workspace {
         self.cancel_favorite_health(intent);
         let mut found = self.cancel_missing_creation(intent)?;
         found |= self.cancel_identity_resolution(Some(intent));
+        found |= self.cancel_favorite_relocation(intent);
         found |= self.cancel_dynamic_resolution(intent);
         found |= self.cancel_group_preparation(intent);
         if let Some((args, _)) = self.folder_work.dynamic_opens.remove(intent) {
@@ -3081,6 +3124,7 @@ impl Workspace {
         }
         self.feed_queued_folder_opens();
         self.poll_missing_creations();
+        self.poll_favorite_relocations();
         self.poll_suggestions();
         self.poll_favorite_health();
     }

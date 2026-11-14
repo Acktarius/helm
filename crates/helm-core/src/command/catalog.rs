@@ -302,6 +302,8 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             .with_description("Open the bookmarks menu: favorites, hotlist and recent folders."),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.edit"), "Edit Favorite — template, date folder or environment variable", Category::Hotlist, None)
             .with_description("Edit a folder or dynamic template favorite. Native environment variable input converts by default; choose literal to keep it. Unchanged saved templates keep their canonical text."),
+        CommandMeta::new::<helm_api::HotlistRelocateArgs>(CommandId::new("hotlist.relocate"), "Relocate Moved Favorite Folder", Category::Hotlist, None)
+            .with_description("Confirm a moved or renamed favorite folder: update its saved location with Undo, or open the verified folder once."),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.remove"), "Remove Favorite", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.reorder"), "Move Favorite", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.group_save"), "Save Favorite Group", Category::Hotlist, None),

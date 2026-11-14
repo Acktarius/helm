@@ -160,6 +160,9 @@ pub struct Tab {
     state: TabState,
     network_origin: bool,
     route_generation: u64,
+    /// Weak captures can recheck route ownership off Workspace; closing the tab
+    /// drops the last strong handle without a separate cancellation callback.
+    route_liveness: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 enum TabState {
@@ -248,6 +251,7 @@ impl Tab {
             },
             network_origin: false,
             route_generation: 0,
+            route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -274,6 +278,7 @@ impl Tab {
             state: TabState::Catalogue(route),
             network_origin: true,
             route_generation: 0,
+            route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         })
     }
 
@@ -303,6 +308,7 @@ impl Tab {
             })),
             network_origin: false,
             route_generation: 0,
+            route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -378,6 +384,16 @@ impl Tab {
     pub fn route_generation(&self) -> u64 {
         self.route_generation
     }
+
+    pub(super) fn route_liveness(&self) -> std::sync::Weak<std::sync::atomic::AtomicU64> {
+        std::sync::Arc::downgrade(&self.route_liveness)
+    }
+
+    fn advance_route_generation(&mut self) {
+        self.route_generation = self.route_generation.wrapping_add(1);
+        self.route_liveness
+            .store(self.route_generation, std::sync::atomic::Ordering::Release);
+    }
     pub(super) fn network_origin(&self) -> bool {
         self.network_origin
     }
@@ -429,7 +445,7 @@ impl Tab {
                 }
             }
         }
-        self.route_generation = self.route_generation.wrapping_add(1);
+        self.advance_route_generation();
     }
     /// Navigate this tab to an Unavailable remote route (`Command::NavigateRoute`
     /// with `PaneRoute::Unavailable`) — no provider I/O, exactly like
@@ -456,7 +472,7 @@ impl Tab {
             cached: None,
             arrival_preset: None,
         }));
-        self.route_generation = self.route_generation.wrapping_add(1);
+        self.advance_route_generation();
     }
     /// Refine (or update) an already-Unavailable tab's cause in place —
     /// task 2.4's "denied/missing folder is distinct from transport
@@ -550,7 +566,7 @@ impl Tab {
                 })
                 .and_then(|arrival| arrival.preset.clone()),
         }));
-        self.route_generation = self.route_generation.wrapping_add(1);
+        self.advance_route_generation();
         true
     }
     pub(super) fn apply_catalogue(
@@ -563,7 +579,7 @@ impl Tab {
         }
         self.history.record(self.route(), mode);
         self.state = TabState::Catalogue(route);
-        self.route_generation = self.route_generation.wrapping_add(1);
+        self.advance_route_generation();
         Ok(())
     }
     pub(super) fn set_catalogue_filter(&mut self, pattern: &str) -> bool {

@@ -6,6 +6,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_admitted(path, bytes, || true)
+}
+
+/// Admission is checked after syncing the sibling, immediately before replacement.
+pub(crate) fn write_admitted(
+    path: &Path,
+    bytes: &[u8],
+    admit: impl FnOnce() -> bool,
+) -> std::io::Result<()> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -13,10 +22,20 @@ pub(crate) fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let temporary = temporary_path(path);
-    publish(path, &temporary, bytes)
+    publish_admitted(path, &temporary, bytes, admit)
 }
 
+#[cfg(test)]
 fn publish(path: &Path, temporary: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    publish_admitted(path, temporary, bytes, || true)
+}
+
+fn publish_admitted(
+    path: &Path,
+    temporary: &Path,
+    bytes: &[u8],
+    admit: impl FnOnce() -> bool,
+) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -25,6 +44,9 @@ fn publish(path: &Path, temporary: &Path, bytes: &[u8]) -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
+        if !admit() {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        }
         std::fs::rename(temporary, path)
     })();
     if result.is_err() {
