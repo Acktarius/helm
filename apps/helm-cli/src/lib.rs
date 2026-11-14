@@ -10751,6 +10751,19 @@ fn settle_executed_command(
         {
             workspace
                 .wait_folder_open(&result.intent, OPEN_SETTLE)
+                .or_else(|error| {
+                    // A missing favorite remains Failed, but its relocation
+                    // observation is a typed answer the caller must receive.
+                    match workspace.folder_open_result(&result.intent) {
+                        Ok(retained)
+                            if retained.status == helm_api::FolderWorkStatus::Failed
+                                && retained.relocation.is_some() =>
+                        {
+                            Ok(retained)
+                        }
+                        _ => Err(error),
+                    }
+                })
                 .map(|result| Some(QueryResult::FolderOpen(result)))
                 .map_err(|error| {
                     CliError::Msg(describe_api_error(&helm_api::ApiError::from(error)))
@@ -10846,6 +10859,9 @@ pub fn query_workspace(workspace: &mut Workspace, query: Query) -> Result<QueryR
 
 #[cfg(all(test, feature = "dev-fixtures"))]
 mod answer_finalization_tests;
+
+#[cfg(all(test, feature = "dev-fixtures"))]
+mod favorite_identity_output_tests;
 
 #[cfg(test)]
 mod tests {

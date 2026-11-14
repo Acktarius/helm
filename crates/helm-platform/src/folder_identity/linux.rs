@@ -789,7 +789,15 @@ fn resolve_native(
     let paths: Vec<_> = search
         .candidates
         .into_iter()
-        .map(|path| start.join(path))
+        .map(|path| {
+            // Joining an empty relative root appends a separator, breaking
+            // confirmation's exact native-path round trip for existing folders.
+            if path.as_os_str().is_empty() {
+                start.clone()
+            } else {
+                start.join(path)
+            }
+        })
         .collect();
     if let Some(path) = paths.first() {
         before_verify(path);

@@ -9,7 +9,7 @@
       "writes": "Machine-local identity bound to the canonical favorite target; workspace relocation offers",
       "reads": "Explicitly requested local folder identity on the recorded volume",
       "uiConsumer": "CLI, desktop and TUI shared activation observations",
-      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-identity-capture.md and favorite-relocation-offers.md; executed task1.2 native rename/1k zero-I/O and task4.1 native deletion/lifecycle/worker tests; reviewed platform tasks2.1-2.5; full confirmation product loop remains task5.2"
+      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-identity-capture.md, favorite-relocation-offers.md and cli-product-loops/README.md; executed Windows/Linux real CLI rename/confirmation/Undo/Open-once and negative loops, native exact-path spelling regression, Linux existing identity9 tests, original1.2 loaded1k zero-I/O and reviewed platform tasks2.1-2.5; native macOS explicitly waived, not executed"
     },
     {
       "capability": "hotlist-store and settings-store: local identity and recorded health",
@@ -23,11 +23,11 @@
     {
       "capability": "folder-navigation and command-registry: verified relocation and Undo",
       "library": "helm-core shared activation and hotlist.relocate dispatch",
-      "runtimeOwner": "Registered hotlist.relocate and Core/CLI/Desktop/TuiShellState gateways call prepare_favorite_relocation_command, FavoriteRelocationPreparation::perform and finish_favorite_relocation; native verification and metadata waits run on the dedicated worker; Desktop/TUI release the Workspace Mutex guard during perform, while synchronous Core/CLI retain an exclusive Workspace borrow while waiting; FavoriteStore admitted normal Edit plus finish_favorite_write produce Undo; captured explicit Open once has no favorite provenance",
+      "runtimeOwner": "Registered hotlist.relocate and Core/CLI/Desktop/TuiShellState gateways call prepare_favorite_relocation_command, FavoriteRelocationPreparation::perform and finish_favorite_relocation; native verification and metadata waits run on the dedicated worker; Desktop/TUI release the Workspace Mutex guard during perform, while synchronous Core/CLI retain an exclusive Workspace borrow while waiting; CLI settle_executed_command preserves the same retained Failed+relocation receipt; Linux resolve_native preserves exact spelling for an existing empty-relative candidate; FavoriteStore admitted normal Edit plus finish_favorite_write produce Undo; captured explicit Open once has no favorite provenance",
       "writes": "Revision-checked favorite target plus Undo token and captured pane listing; open_once preserves store",
       "reads": "Unexpired opaque offer, current revision, freshly verified same-volume candidate identity",
       "uiConsumer": "Desktop and terminal relocation prompt, typed CLI output",
-      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-relocation-offers.md, favorite-relocation-confirmation.md and favorite-observations.md; executed native Windows rename/confirm/OtherNewTab/Undo, core publication/conflict/placement/sidecar-silence guards, actual wire fixtures/reviewed snapshots/generated TS and six-package Clippy; full CLI/UI loops5.2,6.3,7.1 remain pending"
+      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-relocation-offers.md, favorite-relocation-confirmation.md, favorite-observations.md, cli-output.md and cli-product-loops/README.md; executed native Windows/Linux CLI Update+actual captured listing+local-day health+fresh-process persistence+Undo and independent Open once, actual Trash/no-identity/disabled-health loops; native exact-path raw-spelling regression, core publication/conflict/placement/sidecar-silence guards and reviewed wire/snapshots/TS; desktop6.3 and TUI7.1 product loops plus final verification/review remain pending"
     }
   ]
 }

@@ -29,9 +29,9 @@
 
 ## 5. helm-cli product loop
 
-- [ ] 5.1 Extend `query hotlist` output with health and identity fields, and print typed `hotlist.go`/`hotlist.relocate` outcomes. Verify with CLI output snapshot tests.
-- [ ] 5.2 Add a `helm-cli workspace` integration loop on the CI OS's real file system: add a favorite, rename the folder on disk, run `hotlist.go` (offer), then `hotlist.relocate update_and_open`. Assert the new target in `query hotlist`, the new folder's listing contents, `last_success` for today, Undo restoring the old target, and an `open_once` variant with an unchanged revision.
-- [ ] 5.3 Add CLI loops for a missing favorite without identity (ordinary repair), a trash placement (no update offered) and `favorites.record_health=false`. Assert domain state and sidecar contents after a fresh process.
+- [x] 5.1 Extend `query hotlist` output with health and identity fields, and print typed `hotlist.go`/`hotlist.relocate` outcomes. Verify with CLI output snapshot tests.
+- [x] 5.2 Add a `helm-cli workspace` integration loop on the CI OS's real file system: add a favorite, rename the folder on disk, run `hotlist.go` (offer), then `hotlist.relocate update_and_open`. Assert the new target in `query hotlist`, the new folder's listing contents, `last_success` for today, Undo restoring the old target, and an `open_once` variant with an unchanged revision.
+- [x] 5.3 Add CLI loops for a missing favorite without identity (ordinary repair), a trash placement (no update offered) and `favorites.record_health=false`. Assert domain state and sidecar contents after a fresh process.
 
 ## 6. Desktop wiring and acceptance
 
