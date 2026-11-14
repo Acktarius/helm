@@ -236,6 +236,14 @@ fn handle_command_api(
     keymap: Option<&Keymap>,
     cmd: Command,
 ) -> std::result::Result<Option<QueryResult>, ApiError> {
+    if let Some(prepared) = workspace
+        .prepare_favorite_health_settings(&cmd)
+        .map_err(ApiError::from)?
+    {
+        return workspace
+            .finish_favorite_health_settings(prepared.perform())
+            .map_err(ApiError::from);
+    }
     let binding_chord = if let Command::Execute { binding_chord, .. } = &cmd {
         normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?
     } else {
@@ -675,6 +683,7 @@ fn handle_command_core(
         // [`Workspace::update_settings`] — `ui.theme_cycle`'s registry
         // handler writes through that same path rather than duplicating it.
         Command::UpdateSettings {
+            record_health: _,
             theme,
             first_run_seen,
             pane_split_percent,
@@ -1977,6 +1986,9 @@ fn to_api_multi_rename_preview_status(
 /// types the snapshot side carries.
 fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
     helm_api::SettingsSnapshot {
+        favorites: helm_api::FavoritesSettingsSnapshot {
+            record_health: settings.favorites.record_health,
+        },
         navigation: settings.navigation.snapshot(),
         ui: helm_api::UiSettingsSnapshot {
             theme: to_api_theme(settings.ui.theme),
@@ -7471,6 +7483,7 @@ mod dispatch_tests {
             density: None,
             icon_size: None,
             record_recent_searches: None,
+            record_health: None,
             record_recent_folders: None,
             folder_suggestions: None,
             suggest_network_folders: None,
@@ -7528,6 +7541,7 @@ mod dispatch_tests {
         confirm_trash: bool,
     ) -> helm_api::SettingsSnapshot {
         helm_api::SettingsSnapshot {
+            favorites: helm_api::FavoritesSettingsSnapshot::default(),
             ui: helm_api::UiSettingsSnapshot {
                 theme,
                 first_run_seen,
@@ -7707,6 +7721,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
                 suggest_network_folders: None,
@@ -7806,6 +7821,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
                 suggest_network_folders: None,
@@ -7898,6 +7914,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
                 suggest_network_folders: None,
@@ -7941,6 +7958,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
                 suggest_network_folders: None,
@@ -8006,6 +8024,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
                 suggest_network_folders: None,
@@ -8052,6 +8071,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
                 suggest_network_folders: None,
@@ -8119,6 +8139,7 @@ mod dispatch_tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
                 suggest_network_folders: None,
@@ -8171,6 +8192,7 @@ mod dispatch_tests {
                     density: None,
                     icon_size: None,
                     record_recent_searches: None,
+                    record_health: None,
                     record_recent_folders: None,
                     folder_suggestions: None,
                     suggest_network_folders: None,
@@ -8200,6 +8222,7 @@ mod dispatch_tests {
                     density: None,
                     icon_size: None,
                     record_recent_searches: None,
+                    record_health: None,
                     record_recent_folders: None,
                     folder_suggestions: None,
                     suggest_network_folders: None,
@@ -8229,6 +8252,7 @@ mod dispatch_tests {
                     density: None,
                     icon_size: None,
                     record_recent_searches: None,
+                    record_health: None,
                     record_recent_folders: None,
                     folder_suggestions: None,
                     suggest_network_folders: None,
@@ -8258,6 +8282,7 @@ mod dispatch_tests {
                     density: None,
                     icon_size: None,
                     record_recent_searches: None,
+                    record_health: None,
                     record_recent_folders: None,
                     folder_suggestions: None,
                     suggest_network_folders: None,

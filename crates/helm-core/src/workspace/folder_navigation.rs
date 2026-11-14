@@ -26,6 +26,9 @@ pub(super) mod group;
 const MAX_PENDING: usize = 8;
 const MAX_RETAINED: usize = 32;
 const MAX_SCAN: u32 = 4096;
+#[cfg(test)]
+#[path = "folder_health_routing_tests.rs"]
+mod favorite_health_routing_tests;
 
 /// Shared lexical normalization for typed folder/transfer paths. Provider
 /// policy (favorites, mounts, native name geometry) is checked by the caller.
@@ -63,6 +66,7 @@ pub(super) struct FolderWork {
     pub(super) identity: super::folder_identity_work::IdentityWork,
     pub(super) missing: super::missing_creation::MissingState,
     original_records: std::collections::HashMap<String, Option<helm_api::FavoriteRecord>>,
+    terminal_failures: VecDeque<(String, crate::favorite_health::FavoriteFailureEvidence)>,
     pub(super) connections: std::sync::Mutex<Vec<crate::SavedConnection>>,
     remote_options: super::AutoReconnectOptions,
     pending: Vec<Pending>,
@@ -105,7 +109,14 @@ pub(super) struct FolderWork {
 }
 /// How a remote intent's connection attempt ended: connected, or the attempt
 /// and its failure.
-type ConnectionOutcome = std::result::Result<(), (u64, CoreError)>;
+type ConnectionOutcome = std::result::Result<
+    (),
+    (
+        u64,
+        CoreError,
+        crate::favorite_health::FavoriteFailureEvidence,
+    ),
+>;
 
 /// A place start the feeder submits when it may (see [`PlaceStart`]).
 struct Queued {
@@ -169,6 +180,7 @@ impl Default for FolderWork {
             identity: Default::default(),
             missing: Default::default(),
             original_records: Default::default(),
+            terminal_failures: VecDeque::new(),
             connections: std::sync::Mutex::new(Vec::new()),
             remote_options: Default::default(),
             pending: Vec::new(),
@@ -220,7 +232,9 @@ impl Workspace {
         &mut self,
         original: FolderOpenArgs,
         resolution: helm_api::DynamicTargetResolution,
+        health: Option<super::favorite_health::Admission>,
     ) -> Result<FolderOpenResult> {
+        self.resume_favorite_health(&original.intent, health);
         self.folder_work
             .opens
             .retain(|(_, r, _)| r.intent != original.intent);
@@ -267,6 +281,7 @@ impl Workspace {
             return Err(crate::FavoriteError::Busy.into());
         }
         self.cancel_group_preparation(intent);
+        self.cancel_favorite_health(intent);
         for p in &self.folder_work.pending {
             if p.intent == intent {
                 p.cancel.store(true, Ordering::Release);
@@ -399,6 +414,7 @@ impl Workspace {
             },
             None => helm_api::DynamicResolveSource::Draft { target },
         };
+        self.begin_favorite_health(args);
         if let Some((previous, result, _)) = self
             .folder_work
             .opens
@@ -427,6 +443,9 @@ impl Workspace {
         {
             return Err(crate::FavoriteError::Busy.into());
         }
+        self.folder_work
+            .terminal_failures
+            .retain(|(intent, _)| intent != &args.intent);
         let record = args
             .destination
             .favorite_id
@@ -1597,7 +1616,29 @@ impl Workspace {
     }
 
     pub fn begin_folder_open(&mut self, args: FolderOpenArgs) -> Result<FolderOpenResult> {
-        self.begin_checked_folder_open(args, None)
+        let previous = self.favorite_health_admission_token(&args.intent);
+        self.begin_favorite_health(&args);
+        let result = self.begin_checked_folder_open(args.clone(), None);
+        if self
+            .favorite_health_admission_token(&args.intent)
+            .is_some_and(|current| {
+                !previous
+                    .as_ref()
+                    .is_some_and(|previous| Arc::ptr_eq(previous, &current))
+            })
+        {
+            match &result {
+                Err(error) => self.fail_favorite_health_preflight(&args.intent, error),
+                Ok(receipt)
+                    if receipt.intent != args.intent
+                        || receipt.status != FolderWorkStatus::Pending =>
+                {
+                    self.discard_favorite_health_admission(&args.intent)
+                }
+                _ => {}
+            }
+        }
+        result
     }
 
     /// Show-file uses ordinary folder work, settling its named cursor before success.
@@ -1919,6 +1960,9 @@ impl Workspace {
             return Ok(result);
         }
         let intent = args.intent.clone();
+        self.folder_work
+            .terminal_failures
+            .retain(|(previous, _)| previous != &intent);
         let started = if let FavoriteTarget::SavedConnection {
             connection_id,
             relative_path,
@@ -2008,6 +2052,9 @@ impl Workspace {
         else {
             return Err(invalid("target", "A place placeholder needs a saved connection").into());
         };
+        self.folder_work
+            .terminal_failures
+            .retain(|(intent, _)| intent != &args.intent);
         self.begin_saved_folder_open(args, &connection_id, relative_path)
     }
 
@@ -2114,9 +2161,13 @@ impl Workspace {
                     .map(|(_, outcome)| outcome.clone());
                 match connection {
                     Some(Ok(())) => {}
-                    Some(Err((attempt, error))) => {
-                        leader_outcome =
-                            Some((FolderWorkStatus::Failed, Some(attempt), Some(error)));
+                    Some(Err((attempt, error, evidence))) => {
+                        leader_outcome = Some((
+                            FolderWorkStatus::Failed,
+                            Some(attempt),
+                            Some(error),
+                            evidence,
+                        ));
                     }
                     None if self
                         .folder_work
@@ -2141,7 +2192,14 @@ impl Workspace {
             let Some(queued) = self.folder_work.queued.remove(index) else {
                 break;
             };
-            if let Some((status, attempt, error)) = leader_outcome {
+            if let Some((status, attempt, error, evidence)) = leader_outcome {
+                self.folder_work
+                    .terminal_failures
+                    .retain(|(intent, _)| intent != &queued.args.intent);
+                self.folder_work
+                    .terminal_failures
+                    .push_front((queued.args.intent.clone(), evidence));
+                self.folder_work.terminal_failures.truncate(MAX_RETAINED);
                 let mut result = opened(&queued.args, status, None, error.clone());
                 result.connection_attempt = attempt;
                 self.retain_folder_open(queued.args, result, error);
@@ -2346,8 +2404,23 @@ impl Workspace {
         if let Some(placeholder) = self.folder_work.placeholders.remove(&args.intent) {
             self.settle_place_placeholder(&placeholder, &mut result, error.as_ref(), preset);
         }
+        self.finish_folder_health(&args, &result, error.as_ref());
+        self.finish_place_health_intent(&result, error.as_ref());
         self.folder_work.opens.push_front((args, result, error));
         self.folder_work.opens.truncate(MAX_RETAINED);
+        self.folder_work.terminal_failures.retain(|(intent, _)| {
+            self.folder_work
+                .opens
+                .iter()
+                .any(|(_, result, _)| &result.intent == intent)
+                || self.folder_work.pending.iter().any(|p| &p.intent == intent)
+                || self
+                    .folder_work
+                    .queued
+                    .iter()
+                    .any(|p| &p.args.intent == intent)
+                || self.folder_work.settling.contains_key(intent)
+        });
         self.folder_work
             .original_records
             .retain(|intent, _| self.folder_work.dynamic_opens.contains_key(intent));
@@ -2734,6 +2807,7 @@ impl Workspace {
 
     /// Cancellation retains the worker's permit until it really exits.
     pub fn cancel_folder_work(&mut self, intent: &str) -> Result<()> {
+        self.cancel_favorite_health(intent);
         let mut found = self.cancel_missing_creation(intent)?;
         found |= self.cancel_identity_resolution(Some(intent));
         found |= self.cancel_dynamic_resolution(intent);
@@ -2834,6 +2908,7 @@ impl Workspace {
     }
 
     pub fn poll_folder_work(&mut self) {
+        self.poll_favorite_health();
         self.poll_identity_resolution();
         self.retire_prepared_activations();
         self.poll_dynamic_worker_exits();
@@ -3007,6 +3082,53 @@ impl Workspace {
         self.feed_queued_folder_opens();
         self.poll_missing_creations();
         self.poll_suggestions();
+        self.poll_favorite_health();
+    }
+
+    pub(super) fn favorite_health_intent_terminal(
+        &self,
+        intent: &str,
+    ) -> Option<(
+        FolderWorkStatus,
+        Option<helm_api::TabId>,
+        Option<helm_api::FavoriteFailureCause>,
+    )> {
+        self.folder_work
+            .opens
+            .iter()
+            .find(|(_, result, _)| result.intent == intent)
+            .map(|(_, result, error)| {
+                (
+                    result.status,
+                    result.tab,
+                    if matches!(
+                        result.status,
+                        FolderWorkStatus::Failed | FolderWorkStatus::MissingFolder
+                    ) {
+                        self.favorite_terminal_failure_cause(intent, error.as_ref())
+                    } else {
+                        None
+                    },
+                )
+            })
+    }
+    pub(super) fn favorite_terminal_failure_cause(
+        &self,
+        intent: &str,
+        error: Option<&CoreError>,
+    ) -> Option<helm_api::FavoriteFailureCause> {
+        self.folder_work
+            .terminal_failures
+            .iter()
+            .find(|(id, _)| id == intent)
+            .map_or_else(
+                || error.and_then(crate::favorite_core_failure_cause),
+                |(_, evidence)| match evidence {
+                    crate::favorite_health::FavoriteFailureEvidence::Cancelled
+                    | crate::favorite_health::FavoriteFailureEvidence::Unclassified => None,
+                    evidence => crate::favorite_health::favorite_failure_evidence_cause(*evidence),
+                },
+            )
     }
 
     /// Settle each installed place arrival whose initial listing has an
@@ -3231,13 +3353,26 @@ impl Workspace {
             else {
                 continue;
             };
-            let connection =
-                terminal.connection.as_ref().map(|_| ()).map_err(|failure| {
-                    super::connection_attempts::attempt_failure_core_error(failure)
-                });
+            let connection = terminal.connection.as_ref().map(|_| ()).map_err(|failure| {
+                (
+                    super::connection_attempts::attempt_failure_core_error(failure),
+                    crate::favorite_health::FavoriteFailureEvidence::from_connection(failure),
+                )
+            });
+            if let Err((_, evidence)) = &connection {
+                self.folder_work
+                    .terminal_failures
+                    .retain(|(intent, _)| intent != &args.intent);
+                self.folder_work
+                    .terminal_failures
+                    .push_front((args.intent.clone(), *evidence));
+                self.folder_work.terminal_failures.truncate(MAX_RETAINED);
+            }
             self.folder_work.connected.push_front((
                 args.intent.clone(),
-                connection.clone().map_err(|error| (attempt, error)),
+                connection
+                    .clone()
+                    .map_err(|(error, evidence)| (attempt, error, evidence)),
             ));
             self.folder_work.connected.truncate(MAX_RETAINED);
             let placeholder = self.folder_work.placeholders.get(&args.intent).copied();
@@ -3251,7 +3386,7 @@ impl Workspace {
                     self.captured_folder_index(&args.context.source)?;
                     self.captured_folder_index(target_capture(&args))?;
                 }
-                connection?;
+                connection.map_err(|(error, _)| error)?;
                 // A connection edited/forgotten during authentication is stale,
                 // even if its old transport successfully completed.
                 if super::folder_remotes::saved_identity(

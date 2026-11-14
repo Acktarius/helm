@@ -1030,6 +1030,7 @@ impl SettingsScreen {
             density: None,
             icon_size: None,
             record_recent_searches: None,
+            record_health: None,
             record_recent_folders: None,
             folder_suggestions: self.edits.folder_suggestions,
             suggest_network_folders: self.edits.suggest_network_folders,

@@ -14,11 +14,11 @@
 
 ## 3. Core sidecar and outcome recording
 
-- [ ] 3.1 Implement the `<stem>-state.toml` store: v1 schema, lazy creation, target digest, bounds, separate lock with a 2-second wait, atomic replace, monotonic merge and pruning against a valid revision only. Verify with tests for concurrent writers, pruning, store-load-failure non-pruning and `HELM_HOTLIST_FILE` sibling placement.
-- [ ] 3.2 Implement failure policy: `.corrupt` set-aside, newer-version read-only, oversized input and dropped updates on lock/I/O failure, each without affecting favorites or navigation. Verify with fixture tests for each case.
-- [ ] 3.3 Hook outcome recording into 8b's activation and recent-visit points for favorite-sourced activations only, with a coalescing single-writer recorder and the per-day skip. Verify with tests counting writes (5 same-day successes → 1 write) and proving no record for cancellation, supersession, stale target, no-op, pick-only and Open once.
-- [ ] 3.4 Capture identity after durable save or target edit and after each successful local open, off the lock, writing only on change. Verify that the upgrade backfill test, the unchanged-identity no-write test and the remote-never-identity test pass.
-- [ ] 3.5 Add `favorites.record_health` (default true) to the settings schema: off clears health and keeps identity, and on starts empty. Verify with settings round-trip and clear/keep tests.
+- [x] 3.1 Implement the `<stem>-state.toml` store: v1 schema, lazy creation, target digest, bounds, separate lock with a 2-second wait, atomic replace, monotonic merge and pruning against a valid revision only. Verify with tests for concurrent writers, pruning, store-load-failure non-pruning and `HELM_HOTLIST_FILE` sibling placement.
+- [x] 3.2 Implement failure policy: `.corrupt` set-aside, newer-version read-only, oversized input and dropped updates on lock/I/O failure, each without affecting favorites or navigation. Verify with fixture tests for each case.
+- [x] 3.3 Hook outcome recording into 8b's activation and recent-visit points for favorite-sourced activations only, with a coalescing single-writer recorder and the per-day skip. Verify with tests counting writes (5 same-day successes → 1 write) and proving no record for cancellation, supersession, stale target, no-op, pick-only and Open once.
+- [x] 3.4 Capture identity after durable save or target edit and after each successful local open, off the lock, writing only on change. Verify that the upgrade backfill test, the unchanged-identity no-write test and the remote-never-identity test pass.
+- [x] 3.5 Add `favorites.record_health` (default true) to the settings schema: off clears health and keeps identity, and on starts empty. Verify with settings round-trip and clear/keep tests.
 
 ## 4. Relocation offer and confirmation
 

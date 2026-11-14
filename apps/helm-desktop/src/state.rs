@@ -354,6 +354,11 @@ impl ShellState {
         if let Some(reason) = &hotlist_error {
             eprintln!("helm-desktop: hotlist: {reason}");
         }
+        // Workspace is still locally owned, before ShellState's mutex exists.
+        if let Some(health) = workspace.favorite_health_flush_handle() {
+            let _ = health.flush(std::time::Duration::from_secs(3));
+            workspace.poll_favorite_health();
+        }
 
         let suggestions_error = attach_suggestions_store(&mut workspace, settings_store.clone());
 
@@ -1130,6 +1135,7 @@ mod tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
                 suggest_network_folders: None,

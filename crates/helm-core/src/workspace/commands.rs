@@ -1717,97 +1717,43 @@ impl Workspace {
         suggestion_exclusions: Option<Vec<String>>,
         project_places: Option<bool>,
     ) -> Result<Option<crate::suggestions::TransitionReport>> {
+        let _settings_guard =
+            self.favorite_health.settings_gate.try_lock().map_err(|_| {
+                CoreError::SettingsIo("another settings update is in progress".into())
+            })?;
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load().map_err(CoreError::from)?;
         let previous_navigation = settings.navigation.clone();
-        let pane_split_percent = pane_split_percent
-            .map(crate::settings::validate_pane_split_percent)
-            .transpose()
-            .map_err(CoreError::from)?;
-        if let Some(theme) = theme {
-            settings.ui.theme = crate::ThemeChoice::parse(&theme).map_err(CoreError::from)?;
-        }
-        if let Some(first_run_seen) = first_run_seen {
-            settings.ui.first_run_seen = first_run_seen;
-        }
-        if let Some(pane_split_percent) = pane_split_percent {
-            settings.ui.pane_split_percent = pane_split_percent;
-        }
-        if let Some(fn_bar_hidden) = fn_bar_hidden {
-            settings.ui.fn_bar_hidden = fn_bar_hidden;
-        }
-        if let Some(preset) = preset {
-            settings.keymap.preset =
-                crate::KeymapPreset::parse(&preset).map_err(CoreError::from)?;
-        }
-        if let Some(editor) = editor {
-            settings.tools.editor = editor;
-        }
-        if let Some(default_mode) = default_mode {
-            settings.viewer.default_mode =
-                crate::ViewerDefaultMode::parse(&default_mode).map_err(CoreError::from)?;
-        }
-        if let Some(wrap_f3) = wrap_f3 {
-            settings.viewer.wrap_f3 = wrap_f3;
-        }
-        if let Some(wrap_quick_view) = wrap_quick_view {
-            settings.viewer.wrap_quick_view = wrap_quick_view;
-        }
-        if let Some(maximized_f3) = maximized_f3 {
-            settings.viewer.maximized_f3 = maximized_f3;
-        }
-        if let Some(show_hidden) = show_hidden {
-            settings.panel.show_hidden = show_hidden;
-        }
-        if let Some(sort_key) = sort_key {
-            settings.panel.sort_key =
-                crate::settings::parse_sort_key(&sort_key).map_err(CoreError::from)?;
-        }
-        if let Some(sort_direction) = sort_direction {
-            settings.panel.sort_direction =
-                crate::settings::parse_sort_direction(&sort_direction).map_err(CoreError::from)?;
-        }
-        if let Some(confirm_permanent_delete) = confirm_permanent_delete {
-            settings.safety.confirm_permanent_delete = confirm_permanent_delete;
-        }
-        if let Some(density) = density {
-            settings.ui.density =
-                crate::settings::DensityChoice::parse(&density).map_err(CoreError::from)?;
-        }
-        if let Some(icon_size) = icon_size {
-            settings.ui.icon_size =
-                crate::settings::IconSizeChoice::parse(&icon_size).map_err(CoreError::from)?;
-        }
-        if let Some(confirm_trash) = confirm_trash {
-            settings.safety.confirm_trash = confirm_trash;
-        }
-        if let Some(record_recent_searches) = record_recent_searches {
-            // Turning history off clears it FIRST: a history that cannot be
-            // cleared (newer or malformed file, failed write) refuses the
-            // whole update, so recording is never reported off while the
-            // recorded criteria are still on disk.
-            if !record_recent_searches {
-                self.clear_recent_for_disable()?;
-            }
-            settings.find.record_recent_searches = record_recent_searches;
-        }
-        if let Some(enabled) = record_recent_folders {
-            settings.navigation.record_recent_folders = enabled;
-        }
-        if let Some(enabled) = folder_suggestions {
-            settings.navigation.folder_suggestions = Some(enabled);
-        }
-        if let Some(enabled) = suggest_network_folders {
-            settings.navigation.suggest_network_folders = enabled;
-        }
-        if let Some(enabled) = suggest_removable_folders {
-            settings.navigation.suggest_removable_folders = enabled;
-        }
-        if let Some(patterns) = suggestion_exclusions {
-            settings.navigation.suggestion_exclusions = patterns;
-        }
-        if let Some(enabled) = project_places {
-            settings.navigation.project_places = enabled;
+        let command = helm_api::Command::UpdateSettings {
+            record_health: None,
+            theme,
+            first_run_seen,
+            pane_split_percent,
+            fn_bar_hidden,
+            preset,
+            editor,
+            default_mode,
+            wrap_f3,
+            wrap_quick_view,
+            maximized_f3,
+            show_hidden,
+            sort_key,
+            sort_direction,
+            confirm_permanent_delete,
+            density,
+            icon_size,
+            confirm_trash,
+            record_recent_searches,
+            record_recent_folders,
+            folder_suggestions,
+            suggest_network_folders,
+            suggest_removable_folders,
+            suggestion_exclusions,
+            project_places,
+        };
+        super::health_settings::merge(&mut settings, command)?;
+        if record_recent_searches == Some(false) {
+            self.clear_recent_for_disable()?;
         }
         let changed = Self::suggestion_controls_changed(&previous_navigation, &settings.navigation);
         let default = crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS;
@@ -1835,12 +1781,10 @@ impl Workspace {
             }
             return Err(CoreError::from(error));
         }
-        if let Some(enabled) = record_recent_folders {
-            self.set_record_recent_folders(enabled);
-        }
-        if let Some(enabled) = project_places {
-            self.project_places.set_enabled(enabled);
-        }
+        self.favorite_health
+            .settings_publications
+            .publish(settings.clone());
+        self.apply_published_settings();
         if !changed {
             return Ok(None);
         }
@@ -1854,7 +1798,7 @@ impl Workspace {
             .map_err(crate::error::suggestion_failure)
     }
 
-    fn suggestion_controls_changed(
+    pub(super) fn suggestion_controls_changed(
         old: &crate::NavigationSettings,
         new: &crate::NavigationSettings,
     ) -> bool {

@@ -940,6 +940,9 @@ pub enum Command {
     /// fields have no invalid values to refuse once the command has crossed
     /// the typed transport.
     UpdateSettings {
+        /// `[favorites] record_health`. Identity capture remains independent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record_health: Option<bool>,
         #[serde(default)]
         theme: Option<String>,
         #[serde(default)]
@@ -6087,6 +6090,8 @@ pub struct SafetySettingsSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsSnapshot {
     #[serde(default)]
+    pub favorites: FavoritesSettingsSnapshot,
+    #[serde(default)]
     pub navigation: NavigationSettingsSnapshot,
     pub ui: UiSettingsSnapshot,
     pub keymap: KeymapSettingsSnapshot,
@@ -6099,6 +6104,23 @@ pub struct SettingsSnapshot {
     /// still carries it.
     #[serde(default)]
     pub find: FindSettingsSnapshot,
+}
+
+/// Favorite health recording, additive in settings schema version 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FavoritesSettingsSnapshot {
+    #[serde(default = "default_record_health")]
+    pub record_health: bool,
+}
+fn default_record_health() -> bool {
+    true
+}
+impl Default for FavoritesSettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            record_health: true,
+        }
+    }
 }
 
 /// The `[find]` settings section, on the wire — part of [`SettingsSnapshot`].
@@ -8686,6 +8708,7 @@ mod tests {
             }),
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
             query_result_settings: QueryResult::Settings(SettingsSnapshot {
+                favorites: FavoritesSettingsSnapshot::default(),
                 navigation: NavigationSettingsSnapshot::default(),
                 ui: UiSettingsSnapshot {
                     theme: ThemeChoice::NightHelm,
@@ -9563,6 +9586,7 @@ mod tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
                 suggest_network_folders: None,
@@ -9591,6 +9615,7 @@ mod tests {
             density: None,
             icon_size: None,
             record_recent_searches: None,
+            record_health: None,
             record_recent_folders: None,
             folder_suggestions: None,
             suggest_network_folders: None,
@@ -9666,6 +9691,7 @@ mod tests {
             density: None,
             icon_size: None,
             record_recent_searches: None,
+            record_health: None,
             record_recent_folders: None,
             folder_suggestions: None,
             suggest_network_folders: None,
@@ -9780,6 +9806,7 @@ mod tests {
             density: None,
             icon_size: None,
             record_recent_searches: None,
+            record_health: None,
             record_recent_folders: None,
             folder_suggestions: None,
             suggest_network_folders: None,
@@ -9830,6 +9857,7 @@ mod tests {
     #[test]
     fn settings_query_result_round_trips_theme_and_first_run() {
         let result = QueryResult::Settings(SettingsSnapshot {
+            favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
                 theme: ThemeChoice::NightHelm,
@@ -9885,6 +9913,7 @@ mod tests {
     #[test]
     fn settings_snapshot_new_sections_round_trip() {
         let snapshot = SettingsSnapshot {
+            favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
                 theme: ThemeChoice::Dark,

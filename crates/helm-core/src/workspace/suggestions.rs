@@ -279,52 +279,7 @@ impl Workspace {
         old: &crate::NavigationSettings,
         new: &crate::NavigationSettings,
     ) -> Result<crate::suggestions::TransitionReport, SuggestionStoreError> {
-        let default = crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS;
-        let old_effective = old.suggestions_effective(default);
-        let new_effective = new.suggestions_effective(default);
-        let Some(class) = class_inputs(&self.suggestions) else {
-            return Ok(crate::suggestions::TransitionReport {
-                disabled: None,
-                purge: None,
-                fresh: false,
-            });
-        };
-        let home = class.roots.home().to_owned();
-        let refs: Vec<&str> = new
-            .suggestion_exclusions
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let matcher = compile_exclusions(&refs, &home)?;
-        let report = {
-            let mut held = lock_and_drain(&self.suggestions);
-            let Some(inner) = held.as_mut() else {
-                return Ok(crate::suggestions::TransitionReport {
-                    disabled: None,
-                    purge: None,
-                    fresh: false,
-                });
-            };
-            let purge = matcher.clone();
-            let report = inner.writer.apply_settings_transition(
-                old_effective,
-                new_effective,
-                &old.suggestion_exclusions,
-                &new.suggestion_exclusions,
-                move |candidate| purge.matches_suggestion(candidate),
-            );
-            if old_effective && !new_effective {
-                self.suggestions.invalidate_visits(|_| true);
-            } else {
-                self.suggestions.invalidate_excluded_visits(&matcher);
-            }
-            *lock_mutex(&class.exclusions) = matcher;
-            report
-        };
-        class
-            .probe
-            .cache_include_flags(new.suggest_network_folders, new.suggest_removable_folders);
-        report
+        apply_settings(&self.suggestions, old, new)
     }
 
     /// Paths retained by the last off-state cleanup, if any could not be deleted.
@@ -1180,4 +1135,57 @@ fn persist_trace(inner: &mut SuggestionsInner) -> Result<(), SuggestionStoreErro
             path: trace.path().display().to_string(),
             message: error.to_string(),
         })
+}
+
+pub(super) fn apply_settings(
+    suggestions: &Arc<SuggestionsState>,
+    old: &crate::NavigationSettings,
+    new: &crate::NavigationSettings,
+) -> Result<crate::suggestions::TransitionReport, SuggestionStoreError> {
+    let default = crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS;
+    let old_effective = old.suggestions_effective(default);
+    let new_effective = new.suggestions_effective(default);
+    let Some(class) = class_inputs(suggestions) else {
+        return Ok(crate::suggestions::TransitionReport {
+            disabled: None,
+            purge: None,
+            fresh: false,
+        });
+    };
+    let home = class.roots.home().to_owned();
+    let refs: Vec<&str> = new
+        .suggestion_exclusions
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let matcher = compile_exclusions(&refs, &home)?;
+    let report = {
+        let mut held = lock_and_drain(suggestions);
+        let Some(inner) = held.as_mut() else {
+            return Ok(crate::suggestions::TransitionReport {
+                disabled: None,
+                purge: None,
+                fresh: false,
+            });
+        };
+        let purge = matcher.clone();
+        let report = inner.writer.apply_settings_transition(
+            old_effective,
+            new_effective,
+            &old.suggestion_exclusions,
+            &new.suggestion_exclusions,
+            move |candidate| purge.matches_suggestion(candidate),
+        );
+        if old_effective && !new_effective {
+            suggestions.invalidate_visits(|_| true);
+        } else {
+            suggestions.invalidate_excluded_visits(&matcher);
+        }
+        *lock_mutex(&class.exclusions) = matcher;
+        report
+    };
+    class
+        .probe
+        .cache_include_flags(new.suggest_network_folders, new.suggest_removable_folders);
+    report
 }

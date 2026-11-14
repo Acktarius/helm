@@ -11,7 +11,11 @@ mod dynamic_resolution;
 mod dynamic_targets;
 mod error;
 mod explicit_paths;
+mod favorite_capture;
 mod favorite_health;
+pub mod favorite_health_recorder;
+pub mod favorite_identity;
+pub mod favorite_state_store;
 mod favorite_store;
 mod favorites;
 pub use favorite_health::{
@@ -114,8 +118,9 @@ pub use workspace::{
     DroppedFavoriteOutcome, PickControl, PickOutcome, PreparedDroppedFavorite, PreparedPick,
 };
 pub use workspace::{
-    FavoriteActivation, FavoriteActivationOutcome, FavoriteWrite, FavoriteWriteFailure,
-    FavoriteWriteOutcome, MissingFolderPreparation, MissingFolderPreparationOutcome,
+    FavoriteActivation, FavoriteActivationOutcome, FavoriteHealthSettingsOutcome, FavoriteWrite,
+    FavoriteWriteFailure, FavoriteWriteOutcome, MissingFolderPreparation,
+    MissingFolderPreparationOutcome, PreparedFavoriteHealthSettings,
 };
 pub use workspace::{PreparedTransferValidation, TransferValidationOutcome};
 // F77 diagnosis (group 1): dev/test-only size accessors — no cost, no
@@ -149,10 +154,10 @@ pub use session_store::{
     TabSession, DEFAULT_TAB_PATH, SCHEMA_VERSION as SESSION_SCHEMA_VERSION,
 };
 pub use settings::{
-    default_path as settings_default_path, resolve_folder_suggestions, FindSettings, KeymapPreset,
-    KeymapSettings, NavigationSettings, PanelSettings, SafetySettings, Settings, SettingsError,
-    SettingsStore, ThemeChoice, ToolsSettings, UiSettings, ViewerDefaultMode, ViewerSettings,
-    SCHEMA_VERSION,
+    default_path as settings_default_path, resolve_folder_suggestions, FavoritesSettings,
+    FindSettings, KeymapPreset, KeymapSettings, NavigationSettings, PanelSettings, SafetySettings,
+    Settings, SettingsError, SettingsStore, ThemeChoice, ToolsSettings, UiSettings,
+    ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
 };
 pub use viewer::{
     DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, MatchSpan, NavigationState,

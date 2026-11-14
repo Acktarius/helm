@@ -35,6 +35,8 @@
 //! [safety]
 //! confirm_permanent_delete = true
 //! confirm_trash = true
+//! [favorites]
+//! record_health = true          # off clears health, retains identity
 //! [find]
 //! record_recent_searches = false  # opt-in recent find criteria history
 //! ```
@@ -588,6 +590,8 @@ pub struct FindSettings {
 /// ([`SCHEMA_VERSION`]), not runtime state: saving always writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
+    /// `[favorites]` section. Machine-local health recording defaults on.
+    pub favorites: FavoritesSettings,
     /// `[navigation]` section. Activity is session-only and defaults on.
     pub navigation: NavigationSettings,
     /// `[ui]` section.
@@ -604,6 +608,23 @@ pub struct Settings {
     pub safety: SafetySettings,
     /// `[find]` section.
     pub find: FindSettings,
+}
+
+/// Favorite health preference; identity capture is independent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FavoritesSettings {
+    #[serde(default = "record_health_default")]
+    pub record_health: bool,
+}
+fn record_health_default() -> bool {
+    true
+}
+impl Default for FavoritesSettings {
+    fn default() -> Self {
+        Self {
+            record_health: true,
+        }
+    }
 }
 
 /// Durable TOML store for [`Settings`].
@@ -672,6 +693,7 @@ impl SettingsStore {
         }
 
         let doc = RawSettingsDocOut {
+            favorites: settings.favorites.clone(),
             version: SCHEMA_VERSION,
             ui: RawUiSettingsOut {
                 theme: settings.ui.theme.as_str(),
@@ -751,6 +773,8 @@ impl SettingsStore {
 
 #[derive(Debug, Deserialize)]
 struct RawSettingsDoc {
+    #[serde(default)]
+    favorites: FavoritesSettings,
     #[serde(default = "default_version")]
     version: u64,
     #[serde(default)]
@@ -860,6 +884,7 @@ struct RawNavigationSettings {
 /// so defaults are spelled out, never omitted.
 #[derive(Debug, Serialize)]
 struct RawSettingsDocOut<'a> {
+    favorites: FavoritesSettings,
     version: u32,
     ui: RawUiSettingsOut<'a>,
     keymap: RawKeymapSettingsOut<'a>,
@@ -1007,6 +1032,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
     };
 
     let settings = Settings {
+        favorites: doc.favorites,
         ui: UiSettings {
             theme,
             first_run_seen: doc.ui.first_run_seen.unwrap_or(false),

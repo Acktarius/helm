@@ -72,6 +72,11 @@ mod cursor;
 mod dropped_favorites;
 mod edit;
 mod events;
+#[cfg(test)]
+mod favorite_capture_tests;
+mod favorite_health;
+mod health_settings;
+pub use health_settings::{FavoriteHealthSettingsOutcome, PreparedFavoriteHealthSettings};
 mod file_properties;
 mod file_tools;
 mod find;
@@ -332,6 +337,7 @@ pub struct Workspace {
     active_side: PaneSide,
     hotlist: Hotlist,
     favorite_state: hotlist::FavoriteState,
+    favorite_health: favorite_health::Runtime,
     folder_state: Arc<folders::FolderState>,
     folder_work: folder_navigation::FolderWork,
     /// The latest pair or group activation, for Undo open (favorite-places).
@@ -807,7 +813,7 @@ impl Workspace {
             bus.global_sender(),
         );
 
-        let workspace = Self {
+        let mut workspace = Self {
             environment: Arc::new(crate::SystemEnvLookup),
             known_folders: Arc::new(crate::OsKnownFolders),
             local_calendar: Arc::new(crate::SystemLocalCalendar::default()),
@@ -820,6 +826,7 @@ impl Workspace {
             active_side: PaneSide::Left,
             hotlist: Hotlist::new(),
             favorite_state: hotlist::FavoriteState::default(),
+            favorite_health: favorite_health::Runtime::default(),
             folder_work: folder_navigation::FolderWork::default(),
             place_receipt: None,
             folder_state: Arc::new(folders::FolderState::new(
@@ -892,8 +899,27 @@ impl Workspace {
             restore_tab_failures: Vec::new(),
             live_retry_notice: HashMap::new(),
         };
-        if configured_settings.is_some_and(|settings| !settings.navigation.project_places) {
+        workspace.favorite_health.startup_recording = configured_settings
+            .as_ref()
+            .map(|settings| settings.favorites.record_health);
+        if configured_settings
+            .as_ref()
+            .is_some_and(|settings| !settings.favorites.record_health)
+        {
+            workspace.favorite_health.suppress_health();
+        }
+        if configured_settings
+            .as_ref()
+            .is_some_and(|settings| !settings.navigation.project_places)
+        {
             workspace.project_places.set_enabled(false);
+        }
+        if let Some(settings) = configured_settings {
+            workspace
+                .favorite_health
+                .settings_publications
+                .publish(settings);
+            workspace.apply_published_settings();
         }
         workspace.note_project_places(PaneSide::Left);
         workspace.note_project_places(PaneSide::Right);
@@ -959,9 +985,15 @@ impl Workspace {
     /// [`Self::set_connection_store`]: crate::Workspace::set_connection_store
     pub fn set_settings_store(&mut self, store: crate::SettingsStore) {
         if let Ok(settings) = store.load() {
-            self.set_record_recent_folders(settings.navigation.record_recent_folders);
-            self.project_places
-                .set_enabled(settings.navigation.project_places);
+            self.favorite_health.startup_recording = Some(settings.favorites.record_health);
+            if !settings.favorites.record_health {
+                self.favorite_health.suppress_health();
+            }
+            if let Some(writer) = self.favorite_health_flush_handle() {
+                let _ = writer.request_recording(settings.favorites.record_health, false);
+            }
+            self.favorite_health.settings_publications.publish(settings);
+            self.apply_published_settings();
         }
         self.settings_store = Some(store);
     }

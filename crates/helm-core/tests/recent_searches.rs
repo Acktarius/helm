@@ -87,6 +87,7 @@ fn update_settings(record_recent_searches: Option<bool>) -> Command {
         density: None,
         icon_size: None,
         record_recent_searches,
+        record_health: None,
         record_recent_folders: None,
         folder_suggestions: None,
         suggest_network_folders: None,

@@ -384,6 +384,7 @@ impl Workspace {
         args: HotlistGoArgs,
         mut record: helm_api::FavoriteRecord,
         mut prepared: Vec<PreparedPlace>,
+        health: Option<super::favorite_health::Admission>,
     ) -> Result<PairOpenResult> {
         let resolutions = helm_api::DynamicPairResolutions {
             left: prepared[0].resolution.clone(),
@@ -440,6 +441,11 @@ impl Workspace {
             }
         }
         if !failures.is_empty() {
+            for (_, error) in &failures {
+                if self.favorite_health_failed(health.clone(), error) {
+                    break;
+                }
+            }
             return Err(CoreError::PairSideInvalid {
                 id: record.id,
                 sides: failures.iter().map(|(s, _)| *s).collect(),
@@ -506,6 +512,11 @@ impl Workspace {
             // Dropping the plans drops every opened session, which cancels its
             // enumeration.
             drop(plans);
+            for (_, error) in &failures {
+                if self.favorite_health_failed(health.clone(), error) {
+                    break;
+                }
+            }
             return Err(CoreError::PairSideInvalid {
                 id: record.id,
                 dynamic_errors: Vec::new(),
@@ -603,7 +614,7 @@ impl Workspace {
             *slot = Some(PairSideOutcome { pane, outcome });
         }
         let missing = || invalid("pair", "A pair side produced no outcome");
-        Ok(PairOpenResult {
+        let result = PairOpenResult {
             resolutions: (resolutions.left.is_some() || resolutions.right.is_some())
                 .then_some(Box::new(resolutions)),
             id: record.id,
@@ -612,7 +623,9 @@ impl Workspace {
             left: left.ok_or_else(missing)?,
             right: right.ok_or_else(missing)?,
             undo_available: true,
-        })
+        };
+        self.track_place_health(health, &[&result.left.outcome, &result.right.outcome]);
+        Ok(result)
     }
 
     /// `hotlist.open_group`: open a group's single-folder favorites as tabs in
@@ -639,6 +652,7 @@ impl Workspace {
         args: HotlistOpenGroupArgs,
         records: Vec<helm_api::FavoriteRecord>,
         prepared: Vec<PreparedPlace>,
+        health: Vec<Option<super::favorite_health::Admission>>,
     ) -> Result<GroupOpenResult> {
         if records
             .iter()
@@ -647,6 +661,7 @@ impl Workspace {
             return Err(CoreError::FolderTargetStale);
         }
         let mut prepared: std::collections::VecDeque<_> = prepared.into();
+        let mut health: std::collections::VecDeque<_> = health.into();
         self.check_favorite_cache()?;
         if !self
             .hotlist
@@ -715,23 +730,19 @@ impl Workspace {
         let mut first_live: Option<PlaceOpenOutcome> = None;
         let mut entries = Vec::with_capacity(attempted.len());
         for (id, _) in attempted {
+            let health = health.pop_front().flatten();
             let p = prepared.pop_front().ok_or(CoreError::FolderTargetStale)?;
             let resolution = p.resolution.clone();
-            let outcome = if let Some(error) = p.error {
+            let outcome = if let Some(error) = p.error.as_ref() {
+                self.favorite_health_failed(health.clone(), error);
                 PlaceOpenOutcome::Failed {
-                    error: error.into(),
+                    error: error.clone().into(),
                     tab: None,
                 }
             } else {
-                self.open_group_entry(
-                    p.place,
-                    p.session,
-                    resolution.clone(),
-                    &context,
-                    &mut leaders,
-                    &mut receipt,
-                )
+                self.open_group_entry(p, &context, &mut leaders, &mut receipt, health.clone())
             };
+            self.track_place_health(health, &[&outcome]);
             if first_live.is_none()
                 && matches!(
                     outcome,
@@ -801,13 +812,18 @@ impl Workspace {
     /// activation) reuses it.
     fn open_group_entry(
         &mut self,
-        place: FavoritePlaceTarget,
-        prepared_session: Option<Result<ListingSession>>,
-        resolution: Option<Box<helm_api::DynamicTargetResolution>>,
+        prepared: PreparedPlace,
         context: &FolderOpenContext,
         leaders: &mut ConnectionLeaders,
         receipt: &mut PlaceOpenReceipt,
+        health: Option<super::favorite_health::Admission>,
     ) -> PlaceOpenOutcome {
+        let PreparedPlace {
+            place,
+            session: prepared_session,
+            resolution,
+            ..
+        } = prepared;
         let pane = context.source.pane;
         let target = match self.resolve_prepared_folder_destination(
             FolderResolveArgs {
@@ -824,11 +840,12 @@ impl Workspace {
         ) {
             Ok(destination) => destination.target,
             Err(error) => {
+                self.favorite_health_failed(health.clone(), &error);
                 return PlaceOpenOutcome::Skipped {
                     reason: PlaceSkipReason::NeedsRepair {
                         reason: error.to_string(),
                     },
-                }
+                };
             }
         };
         if let Some(tab) = self.tab_at_target(pane, &target) {
@@ -868,10 +885,13 @@ impl Workspace {
                     receipt.created.push((pane, tab, generation));
                     PlaceOpenOutcome::Opened { tab }
                 }
-                Err(error) => PlaceOpenOutcome::Failed {
-                    error: error.into(),
-                    tab: None,
-                },
+                Err(error) => {
+                    self.favorite_health_failed(health.clone(), &error);
+                    PlaceOpenOutcome::Failed {
+                        error: error.into(),
+                        tab: None,
+                    }
+                }
             };
         };
         let after = match leaders.get(connection_id) {
@@ -887,9 +907,12 @@ impl Workspace {
                 remote.resolution = resolution;
                 self.accept_remote_place(pane, None, remote, place.view, after, receipt)
             })
-            .unwrap_or_else(|error| PlaceOpenOutcome::Failed {
-                error: error.into(),
-                tab: None,
+            .unwrap_or_else(|error| {
+                self.favorite_health_failed(health, &error);
+                PlaceOpenOutcome::Failed {
+                    error: error.into(),
+                    tab: None,
+                }
             });
         if let PlaceOpenOutcome::PendingConnection { intent, .. } = &outcome {
             if leads {

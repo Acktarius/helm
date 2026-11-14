@@ -98,6 +98,21 @@ impl FavoriteStore {
         self.load_observed().map(|(snapshot, _)| snapshot)
     }
 
+    /// State writers validate current metadata without migrating legacy data,
+    /// acquiring the favorites lock, or publishing a favorites backup/revision.
+    pub(crate) fn load_current_snapshot(&self) -> Result<FavoriteSnapshot, FavoriteError> {
+        let Some(body) = self.read()? else {
+            return Ok(FavoriteSnapshot::default());
+        };
+        if self.version(&body)? == 1 {
+            return Err(invalid(
+                "version",
+                "Migrate favorites before recording machine-local observations",
+            ));
+        }
+        self.parse_current(&body)
+    }
+
     /// One-shot alias readers never migrate, acquire a writer lock or publish.
     /// Reuse the bounded read and current-document validation used by `load`.
     pub fn load_alias_index(&self) -> Result<crate::AliasIndex, helm_api::AliasPathError> {
@@ -214,6 +229,15 @@ impl FavoriteStore {
         expected_revision: &str,
         previous: &FavoriteSnapshot,
     ) -> Result<FavoriteSnapshot, FavoriteTransactionFailure> {
+        self.restore_transaction_observed(expected_revision, previous)
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    pub(crate) fn restore_transaction_observed(
+        &self,
+        expected_revision: &str,
+        previous: &FavoriteSnapshot,
+    ) -> Result<(FavoriteSnapshot, FavoriteSnapshot), FavoriteTransactionFailure> {
         let _lock = self.lock()?;
         let current = self
             .load_locked()
@@ -231,7 +255,7 @@ impl FavoriteStore {
             .ok_or_else(|| invalid("revision", "Store revision exhausted"))?;
         restored.validate()?;
         self.publish_lowest_version(&mut restored, current.version)?;
-        Ok(restored)
+        Ok((restored, current))
     }
 
     fn apply(

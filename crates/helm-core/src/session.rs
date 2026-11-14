@@ -58,7 +58,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 #[cfg(feature = "soak-diag")]
 use std::sync::atomic::{AtomicI64, AtomicUsize};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-#[cfg(feature = "soak-diag")]
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -71,6 +70,8 @@ use helm_vfs::{
 };
 
 use crate::clock::{Clock, SystemClock};
+use crate::favorite_health::FavoriteFailureEvidence;
+pub(crate) type EnumerationTerminal = std::result::Result<(), FavoriteFailureEvidence>;
 use crate::error::{CoreError, Result};
 use crate::listing::{EntryId, ListingTable, SortDirection, SortKey};
 use crate::listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
@@ -324,6 +325,7 @@ fn entry_token_for(table: &crate::listing::ListingTable, epoch: u64, id: EntryId
 struct ErrorLog {
     count: u64,
     first: Option<CoreError>,
+    initial_partial: bool,
 }
 
 impl ErrorLog {
@@ -486,6 +488,7 @@ type ProjectPlacesWatchHook = Arc<dyn Fn(&VPath) + Send + Sync>;
 
 struct Shared {
     source_id: u64,
+    initial_outcome: Arc<OnceLock<(u64, EnumerationTerminal)>>,
     table: Mutex<ListingTable>,
     /// Bumped after each landed batch and after every view mutation
     /// (`set_sort`/`set_filter`/`clear_filter`/`set_show_hidden`) — sort,
@@ -632,7 +635,14 @@ impl Shared {
         ) {
             return;
         }
-        lock_or_recover(&self.errors).record(err);
+        {
+            let mut errors = lock_or_recover(&self.errors);
+            let _ = self.initial_outcome.set((
+                self.enumeration_epoch.load(Ordering::SeqCst),
+                Err(FavoriteFailureEvidence::from_core(&err)),
+            ));
+            errors.record(err);
+        }
         self.set_phase(EnumerationPhase::Failed);
         self.complete.store(true, Ordering::SeqCst);
         self.cancel.store(true, Ordering::SeqCst);
@@ -660,11 +670,35 @@ pub struct ListingSession {
 
 /// Read-only lifecycle handle for background successful-visit promotion.
 /// It owns no workers and dropping it never cancels the listing.
+#[derive(Clone)]
 pub(crate) struct EnumerationObserver {
     shared: std::sync::Weak<Shared>,
+    epoch: u64,
+    initial_outcome: Arc<OnceLock<(u64, EnumerationTerminal)>>,
 }
 
 impl EnumerationObserver {
+    pub(crate) fn same_listing(&self, other: &Self) -> bool {
+        self.shared.ptr_eq(&other.shared)
+    }
+    /// Typed terminal evidence. Failed enumeration sets the stop flag too,
+    /// so inspecting that flag alone would confuse failure with cancellation.
+    pub(crate) fn terminal(&self) -> Option<EnumerationTerminal> {
+        if self
+            .shared
+            .upgrade()
+            .is_some_and(|shared| shared.enumeration_epoch.load(Ordering::SeqCst) != self.epoch)
+        {
+            return Some(Err(FavoriteFailureEvidence::Cancelled));
+        }
+        self.initial_outcome.get().map(|(epoch, outcome)| {
+            if *epoch == self.epoch {
+                *outcome
+            } else {
+                Err(FavoriteFailureEvidence::Cancelled)
+            }
+        })
+    }
     pub(crate) fn phase(&self) -> EnumerationPhase {
         match self.shared.upgrade() {
             Some(shared) if !shared.cancel.load(Ordering::SeqCst) => shared.phase(),
@@ -698,6 +732,7 @@ fn new_shared() -> Arc<Shared> {
     let (event_tx, event_rx) = mpsc::channel();
     Arc::new(Shared {
         source_id: next_source_id(),
+        initial_outcome: Arc::new(OnceLock::new()),
         table: Mutex::new(ListingTable::empty()),
         generation: AtomicU64::new(0),
         enumeration_epoch: AtomicU64::new(0),
@@ -2063,8 +2098,23 @@ impl ListingSession {
     }
 
     pub(crate) fn enumeration_observer(&self) -> EnumerationObserver {
+        // A completed Rescan owns a fresh, fully enumerated table. New
+        // activations may select it; observers minted before that Rescan
+        // retain their old epoch and cannot be certified by its completion.
+        let _table = lock_or_recover(&self.shared.table);
+        let epoch = self.enumeration_epoch();
+        let initial_outcome = if epoch != 0
+            && self.shared.phase() == EnumerationPhase::Complete
+            && !self.shared.cancel.load(Ordering::SeqCst)
+        {
+            Arc::new(OnceLock::from((epoch, Ok(()))))
+        } else {
+            self.shared.initial_outcome.clone()
+        };
         EnumerationObserver {
             shared: Arc::downgrade(&self.shared),
+            epoch,
+            initial_outcome,
         }
     }
 
@@ -2136,6 +2186,10 @@ impl ListingSession {
         }
         self.shared.cancel.store(true, Ordering::SeqCst);
         self.shared.set_phase(EnumerationPhase::Cancelled);
+        let _ = self.shared.initial_outcome.set((
+            self.enumeration_epoch(),
+            Err(FavoriteFailureEvidence::Cancelled),
+        ));
         self.shared.complete.store(true, Ordering::SeqCst);
         self.shared.bump_and_emit_locked(&table);
     }
@@ -2160,6 +2214,10 @@ impl Drop for ListingSession {
     /// a worker blocked inside a provider's `stream.next()` must never make
     /// the dropper hang.
     fn drop(&mut self) {
+        let _ = self.shared.initial_outcome.set((
+            self.enumeration_epoch(),
+            Err(FavoriteFailureEvidence::Cancelled),
+        ));
         self.shared.cancel.store(true, Ordering::SeqCst);
     }
 }
@@ -2452,7 +2510,10 @@ fn accept(
             false
         }
         Err(err) => {
-            lock_or_recover(&shared.errors).record(CoreError::from(err));
+            let error = CoreError::from(err);
+            let mut errors = lock_or_recover(&shared.errors);
+            errors.initial_partial = true;
+            errors.record(error);
             false
         }
     }
@@ -2485,6 +2546,14 @@ fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
         return;
     }
     shared.set_phase(EnumerationPhase::Complete);
+    let initial = if lock_or_recover(&shared.errors).initial_partial {
+        Err(FavoriteFailureEvidence::Unclassified)
+    } else {
+        Ok(())
+    };
+    let _ = shared
+        .initial_outcome
+        .set((shared.enumeration_epoch.load(Ordering::SeqCst), initial));
     shared.complete.store(true, Ordering::SeqCst);
     shared.bump_and_emit_locked(&table);
 }

@@ -1,5 +1,9 @@
 version = 1
 
+[favorites]
+# Off clears recorded health; native folder identity remains available.
+record_health = true
+
 # Recent folders live only in this process; disabling also clears them.
 # Suggestions are effective only when record_recent_folders and
 # folder_suggestions are both true. Leave folder_suggestions unset to follow

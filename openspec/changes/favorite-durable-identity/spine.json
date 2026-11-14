@@ -5,20 +5,20 @@
     {
       "capability": "folder-identity: explicit capture, confined resolution and cancellation",
       "library": "helm_platform::folder_identity",
-      "runtimeOwner": "Workspace favorite save, listed favorite arrival, explicit missing favorite activation and hotlist.relocate confirmation",
+      "runtimeOwner": "FavoriteWrite::perform and completed literal-local HealthWatch capture jobs call FavoriteStateStore::capture_identity_projected; missing-favorite resolution and confirmation consumers remain registered under tasks 4.1 and 4.2",
       "writes": "Machine-local identity bound to the canonical favorite target; workspace relocation offers",
       "reads": "Explicitly requested local folder identity on the recorded volume",
       "uiConsumer": "CLI, desktop and TUI shared activation observations",
-      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/README.md; Forge tasks 2.1-2.5 and 5.2"
+      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-identity-capture.md; reviewed platform tasks 2.1-2.5; relocation product loop remains task 5.2"
     },
     {
       "capability": "hotlist-store and settings-store: local identity and recorded health",
       "library": "helm-core favorite state store and single-writer recorder",
-      "runtimeOwner": "Favorite mutations, favorite-sourced activation arrival/failure and favorites.record_health update",
+      "runtimeOwner": "Workspace saved-favorite admissions and terminal listing watches feed the bounded recorder; PreparedFavoriteHealthSettings::perform and Recording controls own explicit preference/epoch transitions; CLI and shared desktop/TUI gateways call prepare/perform/finish",
       "writes": "Bounded <favorites-stem>-state.toml and loaded observation cache",
       "reads": "Valid favorite revision, target digest, explicit identity capture and dated activation outcomes",
       "uiConsumer": "Paged favorites and folder search observations; picker rows and manager details",
-      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/README.md; Forge tasks 3.1-3.5 and 5.3"
+      "evidence": "design/workspace-refresh/evidence/favorite-durable-identity/favorite-state-store.md, favorite-state-recovery.md, favorite-health-runtime.md and favorite-health-settings.md; executed tasks 3.1-3.5 and group CLI acceptance; observation/rendering consumers remain tasks 4.3 and 6.1"
     },
     {
       "capability": "folder-navigation and command-registry: verified relocation and Undo",

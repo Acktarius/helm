@@ -245,6 +245,7 @@ fn try_update(
             density: None,
             icon_size: None,
             record_recent_searches: None,
+            record_health: None,
             record_recent_folders,
             folder_suggestions,
             suggest_network_folders,

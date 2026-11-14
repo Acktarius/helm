@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 10207
 expression: rendered
 ---
 {
@@ -3740,6 +3739,13 @@ expression: rendered
                 "project_places": {
                   "description": "`[navigation] project_places`. Absent leaves the stored value untouched. `false` stops discovery and clears the session cache.",
                   "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "record_health": {
+                  "description": "`[favorites] record_health`. Identity capture remains independent.",
                   "type": [
                     "boolean",
                     "null"
@@ -7566,6 +7572,16 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "FavoritesSettingsSnapshot": {
+      "description": "Favorite health recording, additive in settings schema version 1.",
+      "type": "object",
+      "properties": {
+        "record_health": {
+          "default": true,
+          "type": "boolean"
+        }
+      }
     },
     "FileDestination": {
       "description": "Directory captured before a clipboard read or a drag completes.\n\n`pane`/`tab`/`path` name the pane folder the capture saw. A drop also sends the listing it was captured from (`source_id`) and, when the pointer was over a row, that row's identity (`row`). Core resolves it once for `ImportFiles` and for `file.copy`/`file.move {\"destination\": …}`: a real child directory row is the destination; no row, or an ordinary file row, means the pane folder; the synthetic parent row refuses; and a changed tab, folder, listing or row refuses with `ContextScopeStale` (or `CursorGenerationMismatch`) instead of falling back to the pane folder. Both fields are optional, so a clipboard paste keeps sending three.",
@@ -19442,6 +19458,16 @@ expression: rendered
         "viewer"
       ],
       "properties": {
+        "favorites": {
+          "default": {
+            "record_health": true
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/FavoritesSettingsSnapshot"
+            }
+          ]
+        },
         "find": {
           "description": "`[find]` section. Defaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries it.",
           "default": {

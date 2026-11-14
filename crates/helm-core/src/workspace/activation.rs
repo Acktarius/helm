@@ -70,6 +70,7 @@ pub struct FavoriteActivation {
     kind: ActivationKind,
     context: FolderOpenContext,
     records: Vec<FavoriteRecord>,
+    health: Vec<Option<super::favorite_health::Admission>>,
     parsed: Vec<Option<ParsedTemplate>>,
     reuse: Vec<Vec<FavoriteTarget>>,
     request: DynamicResolutionRequest,
@@ -434,6 +435,7 @@ impl Workspace {
         intent: String,
         generation: u64,
     ) -> crate::Result<FavoriteActivation> {
+        self.poll_favorite_health();
         self.captured_folder_context_index(&context)?;
         let parsed = records
             .iter()
@@ -506,10 +508,16 @@ impl Workspace {
         let entry_intents = (0..records.len())
             .map(|_| crate::connections::generate_record_id(&Default::default()))
             .collect();
+        let health: Vec<_> = records
+            .iter()
+            .map(|record| self.favorite_health_admission(record))
+            .collect();
+        self.remember_favorite_health_admissions(&intent, &health);
         Ok(FavoriteActivation {
             kind,
             context,
             records,
+            health,
             parsed,
             reuse,
             request,
@@ -577,10 +585,11 @@ impl Workspace {
                             .next()
                             .ok_or(CoreError::FolderTargetStale)?,
                         places,
+                        p.health.into_iter().next().flatten(),
                     )
                     .map(QueryResult::PairOpen),
                 ActivationKind::Group(args) => self
-                    .open_prepared_group(args, p.records, places)
+                    .open_prepared_group(args, p.records, places, p.health)
                     .map(QueryResult::GroupOpen),
             }
         })();

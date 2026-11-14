@@ -2292,6 +2292,7 @@ dependencies = [
 name = "helm-core"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "criterion",
  "helm-api",
  "helm-core",
@@ -2301,6 +2302,7 @@ dependencies = [
  "helm-vfs",
  "insta",
  "proptest",
+ "rand 0.10.2",
  "regex",
  "schemars 0.8.22",
  "serde",

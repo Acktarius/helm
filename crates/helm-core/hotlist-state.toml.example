@@ -1,0 +1,15 @@
+# Machine-local observations only. Never export or share with favorites.
+version = 1
+health_epoch = 0
+health_enabled = true
+
+[[favorite]]
+id = "example"
+
+[favorite.health]
+last_success = "2026-11-13"
+last_outcome = "success"
+
+[favorite.health.success_order]
+completed_unix_ns = "1794571200000000001"
+nonce = "581737088b325b030709c1c54b7d93ac"

@@ -118,6 +118,8 @@ struct FavoriteUndo {
 /// Prepare under the workspace mutex, run outside it, then publish the result.
 pub struct FavoriteWrite {
     store: HotlistStore,
+    state_reader: Option<crate::favorite_health_recorder::FavoriteHealthFlushHandle>,
+    capture_route: std::sync::Arc<crate::favorite_capture::CaptureRoute>,
     action: FavoriteWriteAction,
 }
 
@@ -139,6 +141,12 @@ enum FavoriteWriteAction {
 }
 
 pub struct FavoriteWriteOutcome {
+    state: Option<
+        std::result::Result<
+            crate::favorite_health_recorder::Completion,
+            crate::favorite_state_store::FavoriteStateDiagnostic,
+        >,
+    >,
     snapshot: Option<FavoriteSnapshot>,
     previous: Option<std::sync::Arc<FavoriteSnapshot>>,
     result: FavoriteMutationResult,
@@ -153,79 +161,134 @@ pub struct FavoriteWriteFailure {
 
 impl FavoriteWrite {
     pub fn perform(self) -> std::result::Result<FavoriteWriteOutcome, FavoriteWriteFailure> {
-        match self.action {
-            FavoriteWriteAction::Mutate { expected, mutation } => {
-                let (snapshot, previous, result) = self
-                    .store
-                    .transaction(expected.as_deref(), *mutation)
-                    .map_err(|failure| FavoriteWriteFailure {
-                        error: failure.error,
-                        store_invalid: failure.store_invalid,
-                    })?;
-                Ok(FavoriteWriteOutcome {
-                    snapshot: Some(snapshot),
-                    previous: result.changed.then(|| std::sync::Arc::new(previous)),
-                    result,
-                    refresh_base: None,
-                    stamp: None,
-                })
-            }
-            FavoriteWriteAction::Undo { expected, previous } => {
-                let snapshot = self
-                    .store
-                    .restore_transaction(&expected, &previous)
-                    .map_err(|failure| FavoriteWriteFailure {
-                        error: failure.error,
-                        store_invalid: failure.store_invalid,
-                    })?;
-                let result = FavoriteMutationResult {
-                    revision: snapshot.revision(),
-                    record_id: None,
-                    changed: true,
-                    undo_token: None,
-                };
-                Ok(FavoriteWriteOutcome {
-                    snapshot: Some(snapshot),
-                    previous: None,
-                    result,
-                    refresh_base: None,
-                    stamp: None,
-                })
-            }
-            FavoriteWriteAction::Refresh {
-                live_revision,
-                stamp,
-                force,
-            } => {
-                let (snapshot, stamp, revision) = if !force
-                    && stamp.as_ref().is_some_and(|stamp| {
-                        self.store.stamp().is_ok_and(|current| current == *stamp)
-                    }) {
-                    (None, stamp.flatten(), live_revision.clone())
-                } else {
-                    let (snapshot, stamp) = self
+        let reader = self.state_reader;
+        let route = self.capture_route;
+        let mut capture_error = None;
+        let mut outcome: std::result::Result<FavoriteWriteOutcome, FavoriteWriteFailure> =
+            match self.action {
+                FavoriteWriteAction::Mutate { expected, mutation } => {
+                    let (snapshot, previous, result) = self
                         .store
-                        .load_observed()
-                        .map_err(|error| FavoriteWriteFailure::new(error, true))?;
-                    let revision = snapshot.revision();
-                    (Some(snapshot), stamp, revision)
-                };
-                let result = FavoriteMutationResult {
-                    revision,
-                    record_id: None,
-                    changed: false,
-                    undo_token: None,
-                };
-                Ok(FavoriteWriteOutcome {
-                    snapshot,
-                    previous: None,
-                    result,
-                    refresh_base: Some(live_revision),
-                    stamp: Some(stamp),
-                })
-            }
+                        .transaction(expected.as_deref(), *mutation)
+                        .map_err(|failure| FavoriteWriteFailure {
+                            error: failure.error,
+                            store_invalid: failure.store_invalid,
+                        })?;
+                    if result.changed {
+                        capture_error =
+                            capture_changed_targets(reader.as_ref(), &route, &previous, &snapshot);
+                    }
+                    Ok(FavoriteWriteOutcome {
+                        state: None,
+                        snapshot: Some(snapshot),
+                        previous: result.changed.then(|| std::sync::Arc::new(previous)),
+                        result,
+                        refresh_base: None,
+                        stamp: None,
+                    })
+                }
+                FavoriteWriteAction::Undo { expected, previous } => {
+                    let (snapshot, before) = self
+                        .store
+                        .restore_transaction_observed(&expected, &previous)
+                        .map_err(|failure| FavoriteWriteFailure {
+                            error: failure.error,
+                            store_invalid: failure.store_invalid,
+                        })?;
+                    capture_error =
+                        capture_changed_targets(reader.as_ref(), &route, &before, &snapshot);
+                    let result = FavoriteMutationResult {
+                        revision: snapshot.revision(),
+                        record_id: None,
+                        changed: true,
+                        undo_token: None,
+                    };
+                    Ok(FavoriteWriteOutcome {
+                        state: None,
+                        snapshot: Some(snapshot),
+                        previous: None,
+                        result,
+                        refresh_base: None,
+                        stamp: None,
+                    })
+                }
+                FavoriteWriteAction::Refresh {
+                    live_revision,
+                    stamp,
+                    force,
+                } => {
+                    let (snapshot, stamp, revision) = if !force
+                        && stamp.as_ref().is_some_and(|stamp| {
+                            self.store.stamp().is_ok_and(|current| current == *stamp)
+                        }) {
+                        (None, stamp.flatten(), live_revision.clone())
+                    } else {
+                        let (snapshot, stamp) = self
+                            .store
+                            .load_observed()
+                            .map_err(|error| FavoriteWriteFailure::new(error, true))?;
+                        let revision = snapshot.revision();
+                        (Some(snapshot), stamp, revision)
+                    };
+                    let result = FavoriteMutationResult {
+                        revision,
+                        record_id: None,
+                        changed: false,
+                        undo_token: None,
+                    };
+                    Ok(FavoriteWriteOutcome {
+                        state: None,
+                        snapshot,
+                        previous: None,
+                        result,
+                        refresh_base: Some(live_revision),
+                        stamp: Some(stamp),
+                    })
+                }
+            };
+        if let Ok(outcome) = &mut outcome {
+            outcome.state = reader.map(|reader| {
+                let loaded = reader.refresh(std::time::Duration::from_secs(3));
+                capture_error.map_or(loaded, Err)
+            });
+        }
+        outcome
+    }
+}
+
+fn capture_changed_targets(
+    writer: Option<&crate::favorite_health_recorder::FavoriteHealthFlushHandle>,
+    route: &std::sync::Arc<crate::favorite_capture::CaptureRoute>,
+    before: &FavoriteSnapshot,
+    after: &FavoriteSnapshot,
+) -> Option<crate::favorite_state_store::FavoriteStateDiagnostic> {
+    let writer = writer?;
+    let before: std::collections::HashMap<_, _> = before
+        .entries()
+        .iter()
+        .map(|record| {
+            (
+                record.id.as_str(),
+                crate::favorite_identity::FavoriteHealthTargetGuard::for_record(record),
+            )
+        })
+        .collect();
+    for record in after.entries() {
+        let guard = crate::favorite_identity::FavoriteHealthTargetGuard::for_record(record);
+        if before.get(record.id.as_str()) == Some(&guard) {
+            continue;
+        }
+        if let Err(error) = writer.capture(crate::favorite_capture::CaptureJob {
+            id: record.id.clone(),
+            guard,
+            route: route.clone(),
+            valid: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            health: None,
+        }) {
+            return Some(error);
         }
     }
+    None
 }
 
 impl FavoriteWriteFailure {
@@ -309,6 +372,8 @@ impl Workspace {
     pub fn attach_hotlist_store(&mut self, store: HotlistStore) -> Result<()> {
         match store.load_observed() {
             Ok((loaded, stamp)) => {
+                self.favorite_health
+                    .attach(crate::favorite_state_store::FavoriteStateStore::for_favorites(&store));
                 self.hotlist = loaded;
                 self.hotlist_store = Some(store);
                 self.favorite_state = FavoriteState::default();
@@ -589,6 +654,8 @@ impl Workspace {
         }
         Ok(FavoriteWrite {
             store: self.favorite_store_for_write()?,
+            state_reader: self.favorite_health_flush_handle(),
+            capture_route: self.favorite_capture_route(),
             action: FavoriteWriteAction::Mutate {
                 expected: fields.expected_revision,
                 mutation: Box::new(FavoriteMutation::Add { record }),
@@ -634,6 +701,8 @@ impl Workspace {
         };
         Ok(FavoriteWrite {
             store: self.favorite_store_for_write()?,
+            state_reader: self.favorite_health_flush_handle(),
+            capture_route: self.favorite_capture_route(),
             action,
         })
     }
@@ -653,6 +722,8 @@ impl Workspace {
             })?;
         Ok(FavoriteWrite {
             store,
+            state_reader: self.favorite_health_flush_handle(),
+            capture_route: self.favorite_capture_route(),
             action: FavoriteWriteAction::Refresh {
                 live_revision: self.hotlist.revision(),
                 stamp: self.favorite_state.stamp.clone(),
@@ -719,10 +790,14 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.revision() != self.hotlist.revision());
         if let Some(snapshot) = outcome.snapshot {
+            self.invalidate_changed_favorite_health(&snapshot);
             if snapshot.revision() != self.hotlist.revision() {
                 self.favorite_state.index_snapshot(&snapshot);
             }
             self.hotlist = snapshot;
+        }
+        if let Some(state) = outcome.state {
+            self.favorite_health.finish_load(state, &self.hotlist);
         }
         self.favorite_state.stamp = outcome.stamp;
         self.favorite_state.diagnostic = None;

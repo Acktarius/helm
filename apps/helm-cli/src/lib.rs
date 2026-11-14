@@ -6502,6 +6502,12 @@ pub fn run_workspace_with_queue(
     let hotlist_store = hotlist_store_from_flag(connections.hotlist_store.clone())?;
     ws.attach_hotlist_store(hotlist_store)
         .map_err(hotlist_cli_error)?;
+    // Construction owns Workspace directly: settle the observed epoch before
+    // the first piped activation, with every sidecar wait off a shared lock.
+    if let Some(health) = ws.favorite_health_flush_handle() {
+        let _ = health.flush(std::time::Duration::from_secs(3));
+        ws.poll_favorite_health();
+    }
     ws.attach_saved_search_store(saved_searches_store_from_flag(
         connections.saved_searches_store.clone(),
     )?);
@@ -7307,6 +7313,12 @@ pub fn run_workspace_with_queue(
         io::stdout().flush()?;
     }
     groups.cancel(&mut ws)?;
+    ws.poll_folder_work();
+    if let Some(health) = ws.favorite_health_flush_handle() {
+        // State failures are nonfatal and remain separately observable.
+        let _ = health.flush(std::time::Duration::from_secs(3));
+        ws.poll_favorite_health();
+    }
     ws.flush_suggestions().map_err(suggestions::store_error)?;
     // Flush on orderly workspace end so a clean exit does not rely solely on
     // Drop / debounce (session-store P2 headless contract). Surface I/O
@@ -7642,7 +7654,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
          panel.sort_direction={} safety.confirm_permanent_delete={} \
-         find.record_recent_searches={} navigation.record_recent_folders={} \
+         find.record_recent_searches={} favorites.record_health={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
          navigation.project_places={}\n",
@@ -7663,6 +7675,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         sort_direction_str(snapshot.panel.sort_direction),
         snapshot.safety.confirm_permanent_delete,
         snapshot.find.record_recent_searches,
+        snapshot.favorites.record_health,
         snapshot.navigation.record_recent_folders,
         snapshot.navigation.folder_suggestions,
         snapshot.navigation.suggest_network_folders,
@@ -7680,7 +7693,7 @@ const SETTINGS_FIELD_NAMES: &str =
      keymap.preset, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
-     find.record_recent_searches, navigation.record_recent_folders, \
+     find.record_recent_searches, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
      navigation.project_places";
@@ -7801,6 +7814,7 @@ fn run_settings_set_with_suggestions(
     let mut density = None;
     let mut icon_size = None;
     let mut record_recent_searches = None;
+    let mut record_health = None;
     let mut record_recent_folders = None;
     let mut folder_suggestions = None;
     let mut suggest_network_folders = None;
@@ -7836,6 +7850,7 @@ fn run_settings_set_with_suggestions(
         "find.record_recent_searches" => {
             record_recent_searches = Some(parse_settings_bool(field, value)?)
         }
+        "favorites.record_health" => record_health = Some(parse_settings_bool(field, value)?),
         "navigation.record_recent_folders" => {
             record_recent_folders = Some(parse_settings_bool(field, value)?)
         }
@@ -7860,6 +7875,16 @@ fn run_settings_set_with_suggestions(
     };
 
     let (mut ws, ctx, _root) = open_settings_workspace(store)?;
+    if record_health.is_some() {
+        let favorites =
+            match std::env::var_os("HELM_HOTLIST_FILE").filter(|value| !value.is_empty()) {
+                Some(path) => helm_core::FavoriteStore::at(PathBuf::from(path)),
+                None => helm_core::FavoriteStore::open_default()
+                    .map_err(|e| CliError::Msg(e.to_string()))?,
+            };
+        ws.attach_hotlist_store(favorites)
+            .map_err(|e| CliError::Msg(e.to_string()))?;
+    }
     // Only the recent-searches history is ever written through this store
     // here (turning recording off clears it); attaching reads nothing.
     if let Some(saved_searches) = saved_searches_store {
@@ -7902,6 +7927,7 @@ fn run_settings_set_with_suggestions(
             density,
             icon_size,
             record_recent_searches,
+            record_health,
             record_recent_folders,
             folder_suggestions,
             suggest_network_folders,
@@ -11863,6 +11889,7 @@ mod tests {
                 density: None,
                 icon_size: None,
                 record_recent_searches: None,
+                record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
                 suggest_network_folders: None,

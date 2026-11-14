@@ -55,6 +55,7 @@ impl Invocation {
 
 struct Chain {
     invocation: Invocation,
+    health: Option<super::favorite_health::Admission>,
     args: HotlistCreateMissingFolderArgs,
     result: MissingFolderCreationResult,
     cancelled: bool,
@@ -70,6 +71,7 @@ pub(super) struct MissingState {
 #[must_use]
 pub struct MissingFolderPreparation {
     invocation: Invocation,
+    health: Option<super::favorite_health::Admission>,
     args: HotlistCreateMissingFolderArgs,
     created: Vec<CreatedMissingFolder>,
     parsed: Vec<Option<ParsedTemplate>>,
@@ -584,6 +586,7 @@ impl Workspace {
         );
         request.set_cancel(cancel.clone());
         Ok(MissingFolderPreparation {
+            health: self.favorite_health_admission(&inv.record),
             invocation: inv,
             args,
             created,
@@ -703,6 +706,7 @@ impl Workspace {
         if v.changed {
             resolution_changed(&mut result, &p.invocation, &v);
             self.folder_work.missing.chains.push_back(Chain {
+                health: p.health.clone(),
                 invocation: p.invocation.clone(),
                 args: p.args.clone(),
                 result: result.clone(),
@@ -729,6 +733,7 @@ impl Workspace {
             return Ok(c.result.clone());
         }
         let mut chain = Chain {
+            health: p.health.clone(),
             invocation: p.invocation.clone(),
             args: p.args.clone(),
             result,
@@ -1005,19 +1010,26 @@ impl Workspace {
     }
     fn finish_missing_open(&mut self, c: &mut Chain, v: Validated) {
         match &c.invocation.original {
-            Original::Single(a) => match self.resume_missing_single(*a.clone(), v.resolution) {
-                Ok(r) => {
-                    c.result.status = open_status(r.status);
-                    c.result.error = r.error.clone().or_else(|| {
-                        (r.status == FolderWorkStatus::Cancelled)
-                            .then(|| dynamic(DynamicTargetError::Cancelled).into())
-                    });
-                    c.result.open = Some(r);
+            Original::Single(a) => {
+                match self.resume_missing_single(*a.clone(), v.resolution, c.health.clone()) {
+                    Ok(r) => {
+                        c.result.status = open_status(r.status);
+                        c.result.error = r.error.clone().or_else(|| {
+                            (r.status == FolderWorkStatus::Cancelled)
+                                .then(|| dynamic(DynamicTargetError::Cancelled).into())
+                        });
+                        c.result.open = Some(r);
+                    }
+                    Err(e) => fail_result(&mut c.result, e),
                 }
-                Err(e) => fail_result(&mut c.result, e),
-            },
+            }
             Original::Pair(a) => {
-                match self.open_prepared_pair(*a.clone(), c.invocation.record.clone(), v.places) {
+                match self.open_prepared_pair(
+                    *a.clone(),
+                    c.invocation.record.clone(),
+                    v.places,
+                    c.health.clone(),
+                ) {
                     Ok(r) => {
                         c.result.status = MissingFolderCreationStatus::Opened;
                         c.result.pair_open = Some(r)

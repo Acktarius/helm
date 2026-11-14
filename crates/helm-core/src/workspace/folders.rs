@@ -529,6 +529,9 @@ impl Workspace {
     }
 
     pub(super) fn set_record_recent_folders(&self, enabled: bool) {
+        if self.folder_state.visits().enabled == enabled {
+            return;
+        }
         self.record_successful_folder_visits();
         let mut visits = self.folder_state.visits();
         visits.enabled = enabled;

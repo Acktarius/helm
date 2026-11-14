@@ -164,6 +164,17 @@ fn with_pick_paths<T>(
 }
 
 pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Option<QueryResult>> {
+    let settings = state.with_workspace(|ws, _, _| {
+        ws.prepare_favorite_health_settings(&command)
+            .map_err(ApiError::from)
+    })?;
+    if let Some(settings) = settings {
+        let outcome = settings.perform();
+        return state.with_workspace_mut_keymap(command, |ws, _, _, _| {
+            ws.finish_favorite_health_settings(outcome)
+                .map_err(ApiError::from)
+        });
+    }
     if let Some(args) = helm_core::project_folder_open_args(&command) {
         return dispatch_project_folder_open(state, command, args);
     }

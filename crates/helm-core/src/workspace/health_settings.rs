@@ -1,0 +1,398 @@
+use super::Workspace;
+use crate::{CoreError, Result, Settings};
+use helm_api::{Command, QueryResult};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Duration;
+
+pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
+    let Command::UpdateSettings {
+        record_health,
+        theme,
+        first_run_seen,
+        pane_split_percent,
+        fn_bar_hidden,
+        preset,
+        editor,
+        default_mode,
+        wrap_f3,
+        wrap_quick_view,
+        maximized_f3,
+        show_hidden,
+        sort_key,
+        sort_direction,
+        confirm_permanent_delete,
+        density,
+        icon_size,
+        confirm_trash,
+        record_recent_searches,
+        record_recent_folders,
+        folder_suggestions,
+        suggest_network_folders,
+        suggest_removable_folders,
+        suggestion_exclusions,
+        project_places,
+    } = command
+    else {
+        return Ok(());
+    };
+    let pane_split_percent = pane_split_percent
+        .map(crate::settings::validate_pane_split_percent)
+        .transpose()
+        .map_err(CoreError::from)?;
+    if let Some(theme) = theme {
+        settings.ui.theme = crate::ThemeChoice::parse(&theme).map_err(CoreError::from)?;
+    }
+    if let Some(first_run_seen) = first_run_seen {
+        settings.ui.first_run_seen = first_run_seen;
+    }
+    if let Some(pane_split_percent) = pane_split_percent {
+        settings.ui.pane_split_percent = pane_split_percent;
+    }
+    if let Some(fn_bar_hidden) = fn_bar_hidden {
+        settings.ui.fn_bar_hidden = fn_bar_hidden;
+    }
+    if let Some(preset) = preset {
+        settings.keymap.preset = crate::KeymapPreset::parse(&preset).map_err(CoreError::from)?;
+    }
+    if let Some(editor) = editor {
+        settings.tools.editor = editor;
+    }
+    if let Some(default_mode) = default_mode {
+        settings.viewer.default_mode =
+            crate::ViewerDefaultMode::parse(&default_mode).map_err(CoreError::from)?;
+    }
+    if let Some(wrap_f3) = wrap_f3 {
+        settings.viewer.wrap_f3 = wrap_f3;
+    }
+    if let Some(wrap_quick_view) = wrap_quick_view {
+        settings.viewer.wrap_quick_view = wrap_quick_view;
+    }
+    if let Some(maximized_f3) = maximized_f3 {
+        settings.viewer.maximized_f3 = maximized_f3;
+    }
+    if let Some(show_hidden) = show_hidden {
+        settings.panel.show_hidden = show_hidden;
+    }
+    if let Some(sort_key) = sort_key {
+        settings.panel.sort_key =
+            crate::settings::parse_sort_key(&sort_key).map_err(CoreError::from)?;
+    }
+    if let Some(sort_direction) = sort_direction {
+        settings.panel.sort_direction =
+            crate::settings::parse_sort_direction(&sort_direction).map_err(CoreError::from)?;
+    }
+    if let Some(confirm_permanent_delete) = confirm_permanent_delete {
+        settings.safety.confirm_permanent_delete = confirm_permanent_delete;
+    }
+    if let Some(density) = density {
+        settings.ui.density =
+            crate::settings::DensityChoice::parse(&density).map_err(CoreError::from)?;
+    }
+    if let Some(icon_size) = icon_size {
+        settings.ui.icon_size =
+            crate::settings::IconSizeChoice::parse(&icon_size).map_err(CoreError::from)?;
+    }
+    if let Some(confirm_trash) = confirm_trash {
+        settings.safety.confirm_trash = confirm_trash;
+    }
+    if let Some(record_recent_searches) = record_recent_searches {
+        settings.find.record_recent_searches = record_recent_searches;
+    }
+    if let Some(enabled) = record_recent_folders {
+        settings.navigation.record_recent_folders = enabled;
+    }
+    if let Some(enabled) = folder_suggestions {
+        settings.navigation.folder_suggestions = Some(enabled);
+    }
+    if let Some(enabled) = suggest_network_folders {
+        settings.navigation.suggest_network_folders = enabled;
+    }
+    if let Some(enabled) = suggest_removable_folders {
+        settings.navigation.suggest_removable_folders = enabled;
+    }
+    if let Some(patterns) = suggestion_exclusions {
+        crate::settings::validate_suggestion_exclusions(&patterns).map_err(CoreError::from)?;
+        settings.navigation.suggestion_exclusions = patterns;
+    }
+    if let Some(enabled) = project_places {
+        settings.navigation.project_places = enabled;
+    }
+    if let Some(enabled) = record_health {
+        settings.favorites.record_health = enabled;
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+pub(super) struct PublishedSettings {
+    pub sequence: u64,
+    pub settings: Arc<Settings>,
+}
+#[derive(Default)]
+pub(super) struct SettingsPublications {
+    current: std::sync::Mutex<Option<PublishedSettings>>,
+    consumed: std::sync::atomic::AtomicU64,
+}
+impl SettingsPublications {
+    pub(super) fn publish(&self, settings: Settings) -> u64 {
+        let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
+        let sequence = current
+            .as_ref()
+            .map_or(1, |published| published.sequence.wrapping_add(1));
+        *current = Some(PublishedSettings {
+            sequence,
+            settings: Arc::new(settings),
+        });
+        sequence
+    }
+    fn latest(&self) -> Option<PublishedSettings> {
+        self.current
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
+
+/// Prepared under Workspace; every settings read/write and state wait runs in perform.
+pub struct PreparedFavoriteHealthSettings {
+    command: Command,
+    store: crate::SettingsStore,
+    searches: Option<crate::SavedSearchStore>,
+    suggestions: Arc<super::suggestions::SuggestionsState>,
+    writer: Option<crate::favorite_health_recorder::FavoriteHealthFlushHandle>,
+    gate: Arc<std::sync::Mutex<()>>,
+    publications: Arc<SettingsPublications>,
+    permission: Arc<AtomicBool>,
+    request: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
+}
+pub struct FavoriteHealthSettingsOutcome {
+    result: Result<Option<QueryResult>>,
+    publication: u64,
+    completion: Option<
+        std::result::Result<
+            crate::favorite_health_recorder::Completion,
+            crate::favorite_state_store::FavoriteStateDiagnostic,
+        >,
+    >,
+}
+impl PreparedFavoriteHealthSettings {
+    pub fn perform(self) -> FavoriteHealthSettingsOutcome {
+        let mut outcome = FavoriteHealthSettingsOutcome {
+            result: Ok(None),
+            publication: 0,
+            completion: None,
+        };
+        outcome.result = (|| {
+            let guard = self
+                .gate
+                .lock()
+                .map_err(|_| CoreError::SettingsIo("settings writer is unavailable".into()))?;
+            let current = || {
+                self.request
+                    .as_ref()
+                    .is_none_or(|(latest, selected)| latest.load(Ordering::Acquire) == *selected)
+            };
+            if !current() {
+                return Err(CoreError::SettingsIo(
+                    "favorite health request was superseded".into(),
+                ));
+            }
+            let mut settings = self.store.load().map_err(CoreError::from)?;
+            let previous = settings.clone();
+            merge(&mut settings, self.command.clone())?;
+            let Command::UpdateSettings {
+                record_health,
+                record_recent_searches,
+                ..
+            } = self.command
+            else {
+                return Ok(None);
+            };
+            if record_recent_searches == Some(false) {
+                if let Some(store) = self.searches {
+                    store.clear_recent()?;
+                }
+            }
+            let changed =
+                Workspace::suggestion_controls_changed(&previous.navigation, &settings.navigation);
+            let enabling = !previous
+                .navigation
+                .suggestions_effective(crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS)
+                && settings
+                    .navigation
+                    .suggestions_effective(crate::suggestions::DEFAULT_FOLDER_SUGGESTIONS);
+            let before_save = if enabling {
+                Some(
+                    super::suggestions::apply_settings(
+                        &self.suggestions,
+                        &previous.navigation,
+                        &settings.navigation,
+                    )
+                    .map_err(crate::error::suggestion_failure)?,
+                )
+            } else {
+                None
+            };
+            let transition = record_health.is_some_and(|enabled| {
+                !enabled
+                    || enabled != previous.favorites.record_health
+                    || !self.permission.load(Ordering::Acquire)
+            });
+            let enable = transition && settings.favorites.record_health;
+            // The off setting is the durable retry marker across process exit.
+            if enable {
+                settings.favorites.record_health = false;
+            }
+            if let Err(error) = self.store.save(&settings) {
+                if enabling {
+                    let _ = super::suggestions::apply_settings(
+                        &self.suggestions,
+                        &settings.navigation,
+                        &previous.navigation,
+                    );
+                }
+                return Err(error.into());
+            }
+            outcome.publication = self.publications.publish(settings.clone());
+            let report = if let Some(report) = before_save {
+                Some(report)
+            } else if changed {
+                Some(
+                    super::suggestions::apply_settings(
+                        &self.suggestions,
+                        &previous.navigation,
+                        &settings.navigation,
+                    )
+                    .map_err(crate::error::suggestion_failure)?,
+                )
+            } else {
+                None
+            };
+            drop(guard);
+            if transition {
+                self.permission.store(false, Ordering::Release);
+                let result = self
+                    .writer
+                    .as_ref()
+                    .ok_or(crate::favorite_state_store::FavoriteStateDiagnostic::Busy)
+                    .and_then(|writer| {
+                        writer.set_recording(enable, enable, Duration::from_secs(5))
+                    });
+                let failure = result.as_ref().err().cloned();
+                outcome.completion = Some(result);
+                if let Some(error) = failure {
+                    return Err(CoreError::SettingsIo(format!(
+                        "favorite health transition pending: {error}"
+                    )));
+                }
+                if enable {
+                    let _guard = self.gate.lock().map_err(|_| {
+                        CoreError::SettingsIo("settings writer is unavailable".into())
+                    })?;
+                    if !current() {
+                        return Err(CoreError::SettingsIo(
+                            "favorite health enable was superseded; recording remains off".into(),
+                        ));
+                    }
+                    settings = self.store.load().map_err(CoreError::from)?;
+                    settings.favorites.record_health = true;
+                    self.store.save(&settings).map_err(CoreError::from)?;
+                    outcome.publication = self.publications.publish(settings.clone());
+                    self.permission.store(true, Ordering::Release);
+                }
+            }
+            Ok(report.map(|report| QueryResult::SuggestionSettingsUpdated {
+                disabled: report.disabled,
+                purge: report.purge,
+                fresh: report.fresh,
+            }))
+        })();
+        outcome
+    }
+}
+impl Workspace {
+    pub fn prepare_favorite_health_settings(
+        &mut self,
+        command: &Command,
+    ) -> Result<Option<PreparedFavoriteHealthSettings>> {
+        let Command::UpdateSettings { record_health, .. } = command else {
+            return Ok(None);
+        };
+        // Validate supplied values before changing even the local permission.
+        merge(&mut Settings::default(), command.clone())?;
+        let store = crate::dispatch::settings_store(self)?.clone();
+        let permission = if *record_health == Some(false) {
+            self.favorite_health.suppress_health()
+        } else {
+            self.favorite_health
+                .permission
+                .get_or_insert_with(|| Arc::new(AtomicBool::new(true)))
+                .clone()
+        };
+        let request = record_health.map(|_| {
+            let latest = self.favorite_health.settings_request.clone();
+            let selected = latest.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+            (latest, selected)
+        });
+        Ok(Some(PreparedFavoriteHealthSettings {
+            command: command.clone(),
+            store,
+            searches: self.saved_search_store.clone(),
+            suggestions: self.suggestions.clone(),
+            writer: self.favorite_health_flush_handle(),
+            gate: self.favorite_health.settings_gate.clone(),
+            publications: self.favorite_health.settings_publications.clone(),
+            permission,
+            request,
+        }))
+    }
+    pub(super) fn apply_published_settings(&self) {
+        let Some(published) = self.favorite_health.settings_publications.latest() else {
+            return;
+        };
+        if published.sequence
+            > self
+                .favorite_health
+                .settings_publications
+                .consumed
+                .load(Ordering::Acquire)
+        {
+            self.set_record_recent_folders(published.settings.navigation.record_recent_folders);
+            self.project_places
+                .set_enabled(published.settings.navigation.project_places);
+            self.favorite_health
+                .settings_publications
+                .consumed
+                .store(published.sequence, Ordering::Release);
+        }
+    }
+    pub fn finish_favorite_health_settings(
+        &mut self,
+        outcome: FavoriteHealthSettingsOutcome,
+    ) -> Result<Option<QueryResult>> {
+        self.apply_published_settings();
+        let latest = self
+            .favorite_health
+            .settings_publications
+            .latest()
+            .map_or(0, |p| p.sequence);
+        if let Some(completion) = outcome.completion {
+            match completion {
+                Ok(completion) => self
+                    .favorite_health
+                    .apply_settings_completion(Ok(completion), &self.hotlist),
+                Err(error) if outcome.publication != 0 && outcome.publication == latest => {
+                    self.favorite_health
+                        .apply_settings_completion(Err(error), &self.hotlist);
+                }
+                Err(_) => {}
+            }
+        }
+        // Cache loading uses the current Runtime permission, never an old outcome's token.
+        self.poll_favorite_health_cache();
+        outcome.result
+    }
+}

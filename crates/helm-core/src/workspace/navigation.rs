@@ -234,6 +234,7 @@ impl Workspace {
         remote: Option<helm_api::RemoteRouteIdentity>,
     ) -> Result<()> {
         self.record_successful_folder_visits();
+        self.poll_favorite_health();
         self.column(side)
             .tab(index)
             .ok_or_else(|| CoreError::TabIndexOutOfRange {
@@ -273,11 +274,13 @@ impl Workspace {
         remote: Option<helm_api::RemoteRouteIdentity>,
     ) -> Result<()> {
         self.record_successful_folder_visits();
+        self.poll_favorite_health();
         let tab_id = self
             .column(side)
             .tab(index)
             .ok_or(CoreError::FolderTargetStale)?
             .id();
+        self.before_favorite_health_route_change(tab_id);
 
         self.bus.spawn_pump(side, tab_id, new_session.events());
         // `tab_id` was already validated above, and nothing between then and
@@ -338,6 +341,7 @@ impl Workspace {
         route: helm_api::PaneRoute,
         mode: HistoryMode,
     ) -> Result<()> {
+        self.poll_favorite_health();
         match route {
             helm_api::PaneRoute::File { path, remote } => {
                 let target = match &remote {
@@ -405,6 +409,7 @@ impl Workspace {
                 } else {
                     (None, Vec::new())
                 };
+                self.before_favorite_health_route_change(id);
                 let tab =
                     self.column_mut(side)
                         .tab_mut(index)
@@ -423,6 +428,14 @@ impl Workspace {
             }
             route => {
                 let count = self.column(side).tabs().len();
+                let id = self.column(side).tab(index).map(Tab::id).ok_or(
+                    CoreError::TabIndexOutOfRange {
+                        side: side_label(side),
+                        index,
+                        count,
+                    },
+                )?;
+                self.before_favorite_health_route_change(id);
                 let tab =
                     self.column_mut(side)
                         .tab_mut(index)

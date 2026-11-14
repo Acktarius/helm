@@ -118,6 +118,12 @@ impl ShellState {
             Ok(store) => workspace.attach_hotlist_store(store).err(),
             Err(error) => Some(error.into()),
         };
+        // Initial epoch loading happens before this locally owned workspace
+        // is installed behind the frontend's shared state.
+        if let Some(health) = workspace.favorite_health_flush_handle() {
+            let _ = health.flush(std::time::Duration::from_secs(3));
+            workspace.poll_favorite_health();
+        }
         let suggestions_error = crate::suggestions_file::attach_suggestions_store(
             &mut workspace,
             settings_store.clone(),
@@ -349,20 +355,36 @@ impl ShellState {
                     ..
                 }
         );
-        let prepared = self.with_workspace(|ws, _, _| {
-            ws.prepare_pick_command(&command)
+        let settings = self.with_workspace(|ws, _, _| {
+            ws.prepare_favorite_health_settings(&command)
                 .map_err(helm_api::ApiError::from)
         })?;
-        let outcome = prepared.map(|p| p.perform());
-        let (result, pending) = self.with_workspace_mut_keymap(|ws, registry, keymap| {
-            let result = ws
-                .finish_pick(outcome, |ws| {
-                    helm_core::handle_command_with_keymap(ws, registry, keymap, command)
-                })
-                .map_err(helm_api::ApiError::from)
-                .and_then(|result| result);
-            (result, ws.take_pending_executable_launch())
-        });
+        let (result, pending) = if let Some(settings) = settings {
+            let outcome = settings.perform();
+            (
+                self.with_workspace(|ws, _, _| {
+                    ws.finish_favorite_health_settings(outcome)
+                        .map_err(helm_api::ApiError::from)
+                }),
+                None,
+            )
+        } else {
+            let prepared = self.with_workspace(|ws, _, _| {
+                ws.prepare_pick_command(&command)
+                    .map_err(helm_api::ApiError::from)
+            })?;
+            let outcome = prepared.map(|p| p.perform());
+            let (result, pending) = self.with_workspace_mut_keymap(|ws, registry, keymap| {
+                let result = ws
+                    .finish_pick(outcome, |ws| {
+                        helm_core::handle_command_with_keymap(ws, registry, keymap, command)
+                    })
+                    .map_err(helm_api::ApiError::from)
+                    .and_then(|result| result);
+                (result, ws.take_pending_executable_launch())
+            });
+            (result, pending)
+        };
         let result = helm_core::merge_pending_executable_launch(result, pending);
         if result.is_ok() && refresh {
             let mut inner = lock(&self.inner);

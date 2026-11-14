@@ -79,10 +79,14 @@ impl Workspace {
     /// (including index-range checking and active-index adjustment).
     pub fn close_tab(&mut self, side: PaneSide, index: usize) -> Result<()> {
         self.record_successful_folder_visits();
+        self.poll_favorite_health();
         // Read the id BEFORE the close, and forget the tab's per-tab state
         // only AFTER it succeeded — a refused close must leave everything
         // exactly as it was.
         let closing = self.column(side).tabs().get(index).map(|tab| tab.id());
+        if let Some(tab) = closing.filter(|_| self.column(side).tabs().len() > 1) {
+            self.before_favorite_health_route_change(tab);
+        }
         self.column_mut(side).close_tab(index)?;
         if let Some(id) = closing {
             self.forget_tab_state(id);
