@@ -10,6 +10,7 @@ import { FavoritesManagerController, groupMove, placeErrorPart, type DraftTarget
 import { FavoriteShortcutField } from "./FavoriteShortcutField";
 import { DynamicDraftDetail } from "./DynamicDraftDetail";
 import { dynamicError } from "./dynamicTarget";
+import { recordedHealthLabel, recordedIdentityLabel } from "./favoriteObservations";
 
 export interface FavoritesManagerOverlayProps {
   initialId?: string;
@@ -117,7 +118,8 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
               <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span>
                 <Show when={row.kind === "pair" ? row.pair : null} fallback={<span class="favorites-picker__path">{folderDisplayPath(row.path)}</span>}>{sides => <>
                   <span class="favorites-picker__path"><span class="favorites-picker__side">Left</span> {folderDisplayPath(sides().left.path)}</span>
-                  <span class="favorites-picker__path"><span class="favorites-picker__side">Right</span> {folderDisplayPath(sides().right.path)}</span></>}</Show></span>
+                  <span class="favorites-picker__path"><span class="favorites-picker__side">Right</span> {folderDisplayPath(sides().right.path)}</span></>}</Show>
+                <Show when={recordedHealthLabel(row.health)}>{label => <span class="favorites-picker__preset">{label()}</span>}</Show></span>
             </li>}</For>
           </ul>
           <Show when={state().page?.entries.length === 0}><p class="favorites-picker__empty">{filter() ? "No matching favorites." : "No favorites saved yet."}</p></Show>
@@ -130,6 +132,10 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
           <button type="button" class="favorites-picker__link" disabled={!editable() || state().dirty} onClick={() => setGroupsOpen(true)}>Manage groups</button>
         </aside>
         <form class="favorites-manager__editor" onSubmit={event => { event.preventDefault(); void controller.save(); }}>
+          <Show when={state().original}>{entry => <div class="favorites-manager__help" role="group" aria-label="Recorded favorite observations">
+            <Show when={recordedHealthLabel(entry().health)}>{label => <p>{label()}</p>}</Show>
+            <Show when={recordedIdentityLabel(entry().identity, entry())}>{label => <p>{label()}</p>}</Show>
+          </div>}</Show>
           <Show when={state().draft}>
             <fieldset disabled={!editable()} class="favorites-manager__fields">
               <label for="favorite-name">Name<input id="favorite-name" data-testid="favorite-name" value={draft().name} aria-invalid={errorFor("name")}
@@ -199,7 +205,8 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
 }
 
 function rowLabel(row: HotlistEntry): string {
-  return row.kind === "pair" && row.pair ? `Pair, ${row.name}, Left: ${row.pair.left.path}, Right: ${row.pair.right.path}` : row.name + ", " + row.path;
+  const name = row.kind === "pair" && row.pair ? `Pair, ${row.name}, Left: ${row.pair.left.path}, Right: ${row.pair.right.path}` : row.name + ", " + row.path;
+  return [name, recordedHealthLabel(row.health)].filter(Boolean).join(", ");
 }
 function unresolvedLegacy(entry: HotlistEntry | null): boolean {
   return entry?.kind === "pair" && entry.pair

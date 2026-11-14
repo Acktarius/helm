@@ -100,6 +100,7 @@ import { LocationsOverlay } from "./overlays/LocationsOverlay";
 import { AddNetworkLocationOverlay } from "./overlays/AddNetworkLocationOverlay";
 import { type NetworkLocationDraft } from "./overlays/addNetworkLocation";
 import { captureFolderContext, loadHotlist } from "./overlays/hotlist";
+import type { FavoriteRelocationHandoff } from "./overlays/favoriteRelocation";
 import { pickerBindingHint } from "./overlays/pickerHint";
 import type { FavoriteMutationResult, FolderOpenContext, FolderOpenMode, HotlistGoArgs } from "./generated/api";
 import { executePaletteCommand, loadPaletteCommands } from "./overlays/palette";
@@ -998,6 +999,7 @@ function App(props: AppProps) {
   const [helpOpen, setHelpOpen] = createSignal(false);
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [hotlistCapture, setHotlistCapture] = createSignal<Promise<FolderOpenContext>>();
+  const [hotlistRelocation, setHotlistRelocation] = createSignal<FavoriteRelocationHandoff>();
   const [hotlistPane, setHotlistPane] = createSignal<PaneSide>();
   const [hotlistManage, setHotlistManage] = createSignal(false);
   const [favoriteChordFailure, setFavoriteChordFailure] = createSignal<FavoriteChordFailure>();
@@ -4151,6 +4153,7 @@ function App(props: AppProps) {
       else if (target === "history") setHistoryOpen(true);
       else if (target === "favorites-quick-menu") openFavoritesQuickMenu(undefined, "first", pane);
       else if (target === "hotlist") {
+        setHotlistRelocation(undefined);
         setHotlistAdd(false);
         setHotlistSource(hotlistPickerSource(id));
         setHotlistPane(pane);
@@ -4174,6 +4177,12 @@ function App(props: AppProps) {
         setFileToolPurpose("OpenWith");
       }
     });
+  }
+
+  function adoptFavoriteRelocation(handoff: FavoriteRelocationHandoff) {
+    setMessage(null); setFavoriteChordFailure(undefined);
+    openShellOverlayFor("hotlist.go", handoff.context.source.pane, { ...handoff.args, context: handoff.context });
+    setHotlistRelocation(handoff);
   }
 
   /** Active pane side for focus restore after modal dismiss. */
@@ -4950,6 +4959,7 @@ function App(props: AppProps) {
         setMessage(null);
         openInlineRenameFromChrome();
       },
+      onRelocation: adoptFavoriteRelocation,
       onNeedsHotlist: (args) => {
         setMessage(null);
         openShellOverlayFor("hotlist.go", undefined, args);
@@ -5331,6 +5341,7 @@ function App(props: AppProps) {
         onRegistryChange={() => void refetchCommands()}
         capture={request().capture} origin={request().origin} anchor={request().anchor} initialFocus={request().initialFocus}
         onDismiss={() => setFavoritesQuickMenu(undefined)}
+        onRelocation={adoptFavoriteRelocation}
         onMore={(context, source) => {
           setHotlistAdd(false); setHotlistManage(false); setHotlistMode(undefined); setHotlistFeedback(undefined);
           setHotlistSource(source === "project" ? "project" : "all");
@@ -5585,6 +5596,11 @@ function App(props: AppProps) {
           keymapRevision={fnBarCommands()}
           pane={hotlistPane()}
           capture={hotlistCapture()}
+          initialRelocation={hotlistRelocation()}
+          onRelocationOpen={result => {
+            void finishFavoriteChordOpen(result, { refresh: refetch, focus: focusPaneRows,
+              overlayOwnsFocus: () => shouldSuppressChords(overlayChordState()) }).catch(error => setMessage(String(error)));
+          }}
           initialManage={hotlistManage()}
           initialFeedback={hotlistFeedback()}
           initialAdd={hotlistAdd()}

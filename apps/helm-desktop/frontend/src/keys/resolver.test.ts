@@ -13,6 +13,10 @@ vi.mock("../api", () => ({
 }));
 vi.mock("../coreCommandGateway", () => ({
   execute: (...args: unknown[]) => executeMock(...args),
+  executeFavoriteActivation: async (args: Record<string, unknown>, chord?: string) => ({
+    response: await executeMock("hotlist.go", args, chord),
+    context: args.context ?? { source: { pane: "right", tab: 27, route_generation: 4 }, other: { pane: "left", tab: 3, route_generation: 12 } },
+  }),
 }));
 
 const { ChordResolver } = await import("./resolver");

@@ -1,4 +1,4 @@
-import type { Command, FileDestination, PaneSide, QueryResult, WorkspaceSnapshot } from "./generated/api";
+import type { Command, FileDestination, FolderOpenContext, HotlistGoArgs, PaneSide, QueryResult, WorkspaceSnapshot } from "./generated/api";
 import { sendCoreCommand } from "./coreCommandBridge";
 import { trackStarting } from "./queue/starting";
 import { query as queryCore } from "./api";
@@ -48,8 +48,8 @@ export class CoreCommandGateway {
 
   readonly transfers: TransferRequests;
 
-  constructor(private readonly send: CommandSender, query: TransferQuery = queryCore) {
-    this.transfers = new TransferRequests(read => this.capture(read), query, command => this.send(command));
+  constructor(private readonly send: CommandSender, private readonly read: TransferQuery = queryCore) {
+    this.transfers = new TransferRequests(read => this.capture(read), read, command => this.send(command));
   }
 
   /** Read-only count of commands that reached the serialized sender. */
@@ -106,6 +106,22 @@ export class CoreCommandGateway {
       ...(args === undefined ? {} : { args: args as Record<string, unknown> }),
       ...(bindingChord === undefined ? {} : { binding_chord: bindingChord }),
     } }));
+  }
+
+  /** Observe the invoking pane and dispatch the original binding in one queue turn.
+   * Core still captures omitted context itself. This observation is UI-only;
+   * it never rewrites binding arguments or reconstructs a relocation offer. */
+  favoriteActivation(args: HotlistGoArgs, bindingChord?: string): Promise<{ response: QueryResult | null; context: FolderOpenContext }> {
+    return this.#enqueue(async raw => {
+      let context = args.context;
+      if (!context) {
+        const result = await this.read({ FolderContext: {} });
+        if (!("FolderContext" in result)) throw new Error("Expected a FolderContext result");
+        context = result.FolderContext;
+      }
+      const response = await raw({ Execute: { id: "hotlist.go", args: args as Record<string, unknown>, ...(bindingChord === undefined ? {} : { binding_chord: bindingChord }) } });
+      return { response, context };
+    });
   }
 
   addressed<C, W>(intent: AddressedCommand<C, W>): Promise<AddressedOutcome> {
@@ -220,3 +236,4 @@ export const coreCommands = new CoreCommandGateway(sendCoreCommand);
 export const dispatch = coreCommands.dispatch.bind(coreCommands);
 export const rebindFavoriteShortcut = coreCommands.rebindFavoriteShortcut.bind(coreCommands);
 export const execute = coreCommands.execute.bind(coreCommands);
+export const executeFavoriteActivation = coreCommands.favoriteActivation.bind(coreCommands);

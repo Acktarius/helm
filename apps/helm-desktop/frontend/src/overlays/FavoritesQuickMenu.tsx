@@ -4,6 +4,7 @@ import type { FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderQuickMe
 import { clampContextMenuPosition } from "../context-menu/contextMenuGeometry";
 import { chordFromEvent } from "../keys/chord";
 import { FolderQuickMenuController, showProjectPlacesFile, type FolderQuickMenuState } from "./hotlist";
+import type { FavoriteRelocationHandoff } from "./favoriteRelocation";
 import { AddNetworkLocationOverlay } from "./AddNetworkLocationOverlay";
 import { FavoritesManagerOverlay } from "./FavoritesManagerOverlay";
 import { loadFolderConnectionOptions } from "./folderConnectionOptions";
@@ -20,6 +21,7 @@ export interface FavoritesQuickMenuProps {
   onDismiss: (restoreFocus: boolean) => void;
   onMore: (context: FolderOpenContext, source?: FolderSearchSource) => void;
   onOpened: (pane: PaneSide) => void;
+  onRelocation?: (handoff: FavoriteRelocationHandoff) => void;
 }
 function sectionName(section: FolderQuickMenuSection): string {
   return section.kind === "project" ? "Project · " + section.name : section.kind === "group" ? section.name : section.kind === "ungrouped" ? "Favorites" : section.kind === "recent" ? "Recent" : "Suggested";
@@ -57,6 +59,14 @@ export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
   function opened(result: FolderOpenResult | null | undefined) {
     if (result && alive) {
       const mode = controller!.activationMode;
+      if (result.relocation) {
+        if (props.onRelocation) {
+          const handoff: FavoriteRelocationHandoff = { result, context: controller!.context, args: { id: result.relocation.favorite_id, context: controller!.context, mode } };
+          // Capture the callback before dismissal disposes this component's owner.
+          const adopt = props.onRelocation; dismiss(false); adopt(handoff);
+        }
+        return;
+      }
       const pane = mode === "other" || mode === "other_new_tab" ? controller!.context.other.pane : controller!.context.source.pane;
       dismiss(false);
       props.onOpened(pane);
@@ -104,9 +114,7 @@ export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
     if (/^[1-9]$/.test(event.key) && !event.metaKey && !event.shiftKey
       && ((!event.ctrlKey && !event.altKey) || chordFromEvent(event) === state().model?.bindings.quick_key_modifier + "+" + event.key)) {
       event.preventDefault();
-      if (!event.repeat) void controller?.activateSlot(Number(event.key)).then(result => {
-        if (result && alive) { const pane = controller!.context.source.pane; dismiss(false); props.onOpened(pane); }
-      });
+      if (!event.repeat) void controller?.activateSlot(Number(event.key)).then(opened);
       return;
     }
     const chord = chordFromEvent(event), bindings = state().model?.bindings;

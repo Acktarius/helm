@@ -44,6 +44,8 @@ mod drag_drop;
 mod e2e_bridge;
 mod error;
 mod events;
+#[cfg(test)]
+mod favorite_observation_tests;
 mod favorites_watch;
 mod file_properties;
 mod file_type_icons;

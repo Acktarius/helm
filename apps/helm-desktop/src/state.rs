@@ -31,6 +31,8 @@ use crate::session_file::resolve_session_store;
 use crate::settings_file::resolve_settings_store;
 use crate::suggestions_file::{attach_suggestions_store, suggestions_status_reason};
 
+type FavoritesNotifier = Arc<dyn Fn() + Send + Sync>;
+
 /// Everything the shell owns, behind one lock.
 ///
 /// A `Mutex` rather than finer-grained locking because Tauri hands commands
@@ -39,8 +41,8 @@ use crate::suggestions_file::{attach_suggestions_store, suggestions_status_reaso
 /// include bounded explicit network commands. IPC lock-taking commands run on
 /// Tauri's runtime, away from GTK; listing work runs on core workers.
 pub struct ShellState {
-    inner: Mutex<Inner>,
-    favorites_notifier: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    inner: Arc<Mutex<Inner>>,
+    favorites_notifier: Arc<Mutex<Option<FavoritesNotifier>>>,
     #[cfg(feature = "e2e-testing")]
     listing_stall_fault: Option<crate::listing_stall_autorun::ListingStallFault>,
     /// Resolved queue directory after a successful prepare, if any.
@@ -136,6 +138,7 @@ struct Inner {
     workspace: Workspace,
     registry: Registry<Workspace>,
     keymap: Keymap,
+    favorite_health_notified: u64,
 }
 
 impl ShellState {
@@ -507,12 +510,13 @@ impl ShellState {
         }
 
         Ok(Self {
-            favorites_notifier: Mutex::new(None),
-            inner: Mutex::new(Inner {
+            favorites_notifier: Arc::new(Mutex::new(None)),
+            inner: Arc::new(Mutex::new(Inner {
+                favorite_health_notified: workspace.favorite_health_generation(),
                 workspace,
                 registry,
                 keymap: composed.keymap,
-            }),
+            })),
             #[cfg(feature = "e2e-testing")]
             listing_stall_fault,
             queue_dir,
@@ -630,8 +634,40 @@ impl ShellState {
     }
 
     /// Install the shell's existing favorites-channel emitter.
-    pub(crate) fn set_favorites_notifier(&self, notify: Arc<dyn Fn() + Send + Sync>) {
+    pub(crate) fn set_favorites_notifier(&self, notify: FavoritesNotifier) {
         *lock(&self.favorites_notifier) = Some(notify);
+        let writer = lock(&self.inner).workspace.favorite_health_flush_handle();
+        if let Some(writer) = writer {
+            // The worker owns only weak host references. Publication releases
+            // writer locks before briefly entering the workspace to drain cache.
+            let inner = Arc::downgrade(&self.inner);
+            let notifier = Arc::downgrade(&self.favorites_notifier);
+            let wake: FavoritesNotifier = Arc::new(move || {
+                let (Some(inner), Some(notifier)) = (inner.upgrade(), notifier.upgrade()) else {
+                    return;
+                };
+                let changed = {
+                    let mut inner = lock(&inner);
+                    inner.workspace.poll_favorite_health_cache();
+                    let generation = inner.workspace.favorite_health_generation();
+                    let changed = inner.favorite_health_notified != generation;
+                    inner.favorite_health_notified = generation;
+                    changed
+                };
+                if changed {
+                    let notify = lock(&notifier).clone();
+                    if let Some(notify) = notify {
+                        notify();
+                    }
+                }
+            });
+            if let Err(error) = writer.set_notifier(wake.clone()) {
+                eprintln!("helm-desktop: could not observe favorite health: {error}");
+            }
+            // Registration may follow a completed worker publication, with no
+            // future command or worker message to wake an idle desktop.
+            wake();
+        }
     }
 
     /// Run `f` against the workspace mutably — the command path.
@@ -674,12 +710,14 @@ impl ShellState {
         let recompose_after = command_mutates_keymap(&command);
         let observes_favorites =
             matches!(&command, Command::Execute { id, .. } if id.starts_with("hotlist."));
+        let notify = lock(&self.favorites_notifier).clone();
         let (result, pending, favorites_changed) = {
             let mut inner = lock(&self.inner);
             let Inner {
                 workspace,
                 registry,
                 keymap,
+                favorite_health_notified,
                 ..
             } = &mut *inner;
             // Cached, bounded metadata only, on favorite commands only. This
@@ -687,13 +725,17 @@ impl ShellState {
             // refused write that discovers a broken external store.
             let before = observes_favorites.then(|| workspace.hotlist_window(0, 0, None).ok());
             let result = f(workspace, registry, keymap, command);
-            let favorites_changed =
+            let mut favorites_changed =
                 before.is_some_and(|before| before != workspace.hotlist_window(0, 0, None).ok());
+            if notify.is_some() {
+                let generation = workspace.favorite_health_generation();
+                favorites_changed |= *favorite_health_notified != generation;
+                *favorite_health_notified = generation;
+            }
             let pending = workspace.take_pending_executable_launch();
             (result, pending, favorites_changed)
         };
         if favorites_changed {
-            let notify = lock(&self.favorites_notifier).clone();
             if let Some(notify) = notify {
                 notify();
             }
@@ -764,6 +806,7 @@ impl ShellState {
             workspace,
             registry,
             keymap,
+            ..
         } = &mut *inner;
         f(workspace, registry, keymap)
     }

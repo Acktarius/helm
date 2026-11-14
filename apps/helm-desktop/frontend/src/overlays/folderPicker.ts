@@ -1,11 +1,14 @@
 import { query } from "../api";
-import { execute } from "../coreCommandGateway";
+import { coreCommands, execute } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
 import type {
   ApiError, DynamicPairExpectation, DynamicResolutionProgress, DynamicTargetObservation, HotlistCreateMissingFolderArgs, MissingFolderPlan, MissingFolderCreationResult, PairSide, ResolvedAliasPath, FolderExistingTab, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderResolveArgs,
   FolderSearchPairRow, FolderSearchRow, FolderSearchSource, FolderSearchWindow, FolderSuggestionsStatus, ForgetSuggestionOutcome, GroupNothingOpened, GroupOpenResult, PairOpenResult, PaneSide,
 } from "../generated/api";
 import { openFolder } from "./hotlist";
+import { waitForFolderOpen } from "./hotlist";
+import type { FavoriteMutationResult, FavoriteRelocationChoice, HotlistRelocateArgs } from "../generated/api";
+import { relocationMessage, relocationConfirmationMessage, type RelocationPromptState } from "./favoriteRelocation";
 import { aliasError, aliasErrorText, aliasExpectation } from "./aliasPath";
 import { errorKind, GROUP_TAB_LIMIT, groupExceedsLimit, openGroup, openPair, pairFailureText, type PairOptions } from "./places";
 import { DynamicTargetPreview, detailDestination, dynamicError, resolvedDestination, type DynamicDetail } from "./dynamicTarget";
@@ -67,6 +70,8 @@ export function folderRowSources(row: FolderSearchRow): string {
 }
 
 export interface FolderPickerState {
+  /** A core-issued capture renewed only after this picker's successful navigation. */
+  context?: FolderOpenContext;
   text: string;
   source: FolderSearchSource;
   page: FolderSearchWindow | null;
@@ -77,6 +82,7 @@ export interface FolderPickerState {
   error: string | null;
   refusal: ApiError | null;
   progress: FolderOpenResult | null;
+  relocation?: RelocationPromptState;
   failedRowId?: string | null;
   creationPrompt?: MissingFolderHandoff;
   creationSubmitted?: boolean;
@@ -116,8 +122,15 @@ export class FolderPickerController {
   #retry: { mode: FolderOpenMode; destination: FolderResolveArgs; existingTab?: FolderExistingTab; alias?: ResolvedAliasPath } | null = null;
   #missing = new Map<"folder" | PairSide, MissingFolderHandoff>();
   #creationWork?: CreationWork;
+  #relocationPoll?: AbortController;
+  #relocationOwner = 0;
+  #relocationExpiry?: ReturnType<typeof setTimeout>;
+  #relocationFavorite?: string;
+  #refreshAfterRelocation = false;
 
-  constructor(readonly context: FolderOpenContext, private readonly publish: (state: FolderPickerState) => void) {}
+  constructor(private capturedContext: FolderOpenContext, private readonly publish: (state: FolderPickerState) => void) {}
+
+  get context(): FolderOpenContext { return this.capturedContext; }
 
   snapshot(): FolderPickerState { return this.#state; }
   selected(): FolderSearchRow | null {
@@ -126,6 +139,153 @@ export class FolderPickerController {
   /** Pairs are a separate list; a pair is never read as a folder row. */
   selectedPair(): FolderSearchPairRow | null {
     return this.#state.page?.pairs?.find(pair => pair.id === this.#state.selectedId) ?? null;
+  }
+
+  /** Adopt the same failed activation, without starting a new lookup or invalidating its token. */
+  async adoptRelocation(result: FolderOpenResult, outside = false, mode: FolderOpenMode = this.#retry?.mode ?? "current"): Promise<void> {
+    const observation = result.relocation;
+    if (!observation || !this.#alive) return;
+    const owner = ++this.#relocationOwner;
+    this.#relocationPoll?.abort();
+    let revision = this.#state.page?.store_revision;
+    if (outside) {
+      this.#relocationFavorite = observation.favorite_id;
+      const reply = await query({ Favorite: { id: observation.favorite_id } });
+      if (!this.#alive || owner !== this.#relocationOwner || !("Hotlist" in reply)) return;
+      const favorite = reply.Hotlist.entries.find(entry => entry.id === observation.favorite_id);
+      const page = this.#state.page;
+      if (favorite && page) {
+        const row = page.rows.find(row => row.favorite_id === favorite.id) ?? { ...favorite, favorite_id: favorite.id, existing_tabs: [], recent: false, availability: { kind: "ready" as const } };
+        this.#change({ page: { ...page, rows: [row, ...page.rows.filter(other => other.id !== row.id)].slice(0, 50) }, selectedId: row.id, selectionMissing: false });
+      }
+      revision = reply.Hotlist.revision;
+    }
+    this.#openIntent = undefined;
+    this.#change({ progress: result, error: result.error?.reason ?? "Folder could not be opened", refusal: result.error ?? null,
+      relocation: { observation, mode, revision: revision ?? "", visible: observation.status === "offered", submitting: false,
+        canUpdate: observation.status === "offered" && revision !== undefined, canOpenOnce: observation.status === "offered" && revision !== undefined,
+        ...(observation.status === "offered" ? { expiresAt: observation.expires_at } : {}), message: relocationMessage(observation) } });
+    this.#armRelocationExpiry();
+  }
+  #armRelocationExpiry(): void {
+    clearTimeout(this.#relocationExpiry);
+    const prompt = this.#state.relocation, owner = this.#relocationOwner;
+    if (!prompt?.expiresAt || prompt.submitting || (!prompt.canUpdate && !prompt.canOpenOnce)) return;
+    const deadline = Date.parse(prompt.expiresAt);
+    if (!Number.isFinite(deadline)) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      this.#change({ relocation: { ...prompt, canUpdate: false, canOpenOnce: false, message: "This relocation offer expired. Open the favorite again." } });
+    } else this.#relocationExpiry = setTimeout(() => {
+      if (this.#alive && owner === this.#relocationOwner) this.#armRelocationExpiry();
+    }, Math.min(remaining, 2_147_483_647));
+  }
+  closeRelocation(): boolean {
+    const prompt = this.#state.relocation;
+    if (!prompt || prompt.submitting) return false;
+    clearTimeout(this.#relocationExpiry);
+    this.#change({ relocation: { ...prompt, visible: false, canUpdate: false, canOpenOnce: false,
+      message: !prompt.result && prompt.observation.status === "offered" ? "Favorite path unchanged. The original folder could not be opened." : prompt.message } });
+    return true;
+  }
+  relocationUndone(receipt: FavoriteMutationResult): void {
+    const prompt = this.#state.relocation;
+    if (!prompt?.mutation || prompt.mutation.revision !== receipt.revision || prompt.mutation.undo_token !== receipt.undo_token) return;
+    // Metadata Undo does not cancel navigation. Its old poll can finish, but
+    // cannot overwrite the newer persisted feedback.
+    this.#relocationOwner += 1;
+    this.#change({ relocation: { ...prompt, mutation: undefined, message: "Undone. The favorite's previous path was restored." } });
+  }
+  async confirmRelocation(choice: FavoriteRelocationChoice): Promise<void> {
+    const prompt = this.#state.relocation;
+    if (!prompt || prompt.submitting || prompt.observation.status !== "offered" || !(choice === "update_and_open" ? prompt.canUpdate : prompt.canOpenOnce)) return;
+    const args: HotlistRelocateArgs = { id: prompt.observation.favorite_id, token: prompt.observation.token, choice, expected_revision: prompt.revision };
+    clearTimeout(this.#relocationExpiry);
+    const owner = this.#relocationOwner;
+    const read = this.#read;
+    const publish = (relocation: RelocationPromptState) => {
+      if (this.#alive && owner === this.#relocationOwner) this.#change({ relocation });
+    };
+    this.#change({ relocation: { ...prompt, submitting: true } });
+    try {
+      const reply = await execute("hotlist.relocate", args);
+      if (!this.#alive || owner !== this.#relocationOwner) return;
+      if (!reply || !("FavoriteRelocation" in reply)) throw new Error("Expected a FavoriteRelocation result");
+      const result = reply.FavoriteRelocation;
+      const committed = result.status === "updated", opened = committed || result.status === "open_once";
+      const next: RelocationPromptState = { ...prompt, result, submitting: false, visible: !opened, canUpdate: false,
+        canOpenOnce: result.status === "revision_conflict" && result.open_once_available,
+        ...(result.status === "revision_conflict" ? { expiresAt: result.expires_at } : {}),
+        ...(committed ? { mutation: result.mutation } : {}), ...(opened ? { open: result.open } : {}), message: relocationConfirmationMessage(result) };
+      const abort = opened ? new AbortController() : undefined;
+      if (abort) this.#relocationPoll = abort;
+      publish(next);
+      if (owner === this.#relocationOwner) this.#armRelocationExpiry();
+      if (!opened && this.#refreshAfterRelocation) {
+        this.#refreshAfterRelocation = false;
+        void this.refresh();
+      }
+      if (!opened || !abort) return;
+      try {
+        const open = await waitForFolderOpen(result.open, abort.signal, open => publish({ ...next, open }));
+        if (!open.relocation && !open.error && ["opened", "unchanged", "switched"].includes(open.status) && open.tab != null) {
+          await this.#renewRelocationContext(open, prompt, owner, read, abort.signal);
+        }
+        const message = open.relocation
+          ? (committed ? "Saved. " : "Favorite unchanged. ") + (open.error?.reason ?? "Folder could not be opened") + " " + relocationMessage(open.relocation)
+          : committed ? "Saved. Folder opened." : "Opened once. Favorite unchanged.";
+        publish({ ...next, open, message });
+      } catch (error) {
+        if (!abort.signal.aborted) publish({ ...next, message: (committed ? "Saved. " : "Favorite unchanged. ") + (error instanceof Error ? error.message : String(error)) });
+      } finally {
+        if (this.#relocationPoll === abort) {
+          this.#relocationPoll = undefined;
+          if (this.#alive && owner === this.#relocationOwner) {
+            this.#refreshAfterRelocation = false;
+            void this.refresh();
+          }
+        }
+      }
+    } catch (error) {
+      // Transport failure is uncertain: never revive a possibly consumed token.
+      publish({ ...prompt, submitting: false, canUpdate: false, canOpenOnce: false, message: "Could not confirm relocation. " + (error instanceof Error ? error.message : String(error)) });
+      if (this.#refreshAfterRelocation) { this.#refreshAfterRelocation = false; void this.refresh(); }
+    }
+  }
+  async #renewRelocationContext(open: FolderOpenResult, prompt: RelocationPromptState, owner: number, read: number, signal: AbortSignal): Promise<void> {
+    if (prompt.observation.status !== "offered") return;
+    const original = this.context, mode = prompt.mode ?? "current", candidate = prompt.observation.candidate;
+    const current = () => this.#alive && owner === this.#relocationOwner && read === this.#read && !signal.aborted;
+    const same = (left: FolderOpenContext["source"], right: FolderOpenContext["source"]) => left.pane === right.pane && left.tab === right.tab && left.route_generation === right.route_generation;
+    const renewed = await coreCommands.capture(async () => {
+      if (!current()) return;
+      const keepsOrigin = ["new_tab", "other_new_tab", "switch_tab"].includes(mode);
+      let next: FolderOpenContext | undefined;
+      if (!keepsOrigin) {
+        const capture = await query({ FolderContext: { pane: original.source.pane } });
+        if (!current() || !("FolderContext" in capture)) return;
+        next = capture.FolderContext;
+      }
+      const result = await query("Workspace");
+      if (!current() || !("Workspace" in result)) return;
+      const pane = [result.Workspace.left, result.Workspace.right].find(pane => pane.active_tab === open.tab && pane.tabs.some(tab => tab.tab === open.tab && tab.path === candidate));
+      const otherMode = mode === "other" || mode === "other_new_tab";
+      if (!pane || (mode !== "switch_tab" && pane.side !== (otherMode ? original.other.pane : original.source.pane))) return;
+      // New-tab/switch actions did not navigate the captured origin tabs.
+      // Keep those exact captures, including their existing stale-route fences.
+      if (keepsOrigin) return original;
+      const expected = otherMode ? original.other : original.source;
+      if (open.tab !== expected.tab || !next) return;
+      const landed = otherMode ? next.other : next.source;
+      if (landed.tab !== open.tab || landed.pane !== expected.pane || !same(otherMode ? next.source : next.other, otherMode ? original.source : original.other)) return;
+      // Revalidate the core-issued route after the bounded workspace read.
+      await query({ FolderFavoriteDraft: { source: landed } });
+      return current() ? next : undefined;
+    });
+    if (!current() || !renewed) return;
+    this.capturedContext = renewed;
+    ++this.#read;
+    this.#change({ context: renewed });
   }
   #ids(page: FolderSearchWindow | null = this.#state.page): string[] {
     return [...(page?.rows.map(row => row.id) ?? []), ...(page?.pairs?.map(pair => pair.id) ?? [])];
@@ -137,10 +297,11 @@ export class FolderPickerController {
   }
 
   async search(text: string, source: FolderSearchSource, offset = 0, preserveSelection = false): Promise<void> {
-    if (this.#state.creationPrompt) return;
+    if (this.#state.creationPrompt || this.#state.relocation?.submitting) return;
     const read = ++this.#read;
     const previous = this.#state;
     const changed = previous.text !== text || previous.source !== source;
+    if (changed) this.#relocationFavorite = undefined;
     this.#retireDetails(changed || offset !== (previous.page?.offset ?? 0));
     if (changed) this.#retry = null;
     const revision = offset > 0 && previous.text === text && previous.source === source
@@ -150,7 +311,18 @@ export class FolderPickerController {
       const result = await query({ FolderSearch: { query: { text, source, offset, len: 50, alias_len: 20, generation: read, expected_revision: revision, context: this.context.source } } });
       if (!this.#alive || read !== this.#read) return;
       if (!("FolderSearch" in result)) throw new Error("expected a FolderSearch result");
-      const page = result.FolderSearch;
+      let page = result.FolderSearch;
+      if (this.#relocationFavorite && preserveSelection && !changed) {
+        // The original favorite can be outside this ranked page. Refresh that
+        // one cached record as well, retaining a bounded presentation row.
+        const reply = await query({ Favorite: { id: this.#relocationFavorite } });
+        if (!this.#alive || read !== this.#read) return;
+        const favorite = "Hotlist" in reply ? reply.Hotlist.entries.find(entry => entry.id === this.#relocationFavorite) : undefined;
+        if (favorite) {
+          const row = page.rows.find(row => row.favorite_id === favorite.id) ?? { ...favorite, favorite_id: favorite.id, existing_tabs: [], recent: false, availability: { kind: "ready" as const } };
+          page = { ...page, rows: [row, ...page.rows.filter(other => other.id !== row.id)].slice(0, 50) };
+        }
+      }
       const previousId = preserveSelection ? this.#state.selectedId ?? this.#retainedSelectionId : null;
       const ids = this.#ids(page);
       // A missing id stays unselected so Enter cannot open a different row.
@@ -164,6 +336,7 @@ export class FolderPickerController {
   }
 
   async refresh(selectedId?: string): Promise<void> {
+    if (this.#state.relocation?.submitting || this.#relocationPoll) { this.#refreshAfterRelocation = true; return; }
     // A durable mutation can explicitly hand selection to its returned owner.
     // Retain that id if an intervening pending page does not contain it yet.
     if (selectedId !== undefined) {
@@ -173,7 +346,7 @@ export class FolderPickerController {
     await this.search(this.#state.text, this.#state.source, 0, true);
   }
   select(id: string): void {
-    if (this.#state.creationPrompt || this.#state.loading || this.#state.opening || !this.#ids().includes(id)) return;
+    if (this.#state.creationPrompt || this.#state.relocation?.submitting || this.#state.loading || this.#state.opening || !this.#ids().includes(id)) return;
     this.#retainedSelectionId = null;
     this.#retry = null;
     this.#retireDetails();
@@ -252,6 +425,9 @@ export class FolderPickerController {
   }
   cancelOpening(): void { this.#opening?.abort(); this.#retireActivation(); }
   dispose(): void {
+    clearTimeout(this.#relocationExpiry);
+    this.#relocationOwner += 1;
+    this.#relocationPoll?.abort();
     const work = this.#creationWork;
     if (work) { work.retired = true; clearTimeout(work.timer); work.wake?.(); }
     this.cancelOpening(); this.#retireDetails(); this.#alive = false; this.#read += 1;
@@ -298,7 +474,7 @@ export class FolderPickerController {
   }
 
   async activate(mode?: FolderOpenMode, destination?: FolderResolveArgs, existingTab?: FolderExistingTab, alias?: ResolvedAliasPath): Promise<FolderOpenResult | null> {
-    if (this.#state.creationPrompt || this.#state.opening || this.#state.loading) return null;
+    if (this.#state.creationPrompt || this.#state.relocation?.visible || this.#state.relocation?.submitting || this.#state.opening || this.#state.loading) return null;
     const row = this.selected();
     if (!destination && !row) return null;
     const defaultMode = row?.switch_tab && !destination ? "switch_tab" : "current";
@@ -306,6 +482,9 @@ export class FolderPickerController {
     const switchTab = existingTab ?? (alias ? alias.existing_tabs?.[0] : row?.switch_tab ?? row?.existing_tabs[0]);
     if ((mode ?? defaultMode) === "switch_tab" && alias && !switchTab) return null;
     const abort = new AbortController();
+    this.#relocationOwner += 1; this.#relocationPoll?.abort();
+    clearTimeout(this.#relocationExpiry);
+    this.#change({ relocation: undefined });
     const expected = !destination || target.favorite_id === row?.favorite_id ? detailDestination(this.#state.details?.folder)?.target : undefined;
     for (const [key, detail] of Object.entries(this.#state.details ?? {})) if (detail?.resolving) this.#previews.get(key as "folder" | PairSide)?.retire();
     const text = this.#state.text;
@@ -325,6 +504,7 @@ export class FolderPickerController {
         expected,
       }, abort.signal, progress => this.#change({ progress }), true);
       if (!this.#alive || abort.signal.aborted) return null;
+      if (receipt.relocation) { await this.adoptRelocation(receipt); return null; }
       if (receipt.resolution) this.#change({ details: { ...this.#state.details, folder: { resolving: false, resolution: receipt.resolution,
         error: receipt.error ?? (receipt.resolution.outcome?.kind === "error" ? receipt.resolution.outcome.error : undefined) } } });
       else if (receipt.error && row?.dynamic) this.#change({ details: { ...this.#state.details, folder: { resolving: false, error: receipt.error } } });

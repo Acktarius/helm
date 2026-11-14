@@ -400,7 +400,10 @@ pub(crate) fn install_networking_fixture(
 pub(crate) fn observe_favorites(state: &ShellState) -> bool {
     let (before, prepared) = state.with_workspace(|workspace, _, _| {
         (
-            workspace.hotlist_window(0, 0, None).ok(),
+            (
+                workspace.hotlist_window(0, 0, None).ok(),
+                workspace.favorite_health_generation(),
+            ),
             workspace.prepare_favorites_refresh_if_changed(false),
         )
     });
@@ -414,7 +417,11 @@ pub(crate) fn observe_favorites(state: &ShellState) -> bool {
         },
         |workspace, _, _| {
             let _ = workspace.finish_favorite_write(outcome);
-            before != workspace.hotlist_window(0, 0, None).ok()
+            before
+                != (
+                    workspace.hotlist_window(0, 0, None).ok(),
+                    workspace.favorite_health_generation(),
+                )
         },
     )
 }

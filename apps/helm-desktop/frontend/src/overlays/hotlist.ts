@@ -16,9 +16,9 @@ import type {
 export function requiresHotlistPicker(id: string, args: unknown = null): boolean {
   return id === "hotlist.go" && isHotlistGoArgs(args) && (args === null || (args.id == null && args.name == null));
 }
-/** Binding metadata is authoritative; this only classifies an explicit favorite ID. */
+/** Binding metadata is authoritative; classify an explicit saved favorite activation. */
 export function targetedFavoriteArgs(id: string, args: unknown): HotlistGoArgs | undefined {
-  return id === "hotlist.go" && isHotlistGoArgs(args) && args?.id != null ? args : undefined;
+  return id === "hotlist.go" && isHotlistGoArgs(args) && (args?.id != null || args?.name != null) ? args : undefined;
 }
 
 export async function captureFolderContext(pane?: PaneSide): Promise<FolderOpenContext> {
@@ -69,6 +69,7 @@ export async function waitForFolderOpen(
         throw new DOMException("Folder opening cancelled", "AbortError");
       }
       onProgress?.(result);
+      if (result.relocation) return result;
       if (dynamicOutcomes && (result.status === "resolution_changed" || result.status === "missing_folder")) return result;
       if (result.error) throw new CoreError(result.error);
       if (["opened", "unchanged", "switched"].includes(result.status)) return result;
@@ -207,6 +208,7 @@ export class FolderQuickMenuController {
         result = await waitForFolderOpen(response.FolderOpen, abort.signal, progress => this.#change({ progress }));
       } else result = await openFolder({ intent: `quick-menu-${crypto.randomUUID()}`, context: this.context,
         destination: "project" in destination ? { ...destination, context: this.context } : destination, mode }, abort.signal, progress => this.#change({ progress }));
+      if (result.relocation) this.#change({ error: result.error?.reason ?? "Folder could not be opened", refusal: result.error ?? null });
       return this.#alive && !abort.signal.aborted ? result : null;
     } catch (error) {
       if (!(error instanceof DOMException && error.name === "AbortError"))

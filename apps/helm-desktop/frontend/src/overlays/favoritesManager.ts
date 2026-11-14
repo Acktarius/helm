@@ -187,13 +187,30 @@ export class FavoritesManagerController {
   }
   async invalidate(): Promise<void> {
     if (this.#state.busy) return;
+    const selection = this.#selection;
     await this.search(this.#filter);
+    if (!this.#alive || selection !== this.#selection || this.#state.busy) return;
+    const read = this.#read;
     const page = this.#state.page, metadata = this.#state.metadata;
     if (!page || !metadata) return;
     if (this.#state.dirty) {
+      const id = this.#state.original?.id;
+      if (id) {
+        const selected = page.entries.find(entry => entry.id === id);
+        const result = selected ? null : await query({ Favorite: { id } }).catch(error => {
+          if (this.#alive && selection === this.#selection && read === this.#read) this.#failure(error);
+          return null;
+        });
+        const current = selected ?? (result && "Hotlist" in result ? result.Hotlist.entries[0] : undefined);
+        if (!this.#alive || selection !== this.#selection || read !== this.#read || this.#state.original?.id !== id) return;
+        const original = this.#state.original;
+        if (current && JSON.stringify([current.kind ?? "folder", current.target, current.pair?.left.target, current.pair?.right.target]) === JSON.stringify([original.kind ?? "folder", original.target, original.pair?.left.target, original.pair?.right.target])) {
+          this.#change({ original: { ...this.#state.original, health: current.health, identity: current.identity, bindings: current.bindings } });
+        }
+      }
       this.#change({ metadata: { ...metadata, mutations_available: page.mutations_available, diagnostic: page.diagnostic },
         error: page.revision !== this.#revision ? "Favorites changed outside this editor. Your draft is retained; reload the store to compare before saving." : this.#state.error,
-        errorField: null });
+        errorField: page.revision !== this.#revision ? null : this.#state.errorField });
     } else await this.load(this.#state.original?.id);
   }
   /** Exchange the two stored sides, targets and presets together. */

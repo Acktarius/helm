@@ -8,7 +8,8 @@
  * core tells it on every feed whether to keep going.
  */
 import { query } from "../api";
-import { execute } from "../coreCommandGateway";
+import { execute, executeFavoriteActivation } from "../coreCommandGateway";
+import type { FavoriteRelocationHandoff } from "../overlays/favoriteRelocation";
 import type { ChordResolution, FolderOpenResult, HotlistGoArgs, QueryResult } from "../generated/api";
 import { requiresHotlistPicker, targetedFavoriteArgs, waitForFolderOpen } from "../overlays/hotlist";
 import { CoreError } from "../coreError";
@@ -97,6 +98,7 @@ export type FeedOutcome =
   | { kind: "needsRename"; id: string }
   /** hotlist.go without a name — open the hotlist picker, not NamePrompt. */
   | { kind: "needsHotlist"; args?: HotlistGoArgs }
+  | { kind: "needsRelocation"; handoff: FavoriteRelocationHandoff }
   /**
    * Core refused the command for want of confirmation
    * (`ApiErrorKind::ConfirmationRequired`) and submitted nothing. `target` is
@@ -527,7 +529,8 @@ export class ChordResolver {
       if (preview) {
         this.#onWillExecute?.(id, rows, false, undefined, paneFromArgs(isRecord(args) ? args : undefined));
       }
-      const response = await execute(id, args, bindingChord);
+      const captured = favoriteArgs ? await executeFavoriteActivation(favoriteArgs, bindingChord) : undefined;
+      const response = captured ? captured.response : await execute(id, args, bindingChord);
       // Dispatch owns the short queue turn; provider/connection polling stays
       // outside it so another key or modal can run while this intent is held.
       if (response && ("PairOpen" in response || "GroupOpen" in response || "UndoOpen" in response)) this.#onPlaceResult?.(response);
@@ -535,6 +538,10 @@ export class ChordResolver {
         ? await waitForFolderOpen(response.FolderOpen, undefined, progress => {
           if (favoriteArgs && folderOperation === this.#folderOperation) this.#onFolderOpenProgress?.(progress, favoriteArgs);
         }) : undefined;
+      if (folderOpen?.relocation && captured && favoriteArgs) {
+        if (folderOperation !== this.#folderOperation) return { kind: "ignored" };
+        return { kind: "needsRelocation", handoff: { result: folderOpen, context: captured.context, args: favoriteArgs } };
+      }
       const pane = favoriteArgs?.context
         ? (favoriteArgs.mode === "other" || favoriteArgs.mode === "other_new_tab" ? favoriteArgs.context.other.pane : favoriteArgs.context.source.pane)
         : paneFromArgs(isRecord(args) ? args : undefined);

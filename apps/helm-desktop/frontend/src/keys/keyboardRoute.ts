@@ -90,6 +90,7 @@ export interface KeyboardRouteDeps {
   /** `file.rename` — open the row's inline editor (captured identity). */
   onNeedsRename: (id: string) => void;
   onNeedsHotlist: (args?: HotlistGoArgs) => void;
+  onRelocation?: (handoff: import("../overlays/favoriteRelocation").FavoriteRelocationHandoff) => void;
   onFailed: (message: string, pane?: ExecutedPane, error?: CoreError, favoriteArgs?: HotlistGoArgs) => void;
   onUnbound: () => void;
 }
@@ -187,6 +188,9 @@ export async function routeKeyDown(
       deps.gate.noteExecution();
       if (outcome.folderOpen) deps.onExecuted(outcome.id, outcome.pane, outcome.rows, outcome.folderOpen);
       else deps.onExecuted(outcome.id, outcome.pane, outcome.rows);
+      break;
+    case "needsRelocation":
+      deps.onRelocation?.(outcome.handoff);
       break;
     case "needsName":
       deps.onNeedsName(outcome.id);

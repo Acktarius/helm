@@ -30,6 +30,9 @@ pub(crate) struct HealthWatch {
     pub capture: Option<Arc<CaptureRoute>>,
 }
 #[cfg(test)]
+#[path = "favorite_health_initial_publication_tests.rs"]
+mod initial_publication_tests;
+#[cfg(test)]
 #[path = "favorite_health_recorder_tests.rs"]
 pub(crate) mod tests;
 
@@ -126,6 +129,10 @@ impl FavoriteHealthFlushHandle {
                 let mut capture_diagnostic = None;
                 *published.lock().unwrap_or_else(|p| p.into_inner()) = Some(initial);
                 measured.published.store(sequence, Ordering::Release);
+                let callback = notify.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if let Some(callback) = callback {
+                    callback();
+                }
                 let mut watches = Vec::new();
                 let mut ready = VecDeque::new();
                 loop {
@@ -481,13 +488,15 @@ impl FavoriteHealthFlushHandle {
     pub fn published_generation(&self) -> u64 {
         self.counts.published.load(Ordering::Acquire)
     }
+    /// Install off the workspace lock. The worker holds this mutex only to
+    /// clone the callback, and invokes it after releasing every writer lock.
     pub fn set_notifier(
         &self,
         callback: FavoriteHealthNotifier,
     ) -> Result<(), FavoriteStateDiagnostic> {
         *self
             .notifier
-            .try_lock()
+            .lock()
             .map_err(|_| FavoriteStateDiagnostic::Busy)? = Some(callback);
         Ok(())
     }

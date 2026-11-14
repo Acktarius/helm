@@ -35,9 +35,10 @@
 
 ## 6. Desktop wiring and acceptance
 
-- [ ] 6.1 Render recorded health in picker rows and identity status in manager details from observations, with text and accessible descriptions. Verify with frontend unit tests that opening the picker issues no identity or health requests beyond 8b's paged query.
-- [ ] 6.2 Implement the nested relocation prompt: full candidate path, Update and open, Open once, Cancel, retained Edit path/Remove, Escape and focus return, Saved · Undo feedback, and an outcome message for each other result. For activations from bindings outside the picker, open the picker for the captured pane. Verify with frontend tests for each outcome.
-- [ ] 6.3 Extend native Playwright/WebKitGTK acceptance (Linux): rename a favorite's folder on disk, press Enter, choose Update and open, and assert the pane listing and persisted target. Then Escape-decline and trash cases. Capture Daylight/Night states for visual review. State that Windows/macOS desktop coverage relies on the CLI and platform tests.
+- [x] 6.1 Render recorded health in picker rows and identity status in manager details from observations, with text and accessible descriptions. Verify with frontend unit tests that opening the picker issues no identity or health requests beyond 8b's paged query.
+- [x] 6.2 Implement the nested relocation prompt: full candidate path, Update and open, Open once, Cancel, retained Edit path/Remove, Escape and focus return, Saved · Undo feedback, and an outcome message for each other result. For activations from bindings outside the picker, open the picker for the captured pane. Verify with frontend tests for each outcome.
+- [x] 6.3 Extend native Playwright/WebKitGTK acceptance (Linux): rename a favorite's folder on disk, press Enter, choose Update and open, and assert the pane listing and persisted target. Then Escape-decline and trash cases. Capture Daylight/Night states for visual review. State that Windows/macOS desktop coverage relies on the CLI and platform tests.
+  <!-- Executed 2026-11-14: both Linux native themes passed genuine RED/GREEN; twelve captures inspected. Windows desktop UI was not executed; Windows CLI/platform evidence is separate. Native macOS is explicitly waived, not passed. See design/workspace-refresh/evidence/favorite-durable-identity/native-desktop/README.md. -->
 
 ## 7. TUI consumer
 

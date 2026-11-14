@@ -32,7 +32,8 @@ fi
 # Xephyr then fails to start and the run exits below rather than sharing a
 # display. Serialise runs (or retry) if that ever shows up.
 display=94
-while [[ -e /tmp/.X11-unix/X$display || -e /tmp/.X$display-lock ]]; do
+while [[ -e /tmp/.X11-unix/X$display || -e /tmp/.X$display-lock ]] ||
+  grep -Eq "[[:space:]]@?/tmp/\.X11-unix/X${display}$" /proc/net/unix; do
   display=$((display + 1))
 done
 
@@ -44,14 +45,29 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# WSLg mounts the host socket directory read-only. Linux's abstract Unix
+# transport still supports the same private display without enabling TCP or
+# changing the host mount. Re-enable local after unix disables both aliases.
+transport=()
+if [[ ! -w /tmp/.X11-unix ]]; then
+  transport=(-nolisten unix -listen local)
+fi
+
 # Xephyr draws its window on the host display; nothing else touches it.
-setsid Xephyr ":$display" -screen 1600x1000 -ac -br -noreset -nolisten tcp &
-pids+=("$!")
+setsid Xephyr ":$display" -screen 1600x1000 -ac -br -noreset -nolisten tcp "${transport[@]}" &
+xephyr_pid=$!
+pids+=("$xephyr_pid")
+owns_display() {
+  local lock_pid
+  kill -0 "$xephyr_pid" 2>/dev/null || return 1
+  read -r lock_pid 2>/dev/null < "/tmp/.X$display-lock" || return 1
+  [[ "$lock_pid" == "$xephyr_pid" ]]
+}
 for _ in $(seq 50); do
-  [[ -e /tmp/.X11-unix/X$display ]] && break
+  owns_display && DISPLAY=":$display" xprop -root >/dev/null 2>&1 && owns_display && break
   sleep 0.2
 done
-[[ -e /tmp/.X11-unix/X$display ]] || { echo "Xephyr :$display did not start" >&2; exit 1; }
+owns_display && DISPLAY=":$display" xprop -root >/dev/null 2>&1 && owns_display || { echo "Owned Xephyr :$display did not start" >&2; exit 1; }
 
 DISPLAY=":$display" setsid dbus-run-session --config-file="$bus_conf" -- \
   metacity --replace --sm-disable &
