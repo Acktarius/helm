@@ -19,17 +19,17 @@ Approved by the user on September 6, 2026: “I like the proposal” and “it h
 | 8 | [workspace-network-recovery](../../openspec/changes/archive/2026-09-19-workspace-network-recovery/proposal.md) | Retained unavailable remote tabs, prompt local restore, SFTP retry observation and truthful job recovery — **archived 2026-09-19 (ADR-0115)** | 7 completed and synced |
 | 8a | [workspace-find-redesign](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/proposal.md) | Tabbed Find workspace, everyday depth control, reusable criteria, scoped/excluded/content search, bounded result refinement/preview and Close results — **archived 2026-09-30 (ADR-0117, ADR-0118)** | 8 completed and synced |
 | 8b | [workspace-favorites-navigation](../../openspec/changes/archive/2026-10-07-workspace-favorites-navigation/proposal.md) | Searchable Favorites & folders, visible GUI access, durable saved targets and explicit pane/tab navigation — **archived 2026-10-07 (ADR-0119, ADR-0120)** | 8a completed and synced (including network recovery) |
-| 9 | [workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md) | Modern terminal workspace, favorites picker, consistent task screens, Settings/Help and terminal visual/product acceptance — **planned; artifacts complete** | 8b completed and synced |
+| 9 | [workspace-tui-redesign](../../openspec/changes/archive/2026-10-11-workspace-tui-redesign/proposal.md) | Modern terminal workspace, favorites picker, consistent task screens, Settings/Help and terminal visual/product acceptance — **archived 2026-10-11 (ADR-0121)** | 8b completed and synced |
 
-Changes 0–8 are archived. Change 6 finished on September 13, 2026 (ADR-0112).
+Changes 0–9 are archived. Change 6 finished on September 13, 2026 (ADR-0112).
 Change 7 archived 2026-09-14 (ADR-0113, ADR-0114). Change 8 archived 2026-09-19
 (ADR-0115) with native evidence recorded the same day. Find (8a) archived 2026-09-30 (ADR-0117, ADR-0118) after review fixes and
 user acceptance of the captured appearance and documented limits.
 Predecessor contracts are synced. Route-safety regressions are in the archived
 change.
-Changes 6–9 (including 8a and 8b) have complete proposals, designs,
-capability deltas and implementation tasks; implementation follows the table
-order. The Settings/help pair follows shell directly and does not require the
+Changes 6–9 (including 8a and 8b) completed their proposals, designs,
+capability deltas, implementation tasks and acceptance in the table order.
+The Settings/help pair follows shell directly and does not require the
 operations/network chain; existing 5–8 dependencies remain unchanged. OpenSpec
 artifact readiness does not waive these dependencies. Keep implementation
 sequential because these changes share routes, API contracts, CSS and
@@ -182,21 +182,23 @@ results pane to its folder.
 
 The user requested a modern terminal frontend with the same level of quality
 as the desktop, placed at the end of this redesign. Order 9,
-[workspace-tui-redesign](../../openspec/changes/workspace-tui-redesign/proposal.md),
+[workspace-tui-redesign](../../openspec/changes/archive/2026-10-11-workspace-tui-redesign/proposal.md),
 follows completed and synced Favorites (8b), transitively desktop Find (8a) and network recovery. [TUI.md](TUI.md) defines the
 terminal design; [tui-preview.html](tui-preview.html) provides eight switchable
 screen studies, four color treatments and wide/compact workspace variants.
 
-The [implementation tasks](../../openspec/changes/workspace-tui-redesign/tasks.md)
+The [implementation tasks](../../openspec/changes/archive/2026-10-11-workspace-tui-redesign/tasks.md)
 cover terminal layout/themes, panes, dialogs, operations, find/view,
 network/connections, Settings/Help, then real-terminal and visual acceptance.
 The proposal inherits desktop colors and interaction quality, translating
 them into terminal cells and portable keyboard controls. It consumes the
 final contracts from orders 5–8b, including folder navigation; it does not reopen completed desktop work.
 
-Artifacts are complete and all implementation tasks remain unchecked. The
-preview contains synthetic design data and is proposed, not approved runtime
-evidence. Planning e2e is `notApplicable` because no product behavior changed.
+Implementation and acceptance completed, and the change was archived on
+October 11, 2026 (ADR-0121). The preview remains synthetic design data;
+[the executed terminal acceptance record](evidence/workspace-tui-redesign/e2e-record-8.3.json)
+documents runtime coverage and its limits. Planning e2e was `notApplicable`
+because that earlier artifact phase changed no product behavior.
 
 ## Operations extension — September 8, 2026
 

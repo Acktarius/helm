@@ -844,6 +844,59 @@ fn shipped_example_passes_the_real_loader() {
 }
 
 #[test]
+fn shipped_examples_load_together_with_observable_health() {
+    let dir = tempfile::tempdir().expect("example directory");
+    let favorites = FavoriteStore::at(dir.path().join("hotlist.toml"));
+    let state = FavoriteStateStore::for_favorites(&favorites);
+    let settings = helm_core::SettingsStore::at(dir.path().join("settings.toml"));
+    let favorites_body = include_str!("../hotlist.toml.example");
+    std::fs::write(favorites.path(), favorites_body).expect("metadata example");
+    std::fs::write(state.path(), include_str!("../hotlist-state.toml.example"))
+        .expect("state example");
+    std::fs::write(settings.path(), include_str!("../settings.toml.example"))
+        .expect("settings example");
+
+    let snapshot = favorites.load().expect("real metadata loader");
+    let observations = state.load().expect("real state loader");
+    let preferences = settings.load().expect("real settings loader");
+    assert!(preferences.favorites.record_health);
+    assert!(observations.health_enabled);
+    assert!(
+        !observations.favorite.is_empty(),
+        "example shows an observation"
+    );
+    for record in &observations.favorite {
+        assert!(
+            snapshot.get_id(&record.id).is_some(),
+            "state example ID {} must name a shipped favorite",
+            record.id
+        );
+        let health = record
+            .health
+            .as_ref()
+            .expect("example shows recorded health");
+        assert!(health.last_success.is_some());
+        assert_eq!(
+            health.last_outcome,
+            helm_core::favorite_state_store::FavoriteRecordedOutcome::Success
+        );
+        assert!(
+            record.identity.is_none(),
+            "machine identities are never copied"
+        );
+    }
+    assert_eq!(state.path(), dir.path().join("hotlist-state.toml"));
+    assert_eq!(
+        std::fs::read_to_string(favorites.path()).expect("unchanged metadata"),
+        favorites_body
+    );
+    assert_eq!(
+        favorites.load().expect("reload metadata").revision(),
+        snapshot.revision()
+    );
+}
+
+#[test]
 fn state_validation_never_migrates_or_locks_the_legacy_favorites_store() {
     let dir = tempfile::tempdir().unwrap();
     let favorites = FavoriteStore::at(dir.path().join("fav.toml"));

@@ -1,10 +1,13 @@
 # Machine-local observations only. Never export or share with favorites.
+# See docs/favorite-state.md and hotlist-state.schema.json for the v1 contract.
+# This health-only illustration refers to Projects in hotlist.toml.example.
+# Real identity/digest values are captured locally; never copy them from a sample.
 version = 1
 health_epoch = 0
 health_enabled = true
 
 [[favorite]]
-id = "example"
+id = "favorite-projects"
 
 [favorite.health]
 last_success = "2026-11-13"

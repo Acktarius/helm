@@ -46,8 +46,8 @@
 
 ## 8. Docs, examples and help
 
-- [ ] 8.1 Ship `hotlist-state.toml.example` and a schema description beside `hotlist.toml.example`, plus a settings example with `favorites.record_health`. Verify with a test that loads both examples.
-- [ ] 8.2 Update `docs/user-guide.md` (health meaning; "Moved to…" flow; per-platform support matrix and limits, including Linux limited search, removable drive letters, FAT/exFAT, network and musl; privacy; excluding the sidecar from sync), `docs/running-helm.md` (CLI relocation loop) and `docs/tc-migration.md` if hotlist behavior notes change. Also update command discovery and Keyboard Help wording for `hotlist.relocate`. Verify with a docs link check and a command-catalog discovery test.
+- [x] 8.1 Ship `hotlist-state.toml.example` and a schema description beside `hotlist.toml.example`, plus a settings example with `favorites.record_health`. Verify with a test that loads both examples.
+- [x] 8.2 Update `docs/user-guide.md` (health meaning; "Moved to…" flow; per-platform support matrix and limits, including Linux limited search, removable drive letters, FAT/exFAT, network and musl; privacy; excluding the sidecar from sync), `docs/running-helm.md` (CLI relocation loop) and `docs/tc-migration.md` if hotlist behavior notes change. Also update command discovery and Keyboard Help wording for `hotlist.relocate`. Verify with a docs link check and a command-catalog discovery test.
 
 ## 9. Verify, measure and finish
 

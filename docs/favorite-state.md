@@ -9,6 +9,12 @@ Do not export, import or share the sidecar with favorites.
 
 See [the checked example](../crates/helm-core/hotlist-state.toml.example) and
 [the v1 value-model schema](../crates/helm-core/hotlist-state.schema.json).
+The health-only example uses the Projects ID from
+[the favorites example](../crates/helm-core/hotlist.toml.example).
+[The settings example](../crates/helm-core/settings.toml.example) enables
+`favorites.record_health`. All three are checked together through their real
+loaders. The sample date is illustrative; identities and target digests must
+be captured on the local machine rather than copied from an example.
 The Rust loader additionally checks calendar validity, unique IDs, numeric
 order overflow, paired events, identity guards and the derived latest outcome.
 Documents are limited to 10,000 records and 4,194,304 encoded/read bytes.
@@ -169,11 +175,20 @@ The prepared desktop/TUI path loads, validates, saves and waits outside Workspac
 legacy theme/exclusion writes share the settings write gate, which is never
 held through a state wait. Settings work performs no physical identity capture.
 
-Frontend observations remain task 4.3; missing-favorite relocation is task 4.1.
-Settings transitions must use the same locked recovery/strict-read semantics,
-advance/publish the health epoch, respect the session latch, and report a
-failed clear rather than treating recovered empty state as durable clearing.
-Picker, search, paging and literal pick-only paths must read cached state
-and must not trigger sidecar or identity I/O. Production save/listing capture
-is covered by core runtime tests and a real `helm-cli workspace` binary loop;
-relocation offers and frontend identity observations are not supplied here.
+Cached Hotlist, Favorite, search and quick-menu observations expose optional
+health and a closed identity status: `recorded`, `not_yet_recorded`,
+`unsupported` with a typed reason, or `not_applicable` for an ineligible target
+such as a remote connection. They never expose raw identity keys or trigger sidecar,
+provider or identity I/O. Explicit missing-local-favorite activation alone starts
+bounded resolution; `hotlist.relocate` performs fresh verification before Update
+or Open once. Update uses the normal revision-checked edit and Undo. Open once
+does not record favorite health or identity. See the
+[user flow and support limits](user-guide.md#favorite-health-and-moved-folders)
+and [same-process CLI loop](running-helm.md#favorite-relocation-cli-loop).
+
+The [executed CLI loops](../design/workspace-refresh/evidence/favorite-durable-identity/cli-product-loops/README.md)
+cover Windows NTFS and Linux ext4 with fresh-process persistence checks. Desktop
+and terminal consume the same core observations and confirmation command. Native
+macOS was skipped by explicit user waiver; portable policy and Apple-target
+compilation are separate evidence. Final change-wide verification remains a
+separate release step.

@@ -1,0 +1,31 @@
+[
+  {
+    "id": "file.copy",
+    "title": "Copy to Other Pane",
+    "description": null,
+    "category": "File",
+    "bindings": [
+      "F5"
+    ],
+    "binding_details": [
+      {
+        "chord": "F5",
+        "args": null,
+        "target": null
+      }
+    ],
+    "args_schema": {},
+    "binding_args_schema": null
+  },
+  {
+    "id": "hotlist.relocate",
+    "title": "Relocate Moved Favorite Folder",
+    "description": "Confirm a moved or renamed folder in Favorites: update its saved location with Undo, or open the verified folder once.",
+    "category": "Hotlist",
+    "bindings": [],
+    "binding_details": [],
+    "args_schema": {},
+    "binding_args_schema": null,
+    "unavailable_reason": "No unexpired relocation offer is available"
+  }
+]

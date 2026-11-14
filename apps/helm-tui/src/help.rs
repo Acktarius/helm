@@ -15,6 +15,10 @@ use std::collections::HashMap;
 #[path = "help_dynamic_tests.rs"]
 mod dynamic_help_tests;
 
+#[cfg(test)]
+#[path = "help_relocation_tests.rs"]
+mod relocation_help_tests;
+
 const VIEWS: [HelpView; 12] = [
     HelpView::All,
     HelpView::Category(Category::File),

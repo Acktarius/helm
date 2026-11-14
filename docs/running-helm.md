@@ -3169,6 +3169,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `hotlist.edit` / `.remove` / `.reorder` / `.group_save` / `.group_remove` / `.group_reorder` / `.undo` | — | Typed `mutation` plus required `expected_revision`. Metadata only; stale revisions and alias/slot conflicts refuse without changing disk folders |
 | `hotlist.open_group` / `hotlist.undo_open` | — / — | Open a favorites group as at most 16 tabs in the invoking pane (`{"group_id","context"?,"accept_truncation"?}`) / close what the last pair or group activation opened. No default chord (Ctrl+Z stays file Undo); see *Favorite places* in §3 |
 | `hotlist.refresh` / `.manage_open` | — | Explicit store reload / desktop manager entrance; normal cached queries perform no store reads |
+| `hotlist.relocate` | — | Confirm a moved or renamed folder in Favorites with `{"id","token","choice","expected_revision"}`; `choice` is `update_and_open` or `open_once`. Only available with an unexpired offer in this workspace; no default binding |
 | `hotlist.project_reload` | — | Reload project places for both panes, bypassing the session cache; no arguments |
 | `hotlist.project_show_file` | — | Captured-pane `context`; navigate to the project's `.helm` and focus `places.toml`, including an invalid file |
 | `hotlist.project_add_favorite` | — | Captured-pane `context` plus opaque project `id`; save an independent personal favorite or reveal the existing same-target favorite unchanged |
@@ -3393,6 +3394,62 @@ workers maximum), and exposes incomplete coverage. `folders.cancel` addresses
 that exact intent. Cancelled workers retain their permit until their I/O exits.
 `Favorite` reads one saved ID even beyond the current manager page; raw Hotlist
 filtering preserves separate legacy same-target aliases that FolderSearch merges.
+
+### Favorite relocation CLI loop
+
+Use one interactive `helm-cli workspace --root <origin>` process for both the
+missing-favorite activation and its confirmation. Add explicit `--hotlist-store`,
+`--settings-store` and `--session-store` paths for an isolated experiment. Saving
+or successfully opening a literal local favorite captures identity on a supported
+volume; allow the background state write to complete before renaming its folder
+externally. Keep the workspace open. Then send these directives, substituting
+values from its actual responses rather than replaying tokens from a transcript:
+
+```text
+query hotlist
+exec hotlist.go {"id":"<saved favorite ID>","intent":"rename-check","mode":"new_tab"}
+```
+
+The `folder-open:` response can be `status:"failed"` while carrying
+`relocation.status:"offered"`, the candidate, token and expiry. This is an offer,
+not navigation. Normal `exec hotlist.go` settles its initial Pending result
+before printing. With `exec-nowait`, poll `FolderOpen` using that activation's
+intent until the offer arrives. Query Hotlist again for its current `revision`, then confirm in
+that same process with the returned token and ID:
+
+```text
+query hotlist
+exec hotlist.relocate {"id":"<same ID>","token":"<returned token>","choice":"update_and_open","expected_revision":"<current revision>"}
+```
+
+`favorite-relocation: status:"updated"` carries a committed `mutation` (new
+revision and ordinary Undo token) separately from its nested `open`. If that open
+is pending, poll its returned intent until terminal, then inspect its actual tab:
+
+```text
+query-api {"FolderOpen":{"intent":"<nested open intent>"}}
+query-api {"ListWindow":{"tab":<returned tab>,"offset":0,"len":50}}
+query hotlist
+exec hotlist.undo {"expected_revision":"<mutation revision>","mutation":{"kind":"undo","token":"<mutation Undo token>"}}
+```
+
+Wait for a complete listing and check its rows; Saved alone does not prove that
+opening succeeded. Undo restores the saved target without moving the real folder.
+For **Open once**, obtain a fresh offer and use `"choice":"open_once"`; metadata
+bytes/revision and favorite health/identity stay unchanged by that confirmation.
+Offer and Undo tokens belong to this process and must be echoed unchanged; they
+are not reusable shell arguments for a new workspace. A fresh workspace can
+independently query the persisted target and cached observation after a write.
+
+The [executed Windows/Linux CLI transcripts](../design/workspace-refresh/evidence/favorite-durable-identity/cli-product-loops/README.md)
+prove candidate listing contents, captured new-tab/other-pane modes, persisted
+target, Undo and fresh-process state. Their tokens and temporary paths are
+redacted, so they are evidence rather than scripts to paste. Negative outcomes
+include Trash, not found (possibly limited coverage), ambiguous, unavailable or
+different volume, timed out and busy. None authorizes automatic repair. See the
+[user flow and platform limits](user-guide.md#favorite-health-and-moved-folders)
+and [sidecar contract](favorite-state.md). Hotlist health/identity observations
+are cached past results; querying them does not probe current availability.
 
 ### What works
 

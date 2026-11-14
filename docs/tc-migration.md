@@ -121,6 +121,13 @@ both panes as pair**. A pair also carries optional per-side view presets (sort,
 filter, hidden files, newest-file cursor), which TC's hotlist has no equivalent
 for. See [Favorite places](user-guide.md#favorite-places-pairs-group-tabs-and-view-presets).
 
+Helm can also remember machine-local health and folder identity. An explicit
+open of a missing supported local favorite can offer **Moved to…** with
+**Update and open**, **Open once** and Cancel; it never repairs a saved path
+automatically. Update has ordinary favorite Undo. The separate state sidecar
+must stay out of hotlist sharing/sync. See
+[health, relocation and platform limits](user-guide.md#favorite-health-and-moved-folders).
+
 Favorite shortcuts persist in `keymap.toml`, separately from favorite edits.
 Removing the favorite leaves its chord bound with a missing-target failure;
 Undo reconnects the same ID. **Remove shortcut** resets that chord, restoring

@@ -529,6 +529,85 @@ deletes the suggestions store, not this separate trace. See the
 [CLI reference](running-helm.md#durable-folder-suggestions) and
 [measurement evidence](../design/workspace-refresh/evidence/folder-suggestions/README.md).
 
+### Favorite health and moved folders
+
+Favorites show **recorded observations**, not a live availability check. A last
+success means Helm successfully listed that favorite on that local calendar day;
+a last failure keeps its day and cause. Both can remain visible. The latest
+outcome decides whether a prior failure still needs attention, including when
+failure and recovery happen on the same day. No history means **not yet
+recorded**, not broken. Opening, searching or filtering the picker, quick menu
+or manager never probes the disk or network for these observations.
+
+Only saved-favorite activations record health. Cancelled or superseded opens,
+pick-only resolution, same-folder no-ops and **Open once** record nothing.
+Successful opens normally record at most once per favorite per local day;
+a success after a failure can update it again. Recording runs in the background,
+so a just-completed open may appear before its observation does.
+
+`favorites.record_health` defaults to `true`. Use
+`helm-cli settings set favorites.record_health false` to clear recorded health
+and stop collecting it. Turning it back on starts with empty health. Folder
+identity is independent: disabling health keeps identity and eligible future
+identity captures. A failure to clear state is reported; the disabled setting
+still prevents health recording after restart.
+
+For a supported literal local folder, saving or successfully opening the favorite
+records a machine-local identity. The saved **path remains authoritative**.
+Identity is only a hint after you explicitly open that favorite and its path is
+missing; Helm never silently changes the path. Templates, pairs, Project places,
+remote connections and virtual/archive folders do not acquire this local identity.
+
+If Helm finds the same folder at a new path, the picker offers **Moved to… —
+update favorite?**. Nothing has changed yet. Review the candidate, then choose:
+
+- **Update and open** saves the new target with the usual revision check and
+  **Undo**, then opens it in the pane/tab mode you originally chose. Saved and
+  opened are separate outcomes: a later listing can still fail or be superseded.
+  Undo restores the saved target; it does not move the folder on disk.
+- **Open once** rechecks and opens the candidate in that same mode, without
+  saving its path or recording favorite health or identity.
+- **Cancel** or **Escape** leaves the favorite and panes unchanged and keeps
+  the picker query available for ordinary repair.
+
+Both choices freshly verify identity. An offer expires after five minutes, a
+new activation, a changed/removed target or failed candidate verification. If
+only other metadata changed, Update reports a revision conflict; verified Open
+once remains available until expiry. Trash, ambiguous matches, missing volumes
+and timed-out or incomplete searches do not offer an unverified destination.
+Without a usable identity, the normal missing-folder behavior remains.
+
+Find **Relocate Moved Favorite Folder** (`hotlist.relocate`) in Commands or
+Keyboard Help using *favorite*, *favorites*, *moved*, *renamed* or *relocate*.
+It has no default shortcut. It becomes available only while this workspace
+holds an unexpired offer; invoking it alone does not start a search.
+
+| Platform / route | Identity support and limits |
+| --- | --- |
+| Windows local NTFS/ReFS | Requires file-ID lookup support and ordinary read access. Native NTFS rename/move, confirmation, Undo and Recycle Bin refusal were exercised. ReFS and removable/mounted-volume hardware were not exercised. |
+| GNU/Linux local filesystem | Requires usable filesystem ID, inode and birth time, plus mount-ID support for lookup. Native ext4 rename/confirmation and CLI/terminal loops were exercised. Nearby search ascends at most three missing levels, searches at most three levels deep and examines at most 10,000 entries under a 500 ms result deadline. **Not found (limited coverage)** can mean the folder moved farther away; it does not prove deletion. |
+| macOS local filesystem | Requires persistent object IDs, volume UUID and a reliable birth-time guard. The adapter and Apple-target compilation have checks; native APFS/macOS execution was explicitly skipped by user waiver, so runtime support remains unverified. |
+| FAT/exFAT, network and remote/virtual routes | No supported relocation identity. Linux also refuses known network/cluster filesystems, FUSE and overlay. Saved connections may still record health through their ordinary activation. |
+| Linux musl | Identity capture refuses with `no_reuse_guard`; GNU/Linux support must not be inferred for musl. |
+
+Lookup stays on the volume reachable through the original path; it never scans
+other drives. A changed removable-drive letter or missing mount may report
+unavailable or volume mismatch: restore the original mount or repair the saved
+path manually. Windows/macOS lookup has a two-second budget; a blocked OS call
+cannot be interrupted, and late results are discarded. These limits do not make
+ordinary navigation depend on successful identity recording.
+
+Observations live beside the resolved favorites file in `<stem>-state.toml`
+(normally `hotlist-state.toml`), separate from favorites metadata and its revision.
+Keep this sidecar and its `.corrupt`, `.lock` and temporary siblings out of sync,
+export, import and sharing. It contains local-day outcomes and private machine
+identity keys, not a visit log or file contents. No raw identity keys appear in
+picker/API observations. A missing sidecar starts empty; corruption is preserved
+with a diagnostic, and a newer unsupported version is left untouched. Favorites
+and navigation remain usable. See the [state format and recovery contract](favorite-state.md),
+[CLI loop](running-helm.md#favorite-relocation-cli-loop) and
+[executed platform evidence](../design/workspace-refresh/evidence/favorite-durable-identity/cli-product-loops/README.md).
+
 ### Favorite places: pairs, group tabs and view presets
 
 A favorite can be more than one folder. Search for *pair*, *both panes*, *tabs*,

@@ -1,4 +1,6 @@
 # Helm Favorites. See docs/favorites-store.md for bounds, backups and downgrade.
+# Machine-local health/identity belongs in hotlist-state.toml, never this file.
+# See hotlist-state.toml.example, hotlist-state.schema.json and docs/favorite-state.md.
 #
 # This file presents three separate examples; one TOML file holds one document:
 #   1. The live document below is a valid schema v2 file: folder favorites only.
