@@ -49,12 +49,12 @@
     },
     {
       "capability": "desktop-overlays and helm-cli-ls consumers",
-      "library": "apps/helm-desktop/frontend/src/overlays; apps/helm-cli hotlist actions",
-      "runtimeOwner": "favorites manager Import/Export actions; helm-cli hotlist import/export and workspace directives",
+      "library": "apps/helm-desktop/frontend/src/overlays/FavoritesInterchangeOverlay.tsx; favoritesInterchange.ts; favoritesManager.ts; apps/helm-cli/src/hotlist.rs",
+      "runtimeOwner": "FavoritesManagerOverlay -> FavoritesManagerController.interchange -> FavoritesInterchangeController -> shared gateway commands/queries; helm-cli hotlist import/export and workspace directives; TUI App::refresh_manager/reopened picker reads shared external store changes",
       "writes": "explicit preview selections, atomic imported favorites, Undo and chosen export files",
       "reads": "bounded typed preview pages, source path choices and export destination",
       "uiConsumer": "desktop favorites manager; TUI refresh and CLI help",
-      "evidence": "design/workspace-refresh/evidence/favorites-import-export/native-acceptance/drive-interchange-acceptance.cjs (planned); apps/helm-cli/tests/favorites_interchange.rs"
+      "evidence": "frontend source/preview/export controller and DOM tests; apps/helm-cli/tests/favorites_interchange.rs and favorites_interchange_dispatch.rs; design/workspace-refresh/evidence/favorites-import-export/native-acceptance/INDEX.md; native-visual-review.md; design/workspace-refresh/evidence/favorites-import-export/tui-native/README.md"
     }
   ]
 }

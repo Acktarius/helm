@@ -8,6 +8,7 @@ import type {
 } from "../generated/api";
 import { DynamicTargetPreview, type DynamicDetail } from "./dynamicTarget";
 import { captureFolderContext } from "./hotlist";
+import { FavoritesInterchangeController, type FavoritesInterchangeState } from "./favoritesInterchange";
 
 /** A target's arrival preset as form fields. An empty string is "Keep". */
 export interface ViewDraft {
@@ -130,6 +131,15 @@ export class FavoritesManagerController {
   #context?: Promise<FolderOpenContext>;
   constructor(private readonly publish: (state: FavoritesManagerState) => void, private readonly close: () => void, readonly context?: FolderOpenContext) {}
   snapshot(): FavoritesManagerState { return this.#state; }
+  interchange(mode: "import" | "export", publish: (state: FavoritesInterchangeState) => void): FavoritesInterchangeController {
+    return new FavoritesInterchangeController(mode, publish, this.context, async result => {
+      if (!this.#alive) return;
+      this.#revision = result.revision;
+      this.#change({ feedback: { revision: result.revision, changed: result.favorite_ids.length > 0, undo_token: result.undo_token }, feedbackNotice: `Imported ${result.favorite_ids.length} favorites.`, error: null, errorField: null });
+      await this.search(this.#filter);
+      if (this.#alive && !this.#state.dirty) await this.load();
+    }, async () => { await this.undo(); return this.#state.feedback === null && !this.#state.error; });
+  }
   async refreshShortcutBindings(): Promise<void> {
     const id = this.#state.original?.id;
     if (!id) return;

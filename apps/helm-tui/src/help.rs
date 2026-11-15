@@ -551,6 +551,16 @@ fn paint_details(
     if let Some(note) = terminal_unsupported(&command.id) {
         lines.push(note.to_string());
     }
+    if command.id == "hotlist.manage_open" || command.id.starts_with("hotlist.import.") {
+        lines.extend([
+            "Import favorites with helm-cli in another terminal:".into(),
+            "helm-cli hotlist import --from tc wincmd.ini --dry-run".into(),
+            "Use --store with the same path as HELM_HOTLIST_FILE; remove --dry-run to apply.".into(),
+            "In Manage Favorites, Ctrl+R reloads externally imported records.".into(),
+            "Explorer Quick Access requires Windows; Finder sidebar import is unsupported.".into(),
+            "One-shot CLI imports have no cross-process Undo. Import Undo is available only in the same workspace session.".into(),
+        ]);
+    }
     let lines: Vec<_> = lines
         .iter()
         .flat_map(|line| presentation::wrap(line, usize::from(area.width)))

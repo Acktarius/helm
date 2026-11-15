@@ -67,16 +67,16 @@
 
 ## 5. Desktop wizard and TUI consumer
 
-- [ ] 5.1 Build the Import… wizard in 8b's favorites manager:
+- [x] 5.1 Build the Import… wizard in 8b's favorites manager:
   - source choice, with Explorer shown only on Windows;
   - path field with bounded completion and "Use selected file";
   - suggested default locations checked only after the user opens a source;
   - encoding and variable prompts only when needed.
 
   Verify: frontend tests cover the step logic, and no file is read before confirmation.
-- [ ] 5.2 Render the paged preview grouped by status, with counts, notes and checkboxes only on selectable candidates. Apply with Undo feedback, recompute on conflict while keeping selections, and keep inputs on error. Verify: frontend tests plus native acceptance: import a TC fixture with one candidate deselected, assert the store records, then Undo.
-- [ ] 5.3 Build Export…: format choice, destination path, overwrite confirmation, dropped-field summary. Verify: native acceptance asserts the file content and the refusal to write over the store path.
-- [ ] 5.4 Update TUI exhaustive matches for the new API variants, show imported records after 8b's external-change refresh, and point help text to `helm-cli hotlist import`. Verify: `cargo test -p helm-tui` passes, and a PTY check shows the records imported by the CLI.
+- [x] 5.2 Render the paged preview grouped by status, with counts, notes and checkboxes only on selectable candidates. Apply with Undo feedback, recompute on conflict while keeping selections, and keep inputs on error. Verify: frontend tests plus native acceptance: import a TC fixture with one candidate deselected, assert the store records, then Undo.
+- [x] 5.3 Build Export…: format choice, destination path, overwrite confirmation, dropped-field summary. Verify: native acceptance asserts the file content and the refusal to write over the store path.
+- [x] 5.4 Update TUI exhaustive matches for the new API variants, show imported records after 8b's external-change refresh, and point help text to `helm-cli hotlist import`. Verify: `cargo test -p helm-tui` passes, and a PTY check shows the records imported by the CLI.
 
 ## 6. Docs, examples and finish
 
