@@ -25,6 +25,14 @@ pub fn export_favorites(
     connections: &ConnectionStore,
     args: &FavoritesExportArgs,
 ) -> Result<FavoritesExported, Error> {
+    export_with_connections(store, Some(connections), args)
+}
+
+pub(crate) fn export_with_connections(
+    store: &FavoriteStore,
+    connections: Option<&ConnectionStore>,
+    args: &FavoritesExportArgs,
+) -> Result<FavoritesExported, Error> {
     if args.path.is_empty()
         || args.path.len() > 32768
         || credentials(&args.path)
@@ -35,13 +43,19 @@ pub fn export_favorites(
         });
     }
     let destination = normalize(Path::new(&args.path))?;
-    let protected = [store.path(), connections.path()];
+    let protected: Vec<_> = std::iter::once(store.path())
+        .chain(connections.map(ConnectionStore::path))
+        .collect();
     check_destination(&destination, &protected)?;
     if !args.overwrite && fs::symlink_metadata(&destination).is_ok() {
         return Err(Error::DestinationExists);
     }
     let snapshot = store.load_import_snapshot()?;
-    let (connections, _) = connections.load_import_snapshot()?;
+    let connections = connections
+        .map(ConnectionStore::load_import_snapshot)
+        .transpose()?
+        .map(|(rows, _)| rows)
+        .unwrap_or_default();
     let index = connections.iter().map(|c| (c.id.as_str(), c)).collect();
     let (bytes, result) = encode(&snapshot, &index, args.format)?;
     write_destination(&destination, &protected, &bytes, args.overwrite)?;

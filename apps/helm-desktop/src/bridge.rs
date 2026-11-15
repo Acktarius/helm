@@ -231,6 +231,21 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
     {
         if id.starts_with("hotlist.") {
             helm_core::normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?;
+            let interchange =
+                state.with_workspace_mut(command.clone(), |workspace, registry, _| {
+                    workspace
+                        .prepare_favorites_interchange_command(registry, id, args)
+                        .map_err(ApiError::from)
+                })?;
+            if let Some(write) = interchange {
+                let outcome = write.perform();
+                return state.with_workspace_mut(command, |workspace, _, _| {
+                    workspace
+                        .finish_favorites_interchange_write(outcome)
+                        .map(Some)
+                        .map_err(ApiError::from)
+                });
+            }
             let missing = state.with_workspace_mut(command.clone(), |workspace, registry, _| {
                 workspace
                     .prepare_missing_folder_command(registry, id, args)
@@ -1108,3 +1123,7 @@ mod dynamic_pick_tests;
 #[cfg(test)]
 #[path = "dynamic_missing_tests.rs"]
 mod dynamic_missing_tests;
+
+#[cfg(test)]
+#[path = "favorites_interchange_tests.rs"]
+mod favorites_interchange_tests;

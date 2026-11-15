@@ -9326,7 +9326,7 @@ expression: rendered
       "definitions": {
         "FavoritesImportOptions": {
           "additionalProperties": false,
-          "description": "Encoding choices are validated by core, including Windows `codepage:N`. Variables are path values, never shell input. Limits count UTF-8 bytes.",
+          "description": "Encoding choices are validated by core, including Windows `codepage:N`. Variables are path values, never shell input: at most 32, names at most 65536 UTF-8 bytes and values at most 4096. Schema character bounds are upper bounds; core enforces the stricter byte lengths.",
           "properties": {
             "encoding": {
               "default": "auto",
@@ -9335,10 +9335,14 @@ expression: rendered
             },
             "variables": {
               "additionalProperties": {
+                "maxLength": 4096,
                 "type": "string"
               },
               "default": {},
               "maxProperties": 32,
+              "propertyNames": {
+                "maxLength": 65536
+              },
               "type": "object"
             }
           },

@@ -66,6 +66,24 @@ type Handler<C> = Box<dyn Fn(&mut C, Value) -> Result<()> + Send + Sync>;
 /// [`Registry::validate_args`].
 type ArgCheck = Box<dyn Fn(&Value) -> Result<()> + Send + Sync>;
 
+fn argument_error(id: &str, error: serde_json::Error) -> CoreError {
+    let message = if matches!(
+        id,
+        "hotlist.import.preview"
+            | "hotlist.import.apply"
+            | "hotlist.import.cancel"
+            | "hotlist.export"
+    ) {
+        "Invalid favorites import/export arguments".into()
+    } else {
+        error.to_string()
+    };
+    CoreError::InvalidArguments {
+        id: id.into(),
+        message,
+    }
+}
+
 struct Entry<C> {
     meta: CommandMeta,
     handler: Option<Handler<C>>,
@@ -144,17 +162,11 @@ impl<C> Registry<C> {
         entry.arg_check = Some(Box::new(move |value: &Value| {
             serde_json::from_value::<A>(value.clone())
                 .map(|_| ())
-                .map_err(|e| CoreError::InvalidArguments {
-                    id: check_id.clone(),
-                    message: e.to_string(),
-                })
+                .map_err(|e| argument_error(&check_id, e))
         }));
         entry.handler = Some(Box::new(move |ctx, value| {
             let args: A =
-                serde_json::from_value(value).map_err(|e| CoreError::InvalidArguments {
-                    id: id.to_string(),
-                    message: e.to_string(),
-                })?;
+                serde_json::from_value(value).map_err(|e| argument_error(id.as_str(), e))?;
             handler(ctx, args)
         }));
         Ok(())

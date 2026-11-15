@@ -22,6 +22,14 @@ pub enum FavoritesImportSource {
     Helm,
 }
 
+/// Platform availability for one source; the shared preview command can still
+/// accept file sources when Explorer Quick Access is unavailable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FavoritesImportSourceAvailability {
+    pub source: FavoritesImportSource,
+    pub unavailable_reason: Option<FavoritesInterchangeError>,
+}
+
 fn automatic_encoding() -> String {
     "auto".into()
 }
@@ -31,11 +39,19 @@ fn import_variables_schema(
 ) -> schemars::schema::Schema {
     let mut schema = BTreeMap::<String, String>::json_schema(generator).into_object();
     schema.object().max_properties = Some(FAVORITES_IMPORT_MAX_VARIABLES as u32);
+    let mut name = schemars::schema::SchemaObject::default();
+    name.string().max_length = Some(65536);
+    schema.object().property_names = Some(Box::new(name.into()));
+    let mut value = String::json_schema(generator).into_object();
+    value.string().max_length = Some(4096);
+    schema.object().additional_properties = Some(Box::new(value.into()));
     schema.into()
 }
 
 /// Encoding choices are validated by core, including Windows `codepage:N`.
-/// Variables are path values, never shell input. Limits count UTF-8 bytes.
+/// Variables are path values, never shell input: at most 32, names at most
+/// 65536 UTF-8 bytes and values at most 4096. Schema character bounds are upper
+/// bounds; core enforces the stricter byte lengths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FavoritesImportOptions {

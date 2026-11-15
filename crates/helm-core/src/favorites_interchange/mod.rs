@@ -8,6 +8,7 @@ mod double_commander;
 pub use double_commander::parse_double_commander;
 mod export;
 pub use export::export_favorites;
+pub(crate) use export::export_with_connections;
 mod gtk;
 pub use gtk::parse_gtk_bookmarks;
 mod helm;

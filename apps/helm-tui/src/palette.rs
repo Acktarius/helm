@@ -189,6 +189,7 @@ mod tests {
             binding_args_schema: None,
             args_schema: json!({"type": "null"}),
             unavailable_reason: None,
+            favorites_import_sources: Vec::new(),
         }
     }
 

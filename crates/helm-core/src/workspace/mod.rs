@@ -73,6 +73,10 @@ mod dropped_favorites;
 mod edit;
 mod events;
 mod favorites_import;
+pub(crate) mod favorites_interchange_commands;
+pub use favorites_interchange_commands::{
+    FavoritesInterchangeWrite, FavoritesInterchangeWriteOutcome,
+};
 mod file_properties;
 mod file_tools;
 pub use favorites_import::{

@@ -56,14 +56,14 @@
 
 ## 4. Expose the API, registry and CLI
 
-- [ ] 4.1 Add the API query, command and result types, and register the unbound commands with availability metadata and search wording. Update the schema and catalog snapshots, the version narrative and the generated TypeScript together. Verify: `cargo test -p helm-api` and the catalog snapshot tests pass after deliberate snapshot review, and the default keymap snapshot is unchanged.
-- [ ] 4.2 Add `helm-cli hotlist import|export`:
+- [x] 4.1 Add the API query, command and result types, and register the unbound commands with availability metadata and search wording. Update the schema and catalog snapshots, the version narrative and the generated TypeScript together. Verify: `cargo test -p helm-api` and the catalog snapshot tests pass after deliberate snapshot review, and the default keymap snapshot is unchanged.
+- [x] 4.2 Add `helm-cli hotlist import|export`:
   - flags `--from`, `--encoding`, `--set-var`, `--select`/`--select-all`/`--exclude`, `--dry-run`, `--expect-digest`/`--expect-revision`, `--store` and `--connections-store`;
   - machine-readable records;
   - non-zero typed failures.
 
   Verify: CLI tests assert that dry-run store bytes are unchanged, that the digest and revision binding refuses a changed store, the created IDs, and that an export file re-imports into a fresh store.
-- [ ] 4.3 Add workspace directive coverage: preview, paged `query-api`, apply, favorites Undo, cancel and export in one session against the fixtures. Verify: the product loop asserts the favorites collection before, after import and after Undo, not printed success.
+- [x] 4.3 Add workspace directive coverage: preview, paged `query-api`, apply, favorites Undo, cancel and export in one session against the fixtures. Verify: the product loop asserts the favorites collection before, after import and after Undo, not printed success.
 
 ## 5. Desktop wizard and TUI consumer
 

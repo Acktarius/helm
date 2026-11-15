@@ -18,6 +18,8 @@
 //! bounded `FavoritesImportConnectionMatches` query. This corrects the unreleased
 //! interchange contract and requires paired core, CLI, TUI and desktop types;
 //! API v2 / crate 0.2.0 and the store format remain unchanged.
+//! Preview command metadata includes five source availability observations,
+//! so platform-specific Explorer refusal does not disable other file sources.
 //!
 //! # Project places compatibility (project-places)
 //!
@@ -513,6 +515,7 @@ pub use suggestions::{
 mod catalogue;
 mod favorites;
 mod favorites_interchange;
+mod favorites_interchange_query;
 pub use favorites_interchange::*;
 mod project_places;
 pub use project_places::*;
@@ -1636,6 +1639,7 @@ pub enum Query {
         filter: Option<String>,
     },
     /// Observe one import identity without target I/O. Requires a live workspace.
+    #[serde(deserialize_with = "favorites_interchange_query::preview")]
     FavoritesImportPreview {
         preview: String,
         #[serde(default)]
@@ -1646,6 +1650,7 @@ pub enum Query {
         status: Option<FavoritesImportStatus>,
     },
     /// Cached ambiguity details for one ready import candidate; no target I/O.
+    #[serde(deserialize_with = "favorites_interchange_query::connection_matches")]
     FavoritesImportConnectionMatches {
         preview: String,
         candidate: String,
@@ -4870,6 +4875,10 @@ pub struct CommandInfo {
     /// unavailable. Suggestion commands carry this until a store is attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
+    /// Only the import preview command supplies these five platform checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 5))]
+    pub favorites_import_sources: Vec<FavoritesImportSourceAvailability>,
 }
 
 /// One named hotlist shortcut — answers part of [`Query::Hotlist`].
@@ -7487,6 +7496,7 @@ mod tests {
                 "properties": {"name": {"type": "string"}}
             }),
             unavailable_reason: None,
+            favorites_import_sources: Vec::new(),
         };
         let value = serde_json::to_value(&info).expect("CommandInfo should serialize");
         let round_tripped: CommandInfo =
@@ -7558,6 +7568,7 @@ mod tests {
                 binding_args_schema: None,
                 args_schema: json!({"type": "null"}),
                 unavailable_reason: None,
+                favorites_import_sources: Vec::new(),
             },
             // An unbound command: empty, not a one-element list holding an
             // empty string.
@@ -7575,6 +7586,7 @@ mod tests {
                     "properties": {"name": {"type": "string"}}
                 }),
                 unavailable_reason: None,
+                favorites_import_sources: Vec::new(),
             },
         ];
         let result = QueryResult::Commands(commands.clone());
@@ -8560,6 +8572,7 @@ mod tests {
                 args_schema: serde_json::to_value(schemars::schema_for!(HotlistGoCommandArgs))
                     .expect("execution schema"),
                 unavailable_reason: None,
+            favorites_import_sources: Vec::new(),
             }]),
             query_result_hotlist: QueryResult::Hotlist(favorites_window(vec![{
                 let mut entry = favorite_entry("projects", "/home/me/projects");

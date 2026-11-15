@@ -355,6 +355,32 @@ impl Workspace {
         }
     }
 
+    /// Configure a one-shot import/export workspace without migrations or writes.
+    /// Read both bounded snapshots before replacing any live state. In particular,
+    /// do not use the normal connection setter, whose refresh migrates old stores.
+    pub fn configure_favorites_interchange_stores(
+        &mut self,
+        store: HotlistStore,
+        connections: crate::ConnectionStore,
+    ) -> std::result::Result<(), helm_api::FavoritesInterchangeError> {
+        let snapshot = store.load_import_snapshot()?;
+        let (records, _) = connections.load_import_snapshot()?;
+        self.hotlist = snapshot;
+        self.hotlist_store = Some(store);
+        self.favorite_state = FavoriteState::default();
+        self.favorite_state.index_snapshot(&self.hotlist);
+        // The read-only snapshot has no observed file stamp. Leave it unknown
+        // so a later refresh re-reads instead of trusting unrelated metadata.
+        self.connection_store = Some(connections);
+        *self
+            .folder_work
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = records;
+        self.invalidate_saved_folder_chrome();
+        Ok(())
+    }
+
     pub fn hotlist_store(&self) -> Option<&HotlistStore> {
         self.hotlist_store.as_ref()
     }

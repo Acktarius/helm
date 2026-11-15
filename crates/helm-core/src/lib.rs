@@ -106,8 +106,9 @@ pub use local_calendar::{LocalCalendar, LocalDate, LocalDateError, SystemLocalCa
 pub use selection::{summarize_selection_entries, SelectionEntryInput};
 pub use workspace::{
     select_favorites_import_candidates, validate_favorites_import_bindings, DroppedFavoriteOutcome,
-    FavoritesImportSelection, FavoritesImportWrite, FavoritesImportWriteOutcome, PickControl,
-    PickOutcome, PreparedDroppedFavorite, PreparedPick,
+    FavoritesImportSelection, FavoritesImportWrite, FavoritesImportWriteOutcome,
+    FavoritesInterchangeWrite, FavoritesInterchangeWriteOutcome, PickControl, PickOutcome,
+    PreparedDroppedFavorite, PreparedPick,
 };
 pub use workspace::{
     FavoriteActivation, FavoriteActivationOutcome, FavoriteWrite, FavoriteWriteFailure,

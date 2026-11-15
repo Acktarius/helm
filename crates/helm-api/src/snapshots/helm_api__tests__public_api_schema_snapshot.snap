@@ -4007,6 +4007,14 @@ expression: rendered
             "null"
           ]
         },
+        "favorites_import_sources": {
+          "description": "Only the import preview command supplies these five platform checks.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FavoritesImportSourceAvailability"
+          },
+          "maxItems": 5
+        },
         "id": {
           "type": "string"
         },
@@ -8004,7 +8012,7 @@ expression: rendered
       ]
     },
     "FavoritesImportOptions": {
-      "description": "Encoding choices are validated by core, including Windows `codepage:N`. Variables are path values, never shell input. Limits count UTF-8 bytes.",
+      "description": "Encoding choices are validated by core, including Windows `codepage:N`. Variables are path values, never shell input: at most 32, names at most 65536 UTF-8 bytes and values at most 4096. Schema character bounds are upper bounds; core enforces the stricter byte lengths.",
       "type": "object",
       "properties": {
         "encoding": {
@@ -8017,7 +8025,11 @@ expression: rendered
           "type": "object",
           "maxProperties": 32,
           "additionalProperties": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 4096
+          },
+          "propertyNames": {
+            "maxLength": 65536
           }
         }
       },
@@ -8214,6 +8226,28 @@ expression: rendered
         "gtk",
         "helm"
       ]
+    },
+    "FavoritesImportSourceAvailability": {
+      "description": "Platform availability for one source; the shared preview command can still accept file sources when Explorer Quick Access is unavailable.",
+      "type": "object",
+      "required": [
+        "source"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/definitions/FavoritesImportSource"
+        },
+        "unavailable_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoritesInterchangeError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
     },
     "FavoritesImportStarted": {
       "type": "object",

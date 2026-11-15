@@ -399,16 +399,29 @@ pub fn validate_favorites_import_bindings(
     Ok(())
 }
 impl Workspace {
+    pub(super) fn favorites_import_ready(&self) -> bool {
+        self.import_previews
+            .active
+            .as_ref()
+            .is_some_and(|p| matches!(p.result, Some(Ok(_))))
+    }
+    pub(super) fn favorites_import_active(&self) -> bool {
+        self.import_previews.active.is_some()
+    }
     pub fn prepare_favorites_import_apply(
         &mut self,
         args: &FavoritesImportApplyArgs,
     ) -> Result<FavoritesImportWrite, Error> {
+        let store = self.hotlist_store.clone().ok_or(Error::NoStore)?;
+        if self.check_favorite_cache().is_err() {
+            return Err(Error::StoreLoadFailed);
+        }
         let selection = self.prepare_favorites_import_selection(args)?;
         if selection.selected.is_empty() {
             return Err(Error::NothingSelected);
         }
         Ok(FavoritesImportWrite {
-            store: self.hotlist_store.clone().ok_or(Error::NoStore)?,
+            store,
             connections: self.connection_store.clone(),
             selection,
         })
@@ -477,6 +490,9 @@ impl Workspace {
         &mut self,
         mut args: FavoritesImportPreviewArgs,
     ) -> Result<FavoritesImportStarted, Error> {
+        if self.check_favorite_cache().is_err() {
+            return Err(Error::StoreLoadFailed);
+        }
         interchange::validate_import_variables(&args.options.variables)?;
         args.options.encoding = interchange::canonical_import_encoding(&args.options.encoding)?;
         match (args.source, args.path.as_deref()) {
