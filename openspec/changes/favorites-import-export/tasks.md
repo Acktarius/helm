@@ -35,9 +35,9 @@
 
   Verify: fixtures decode Cyrillic, Japanese and `ü` exactly; the ambiguous file on non-Windows returns the typed encoding error; no replacement characters appear.
 - [x] 2.4 Implement DC `DirectoryHotList/HotDir` parsing with `quick-xml` (version pin moved to workspace dependencies): DOCTYPE rejected, depth 32 enforced, `cm_` commands skipped, `Target` read, sort attributes noted. Verify: fixture tests pass, and the entity-bomb fixture is refused without large allocation.
-- [ ] 2.5 Implement GTK bookmarks parsing: percent decoding into lossless paths, labels, `sftp://`/`smb://` handed to remote matching, virtual schemes unsupported, credentials in URIs rejected and redacted. Verify: fixture tests pass, and a password never appears in the debug or display output of any result.
-- [ ] 2.6 Implement the Helm favorites file reader and its `favorites-export.toml.example`: strict top-level fields and version, per-entry unknown kinds, `unresolved` entries. Verify: the checked example parses, and the unknown-kind fixture reports one unsupported candidate among valid ones.
-- [ ] 2.7 Add property tests over arbitrary bytes for every parser. Verify: no panic, all bounds respected, and deterministic output for identical input.
+- [x] 2.5 Implement GTK bookmarks parsing: percent decoding into lossless paths, labels, `sftp://`/`smb://` handed to remote matching, virtual schemes unsupported, credentials in URIs rejected and redacted. Verify: fixture tests pass, and a password never appears in the debug or display output of any result.
+- [x] 2.6 Implement the Helm favorites file reader and its `favorites-export.toml.example`: strict top-level fields and version, per-entry unknown kinds, `unresolved` entries. Verify: the checked example parses, and the unknown-kind fixture reports one unsupported candidate among valid ones.
+- [x] 2.7 Add property tests over arbitrary bytes for every parser. Verify: no panic, all bounds respected, and deterministic output for identical input.
 
 ## 3. Classify, preview, apply and export in core
 

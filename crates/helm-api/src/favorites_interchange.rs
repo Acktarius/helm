@@ -166,6 +166,7 @@ pub enum FavoritesImportNoteKind {
     AcceleratorRemoved,
     AcceleratorMapped,
     AcceleratorAmbiguous,
+    QuickKeyInvalid,
     QuickKeyOccupied,
     SharedLabel,
     VariableExpanded,

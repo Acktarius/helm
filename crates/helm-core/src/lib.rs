@@ -13,6 +13,7 @@ mod error;
 mod explicit_paths;
 mod favorite_store;
 mod favorites;
+pub mod favorites_interchange;
 mod find;
 mod hotlist_store;
 mod keymap;

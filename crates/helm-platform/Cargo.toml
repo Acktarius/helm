@@ -8,7 +8,7 @@ description = "Helm OS-specific integration behind portable traits"
 keyring = "3.6.3"
 libc = "0.2"
 mdns-sd = "=0.19.1"
-quick-xml = "0.41"
+quick-xml = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

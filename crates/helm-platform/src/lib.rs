@@ -151,6 +151,7 @@ pub mod file_type_icons;
 pub mod fs_no_follow;
 pub mod known_folders;
 pub mod launcher;
+pub mod legacy_text;
 pub mod local_time;
 #[cfg(windows)]
 pub mod native_copy;
