@@ -6906,6 +6906,43 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "hotlist.export",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoritesExportFormat": {
+          "enum": [
+            "helm",
+            "gtk"
+          ],
+          "type": "string"
+        }
+      },
+      "properties": {
+        "format": {
+          "$ref": "#/definitions/FavoritesExportFormat"
+        },
+        "overwrite": {
+          "default": false,
+          "type": "boolean"
+        },
+        "path": {
+          "maxLength": 32768,
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "path"
+      ],
+      "title": "FavoritesExportArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "hotlist.go",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -9210,6 +9247,142 @@ expression: rendered
         "mutation"
       ],
       "title": "FavoriteMutationArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "hotlist.import.apply",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "exclude": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10000,
+          "type": "array"
+        },
+        "expected_revision": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "string"
+        },
+        "select": {
+          "default": null,
+          "description": "None uses preview defaults; an explicit empty list selects nothing.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10000,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "select_all": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "preview"
+      ],
+      "title": "FavoritesImportApplyArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "hotlist.import.cancel",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "preview": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "preview"
+      ],
+      "title": "FavoritesImportCancelArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "hotlist.import.preview",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "FavoritesImportOptions": {
+          "additionalProperties": false,
+          "description": "Encoding choices are validated by core, including Windows `codepage:N`. Variables are path values, never shell input. Limits count UTF-8 bytes.",
+          "properties": {
+            "encoding": {
+              "default": "auto",
+              "maxLength": 32,
+              "type": "string"
+            },
+            "variables": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "maxProperties": 32,
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "FavoritesImportSource": {
+          "enum": [
+            "total_commander",
+            "double_commander",
+            "explorer",
+            "gtk",
+            "helm"
+          ],
+          "type": "string"
+        }
+      },
+      "properties": {
+        "options": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/FavoritesImportOptions"
+            }
+          ],
+          "default": {
+            "encoding": "auto",
+            "variables": {}
+          }
+        },
+        "path": {
+          "default": null,
+          "maxLength": 32768,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/definitions/FavoritesImportSource"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "title": "FavoritesImportPreviewArgs",
       "type": "object"
     },
     "binding_args_schema": null,

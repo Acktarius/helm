@@ -113,7 +113,7 @@ An `&` before a character SHALL mark an accelerator, and `&&` SHALL mean a liter
 - **THEN** neither candidate proposes slot 1, and both note the ambiguity
 
 ### Requirement: Variables and second-pane targets degrade honestly
-The importer SHALL recognise `%NAME%` references in source paths. When `favorite-dynamic-targets` is available and supports a reference, the candidate SHALL propose that dynamic target and keep the template. Otherwise it SHALL expand the reference once, without recursion, from explicit overrides first and then the importing process environment. The candidate SHALL note both the original and the expanded text. An expanded path that is not absolute SHALL be unsupported. A reference with no value SHALL make the candidate unresolved and name the variable. Import SHALL accept at most 32 overrides. A second-pane target (TC `pathN`, DC `Target`) SHALL become a pair when `favorite-places` is available. Otherwise only the primary target SHALL be imported, and the dropped second-pane path SHALL be noted.
+The importer SHALL recognise `%NAME%` references in source paths. Explicit import overrides SHALL be substituted once as fixed literal path fragments, with braces escaped when a dynamic template remains; text inside an override SHALL NOT be interpreted recursively as native variables or template tokens. When `favorite-dynamic-targets` is available and supports a remaining reference, the candidate SHALL propose that dynamic target and keep the reference dynamic. If no dynamic references remain, the candidate SHALL propose a literal target. Otherwise it SHALL expand unsupported references once, without recursion, from explicit overrides first and then the importing process environment. The candidate SHALL note the original and resolved text and distinguish fixed overrides from references kept dynamic. An expanded path that is not absolute SHALL be unsupported. A reference with no value SHALL make the candidate unresolved and name the variable. Import SHALL accept at most 32 overrides. A second-pane target (TC `pathN`, DC `Target`) SHALL become a pair when `favorite-places` is available. Otherwise only the primary target SHALL be imported, and the dropped second-pane path SHALL be noted.
 
 #### Scenario: Unknown TC variable is reported, then resolved by override
 - **WHEN** an entry is `cd %COMMANDER_PATH%\plugins` and the variable is unset
@@ -122,6 +122,14 @@ The importer SHALL recognise `%NAME%` references in source paths. When `favorite
 #### Scenario: Expansion is single-pass
 - **WHEN** an override value itself contains `%OTHER%`
 - **THEN** that text stays literal in the expanded path and is not expanded again
+
+#### Scenario: Explicit override survives a later workspace
+- **WHEN** an unset `COMMANDER_PATH` in `%COMMANDER_PATH%\plugins` is explicitly overridden with `C:\totalcmd` and the candidate is imported
+- **THEN** the saved literal target is `C:\totalcmd\plugins` and a later workspace does not need `COMMANDER_PATH` to activate it
+
+#### Scenario: Mixed overrides keep remaining references dynamic
+- **WHEN** a local path contains an explicitly overridden reference and another supported reference from the environment
+- **THEN** the override is an escaped literal fragment in the saved template and the other reference remains dynamic; braces or percent text in the override never become new tokens
 
 #### Scenario: Second-pane path without pair support
 - **WHEN** a TC entry has `path7=D:\backup` and `favorite-places` is unavailable

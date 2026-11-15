@@ -1,11 +1,11 @@
-<!-- forge-brief-specs-hash:14d9e77b9f28661f -->
+<!-- forge-brief-specs-hash:7fa55462a55f7fb9 -->
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Import and export favorites</title>
 <style>body{font:17px/1.6 system-ui,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1.5rem;color:#17202a;background:#fff}h1,h2{line-height:1.2}code{font-size:.9em}</style>
 <h1>Import and export favorites</h1>
 <h2>TL;DR</h2><p>Bring existing folder lists into Helm after reviewing exactly what will be added. Export favorites to a portable Helm file or GTK bookmarks to move them between machines.</p>
 <h2>What you'll get</h2><ul><li>Import Total Commander, Double Commander, GTK bookmarks, Helm files, and Windows Quick Access.</li><li>A paged preview explains duplicates, unsupported entries, variables, and missing saved connections.</li><li>Import appends selected records in one transaction; one Undo reverses the batch.</li><li>Export omits passwords and machine-local identities and asks before replacing a destination.</li></ul>
-<h2>How it works</h2><p>Choose a source, confirm reading it, inspect the preview, and apply your selections. Helm reads bounded input without running commands or contacting imported destinations. If favorites changed after preview, it refuses the write and lets you review the refreshed selection.</p>
+<h2>How it works</h2><p>Choose a source, confirm reading it, inspect the preview, and apply your selections. Helm reads bounded input without running commands or contacting imported destinations. Explicit variable overrides become fixed path fragments; other supported environment references stay dynamic. If favorites changed after preview, it refuses the write and lets you review the refreshed selection.</p>
 <pre>Choose source → bounded parsing → review candidates → atomic append → optional Undo
 Saved favorites → portable writer → chosen export file</pre>
 <h2>What changes for you</h2><p>The favorites manager gains Import and Export flows. The command line gains <code>helm-cli hotlist import</code> and <code>helm-cli hotlist export</code>, including dry runs, machine-readable output, and digest/revision binding. New shared commands have no default keyboard shortcuts.</p>

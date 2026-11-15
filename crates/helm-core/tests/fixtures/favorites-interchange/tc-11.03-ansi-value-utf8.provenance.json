@@ -1,0 +1,12 @@
+{
+  "application": "Total Commander",
+  "version": "11.03 x64",
+  "platform": "Windows 10 Pro N 22H2 build 19045",
+  "capture": "Separate /N /I /F isolated profile. Added Unicode label and primary/secondary paths in the real Change directory menu UI; pressed OK. Preserved DirMenu section bytes, no re-encoding.",
+  "source": "https://totalcommander.ch/1103/tcmd1103x64.exe",
+  "package_sha256": "d1b9e3a7e548eedbbe122287b8589f1eb42023f77e8f7d6856dc1644f038f617",
+  "executable_sha256": "aa7d04a9fad39fb4745804a90489ef5c283b9ec780d8f577106042c9e0ed78eb",
+  "fixture": "tc-11.03-ansi-value-utf8.ini",
+  "fixture_sha256": "a4c5722f62e58e3bf8b64876a09ad9d9a8536d581ebfa15dbf101eb421eeb738",
+  "captured_at": "2026-11-15T09:02:09.626309+00:00"
+}

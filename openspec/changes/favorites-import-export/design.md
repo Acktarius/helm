@@ -155,6 +155,8 @@ Alternative: `encoding_rs` for all legacy code pages everywhere. Deferred (see O
 
 Anything unresolved is reported by name. TC's `%COMMANDER_PATH%` is normally unset outside TC, so the wizard and `--set-var` let the user supply it instead of Helm guessing an install directory. Expanded results must be absolute.
 
+**Approved clarification, 2026-11-15:** Explicit import overrides become fixed literal fragments before remaining references are converted to F6 tokens. Escape braces in those fragments when a template remains, and never recursively interpret percent or brace text supplied by an override. References supplied by the ordinary environment remain dynamic where F6 supports them. If every reference was explicitly overridden, store an ordinary literal target. The preview distinguishes fixed overrides from references kept dynamic. F6 stores no override map, so a temporary preview-only override must never be mistaken for a value available after restart. This adds no settings or store format.
+
 Alternatives:
 
 - Always expand, even when F6 exists. Rejected: the favorite would stop following the variable.

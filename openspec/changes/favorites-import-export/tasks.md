@@ -1,14 +1,14 @@
 ## 1. Reconcile foundations and freeze contracts
 
 - [x] 1.1 Confirm `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (9) are completed and synced. Reconcile 8b's final store transaction, the Undo token shape (single-record vs batch inverse), typed target identity, lossless path encoding, explicit-path parser, completion service and API version mechanism. Record whether `favorite-places` (F3), `favorite-alias-paths` (F4) and `favorite-dynamic-targets` (F6) have synced, and pick the design.md Decision 7/8 branch. Verify: a reconciliation note in the evidence folder names each contract and branch.
-- [ ] 1.2 Capture real fixtures:
+- [x] 1.2 Capture real fixtures:
   - TC 10/11 `wincmd.ini` in UTF-16LE and ANSI with per-value `EF BB BF` values;
   - DC 1.x `doublecmd.xml` on Windows and Linux;
   - GTK 3/4 bookmarks.
 
   Confirm the default config locations and DC's variable syntax against them. Verify: the fixtures are committed under `crates/helm-core/tests/fixtures/favorites-interchange/` with a README naming each source version and how it was produced.
-- [ ] 1.3 Freeze the command IDs (`hotlist.import.preview|apply|cancel`, `hotlist.export`), argument schemas, the `FavoritesImportPreview` query and result types, the candidate status and note enums, the typed errors and the CLI record names. Verify: catalog and API schema snapshots are reviewed with no default binding added.
-- [ ] 1.4 Add failing regressions before implementation:
+- [x] 1.3 Freeze the command IDs (`hotlist.import.preview|apply|cancel`, `hotlist.export`), argument schemas, the `FavoritesImportPreview` query and result types, the candidate status and note enums, the typed errors and the CLI record names. Verify: catalog and API schema snapshots are reviewed with no default binding added.
+- [x] 1.4 Add failing regressions before implementation:
   - a dry run must not change store bytes;
   - a stale revision must not write;
   - a `cm_` entry must never become a favorite;
@@ -18,8 +18,8 @@
 
 ## 2. Parse sources as bounded untrusted input
 
-- [ ] 2.1 Implement the bounded source reader and shared label sanitising: read cap + 1, typed limit errors, control and bidi character removal, empty-label fallback, left-shortening at 256 bytes. Verify: unit tests cover the 8 MiB/16 MiB caps, the 64 KiB line cap and each note.
-- [ ] 2.2 Implement TC `[DirMenu]` parsing:
+- [x] 2.1 Implement the bounded source reader and shared label sanitising: read cap + 1, typed limit errors, control and bidi character removal, empty-label fallback, left-shortening at 256 bytes. Verify: unit tests cover the 8 MiB/16 MiB caps, the 64 KiB line cap and each note.
+- [x] 2.2 Implement TC `[DirMenu]` parsing:
   - `menuN`/`cmdN`/`pathN`, stopping at the numbering gap;
   - separators and submenus, including unbalanced ones;
   - `cd` detection, and skipped-command reporting limited to label plus first token;
@@ -27,14 +27,14 @@
   - unsupported target forms.
 
   Verify: fixture tests assert the exact candidates and reports.
-- [ ] 2.3 Implement strict TC decoding:
+- [x] 2.3 Implement strict TC decoding:
   - UTF-16LE and UTF-8 byte-order marks;
   - per-value UTF-8 signatures;
   - `auto`, `utf-8`, `utf-16le` and `windows-1252` (built-in table);
   - Windows `codepage:N` and system ANSI through `helm-platform` (feature flag on the existing `windows` dependency).
 
   Verify: fixtures decode Cyrillic, Japanese and `ü` exactly; the ambiguous file on non-Windows returns the typed encoding error; no replacement characters appear.
-- [ ] 2.4 Implement DC `DirectoryHotList/HotDir` parsing with `quick-xml` (version pin moved to workspace dependencies): DOCTYPE rejected, depth 32 enforced, `cm_` commands skipped, `Target` read, sort attributes noted. Verify: fixture tests pass, and the entity-bomb fixture is refused without large allocation.
+- [x] 2.4 Implement DC `DirectoryHotList/HotDir` parsing with `quick-xml` (version pin moved to workspace dependencies): DOCTYPE rejected, depth 32 enforced, `cm_` commands skipped, `Target` read, sort attributes noted. Verify: fixture tests pass, and the entity-bomb fixture is refused without large allocation.
 - [ ] 2.5 Implement GTK bookmarks parsing: percent decoding into lossless paths, labels, `sftp://`/`smb://` handed to remote matching, virtual schemes unsupported, credentials in URIs rejected and redacted. Verify: fixture tests pass, and a password never appears in the debug or display output of any result.
 - [ ] 2.6 Implement the Helm favorites file reader and its `favorites-export.toml.example`: strict top-level fields and version, per-entry unknown kinds, `unresolved` entries. Verify: the checked example parses, and the unknown-kind fixture reports one unsupported candidate among valid ones.
 - [ ] 2.7 Add property tests over arbitrary bytes for every parser. Verify: no panic, all bounds respected, and deterministic output for identical input.

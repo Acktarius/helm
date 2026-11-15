@@ -2,6 +2,14 @@
 //!
 //! Versioned Command / Query / Event contract for all frontends.
 //!
+//! # Favorites interchange compatibility (favorites-import-export)
+//!
+//! Bounded import preview, apply, cancellation and export extend API v2 /
+//! crate 0.2.0. New variants require the paired core, CLI, TUI and regenerated
+//! desktop types. Existing favorites, targets and default bindings retain their
+//! meanings. The portable file version is independent of the store version;
+//! there is no new protocol constant or negotiation.
+//!
 //! # Project places compatibility (project-places)
 //!
 //! Pane-addressed project observations, invalidations, Project search source and
@@ -495,6 +503,8 @@ pub use suggestions::{
 };
 mod catalogue;
 mod favorites;
+mod favorites_interchange;
+pub use favorites_interchange::*;
 mod project_places;
 pub use project_places::*;
 mod routes;
@@ -1616,6 +1626,16 @@ pub enum Query {
         #[serde(default)]
         filter: Option<String>,
     },
+    /// Observe one import identity without target I/O. Requires a live workspace.
+    FavoritesImportPreview {
+        preview: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default = "favorite_window_len")]
+        len: u32,
+        #[serde(default)]
+        status: Option<FavoritesImportStatus>,
+    },
     /// One stable-ID favorite with its current store revision and bounded group metadata.
     /// Answers `QueryResult::Hotlist` with exactly one entry, or FavoriteNotFound.
     Favorite {
@@ -2199,6 +2219,11 @@ pub enum QueryResult {
     Hotlist(HotlistWindow),
     /// Durable favorite mutation result, including revision and bounded Undo.
     FavoriteMutation(FavoriteMutationResult),
+    FavoritesImportStarted(FavoritesImportStarted),
+    FavoritesImportPreview(Box<FavoritesImportPreviewWindow>),
+    FavoritesImportApplied(FavoritesImportApplied),
+    FavoritesImportCancelled(FavoritesImportCancelled),
+    FavoritesExported(FavoritesExported),
     /// Answers [`Query::Locations`].
     Locations(Vec<LocationInfo>),
     NetworkShares(NetworkShares),
@@ -6234,6 +6259,9 @@ pub struct PresentedHostKey {
 /// every failure into one stringly-typed variant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ApiErrorKind {
+    FavoritesInterchange {
+        error: Box<FavoritesInterchangeError>,
+    },
     ProjectPlaceLinkRefused {
         segment: String,
     },
@@ -6717,6 +6745,7 @@ pub struct ApiError {
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
+    pub favorites_interchange: FavoritesInterchangeContracts,
     pub project_places_contracts: ProjectPlacesContracts,
     pub query_result_project_places: QueryResult,
     pub event_project_places: Event,
@@ -7843,6 +7872,28 @@ mod tests {
             error: None,
         };
         let surface = PublicApiSurface {
+            favorites_interchange: FavoritesInterchangeContracts {
+                preview: FavoritesImportPreviewArgs {
+                    source: FavoritesImportSource::TotalCommander,
+                    path: Some("/imports/wincmd.ini".into()),
+                    options: FavoritesImportOptions::default(),
+                },
+                apply: FavoritesImportApplyArgs {
+                    preview: "preview-1".into(),
+                    expected_revision: "r1".into(),
+                    select: None,
+                    select_all: false,
+                    exclude: Vec::new(),
+                },
+                cancel: FavoritesImportCancelArgs {
+                    preview: "preview-1".into(),
+                },
+                export: FavoritesExportArgs {
+                    format: FavoritesExportFormat::Helm,
+                    path: "/exports/favorites.toml".into(),
+                    overwrite: false,
+                },
+            },
             query_result_project_places: QueryResult::ProjectPlaces(ProjectPlacesSnapshot {
                 state: ProjectPlacesState {
                     status: ProjectPlacesStatus::Active,

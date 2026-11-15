@@ -1368,6 +1368,10 @@ fn handle_query_core(
             }
             Ok(QueryResult::Commands(commands))
         }
+        Query::FavoritesImportPreview { .. } => {
+            let _workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Err(CoreError::CommandNotWired("hotlist.import.preview".into()))
+        }
         Query::Hotlist {
             offset,
             len,

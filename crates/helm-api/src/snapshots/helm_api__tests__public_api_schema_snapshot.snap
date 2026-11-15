@@ -1,6 +1,5 @@
 ---
 source: crates/helm-api/src/lib.rs
-assertion_line: 10207
 expression: rendered
 ---
 {
@@ -17,6 +16,7 @@ expression: rendered
     "event_project_places",
     "favorite_binding_args",
     "favorite_commands",
+    "favorites_interchange",
     "find_alias_expectation",
     "job_submission",
     "path",
@@ -114,6 +114,9 @@ expression: rendered
     },
     "favorite_commands": {
       "$ref": "#/definitions/FavoriteCommandContracts"
+    },
+    "favorites_interchange": {
+      "$ref": "#/definitions/FavoritesInterchangeContracts"
     },
     "find_alias_expectation": {
       "description": "Schema inventory for the transient Find command argument owned by core.",
@@ -935,6 +938,26 @@ expression: rendered
             "FolderTargetStale",
             "TransferCaptureBusy"
           ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoritesInterchange"
+          ],
+          "properties": {
+            "FavoritesInterchange": {
+              "type": "object",
+              "required": [
+                "error"
+              ],
+              "properties": {
+                "error": {
+                  "$ref": "#/definitions/FavoritesInterchangeError"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "type": "object",
@@ -7566,6 +7589,990 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "FavoritesExportArgs": {
+      "type": "object",
+      "required": [
+        "format",
+        "path"
+      ],
+      "properties": {
+        "format": {
+          "$ref": "#/definitions/FavoritesExportFormat"
+        },
+        "overwrite": {
+          "default": false,
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 32768
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesExportDropped": {
+      "type": "object",
+      "required": [
+        "aliases",
+        "dynamic_targets",
+        "groups",
+        "pairs",
+        "quick_keys",
+        "unresolved"
+      ],
+      "properties": {
+        "aliases": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "dynamic_targets": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "groups": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pairs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "quick_keys": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "unresolved": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesExportFormat": {
+      "type": "string",
+      "enum": [
+        "helm",
+        "gtk"
+      ]
+    },
+    "FavoritesExported": {
+      "type": "object",
+      "required": [
+        "dropped",
+        "format",
+        "written"
+      ],
+      "properties": {
+        "dropped": {
+          "$ref": "#/definitions/FavoritesExportDropped"
+        },
+        "format": {
+          "$ref": "#/definitions/FavoritesExportFormat"
+        },
+        "written": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportApplied": {
+      "type": "object",
+      "required": [
+        "favorite_ids",
+        "group_ids",
+        "preview",
+        "revision"
+      ],
+      "properties": {
+        "favorite_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10000
+        },
+        "group_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256
+        },
+        "preview": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "undo_token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportApplyArgs": {
+      "type": "object",
+      "required": [
+        "expected_revision",
+        "preview"
+      ],
+      "properties": {
+        "exclude": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10000
+        },
+        "expected_revision": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "string"
+        },
+        "select": {
+          "description": "None uses preview defaults; an explicit empty list selects nothing.",
+          "default": null,
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10000
+        },
+        "select_all": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportBound": {
+      "type": "string",
+      "enum": [
+        "source_bytes",
+        "line_bytes",
+        "attribute_bytes",
+        "xml_depth",
+        "menu_depth",
+        "candidates",
+        "variables",
+        "variable_bytes",
+        "favorites",
+        "groups",
+        "label_bytes",
+        "alias_bytes",
+        "target_bytes",
+        "export_bytes",
+        "preview_window"
+      ]
+    },
+    "FavoritesImportCancelArgs": {
+      "type": "object",
+      "required": [
+        "preview"
+      ],
+      "properties": {
+        "preview": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportCancelled": {
+      "type": "object",
+      "required": [
+        "preview"
+      ],
+      "properties": {
+        "preview": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportCandidate": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "notes",
+        "selectable",
+        "selected",
+        "status"
+      ],
+      "properties": {
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "existing_favorite_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "matching_connection_ids": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FavoritesImportNote"
+          },
+          "maxItems": 64
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoritesImportPlace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quick_key": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 9.0,
+          "minimum": 1.0
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoritesImportUnsupportedReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selectable": {
+          "type": "boolean"
+        },
+        "selected": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/definitions/FavoritesImportStatus"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportNote": {
+      "description": "Detail has already been sanitized/redacted by core. Never raw parser text.",
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "kind": {
+          "$ref": "#/definitions/FavoritesImportNoteKind"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportNoteKind": {
+      "type": "string",
+      "enum": [
+        "controls_removed",
+        "bidi_removed",
+        "empty_label_fallback",
+        "label_shortened",
+        "flattened_submenu",
+        "unclosed_submenu",
+        "accelerator_removed",
+        "accelerator_mapped",
+        "accelerator_ambiguous",
+        "quick_key_occupied",
+        "shared_label",
+        "variable_expanded",
+        "variable_unresolved",
+        "template_preserved",
+        "second_pane_dropped",
+        "sort_ignored",
+        "alias_invalid",
+        "alias_conflict",
+        "pin_state_unknown",
+        "redirect_not_followed",
+        "ignored_after_gap",
+        "skipped_command"
+      ]
+    },
+    "FavoritesImportOptionField": {
+      "type": "string",
+      "enum": [
+        "source_path",
+        "encoding",
+        "variables",
+        "selection",
+        "preview",
+        "destination"
+      ]
+    },
+    "FavoritesImportOptions": {
+      "description": "Encoding choices are validated by core, including Windows `codepage:N`. Variables are path values, never shell input. Limits count UTF-8 bytes.",
+      "type": "object",
+      "properties": {
+        "encoding": {
+          "default": "auto",
+          "type": "string",
+          "maxLength": 32
+        },
+        "variables": {
+          "default": {},
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportPlace": {
+      "description": "Mirrors a place using the existing lossless typed targets, without IDs.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "target"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "folder"
+              ]
+            },
+            "target": {
+              "$ref": "#/definitions/FavoritePlaceTarget"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "left",
+            "right"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "pair"
+              ]
+            },
+            "left": {
+              "$ref": "#/definitions/FavoritePlaceTarget"
+            },
+            "right": {
+              "$ref": "#/definitions/FavoritePlaceTarget"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FavoritesImportPreviewArgs": {
+      "type": "object",
+      "required": [
+        "source"
+      ],
+      "properties": {
+        "options": {
+          "default": {
+            "encoding": "auto",
+            "variables": {}
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/FavoritesImportOptions"
+            }
+          ]
+        },
+        "path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 32768
+        },
+        "source": {
+          "$ref": "#/definitions/FavoritesImportSource"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportPreviewWindow": {
+      "type": "object",
+      "required": [
+        "candidates",
+        "counts",
+        "limits_exceeded",
+        "note_counts",
+        "offset",
+        "options",
+        "preview",
+        "reports",
+        "source",
+        "state",
+        "total"
+      ],
+      "properties": {
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FavoritesImportCandidate"
+          },
+          "maxItems": 200
+        },
+        "connections_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        },
+        "digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FavoritesInterchangeError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limits_exceeded": {
+          "type": "boolean"
+        },
+        "note_counts": {
+          "description": "Totals over the complete preview, independent of paging/filtering.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "options": {
+          "$ref": "#/definitions/FavoritesImportOptions"
+        },
+        "preview": {
+          "type": "string"
+        },
+        "reports": {
+          "description": "Source-wide reports such as redirects and ignored numbering gaps.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FavoritesImportNote"
+          },
+          "maxItems": 10000
+        },
+        "source": {
+          "$ref": "#/definitions/FavoritesImportSource"
+        },
+        "state": {
+          "$ref": "#/definitions/FavoritesImportState"
+        },
+        "store_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportSource": {
+      "type": "string",
+      "enum": [
+        "total_commander",
+        "double_commander",
+        "explorer",
+        "gtk",
+        "helm"
+      ]
+    },
+    "FavoritesImportStarted": {
+      "type": "object",
+      "required": [
+        "preview",
+        "state"
+      ],
+      "properties": {
+        "preview": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/FavoritesImportState"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesImportState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "ready",
+        "failed"
+      ]
+    },
+    "FavoritesImportStatus": {
+      "type": "string",
+      "enum": [
+        "new",
+        "already_saved",
+        "duplicate_in_source",
+        "unsupported",
+        "remote_without_connection",
+        "ambiguous_connection",
+        "unresolved_variable",
+        "skipped_command",
+        "over_limit"
+      ]
+    },
+    "FavoritesImportSyntaxProblem": {
+      "type": "string",
+      "enum": [
+        "invalid_document",
+        "doctype_forbidden",
+        "invalid_utf8",
+        "unsupported_version",
+        "unknown_top_level_field",
+        "missing_required_field",
+        "invalid_attribute",
+        "unbalanced_xml"
+      ]
+    },
+    "FavoritesImportUnsupportedReason": {
+      "type": "string",
+      "enum": [
+        "credentials",
+        "shell_namespace",
+        "filesystem_plugin",
+        "drive_relative",
+        "relative_path",
+        "unsupported_scheme",
+        "foreign_platform",
+        "unknown_target_kind",
+        "unresolved_entry",
+        "encoding",
+        "invalid_target",
+        "not_filesystem_folder"
+      ]
+    },
+    "FavoritesInterchangeContracts": {
+      "description": "Argument inventory keeps registry schemas in generated frontend types.",
+      "type": "object",
+      "required": [
+        "apply",
+        "cancel",
+        "export",
+        "preview"
+      ],
+      "properties": {
+        "apply": {
+          "$ref": "#/definitions/FavoritesImportApplyArgs"
+        },
+        "cancel": {
+          "$ref": "#/definitions/FavoritesImportCancelArgs"
+        },
+        "export": {
+          "$ref": "#/definitions/FavoritesExportArgs"
+        },
+        "preview": {
+          "$ref": "#/definitions/FavoritesImportPreviewArgs"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FavoritesInterchangeError": {
+      "description": "Safe error vocabulary: do not copy raw input or parser diagnostics here.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "preview"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "stale_preview"
+              ]
+            },
+            "preview": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "current",
+            "expected",
+            "kind"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "expected": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "revision_conflict"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "current",
+            "expected",
+            "kind"
+          ],
+          "properties": {
+            "current": {
+              "type": "string"
+            },
+            "expected": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "digest_conflict"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "bound",
+            "kind",
+            "limit"
+          ],
+          "properties": {
+            "bound": {
+              "$ref": "#/definitions/FavoritesImportBound"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "limit_exceeded"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "nothing_selected"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "no_store"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "store_load_failed"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "platform",
+            "source"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "source_unavailable"
+              ]
+            },
+            "platform": {
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/definitions/FavoritesImportSource"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "encoding",
+            "kind"
+          ],
+          "properties": {
+            "encoding": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "encoding"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "problem",
+            "source"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "syntax"
+              ]
+            },
+            "problem": {
+              "$ref": "#/definitions/FavoritesImportSyntaxProblem"
+            },
+            "source": {
+              "$ref": "#/definitions/FavoritesImportSource"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "field",
+            "kind"
+          ],
+          "properties": {
+            "field": {
+              "$ref": "#/definitions/FavoritesImportOptionField"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "invalid_options"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "timeout"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "cancelled"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "destination_exists"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "forbidden_destination"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "operation"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "io"
+              ]
+            },
+            "operation": {
+              "$ref": "#/definitions/FavoritesInterchangeOperation"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FavoritesInterchangeOperation": {
+      "type": "string",
+      "enum": [
+        "read_source",
+        "read_store",
+        "apply",
+        "write_export"
+      ]
     },
     "FileDestination": {
       "description": "Directory captured before a clipboard read or a drag completes.\n\n`pane`/`tab`/`path` name the pane folder the capture saw. A drop also sends the listing it was captured from (`source_id`) and, when the pointer was over a row, that row's identity (`row`). Core resolves it once for `ImportFiles` and for `file.copy`/`file.move {\"destination\": …}`: a real child directory row is the destination; no row, or an ordinary file row, means the pane folder; the synthetic parent row refuses; and a changed tab, folder, listing or row refuses with `ContextScopeStale` (or `CursorGenerationMismatch`) instead of falling back to the pane folder. Both fields are optional, so a clipboard paste keeps sending three.",
@@ -15996,6 +17003,50 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Observe one import identity without target I/O. Requires a live workspace.",
+          "type": "object",
+          "required": [
+            "FavoritesImportPreview"
+          ],
+          "properties": {
+            "FavoritesImportPreview": {
+              "type": "object",
+              "required": [
+                "preview"
+              ],
+              "properties": {
+                "len": {
+                  "default": 50,
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "default": 0,
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "preview": {
+                  "type": "string"
+                },
+                "status": {
+                  "default": null,
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/FavoritesImportStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "One stable-ID favorite with its current store revision and bounded group metadata. Answers `QueryResult::Hotlist` with exactly one entry, or FavoriteNotFound.",
           "type": "object",
           "required": [
@@ -17417,6 +18468,66 @@ expression: rendered
           "properties": {
             "FavoriteMutation": {
               "$ref": "#/definitions/FavoriteMutationResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoritesImportStarted"
+          ],
+          "properties": {
+            "FavoritesImportStarted": {
+              "$ref": "#/definitions/FavoritesImportStarted"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoritesImportPreview"
+          ],
+          "properties": {
+            "FavoritesImportPreview": {
+              "$ref": "#/definitions/FavoritesImportPreviewWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoritesImportApplied"
+          ],
+          "properties": {
+            "FavoritesImportApplied": {
+              "$ref": "#/definitions/FavoritesImportApplied"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoritesImportCancelled"
+          ],
+          "properties": {
+            "FavoritesImportCancelled": {
+              "$ref": "#/definitions/FavoritesImportCancelled"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoritesExported"
+          ],
+          "properties": {
+            "FavoritesExported": {
+              "$ref": "#/definitions/FavoritesExported"
             }
           },
           "additionalProperties": false
