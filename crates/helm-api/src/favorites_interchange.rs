@@ -10,6 +10,7 @@ pub const FAVORITES_IMPORT_DEFAULT_LEN: u32 = 50;
 pub const FAVORITES_IMPORT_MAX_LEN: u32 = 200;
 pub const FAVORITES_IMPORT_MAX_CANDIDATES: usize = 10_000;
 pub const FAVORITES_IMPORT_MAX_VARIABLES: usize = 32;
+pub const FAVORITES_IMPORT_MAX_REPORTS: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -177,6 +178,8 @@ pub enum FavoritesImportNoteKind {
     AliasInvalid,
     AliasConflict,
     PinStateUnknown,
+    SourceLimitReached,
+    StoreLimitExceeded,
     RedirectNotFollowed,
     IgnoredAfterGap,
     SkippedCommand,
@@ -202,6 +205,7 @@ pub enum FavoritesImportUnsupportedReason {
     RelativePath,
     UnsupportedScheme,
     ForeignPlatform,
+    UncRoutingUnavailable,
     UnknownTargetKind,
     UnresolvedEntry,
     Encoding,
@@ -229,8 +233,21 @@ pub struct FavoritesImportCandidate {
     pub selectable: bool,
     pub selected: bool,
     pub existing_favorite_id: Option<String>,
+    /// Ambiguity details are available through the preview-bound matching-ID query.
     #[serde(default)]
-    pub matching_connection_ids: Vec<String>,
+    pub matching_connection_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FavoritesImportConnectionMatchesWindow {
+    pub preview: String,
+    #[schemars(length(max = 32))]
+    pub candidate: String,
+    pub offset: u64,
+    pub total: u64,
+    #[schemars(length(max = 200))]
+    pub ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -313,6 +330,8 @@ pub struct FavoritesExported {
 #[serde(rename_all = "snake_case")]
 pub enum FavoritesImportBound {
     SourceBytes,
+    ConnectionsBytes,
+    StoreBytes,
     LineBytes,
     AttributeBytes,
     XmlDepth,
@@ -327,6 +346,7 @@ pub enum FavoritesImportBound {
     TargetBytes,
     ExportBytes,
     PreviewWindow,
+    SourceReports,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -359,6 +379,9 @@ pub enum FavoritesImportOptionField {
     Variables,
     Selection,
     Preview,
+    Candidate,
+    ExpectedRevision,
+    ExpectedDigest,
     Destination,
 }
 

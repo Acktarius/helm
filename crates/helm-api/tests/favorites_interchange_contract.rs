@@ -3,6 +3,14 @@ use helm_api::{ApiErrorKind, PublicApiSurface, Query, QueryResult};
 use serde_json::{json, Value};
 
 #[test]
+fn quick_access_source_limit_note_is_a_distinct_wire_value() {
+    let wire = json!({"kind":"source_limit_reached","detail":"Enumeration stopped at 500 items; more may exist."});
+    let decoded: helm_api::FavoritesImportNote =
+        serde_json::from_value(wire.clone()).expect("typed source bound report");
+    assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
+}
+
+#[test]
 fn favorites_import_preview_query_defaults_to_a_bounded_page() {
     let query: Query = serde_json::from_value(json!({
         "FavoritesImportPreview": {"preview":"preview-1"}
@@ -81,5 +89,36 @@ fn favorites_import_variables_schema_limits_the_object_property_count() {
         schema["definitions"]["FavoritesImportOptions"]["properties"]["variables"]["maxProperties"],
         json!(helm_api::FAVORITES_IMPORT_MAX_VARIABLES),
         "the generated variables object must enforce the published variable count limit"
+    );
+}
+
+#[test]
+fn ambiguity_details_have_a_separate_bounded_query_and_candidate_counts() {
+    let query: Query = serde_json::from_value(
+        json!({"FavoritesImportConnectionMatches": {"preview":"p1","candidate":"line1"}}),
+    )
+    .expect("typed cached matching query");
+    let wire = serde_json::to_value(query).unwrap();
+    assert_eq!(wire["FavoritesImportConnectionMatches"]["offset"], json!(0));
+    assert_eq!(
+        wire["FavoritesImportConnectionMatches"]["len"],
+        json!(helm_api::FAVORITES_IMPORT_DEFAULT_LEN)
+    );
+    let result = json!({"FavoritesImportConnectionMatches": {"preview":"p1","candidate":"line1","offset":50,"total":52,"ids":["c50","c51"]}});
+    let decoded: QueryResult =
+        serde_json::from_value(result.clone()).expect("typed matching window");
+    assert_eq!(serde_json::to_value(decoded).unwrap(), result);
+    let schema = serde_json::to_value(schemars::schema_for!(PublicApiSurface)).unwrap();
+    let candidate = &schema["definitions"]["FavoritesImportCandidate"]["properties"];
+    assert!(candidate.get("matching_connection_count").is_some());
+    assert!(candidate.get("matching_connection_ids").is_none());
+    assert_eq!(
+        schema["definitions"]["FavoritesImportConnectionMatchesWindow"]["properties"]["ids"]
+            ["maxItems"],
+        json!(helm_api::FAVORITES_IMPORT_MAX_LEN)
+    );
+    assert_eq!(
+        schema["definitions"]["FavoritesImportPreviewWindow"]["properties"]["reports"]["maxItems"],
+        json!(helm_api::FAVORITES_IMPORT_MAX_REPORTS)
     );
 }

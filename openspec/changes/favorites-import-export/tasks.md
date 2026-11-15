@@ -41,18 +41,18 @@
 
 ## 3. Classify, preview, apply and export in core
 
-- [ ] 3.1 Implement shared classification:
+- [x] 3.1 Implement shared classification:
   - one-level flattening with ` › ` prefixes and group joining by the alias case rule;
   - digit accelerator mapping only when unambiguous;
   - `%NAME%` handling on the F6 or single-pass expansion branch, with overrides;
   - second-pane targets on the F3 pair or noted-drop branch;
-  - exact-one saved-connection matching, and foreign-platform paths.
+  - exact-one saved-connection matching and foreign-platform paths, with Windows UNC imports explicitly unsupported while local UNC routing remains a separate VFS change.
 
   Verify: unit tests cover each spec scenario.
-- [ ] 3.2 Implement preview status and selection: already saved by typed target identity, duplicate in source, shared-label note, Explorer unselected by default, limit excess. Also record the preview's digest, revisions and options, keep one pending preview per workspace computed off the workspace critical lock, and page it 50/200. Verify: tests cover determinism, stale-preview errors and counting zero provider, metadata and connection calls.
-- [ ] 3.3 Implement the append-only apply transaction on 8b's store: revision check, alias and slot re-check under the lock, whole-document limit validation, one publication, and one bounded Undo record for created favorites and groups. Verify: tests cover the stale-revision conflict, injected write failure leaving the exact prior store, append order, group reuse, full Undo, and Undo conflict after an edit.
-- [ ] 3.4 Implement Helm-file and GTK export writers and the atomic destination writer: overwrite confirmation, refusal of the store path and its temporary files, dropped-field counts. Verify: an export → import round trip into an empty store matches labels, groups, order, aliases, slots and targets, and the exported bytes contain no ID, revision or secret.
-- [ ] 3.5 Implement the Windows Quick Access probe in `helm-platform` and its fake: COM worker thread, attributes and file-system path only, 500 items, 10 s deadline, cancellation, typed unavailable elsewhere. Verify: fake-based core tests cover timeout, cancellation and filtering. A manual Windows 10 22H2 run, and Windows 11 if available, is recorded in evidence.
+- [x] 3.2 Implement preview status and selection: already saved by typed target identity, duplicate in source, shared-label note, Explorer unselected by default, limit excess. Also record the preview's digest, revisions and options, keep one pending preview per workspace computed off the workspace critical lock, and page it 50/200. Verify: tests cover determinism, stale-preview errors and counting zero provider, metadata and connection calls.
+- [x] 3.3 Implement the append-only apply transaction on 8b's store: revision check, alias and slot re-check under the lock, whole-document limit validation, one publication, and one bounded Undo record for created favorites and groups. Verify: tests cover the stale-revision conflict, injected write failure leaving the exact prior store, append order, group reuse, full Undo, and Undo conflict after an edit.
+- [x] 3.4 Implement Helm-file and GTK export writers and the atomic destination writer: overwrite confirmation, refusal of the store path and its temporary files, dropped-field counts. Verify: an export → import round trip into an empty store matches labels, groups, order, aliases, slots and targets, and the exported bytes contain no ID, revision or secret.
+- [x] 3.5 Implement the Windows Quick Access probe in `helm-platform` and its fake: COM worker thread, attributes and file-system path only, 500 items, 10 s deadline, cancellation, typed unavailable elsewhere. Verify: fake-based core tests cover timeout, cancellation and filtering. A manual Windows 10 22H2 run, and Windows 11 if available, is recorded in evidence.
 
 ## 4. Expose the API, registry and CLI
 

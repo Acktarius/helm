@@ -7766,6 +7766,8 @@ expression: rendered
       "type": "string",
       "enum": [
         "source_bytes",
+        "connections_bytes",
+        "store_bytes",
         "line_bytes",
         "attribute_bytes",
         "xml_depth",
@@ -7779,7 +7781,8 @@ expression: rendered
         "alias_bytes",
         "target_bytes",
         "export_bytes",
-        "preview_window"
+        "preview_window",
+        "source_reports"
       ]
     },
     "FavoritesImportCancelArgs": {
@@ -7844,12 +7847,12 @@ expression: rendered
           "type": "string",
           "maxLength": 256
         },
-        "matching_connection_ids": {
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
+        "matching_connection_count": {
+          "description": "Ambiguity details are available through the preview-bound matching-ID query.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         },
         "notes": {
           "type": "array",
@@ -7899,6 +7902,43 @@ expression: rendered
       },
       "additionalProperties": false
     },
+    "FavoritesImportConnectionMatchesWindow": {
+      "type": "object",
+      "required": [
+        "candidate",
+        "ids",
+        "offset",
+        "preview",
+        "total"
+      ],
+      "properties": {
+        "candidate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "preview": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
     "FavoritesImportNote": {
       "description": "Detail has already been sanitized/redacted by core. Never raw parser text.",
       "type": "object",
@@ -7942,6 +7982,8 @@ expression: rendered
         "alias_invalid",
         "alias_conflict",
         "pin_state_unknown",
+        "source_limit_reached",
+        "store_limit_exceeded",
         "redirect_not_followed",
         "ignored_after_gap",
         "skipped_command"
@@ -7955,6 +7997,9 @@ expression: rendered
         "variables",
         "selection",
         "preview",
+        "candidate",
+        "expected_revision",
+        "expected_digest",
         "destination"
       ]
     },
@@ -8231,6 +8276,7 @@ expression: rendered
         "relative_path",
         "unsupported_scheme",
         "foreign_platform",
+        "unc_routing_unavailable",
         "unknown_target_kind",
         "unresolved_entry",
         "encoding",
@@ -17048,6 +17094,43 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Cached ambiguity details for one ready import candidate; no target I/O.",
+          "type": "object",
+          "required": [
+            "FavoritesImportConnectionMatches"
+          ],
+          "properties": {
+            "FavoritesImportConnectionMatches": {
+              "type": "object",
+              "required": [
+                "candidate",
+                "preview"
+              ],
+              "properties": {
+                "candidate": {
+                  "type": "string"
+                },
+                "len": {
+                  "default": 50,
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "default": 0,
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "preview": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "One stable-ID favorite with its current store revision and bounded group metadata. Answers `QueryResult::Hotlist` with exactly one entry, or FavoriteNotFound.",
           "type": "object",
           "required": [
@@ -18493,6 +18576,18 @@ expression: rendered
           "properties": {
             "FavoritesImportPreview": {
               "$ref": "#/definitions/FavoritesImportPreviewWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FavoritesImportConnectionMatches"
+          ],
+          "properties": {
+            "FavoritesImportConnectionMatches": {
+              "$ref": "#/definitions/FavoritesImportConnectionMatchesWindow"
             }
           },
           "additionalProperties": false

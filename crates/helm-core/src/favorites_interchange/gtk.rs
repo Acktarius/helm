@@ -99,7 +99,7 @@ fn fallback_label(uri: &str) -> String {
         .unwrap_or_else(|| "Imported folder".into())
 }
 
-fn parse_uri(uri: &str) -> Result<ImportTarget, Reason> {
+pub(super) fn parse_uri(uri: &str) -> Result<ImportTarget, Reason> {
     let (scheme, rest) = uri.split_once(':').ok_or(Reason::InvalidTarget)?;
     let scheme = scheme.to_ascii_lowercase();
     if !matches!(scheme.as_str(), "file" | "sftp" | "smb") {

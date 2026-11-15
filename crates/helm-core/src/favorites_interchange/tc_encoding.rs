@@ -11,6 +11,31 @@ enum Encoding {
     Windows(Option<u32>),
 }
 
+/// Validate before options can appear in a pending observation or typed error.
+pub(crate) fn canonical_encoding(value: &str) -> Result<String, FavoritesInterchangeError> {
+    let invalid = || FavoritesInterchangeError::InvalidOptions {
+        field: FavoritesImportOptionField::Encoding,
+    };
+    if value.len() > 32 {
+        return Err(invalid());
+    }
+    match value {
+        "auto" | "utf-8" | "utf-16le" | "windows-1252" => Ok(value.into()),
+        value if value.starts_with("codepage:") => {
+            let number = &value[9..];
+            if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            let page = number.parse::<u32>().map_err(|_| invalid())?;
+            let canonical = format!("codepage:{page}");
+            helm_platform::legacy_text::decode_windows_ansi(&[], Some(page))
+                .map_err(|_| encoding_error(&canonical))?;
+            Ok(canonical)
+        }
+        _ => Err(invalid()),
+    }
+}
+
 pub(super) fn decode_menu(
     bytes: &[u8],
     encoding: &str,

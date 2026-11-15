@@ -60,6 +60,14 @@ fn notes_are_bounded(notes: &[FavoritesImportNote]) {
 
 fn target_is_bounded(target: &ImportTarget, source: Source) {
     match target {
+        ImportTarget::Native(path) => {
+            let (_, native) = helm_platform::native_names::encode(path.as_os_str());
+            assert!(native.len() / 2 <= MAX_SOURCE_LINE_BYTES);
+            assert!(!helm_core::favorites_interchange::SafeImportText::new(
+                &path.as_os_str().to_string_lossy()
+            )
+            .had_credentials());
+        }
         ImportTarget::Text(text) => {
             assert!(text.as_str().len() <= MAX_SOURCE_LINE_BYTES);
             assert!(!text.had_credentials());

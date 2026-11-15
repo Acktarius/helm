@@ -131,6 +131,15 @@ pub struct SavedConnection {
 }
 
 impl SavedConnection {
+    /// Protocol port used when matching or exporting a saved endpoint.
+    pub(crate) fn effective_port(&self) -> u16 {
+        match self.kind {
+            ConnectionKind::Smb => 445,
+            ConnectionKind::Sftp if self.port == 0 => 22,
+            ConnectionKind::Sftp => self.port,
+        }
+    }
+
     /// Attach a persisted record id (chainable, for input drafts).
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         self.id = id.into();
@@ -165,6 +174,49 @@ impl ConnectionStore {
     /// Path this store reads and writes.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Bounded read-only import facts. Refuse legacy before its parser allocates
+    /// transient record IDs; no locks, backups, parents or files are created.
+    pub fn load_import_snapshot(
+        &self,
+    ) -> std::result::Result<(Vec<SavedConnection>, String), helm_api::FavoritesInterchangeError>
+    {
+        use helm_api::{FavoritesImportBound, FavoritesInterchangeError as Error};
+        use std::io::Read;
+        let file = match std::fs::File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Vec::new(), blake3::hash(&[]).to_hex().to_string()));
+            }
+            Err(_) => return Err(Error::StoreLoadFailed),
+        };
+        let limit = crate::favorites::MAX_FAVORITES_FILE_BYTES;
+        let mut bytes = Vec::new();
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::StoreLoadFailed)?;
+        if bytes.len() as u64 > limit {
+            return Err(Error::LimitExceeded {
+                bound: FavoritesImportBound::ConnectionsBytes,
+                limit,
+            });
+        }
+        let source = std::str::from_utf8(&bytes).map_err(|_| Error::StoreLoadFailed)?;
+        let raw: RawConnectionsDoc = toml::from_str(source).map_err(|_| Error::StoreLoadFailed)?;
+        if raw.version != Some(CURRENT_VERSION)
+            || raw
+                .connection
+                .iter()
+                .any(|r| crate::favorites::validate_id(&r.id).is_err())
+        {
+            return Err(Error::StoreLoadFailed);
+        }
+        let parsed = parse_connections_toml(source).map_err(|_| Error::StoreLoadFailed)?;
+        Ok((
+            parsed.connections,
+            blake3::hash(&bytes).to_hex().to_string(),
+        ))
     }
 
     /// List all saved connections. A missing file yields an empty list.

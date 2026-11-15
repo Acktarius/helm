@@ -70,6 +70,7 @@ Alternative: parse in each frontend, or in `helm-platform`. Rejected. Frontend p
 Each parser emits source entries. Shared classification then turns them into candidates.
 
 - **Candidate ID.** Derived from the source position (`menu12`, `hotdir7`, `line5`, `item3`, `favorite9`).
+- **Ambiguity details.** Candidate observations carry a matching-connection count. `FavoritesImportConnectionMatches` reads the complete immutable matching-ID set through separate default-50/max-200 windows. This keeps candidate-page allocation independent of repeated large match sets and retains access to every ID. Repeated numeric source reports are aggregated with exact totals; remaining reports obey the existing 10,000-item response bound.
 - **Status.** Exactly one of the statuses listed in the spec.
 - **Proposed record.** Label, group name, typed target or pair/dynamic variant, and quick-key slot.
 - **Notes.** A typed list.
@@ -148,7 +149,7 @@ Alternative: `encoding_rs` for all legacy code pages everywhere. Deferred (see O
 
 ### 7. Variables use F6 when present, otherwise single-pass expansion
 
-`%NAME%` references are recognised; nothing else is.
+`%NAME%` references in native filesystem path text are recognised. Typed Helm template environment references use the same fixed-override and unsupported-reference fallback rules. URI text in every source, including TC/DC URI values, follows URI percent-decoding and never treats percent escapes as native variables; a raw `%NAME%` is invalid URI syntax rather than a new interpolation form.
 
 - **If `favorite-dynamic-targets` (F6) has synced** when this is implemented, a reference that F6's grammar supports becomes an F6 dynamic target. The template is kept and the preview shows F6's resolved form, using F6's bounded resolution with no I/O at preview time.
 - **Otherwise** the reference expands once, without recursion. Explicit overrides are used first (at most 32, each value at most 4 KiB), then the importing process environment. The preview shows `original → expanded`.
@@ -170,13 +171,15 @@ DC `PathSort`/`TargetSort` are ignored with a note. Mapping them to F3 view pres
 
 ### 9. Remote targets match exactly one saved connection
 
-`sftp://` and `smb://` URIs, and UNC paths imported where UNC is not a local path, are matched against the saved-connections snapshot. A match needs the same kind, host (ASCII case-insensitive), effective port (default 22 for SFTP), user and SMB share.
+`sftp://` and `smb://` URIs, and UNC paths imported on non-Windows platforms, are matched against the saved-connections snapshot. A match needs the same kind, host (ASCII case-insensitive), effective port (default 22 for SFTP), user and SMB share.
 
 - Exactly one match gives a remote favorite with that connection ID and the provider-relative path.
 - No match gives the remote-without-connection status. The message suggests saving the connection and re-running.
 - Several matches give the ambiguous status and list the IDs.
 
-On Windows, UNC and drive paths are local targets parsed by 8b's shared path parser. On other platforms a drive path is unsupported with a platform reason. Import never creates connections and never stores credentials. TC `ftp://` entries are an unsupported scheme.
+On Windows, drive paths are local targets parsed by 8b's shared path parser. Windows UNC imports, including file URIs with a non-local authority, are explicitly unsupported because Helm has no local UNC routing. They are not silently matched to saved connections. On other platforms a drive path is unsupported with a platform reason. Import never creates connections and never stores credentials. TC `ftp://` entries are an unsupported scheme.
+
+**Approved scope clarification, 2026-11-15:** The user's latest choice keeps full local UNC routing in a separate VFS change. This corrects the original assumption that native conversion, share routing, restored tabs, exports and operation destinations already supported UNC. This change reports the limitation with a typed unsupported reason and retains the specified non-Windows saved-connection matching branch.
 
 Alternative: create a saved connection on the fly. Rejected: credentials and trust decisions belong to the connection workflow, not to a file import.
 

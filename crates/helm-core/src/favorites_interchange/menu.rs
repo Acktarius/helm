@@ -21,6 +21,8 @@ pub struct ImportConnectionDescriptor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportTarget {
     Text(SafeImportText),
+    /// Exact OS path fact; shared classification still decides route support.
+    Native(std::path::PathBuf),
     Typed(FavoritePlaceTarget),
     Remote {
         descriptor: Box<ImportConnectionDescriptor>,

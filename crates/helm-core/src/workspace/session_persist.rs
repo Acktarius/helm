@@ -286,6 +286,7 @@ impl Workspace {
             active_side: snapshot.active_side,
             hotlist: super::hotlist::Hotlist::new(),
             favorite_state: super::hotlist::FavoriteState::default(),
+            import_previews: super::favorites_import::ImportPreviews::default(),
             folder_state: Arc::new(super::folders::FolderState::default()),
             folder_work: super::folder_navigation::FolderWork::default(),
             place_receipt: None,

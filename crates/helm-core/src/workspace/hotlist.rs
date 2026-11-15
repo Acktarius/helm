@@ -146,6 +146,24 @@ pub struct FavoriteWriteOutcome {
     stamp: Option<Option<crate::favorite_store::FavoriteFileStamp>>,
 }
 
+impl FavoriteWriteOutcome {
+    pub(super) fn imported(snapshot: FavoriteSnapshot, previous: FavoriteSnapshot) -> Self {
+        let result = FavoriteMutationResult {
+            revision: snapshot.revision(),
+            record_id: None,
+            changed: true,
+            undo_token: None,
+        };
+        Self {
+            snapshot: Some(snapshot),
+            previous: Some(std::sync::Arc::new(previous)),
+            result,
+            refresh_base: None,
+            stamp: None,
+        }
+    }
+}
+
 pub struct FavoriteWriteFailure {
     error: FavoriteError,
     store_invalid: bool,

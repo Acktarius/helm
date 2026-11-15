@@ -158,6 +158,7 @@ pub mod native_copy;
 pub mod native_names;
 pub mod opener;
 pub mod paths;
+pub mod quick_access;
 mod rename_no_replace;
 pub mod smb_mount;
 pub mod smb_network;

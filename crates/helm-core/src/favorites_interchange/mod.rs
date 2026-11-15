@@ -1,13 +1,26 @@
 //! Bounded, navigation-only favorites interchange. No target/provider I/O.
+mod classification;
+pub use classification::{
+    classify_favorites_source, validate_import_variables, ClassifiedFavoriteCandidate,
+    ClassifiedFavoritesSource, ImportPlatform,
+};
 mod double_commander;
 pub use double_commander::parse_double_commander;
+mod export;
+pub use export::export_favorites;
 mod gtk;
 pub use gtk::parse_gtk_bookmarks;
 mod helm;
 pub use helm::parse_helm_favorites;
 mod menu;
+mod quick_access;
+pub use quick_access::probe_explorer_source;
+pub(crate) use quick_access::probe_explorer_source_with_digest;
 mod tc_encoding;
+pub(crate) use tc_encoding::canonical_encoding as canonical_import_encoding;
+mod templates;
 mod total_commander;
+mod unc;
 use menu::MenuBuilder;
 pub use menu::{
     ImportConnectionDescriptor, ImportTarget, ParsedFavoriteEntry, ParsedFavoritesSource,
@@ -201,7 +214,22 @@ pub(super) fn credential_key(key: &str) -> bool {
             | "refreshtoken"
             | "credentials"
             | "privatekey"
+            | "apikey"
     )
+}
+
+pub(super) fn sensitive_environment_name(name: &str) -> bool {
+    if credential_key(name) {
+        return true;
+    }
+    let mut previous_api = false;
+    for part in name.split(['_', '-']) {
+        if credential_key(part) || (previous_api && part.eq_ignore_ascii_case("key")) {
+            return true;
+        }
+        previous_api = part.eq_ignore_ascii_case("api");
+    }
+    false
 }
 
 fn authority_has_credentials(value: &str) -> bool {

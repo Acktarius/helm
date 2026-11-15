@@ -322,7 +322,12 @@ fn parse_target(value: Value) -> Result<ImportTarget, TargetError> {
             view,
         } => {
             let target = match (path, platform, segments) {
-                (Some(path), None, None) => local_path(&path)?,
+                (Some(path), None, None) => {
+                    if super::unc::is_unc_path(&path) {
+                        return unc_path(&path, view);
+                    }
+                    local_path(&path)?
+                }
                 (None, Some(platform), Some(segments)) => {
                     if platform != native_platform() {
                         return Err(Reason::ForeignPlatform.into());
@@ -411,6 +416,31 @@ fn local_path(path: &str) -> Result<FavoriteTarget, Reason> {
     Ok(crate::favorite_local_target(&path))
 }
 
+fn unc_path(path: &str, view: Option<FavoriteViewPreset>) -> Result<ImportTarget, TargetError> {
+    if cfg!(windows) {
+        return Err(Reason::UncRoutingUnavailable.into());
+    }
+    let mut parsed = super::unc::parse_unc_target(path)?;
+    let ImportTarget::Remote {
+        relative_path,
+        view: parsed_view,
+        ..
+    } = &mut parsed
+    else {
+        return Err(Reason::InvalidTarget.into());
+    };
+    // Reuse the portable remote target/preset validator; this temporary ID never escapes.
+    typed(
+        FavoriteTarget::SavedConnection {
+            connection_id: "portable-validation".into(),
+            relative_path: relative_path.clone(),
+        },
+        view.clone(),
+    )?;
+    *parsed_view = view;
+    Ok(parsed)
+}
+
 fn native_platform() -> &'static str {
     if cfg!(windows) {
         "windows"
@@ -448,7 +478,7 @@ fn remote(
     let target = match &template {
         Some(template) => FavoriteTarget::RemoteTemplate {
             connection_id: "portable-validation".into(),
-            template: template.clone(),
+            template: super::templates::remote_validation_template(template)?,
         },
         None => FavoriteTarget::SavedConnection {
             connection_id: "portable-validation".into(),
@@ -511,6 +541,22 @@ fn is_unresolved(target: &ImportTarget) -> bool {
 fn unsupported(entry: &mut ParsedFavoriteEntry, reason: Reason) {
     entry.status = Some(FavoritesImportStatus::Unsupported);
     entry.reason = Some(reason);
+    if reason == Reason::Credentials {
+        entry.label = "Imported folder".into();
+        entry.menus = Arc::from([]);
+        entry.alias = None;
+        entry.primary = None;
+        entry.secondary = None;
+        for note in &mut entry.notes {
+            if note
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.parse::<u64>().is_err())
+            {
+                note.detail = None;
+            }
+        }
+    }
 }
 
 fn syntax(problem: Syntax) -> FavoritesInterchangeError {

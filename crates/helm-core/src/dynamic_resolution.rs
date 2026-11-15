@@ -1,6 +1,7 @@
 //! Prepared resolution. The task 4.4 runtime owner must create
 //! one request off-lock and retain it across both sides of a pair. Construction
 //! only clones lazy handles; no input is read until an explicit resolve.
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use helm_api::{
     FolderSearchSource, InvalidResolvedPathCause as Cause, KnownFolder, NewestResolutionFact,
     ResolvedFolderDestination, UnsupportedLocationCause,
 };
+use helm_platform::environment::EnvironmentName;
 use helm_vfs::{
     FileType, ListOptions, MountedProvider, ProviderKind, VPath, VfsError, VfsName, VfsProvider,
 };
@@ -42,7 +44,7 @@ pub struct DynamicResolutionRequest {
     folders: Arc<dyn KnownFolders>,
     calendar: Arc<dyn LocalCalendar>,
     date: Option<Result<LocalDate, Error>>,
-    variables: Vec<(String, Result<OsString, Error>)>,
+    variables: BTreeMap<EnvironmentName, Result<OsString, Error>>,
     known_folders: Vec<(NativeKnownFolder, Result<OsString, Error>)>,
     progress: Option<Arc<ResolutionProgress>>,
     cancel: Option<Arc<AtomicBool>>,
@@ -330,11 +332,25 @@ impl DynamicResolutionRequest {
             folders,
             calendar,
             date: None,
-            variables: Vec::new(),
+            variables: BTreeMap::new(),
             known_folders: Vec::new(),
             progress: None,
             cancel: None,
         }
+    }
+
+    /// Resolve one native environment fact with this request's existing cache and
+    /// value bounds. Import uses this when a native name exceeds template grammar.
+    /// This does not parse a target, inspect a directory, or read the calendar.
+    pub(crate) fn environment_value(&mut self, name: &str) -> Result<OsString, Error> {
+        if name.is_empty() || name.contains(['\0', '=']) {
+            return Err(invalid(Cause::InvalidComponent, None));
+        }
+        self.token_value(
+            &TemplateToken::Env(name.into()),
+            &Err(Error::LocalDateUnavailable),
+            &mut DynamicResolutionFacts::default(),
+        )
     }
 
     pub(crate) fn set_progress(&mut self, progress: Arc<ResolutionProgress>) {
@@ -396,10 +412,7 @@ impl DynamicResolutionRequest {
                 continue;
             };
             if let TemplateToken::Env(name) = token {
-                if self
-                    .variables
-                    .iter()
-                    .any(|(key, _)| helm_platform::environment::names_equal(key, name))
+                if self.variables.contains_key(&EnvironmentName::new(name))
                     && !variables
                         .iter()
                         .any(|key| helm_platform::environment::names_equal(key, name))
@@ -728,11 +741,8 @@ impl DynamicResolutionRequest {
             {
                 facts.variables.push(name.clone());
             }
-            if let Some((_, value)) = self
-                .variables
-                .iter()
-                .find(|(key, _)| helm_platform::environment::names_equal(key, name))
-            {
+            let key = EnvironmentName::new(name);
+            if let Some(value) = self.variables.get(&key) {
                 return value.clone();
             }
             let value = self
@@ -752,7 +762,7 @@ impl DynamicResolutionRequest {
                     }
                 });
             self.mark_progress();
-            self.variables.push((name.clone(), value.clone()));
+            self.variables.insert(key, value.clone());
             return value;
         }
         let date = date.clone()?;

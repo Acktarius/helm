@@ -72,8 +72,13 @@ mod cursor;
 mod dropped_favorites;
 mod edit;
 mod events;
+mod favorites_import;
 mod file_properties;
 mod file_tools;
+pub use favorites_import::{
+    select_favorites_import_candidates, validate_favorites_import_bindings,
+    FavoritesImportSelection, FavoritesImportWrite, FavoritesImportWriteOutcome,
+};
 mod find;
 mod folder_navigation;
 pub use folder_navigation::{project_folder_open_args, ProjectPlaceActivation, ProjectPlaceProbe};
@@ -329,6 +334,7 @@ pub struct Workspace {
     active_side: PaneSide,
     hotlist: Hotlist,
     favorite_state: hotlist::FavoriteState,
+    import_previews: favorites_import::ImportPreviews,
     folder_state: Arc<folders::FolderState>,
     folder_work: folder_navigation::FolderWork,
     /// The latest pair or group activation, for Undo open (favorite-places).
@@ -817,6 +823,7 @@ impl Workspace {
             active_side: PaneSide::Left,
             hotlist: Hotlist::new(),
             favorite_state: hotlist::FavoriteState::default(),
+            import_previews: favorites_import::ImportPreviews::default(),
             folder_work: folder_navigation::FolderWork::default(),
             place_receipt: None,
             folder_state: Arc::new(folders::FolderState::new(

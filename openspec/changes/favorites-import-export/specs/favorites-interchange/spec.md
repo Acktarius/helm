@@ -113,6 +113,8 @@ An `&` before a character SHALL mark an accelerator, and `&&` SHALL mean a liter
 - **THEN** neither candidate proposes slot 1, and both note the ambiguity
 
 ### Requirement: Variables and second-pane targets degrade honestly
+Native `%NAME%` recognition applies to native filesystem path text. Typed Helm template environment references use the same explicit-override and unsupported-reference fallback rules. URI text from every source SHALL follow URI percent-decoding and SHALL NOT interpret percent escapes as native variable references.
+
 The importer SHALL recognise `%NAME%` references in source paths. Explicit import overrides SHALL be substituted once as fixed literal path fragments, with braces escaped when a dynamic template remains; text inside an override SHALL NOT be interpreted recursively as native variables or template tokens. When `favorite-dynamic-targets` is available and supports a remaining reference, the candidate SHALL propose that dynamic target and keep the reference dynamic. If no dynamic references remain, the candidate SHALL propose a literal target. Otherwise it SHALL expand unsupported references once, without recursion, from explicit overrides first and then the importing process environment. The candidate SHALL note the original and resolved text and distinguish fixed overrides from references kept dynamic. An expanded path that is not absolute SHALL be unsupported. A reference with no value SHALL make the candidate unresolved and name the variable. Import SHALL accept at most 32 overrides. A second-pane target (TC `pathN`, DC `Target`) SHALL become a pair when `favorite-places` is available. Otherwise only the primary target SHALL be imported, and the dropped second-pane path SHALL be noted.
 
 #### Scenario: Unknown TC variable is reported, then resolved by override
@@ -122,6 +124,11 @@ The importer SHALL recognise `%NAME%` references in source paths. Explicit impor
 #### Scenario: Expansion is single-pass
 - **WHEN** an override value itself contains `%OTHER%`
 - **THEN** that text stays literal in the expanded path and is not expanded again
+
+#### Scenario: URI escapes are not native variables
+- **WHEN** a TC or DC URI target contains the path `/%41%42` and an import override named `41` is supplied
+- **THEN** the path is URI-decoded once to `/AB`, and the override does not change it
+- **AND** a raw `%NAME%` in a URI is unsupported URI syntax rather than an environment prompt
 
 #### Scenario: Explicit override survives a later workspace
 - **WHEN** an unset `COMMANDER_PATH` in `%COMMANDER_PATH%\plugins` is explicitly overridden with `C:\totalcmd` and the candidate is imported
@@ -136,7 +143,11 @@ The importer SHALL recognise `%NAME%` references in source paths. Explicit impor
 - **THEN** the candidate imports only its primary target and notes that `D:\backup` was dropped
 
 ### Requirement: Remote and foreign-platform targets never guess a connection
-A remote target, or a UNC path imported on a platform where it is not a local path, SHALL become a remote favorite only when exactly one saved connection matches it. A match requires the same kind, host (compared case-insensitively), effective port, user and, for SMB, share. The favorite SHALL reference that connection's ID and the provider-relative path. No match SHALL classify the candidate as a remote target without a saved connection. Several matches SHALL classify it as ambiguous and list the matching connection IDs. A Windows drive path imported on a non-Windows platform SHALL be unsupported with a platform reason.
+A remote target, or a UNC path imported on a non-Windows platform, SHALL become a remote favorite only when exactly one saved connection matches it. A match requires the same kind, host (compared case-insensitively), effective port, user and, for SMB, share. The favorite SHALL reference that connection's ID and the provider-relative path. No match SHALL classify the candidate as a remote target without a saved connection. Several matches SHALL classify it as ambiguous and list the matching connection IDs. A Windows drive path imported on a non-Windows platform SHALL be unsupported with a platform reason. A Windows UNC target, including a file URI with a non-local authority, SHALL be unsupported with a typed local-UNC-routing-unavailable reason; it SHALL NOT be silently reinterpreted as a saved-connection target. Full local UNC routing is outside this change.
+
+#### Scenario: Windows UNC routing is an explicit limitation
+- **WHEN** a source proposes `\\server\share\folder` or `file://server/share/folder` on Windows, including a native Explorer folder, even if a saved SMB connection matches
+- **THEN** the candidate is unsupported with the local UNC routing reason, is not selectable and proposes no saved-connection target
 
 #### Scenario: One matching connection is used
 - **WHEN** a GTK line is `sftp://irena@dev.example/var/log Logs` and exactly one saved SFTP connection has host `dev.example`, port 22 and user `irena`
@@ -144,10 +155,16 @@ A remote target, or a UNC path imported on a platform where it is not a local pa
 
 #### Scenario: Ambiguous host is not resolved
 - **WHEN** two saved connections match the same host, port and user
-- **THEN** the candidate is ambiguous, lists both connection IDs and is not selected
+- **THEN** the candidate is ambiguous, reports the match count and is not selected, and the preview-bound matching-ID query returns both connection IDs through bounded pages
 
 ### Requirement: Preview classifies every candidate deterministically
 A preview SHALL assign each candidate a stable ID derived from its source position, such as `menu12` or `line5`. It SHALL assign exactly one status: new, already saved, duplicate in source, unsupported, remote without connection, ambiguous connection, unresolved variable, skipped command, or over limit. Each candidate SHALL have its notes, its proposed label, group, target and quick-key slot, and whether it is selected. Already saved SHALL mean the typed target equals a stored favorite's target. That candidate SHALL name the existing favorite ID and SHALL NOT be selectable. A later duplicate target within the source SHALL be a duplicate in source. A new candidate whose label equals an existing favorite's label SHALL note the shared label and remain new. Only new candidates SHALL be selectable, and they SHALL be selected by default except where their source rule says otherwise. The same source bytes, options and store revision SHALL produce the same preview. A preview SHALL record its source digest, store revision and options, and SHALL report counts by status. If applying every selected candidate would exceed a store limit, the preview SHALL report the excess and apply SHALL be refused.
+
+Source-wide numeric removal observations SHALL be aggregated into bounded reports without losing their totals. A source with many accelerated submenus and no folder candidates SHALL still respect the reports response bound and report every accelerator removal in `note_counts`.
+
+#### Scenario: Accelerated empty submenus keep reports bounded
+- **WHEN** a valid contiguous TC source opens and closes more than 10,000 accelerated submenus without folder entries
+- **THEN** the ready preview has no candidates, its source reports stay within the declared bound, and the accelerator-removal total includes all submenus
 
 #### Scenario: Re-import reports existing favorites
 - **WHEN** a TC hotlist is imported and then the same file is previewed again

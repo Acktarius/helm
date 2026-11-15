@@ -9,6 +9,15 @@
 //! desktop types. Existing favorites, targets and default bindings retain their
 //! meanings. The portable file version is independent of the store version;
 //! there is no new protocol constant or negotiation.
+//! Windows UNC import candidates carry `unc_routing_unavailable`; this does
+//! not add native UNC navigation or change the saved SMB connection model.
+//! Read-only preview limits distinguish `connections_bytes` and `store_bytes`
+//! from source-file bounds. Malformed revision/digest bindings use the safe
+//! `expected_revision` / `expected_digest` option fields, without reflecting input.
+//! Interchange candidates expose ambiguity counts; complete IDs use a separate
+//! bounded `FavoritesImportConnectionMatches` query. This corrects the unreleased
+//! interchange contract and requires paired core, CLI, TUI and desktop types;
+//! API v2 / crate 0.2.0 and the store format remain unchanged.
 //!
 //! # Project places compatibility (project-places)
 //!
@@ -1636,6 +1645,15 @@ pub enum Query {
         #[serde(default)]
         status: Option<FavoritesImportStatus>,
     },
+    /// Cached ambiguity details for one ready import candidate; no target I/O.
+    FavoritesImportConnectionMatches {
+        preview: String,
+        candidate: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default = "favorite_window_len")]
+        len: u32,
+    },
     /// One stable-ID favorite with its current store revision and bounded group metadata.
     /// Answers `QueryResult::Hotlist` with exactly one entry, or FavoriteNotFound.
     Favorite {
@@ -2221,6 +2239,7 @@ pub enum QueryResult {
     FavoriteMutation(FavoriteMutationResult),
     FavoritesImportStarted(FavoritesImportStarted),
     FavoritesImportPreview(Box<FavoritesImportPreviewWindow>),
+    FavoritesImportConnectionMatches(Box<FavoritesImportConnectionMatchesWindow>),
     FavoritesImportApplied(FavoritesImportApplied),
     FavoritesImportCancelled(FavoritesImportCancelled),
     FavoritesExported(FavoritesExported),
