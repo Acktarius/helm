@@ -1,6 +1,6 @@
 ## 1. Reconcile foundations and freeze contracts
 
-- [ ] 1.1 Confirm `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (9) are completed and synced. Reconcile 8b's final store transaction, the Undo token shape (single-record vs batch inverse), typed target identity, lossless path encoding, explicit-path parser, completion service and API version mechanism. Record whether `favorite-places` (F3), `favorite-alias-paths` (F4) and `favorite-dynamic-targets` (F6) have synced, and pick the design.md Decision 7/8 branch. Verify: a reconciliation note in the evidence folder names each contract and branch.
+- [x] 1.1 Confirm `workspace-favorites-navigation` (8b) and `workspace-tui-redesign` (9) are completed and synced. Reconcile 8b's final store transaction, the Undo token shape (single-record vs batch inverse), typed target identity, lossless path encoding, explicit-path parser, completion service and API version mechanism. Record whether `favorite-places` (F3), `favorite-alias-paths` (F4) and `favorite-dynamic-targets` (F6) have synced, and pick the design.md Decision 7/8 branch. Verify: a reconciliation note in the evidence folder names each contract and branch.
 - [ ] 1.2 Capture real fixtures:
   - TC 10/11 `wincmd.ini` in UTF-16LE and ANSI with per-value `EF BB BF` values;
   - DC 1.x `doublecmd.xml` on Windows and Linux;
