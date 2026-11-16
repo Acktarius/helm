@@ -42,7 +42,7 @@ Users who move to Helm already keep folder lists in other file managers, most of
 - **Apps:** `helm-cli` gets the `hotlist import|export` subcommands and workspace directive tests. `helm-desktop` gets gateway calls, the manager wizard and generated TypeScript. The wizard has no native file dialog: it uses a path field with 8b completion and the active pane's selected file, so no plugin dependency is added. `helm-tui` gets exhaustive matches for the new API variants and help text that points to `helm-cli`.
 - **Docs and config:** `docs/tc-migration.md`, `docs/user-guide.md`, `docs/running-helm.md`, a new `crates/helm-core/favorites-export.toml.example`, fixtures under `crates/helm-core/tests/fixtures/favorites-interchange/`, command catalog/Keyboard Help text, API and catalog snapshots, and FAVORITES.md roadmap status at archive.
 - **Dependencies:** 8b and order 9, complete and synced. The following are used when present and not required: F3 `favorite-places` (TC `pathN` / DC `Target` become pairs) and F6 `favorite-dynamic-targets` (`%NAME%` paths become dynamic targets). `folder-suggestions` (F5) data is excluded by rule. There is no ordering dependency on it.
-- Planning product e2e: `notApplicable`. These are planning artifacts only; implementation is pending.
+- Implementation product e2e: executed CLI and native Windows wizard loops passed. [Evidence and platform limits](../../../../design/workspace-refresh/evidence/favorites-import-export/README.md) retain actual outcomes, advisory timing misses and earlier verification failures.
 
 ## Non-goals
 
@@ -54,3 +54,7 @@ Users who move to Helm already keep folder lists in other file managers, most of
 - Exporting to TC or DC formats, or writing into another application's live configuration.
 - Scheduled or continuous sync with other file managers. Importing suggestions or recents.
 - A terminal import wizard.
+
+## Decision record
+
+This change is recorded as [ADR-0136](../../../../docs/adr/0136-favorite-imports-accept-bounded-navigation-data.md), covering bounded imports and append-only apply, and [ADR-0137](../../../../docs/adr/0137-portable-favorites-use-a-separate-public-schema.md), covering the independent portable document contract.
