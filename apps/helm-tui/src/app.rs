@@ -32,6 +32,10 @@ use crate::locations::LocationPickerState;
 use crate::places;
 
 #[cfg(test)]
+#[path = "favorites_interchange_tests.rs"]
+mod favorites_interchange_tests;
+
+#[cfg(test)]
 #[path = "parked_work_tests.rs"]
 mod parked_work_tests;
 #[cfg(test)]

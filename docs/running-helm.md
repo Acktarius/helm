@@ -173,6 +173,8 @@ does not add a separate native copy/view capability.
 | `helm-cli discover` | Browse LAN DNS-SD for SMB/SFTP (`--discovery-fixture`, optional `--drives-fixture`, `--timeout-ms`) |
 | `helm-cli smb-assist <HOST> <SHARE> [--open]` | Print the validated OS-owned SMB plan; `--open` runs Open (OS mount argv, then a matching network Location or a typed failure) |
 | `helm-cli connections` | Saved remotes: `list` / `save` / `delete` / `connect` (`--store`, passwords stay in keychain) |
+| `helm-cli hotlist import --from SOURCE [FILE]` | Preview (`--dry-run`) or apply favorite imports; explicit selection, encoding/variables and digest/revision binding; see [Favorites import and export](#favorites-import-and-export) |
+| `helm-cli hotlist export --format helm\|gtk FILE` | Atomically export portable favorites or GTK bookmarks; existing destination requires `--overwrite`; prints written/dropped counts |
 | `helm-cli project-places list <path> [--json]` | Fresh local project discovery for the named folder, ignoring the session cache and disable setting; see [Project places](#project-places) |
 | `helm-cli project-places check <file> [--json]` | Check a named places file's schema and limits without discovery; invalid files exit non-zero |
 | `helm-cli settings [set <FIELD> <VALUE>]` | Show settings (bare) or set one field against `settings.toml` (`--store`, default `data_dir()/settings.toml`); no desktop shell required (P2) — see § Settings fields for every field and value |
@@ -1037,6 +1039,129 @@ These variables are read by the CLI, desktop and TUI. The
 | --- | --- | --- |
 | `HELM_FOLDER_SUGGESTIONS_FILE` | `<data-dir>/folder-suggestions.toml` | Non-empty value replaces the complete file path; explicit CLI store flags take precedence. Relative paths use the process working directory. A missing file starts empty. Disabling suggestions deletes this exact file, its `.corrupt.toml` backup and temporary siblings, never directories |
 | `HELM_SUGGESTIONS_TRACE` | unset (off) | Opt-in local JSONL trace path, read once at startup. Records eligible visits only while suggestions are enabled; stops at 200,000 lines or 64 MiB. **Contains folder paths: never commit or share.** Unset to stop tracing; delete the separate trace file yourself when finished |
+
+### Favorites import and export
+
+The one-shot grammar is below (uppercase words are metavariables, not a script).
+`tc` aliases `total-commander`; `dc` aliases `double-commander`. `FILE` is required
+for file sources and omitted for Explorer. Explorer enumerates Quick Access only
+on an explicit request, on Windows, and starts with nothing selected. See
+[all source and privacy limits](user-guide.md#favorites-import-and-export).
+
+```text
+helm-cli hotlist import --from total-commander|tc|double-commander|dc|explorer|gtk|helm [FILE]
+  [--encoding auto|utf-8|utf-16le|windows-1252|codepage:N]
+  [--set-var NAME=VALUE]… [--select IDS | --select-all] [--exclude IDS]
+  [--dry-run] [--expect-digest DIGEST] [--expect-revision REVISION]
+  [--store PATH] [--connections-store PATH]
+helm-cli hotlist export --format helm|gtk FILE [--overwrite]
+  [--store PATH] [--connections-store PATH]
+```
+
+`--store` defaults to `HELM_HOTLIST_FILE`, then `data_dir()/hotlist.toml`;
+`--connections-store` defaults to the connections store. Always pass both for
+isolated runs. Import emits one `import-summary:` JSON record and one
+`import-candidate:` record per candidate; successful apply adds `import-applied:`
+with created IDs, revision and a process-local Undo token. Export emits `export:`
+with `written` and `dropped` counts. Typed failures exit nonzero and print
+`interchange-error:` JSON, including `digest_conflict`, `revision_conflict`,
+`nothing_selected`, `encoding`, `destination_exists` and `forbidden_destination`.
+No raw rejected input or credentials are included in those error records.
+
+`IDS` is a comma-separated list of candidate IDs from that preview. Omitting
+selection uses preview defaults; an explicit empty `--select` value selects none.
+`--select-all` selects only selectable rows, and `--exclude` removes IDs last.
+Selection never makes an unsupported or already-saved row eligible. Candidate
+source order wins over the order of supplied IDs. Dry run makes no store,
+backup or lock writes. Without `--dry-run`, preview and apply happen in the same
+process. Supply both expected values to bind apply to the earlier dry run;
+source-byte or favorites-revision changes refuse instead of applying stale data.
+The preview also binds the connection revision and options. Foreign files are
+limited to 8 MiB, portable Helm files to 16 MiB and a source to 10,000 candidates;
+lines/attribute values allow 64 KiB and XML/menu nesting 32 levels. At most 32
+explicit variable overrides are accepted, with 4 KiB per value. Bounds refuse
+with typed limit errors rather than truncating the source.
+
+This PowerShell example runs from the repository root with the prebuilt native
+`target/debug/helm-cli.exe` on PATH. It generates a small TC fixture, not an
+application capture, under a fresh private temporary directory. All stores and
+exports stay there. It retains the files for inspection. `HELM_F9_DYNAMIC` is
+arbitrary example environment data, not a Helm setting.
+
+<!-- favorites-interchange-example -->
+```powershell
+$demo = Join-Path $env:TEMP ('helm-import-guide-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path "$demo/fixed/left", "$demo/fixed/right", "$demo/fixed/folder", "$demo/dynamic/logs", "$demo/stores" | Out-Null
+$env:HELM_F9_DYNAMIC = "$demo/dynamic"
+$tcFile = "$demo/wincmd.ini"
+@'
+[DirMenu]
+menu1=-Work
+menu2=-Daily
+menu3=&3 Logs
+cmd3=cd %HELM_F9_DYNAMIC%/logs
+menu4=--
+menu5=Pair
+cmd5=cd %COMMANDER_PATH%/left
+path5=%COMMANDER_PATH%/right
+menu6=Fixed
+cmd6=cd %COMMANDER_PATH%/folder
+menu7=Leave out
+cmd7=cd %COMMANDER_PATH%/omit
+menu8=Command
+cmd8=cm_SearchFor
+menu9=--
+'@ | Set-Content -Encoding UTF8 -LiteralPath $tcFile
+$stores = @('--store', "$demo/stores/hotlist.toml", '--connections-store', "$demo/stores/connections.toml")
+$preview = helm-cli hotlist import --from tc $tcFile --dry-run --set-var "COMMANDER_PATH=$demo/fixed" @stores
+$preview
+$summary = ($preview | Where-Object { $_.StartsWith('import-summary: ') }).Substring(16) | ConvertFrom-Json
+$rows = $preview | Where-Object { $_.StartsWith('import-candidate: ') } | ForEach-Object { $_.Substring(18) | ConvertFrom-Json }
+$excluded = ($rows | Where-Object label -eq 'Leave out').id
+helm-cli hotlist import --from tc $tcFile --select-all --exclude $excluded --set-var "COMMANDER_PATH=$demo/fixed" --expect-digest $summary.digest --expect-revision $summary.store_revision @stores
+helm-cli hotlist export --format helm "$demo/favorites.toml" @stores
+helm-cli hotlist export --format gtk "$demo/bookmarks" @stores
+```
+<!-- /favorites-interchange-example -->
+
+The preview has four New rows and one Skipped command. Apply saves exactly
+`Daily › 3 Logs`, `Pair` and `Fixed`, in group Work; Leave out is absent. The
+first keeps `{env:HELM_F9_DYNAMIC}/logs` dynamic with quick-key slot 3. The pair's
+two sides and Fixed are literal paths from the explicit override, still fixed
+after restart with `COMMANDER_PATH` unset. Portable output contains all three
+records without their machine IDs. GTK writes only Fixed, reporting one dropped
+group, quick key, pair and Dynamic target. It does not resolve Dynamic targets
+or flatten pairs. Existing exports refuse without `--overwrite`; store files
+and their backups refuse even with it. Actual stdout, exits, durable bytes and
+same-session Undo/conflict examples are recorded in the
+[executable documentation evidence](../design/workspace-refresh/evidence/favorites-import-export/doc-examples/README.md).
+
+For a persistent `helm-cli workspace`, use `--hotlist-store PATH`, plus isolated
+session/settings/connections/suggestions/searches stores and queue as usual.
+These directive shapes use metavariables `P` (returned preview ID), `R` (returned
+store revision), `C` (candidate ID) and `T` (Undo token); they are protocol grammar:
+
+| Directive | Result / use |
+| --- | --- |
+| `exec hotlist.import.preview {"source":"total_commander","path":FILE,"options":{"encoding":"auto","variables":{}}}` | `favorites-import-started:`; source names here use `total_commander` / `double_commander` (not the one-shot hyphen spelling), or `explorer`, `gtk`, `helm` |
+| `query-api {"FavoritesImportPreview":{"preview":P,"offset":0,"len":50,"status":null}}` | `result: {"FavoritesImportPreview":…}`; poll until ready or failed, then page by offset; default 50, maximum 200, optional status filter |
+| `query-api {"FavoritesImportConnectionMatches":{"preview":P,"candidate":C,"offset":0,"len":50}}` | Bounded `result:` IDs for ambiguous saved-connection matching; the candidate page carries only the count |
+| `exec hotlist.import.apply {"preview":P,"expected_revision":R,"select":[C],"exclude":[]}` | `favorites-import-applied:`; omit `select` for defaults or use `select_all:true`; retain its `undo_token` and revision |
+| `exec hotlist.import.cancel {"preview":P}` | `favorites-import-cancelled:`; discards retained preview work without applying |
+| `exec hotlist.export {"format":"helm","path":FILE,"overwrite":false}` | `favorites-exported:`; GTK uses `"format":"gtk"` |
+| `exec hotlist.undo {"expected_revision":R,"mutation":{"kind":"undo","token":T}}` | `favorite-mutation:` restores the entire import in the same process; an external favorites edit causes a revision conflict |
+
+Desktop **Undo import** uses the same receipt. One-shot process exit loses it;
+starting another CLI or the TUI cannot recover that receipt. For an already-open
+TUI, import externally against that same path with one-shot `--store`, then
+**Ctrl+R** in **Manage Favorites**. Import/export wizard commands have no default
+shortcut. This change's native evidence covers Windows 10 desktop/TUI and native
+Windows CLI examples; it makes no Linux/macOS Helm, Windows 11 or release-speed
+claim.
+
+Keep the import receipt's original revision for Undo. An external edit conflicts
+with it without changing the intervening data; a later mutation in the same
+workspace replaces the retained receipt, so the older token is unavailable.
 
 ### Dynamic favorite CLI loop
 
@@ -3170,6 +3295,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `hotlist.open_group` / `hotlist.undo_open` | — / — | Open a favorites group as at most 16 tabs in the invoking pane (`{"group_id","context"?,"accept_truncation"?}`) / close what the last pair or group activation opened. No default chord (Ctrl+Z stays file Undo); see *Favorite places* in §3 |
 | `hotlist.refresh` / `.manage_open` | — | Explicit store reload / desktop manager entrance; normal cached queries perform no store reads |
 | `hotlist.relocate` | — | Confirm a moved or renamed folder in Favorites with `{"id","token","choice","expected_revision"}`; `choice` is `update_and_open` or `open_once`. Only available with an unexpired offer in this workspace; no default binding |
+| `hotlist.import.preview` / `.apply` / `.cancel` / `hotlist.export` | — | Shared favorites interchange: source preview, revision-bound atomic apply, cancel and portable/GTK export. Desktop manager provides the wizard; TUI directs to CLI. See [grammar, result records and Undo](#favorites-import-and-export) |
 | `hotlist.project_reload` | — | Reload project places for both panes, bypassing the session cache; no arguments |
 | `hotlist.project_show_file` | — | Captured-pane `context`; navigate to the project's `.helm` and focus `places.toml`, including an invalid file |
 | `hotlist.project_add_favorite` | — | Captured-pane `context` plus opaque project `id`; save an independent personal favorite or reveal the existing same-target favorite unchanged |

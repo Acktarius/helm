@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<doublecmd DCVersion="1.1.32 gamma" ConfigVersion="15">
+  <DirectoryHotList>
+    <HotDir Name="-Work" Path=""/>
+    <HotDir Name="Docs" Path="C:\Windows" Target="C:\Windows\System32" PathSort="1" TargetSort="2"/>
+    <HotDir Name="Variable" Path="%COMMANDER_PATH%\plugins"/>
+    <HotDir Name="Command" Path="cm_Copy"/>
+    <HotDir Name="--" Path=""/>
+  </DirectoryHotList>
+</doublecmd>

@@ -24,6 +24,7 @@ pub use favorite_health::{
 
 #[cfg(test)]
 mod favorite_health_tests;
+pub mod favorites_interchange;
 mod find;
 mod hotlist_store;
 mod keymap;
@@ -115,8 +116,11 @@ pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDi
 pub use local_calendar::{LocalCalendar, LocalDate, LocalDateError, SystemLocalCalendar};
 pub use selection::{summarize_selection_entries, SelectionEntryInput};
 pub use workspace::{
-    DroppedFavoriteOutcome, FavoriteRelocationCompletion, FavoriteRelocationPreparation,
-    PickControl, PickOutcome, PreparedDroppedFavorite, PreparedPick,
+    select_favorites_import_candidates, validate_favorites_import_bindings, DroppedFavoriteOutcome,
+    FavoriteRelocationCompletion, FavoriteRelocationPreparation, FavoritesImportSelection,
+    FavoritesImportWrite, FavoritesImportWriteOutcome, FavoritesInterchangeWrite,
+    FavoritesInterchangeWriteOutcome, PickControl, PickOutcome, PreparedDroppedFavorite,
+    PreparedPick,
 };
 pub use workspace::{
     FavoriteActivation, FavoriteActivationOutcome, FavoriteHealthSettingsOutcome, FavoriteWrite,

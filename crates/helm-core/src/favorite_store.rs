@@ -19,6 +19,9 @@ use crate::favorites::{
     favorite_local_target, invalid, FavoriteError, FavoriteSnapshot, MAX_FAVORITES_FILE_BYTES,
 };
 
+mod import;
+pub(crate) use import::selection_limits;
+
 const LOCK_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
@@ -121,6 +124,28 @@ impl FavoriteStore {
             ));
         }
         self.parse_current(&body)
+    }
+
+    /// Import inspection never migrates, locks, creates IDs or publishes files.
+    pub fn load_import_snapshot(
+        &self,
+    ) -> Result<FavoriteSnapshot, helm_api::FavoritesInterchangeError> {
+        use helm_api::FavoritesInterchangeError as Error;
+        let Some(body) = self.read().map_err(|error| match error {
+            FavoriteError::Limit { field, max } if field == "file" => Error::LimitExceeded {
+                bound: helm_api::FavoritesImportBound::StoreBytes,
+                limit: max,
+            },
+            _ => Error::StoreLoadFailed,
+        })?
+        else {
+            return Ok(FavoriteSnapshot::default());
+        };
+        if self.version(&body).map_err(|_| Error::StoreLoadFailed)? < 2 {
+            return Err(Error::StoreLoadFailed);
+        }
+        self.parse_current(&body)
+            .map_err(|_| Error::StoreLoadFailed)
     }
 
     /// One-shot alias readers never migrate, acquire a writer lock or publish.

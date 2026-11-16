@@ -1,0 +1,60 @@
+{
+  "change": "favorites-import-export",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "favorites-interchange: bounded parsing and classification",
+      "library": "crates/helm-core/src/favorites_interchange",
+      "runtimeOwner": "dispatch.rs and workspace/commands.rs -> begin_favorites_import_preview; FavoritesImportPreview and cached FavoritesImportConnectionMatches queries",
+      "writes": "one pending import preview with safe typed candidates, source/store bindings and bounded complete match-ID windows",
+      "reads": "explicit bounded source bytes; favorites and saved-connection snapshots",
+      "uiConsumer": "FavoritesImportPreview query; helm-cli hotlist import; desktop import wizard",
+      "evidence": "crates/helm-core/tests/favorites_interchange_dispatch.rs; favorites_interchange_preview.rs; apps/helm-cli/tests/favorites_interchange_dispatch.rs"
+    },
+    {
+      "capability": "hotlist-store: atomic append and batch Undo",
+      "library": "crates/helm-core/src/favorite_store/import.rs; workspace/hotlist.rs; workspace/favorites_interchange_commands.rs",
+      "runtimeOwner": "hotlist.import.apply -> prepare_favorites_import_apply / FavoritesInterchangeWrite::perform / finish_favorites_interchange_write; existing hotlist.undo",
+      "writes": "one favorites-store revision; created favorite/group IDs; one revision-checked Undo snapshot",
+      "reads": "ready preview selections and revision; locked current store",
+      "uiConsumer": "Hotlist and FavoritesImportApplied results; manager external-change refresh; TUI",
+      "evidence": "crates/helm-core/tests/favorites_interchange_regressions.rs; favorites_interchange_apply.rs; apps/helm-cli/tests/favorites_interchange_dispatch.rs"
+    },
+    {
+      "capability": "favorites-interchange: portable and GTK export",
+      "library": "crates/helm-core/src/favorites_interchange",
+      "runtimeOwner": "hotlist.export -> prepare_favorites_export / FavoritesInterchangeWrite::perform -> export_with_connections, outside native host workspace locks",
+      "writes": "one explicit destination through complete temporary-file publication",
+      "reads": "one consistent favorites revision; non-secret saved-connection descriptors",
+      "uiConsumer": "helm-cli hotlist export; desktop export wizard",
+      "evidence": "crates/helm-core/tests/favorites_interchange_export.rs; apps/helm-cli/tests/favorites_interchange_dispatch.rs; desktop/TUI favorites_interchange runtime tests"
+    },
+    {
+      "capability": "frontend-api and command-registry",
+      "library": "crates/helm-api/src/favorites_interchange.rs; crates/helm-core/src/command/catalog.rs",
+      "runtimeOwner": "shared Command::Execute; Query::FavoritesImportPreview and Query::FavoritesImportConnectionMatches; bounded CommandInfo.favorites_import_sources",
+      "writes": "typed started/preview/applied/cancelled/exported outcomes and dynamic availability",
+      "reads": "validated bounded arguments; live workspace state",
+      "uiConsumer": "CLI, generated desktop API and exhaustive TUI consumers",
+      "evidence": "crates/helm-api/tests/favorites_interchange_contract.rs; favorites_interchange_runtime_contract.rs; crates/helm-core/tests/favorites_interchange_dispatch.rs; favorites_interchange_catalog.rs"
+    },
+    {
+      "capability": "favorites-interchange: Windows Quick Access",
+      "library": "crates/helm-platform Quick Access probe",
+      "runtimeOwner": "explicit Explorer source in workspace preview job",
+      "writes": "bounded cancellable item enumeration; unselected candidates with pin-state-unknown notes",
+      "reads": "documented shell namespace item attributes and filesystem paths only",
+      "uiConsumer": "desktop Explorer import preview; CLI --from explorer",
+      "evidence": "platform/core fake-probe tests; design/workspace-refresh/evidence/favorites-import-export/quick-access-native-acceptance.md records actual aggregate Windows 10 22H2 probe"
+    },
+    {
+      "capability": "desktop-overlays and helm-cli-ls consumers",
+      "library": "apps/helm-desktop/frontend/src/overlays/FavoritesInterchangeOverlay.tsx; favoritesInterchange.ts; favoritesManager.ts; apps/helm-cli/src/hotlist.rs",
+      "runtimeOwner": "FavoritesManagerOverlay -> FavoritesManagerController.interchange -> FavoritesInterchangeController -> shared gateway commands/queries; helm-cli hotlist import/export and workspace directives; TUI App::refresh_manager/reopened picker reads shared external store changes",
+      "writes": "explicit preview selections, atomic imported favorites, Undo and chosen export files",
+      "reads": "bounded typed preview pages, source path choices and export destination",
+      "uiConsumer": "desktop favorites manager; TUI refresh and CLI help",
+      "evidence": "frontend source/preview/export controller and DOM tests; apps/helm-cli/tests/favorites_interchange.rs and favorites_interchange_dispatch.rs; design/workspace-refresh/evidence/favorites-import-export/native-acceptance/INDEX.md; native-visual-review.md; design/workspace-refresh/evidence/favorites-import-export/tui-native/README.md"
+    }
+  ]
+}

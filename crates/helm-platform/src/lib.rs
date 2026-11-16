@@ -152,12 +152,14 @@ pub mod folder_identity;
 pub mod fs_no_follow;
 pub mod known_folders;
 pub mod launcher;
+pub mod legacy_text;
 pub mod local_time;
 #[cfg(windows)]
 pub mod native_copy;
 pub mod native_names;
 pub mod opener;
 pub mod paths;
+pub mod quick_access;
 mod rename_no_replace;
 pub mod smb_mount;
 pub mod smb_network;

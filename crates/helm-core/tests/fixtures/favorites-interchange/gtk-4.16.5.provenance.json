@@ -1,0 +1,16 @@
+{
+  "generator": "Unmodified versioned upstream GTK bookmarks writer harness",
+  "gtk_writer_version": "4.16.5",
+  "support_library": "3.24.33",
+  "support_note": "GTK 4 writer uses installed GTK 3 declarations/library only for the shared file-chooser error domain; no GTK 4 UI runtime claimed. Writer source is unchanged.",
+  "platform": "Linux-5.15.153.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "compiler": "gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0",
+  "captured_at": "2026-11-15T09:07:52.062063+00:00",
+  "sources": {
+    "gtkbookmarksmanager.c": "6a0bc763dec597295f277ff7e372ddca28bbe3531e7051a2599ee4e6638cab8d",
+    "gtkbookmarksmanagerprivate.h": "b37b77be05473e5358bbe71bfbc08d06707e96e53623049df0297366ab18f202"
+  },
+  "fixture_sha256": "c8d561328aea51215f733a0951f22e5f9f24653c97832301cfd0a61e3395c6ef",
+  "fixture": "gtk-4.16.5.bookmarks",
+  "source_base": "https://raw.githubusercontent.com/GNOME/gtk/4.16.5/gtk/"
+}

@@ -154,6 +154,26 @@ pub struct FavoriteWriteOutcome {
     stamp: Option<Option<crate::favorite_store::FavoriteFileStamp>>,
 }
 
+impl FavoriteWriteOutcome {
+    pub(super) fn imported(snapshot: FavoriteSnapshot, previous: FavoriteSnapshot) -> Self {
+        let result = FavoriteMutationResult {
+            revision: snapshot.revision(),
+            record_id: None,
+            changed: true,
+            undo_token: None,
+        };
+        Self {
+            // Import does no target I/O; identity is captured on first open.
+            state: None,
+            snapshot: Some(snapshot),
+            previous: Some(std::sync::Arc::new(previous)),
+            result,
+            refresh_base: None,
+            stamp: None,
+        }
+    }
+}
+
 pub struct FavoriteWriteFailure {
     error: FavoriteError,
     store_invalid: bool,
@@ -440,6 +460,32 @@ impl Workspace {
                 Err(error.into())
             }
         }
+    }
+
+    /// Configure a one-shot import/export workspace without migrations or writes.
+    /// Read both bounded snapshots before replacing any live state. In particular,
+    /// do not use the normal connection setter, whose refresh migrates old stores.
+    pub fn configure_favorites_interchange_stores(
+        &mut self,
+        store: HotlistStore,
+        connections: crate::ConnectionStore,
+    ) -> std::result::Result<(), helm_api::FavoritesInterchangeError> {
+        let snapshot = store.load_import_snapshot()?;
+        let (records, _) = connections.load_import_snapshot()?;
+        self.hotlist = snapshot;
+        self.hotlist_store = Some(store);
+        self.favorite_state = FavoriteState::default();
+        self.favorite_state.index_snapshot(&self.hotlist);
+        // The read-only snapshot has no observed file stamp. Leave it unknown
+        // so a later refresh re-reads instead of trusting unrelated metadata.
+        self.connection_store = Some(connections);
+        *self
+            .folder_work
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = records;
+        self.invalidate_saved_folder_chrome();
+        Ok(())
     }
 
     pub fn hotlist_store(&self) -> Option<&HotlistStore> {

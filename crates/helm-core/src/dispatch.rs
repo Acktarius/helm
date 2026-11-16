@@ -367,6 +367,40 @@ fn handle_command_core(
             Ok(None)
         }
         Command::Execute { id, args, .. } => {
+            if let Some(write) =
+                workspace.prepare_favorites_interchange_command(registry, &id, &args)?
+            {
+                return workspace
+                    .finish_favorites_interchange_write(write.perform())
+                    .map(Some);
+            }
+            if id == "hotlist.import.preview" || id == "hotlist.import.cancel" {
+                registry.validate_args(&id, &args)?;
+                let invalid = |_error: serde_json::Error| CoreError::InvalidArguments {
+                    id: id.clone(),
+                    message: "Invalid favorites import/export arguments".into(),
+                };
+                return if id == "hotlist.import.preview" {
+                    let args: helm_api::FavoritesImportPreviewArgs =
+                        serde_json::from_value(args).map_err(invalid)?;
+                    if let Some(error) =
+                        crate::workspace::favorites_interchange_commands::source_unavailable(
+                            args.source,
+                        )
+                    {
+                        return Err(error.into());
+                    }
+                    Ok(Some(QueryResult::FavoritesImportStarted(
+                        workspace.begin_favorites_import_preview(args)?,
+                    )))
+                } else {
+                    let args: helm_api::FavoritesImportCancelArgs =
+                        serde_json::from_value(args).map_err(invalid)?;
+                    Ok(Some(QueryResult::FavoritesImportCancelled(
+                        workspace.cancel_favorites_import_preview(&args.preview)?,
+                    )))
+                };
+            }
             if id == "hotlist.create_missing_folder" {
                 registry.validate_args(&id, &args)?;
                 let args =
@@ -1371,6 +1405,17 @@ fn handle_query_core(
                             .favorite_relocation_unavailable_reason()
                             .map(str::to_owned);
                     }
+                    if matches!(
+                        command.id.as_str(),
+                        "hotlist.import.preview"
+                            | "hotlist.import.apply"
+                            | "hotlist.import.cancel"
+                            | "hotlist.export"
+                    ) {
+                        command.unavailable_reason = workspace
+                            .favorites_interchange_unavailable_reason(&command.id)
+                            .map(str::to_owned);
+                    }
                     if command.id == "hotlist.create_missing_folder" {
                         command.unavailable_reason = workspace
                             .missing_folder_creation_unavailable_reason()
@@ -1393,6 +1438,26 @@ fn handle_query_core(
             }
             Ok(QueryResult::Commands(commands))
         }
+        Query::FavoritesImportPreview {
+            preview,
+            offset,
+            len,
+            status,
+        } => Ok(QueryResult::FavoritesImportPreview(Box::new(
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .favorites_import_preview_window(&preview, offset, Some(len), status)?,
+        ))),
+        Query::FavoritesImportConnectionMatches {
+            preview,
+            candidate,
+            offset,
+            len,
+        } => Ok(QueryResult::FavoritesImportConnectionMatches(Box::new(
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .favorites_import_connection_matches(&preview, &candidate, offset, Some(len))?,
+        ))),
         Query::Hotlist {
             offset,
             len,
@@ -2277,7 +2342,22 @@ pub fn commands_snapshot<C>(
                 .binding_args_schema
                 .as_ref()
                 .map(|schema| serde_json::to_value(schema).unwrap_or(serde_json::Value::Null)),
-            unavailable_reason: meta.unavailable_reason.map(str::to_owned),
+            unavailable_reason: if matches!(
+                meta.id.as_str(),
+                "hotlist.import.preview"
+                    | "hotlist.import.apply"
+                    | "hotlist.import.cancel"
+                    | "hotlist.export"
+            ) {
+                Some("A live workspace is required".into())
+            } else {
+                meta.unavailable_reason.map(str::to_owned)
+            },
+            favorites_import_sources: if meta.id.as_str() == "hotlist.import.preview" {
+                crate::workspace::favorites_interchange_commands::sources()
+            } else {
+                Vec::new()
+            },
         })
         .collect()
 }

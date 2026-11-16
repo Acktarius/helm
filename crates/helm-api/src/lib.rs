@@ -2,6 +2,25 @@
 //!
 //! Versioned Command / Query / Event contract for all frontends.
 //!
+//! # Favorites interchange compatibility (favorites-import-export)
+//!
+//! Bounded import preview, apply, cancellation and export extend API v2 /
+//! crate 0.2.0. New variants require the paired core, CLI, TUI and regenerated
+//! desktop types. Existing favorites, targets and default bindings retain their
+//! meanings. The portable file version is independent of the store version;
+//! there is no new protocol constant or negotiation.
+//! Windows UNC import candidates carry `unc_routing_unavailable`; this does
+//! not add native UNC navigation or change the saved SMB connection model.
+//! Read-only preview limits distinguish `connections_bytes` and `store_bytes`
+//! from source-file bounds. Malformed revision/digest bindings use the safe
+//! `expected_revision` / `expected_digest` option fields, without reflecting input.
+//! Interchange candidates expose ambiguity counts; complete IDs use a separate
+//! bounded `FavoritesImportConnectionMatches` query. This corrects the unreleased
+//! interchange contract and requires paired core, CLI, TUI and desktop types;
+//! API v2 / crate 0.2.0 and the store format remain unchanged.
+//! Preview command metadata includes five source availability observations,
+//! so platform-specific Explorer refusal does not disable other file sources.
+//!
 //! # Project places compatibility (project-places)
 //!
 //! Pane-addressed project observations, invalidations, Project search source and
@@ -504,10 +523,13 @@ pub use suggestions::{
 mod catalogue;
 mod favorite_health;
 mod favorites;
+mod favorites_interchange;
+mod favorites_interchange_query;
 pub use favorite_health::{
     FavoriteFailureCause, FavoriteHealthObservation, FavoriteHealthOutcome, FavoriteIdentityStatus,
     FavoriteIdentityUnsupportedReason,
 };
+pub use favorites_interchange::*;
 mod project_places;
 pub use project_places::*;
 mod routes;
@@ -1634,6 +1656,27 @@ pub enum Query {
         #[serde(default)]
         filter: Option<String>,
     },
+    /// Observe one import identity without target I/O. Requires a live workspace.
+    #[serde(deserialize_with = "favorites_interchange_query::preview")]
+    FavoritesImportPreview {
+        preview: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default = "favorite_window_len")]
+        len: u32,
+        #[serde(default)]
+        status: Option<FavoritesImportStatus>,
+    },
+    /// Cached ambiguity details for one ready import candidate; no target I/O.
+    #[serde(deserialize_with = "favorites_interchange_query::connection_matches")]
+    FavoritesImportConnectionMatches {
+        preview: String,
+        candidate: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default = "favorite_window_len")]
+        len: u32,
+    },
     /// One stable-ID favorite with its current store revision and bounded group metadata.
     /// Answers `QueryResult::Hotlist` with exactly one entry, or FavoriteNotFound.
     Favorite {
@@ -2218,6 +2261,12 @@ pub enum QueryResult {
     Hotlist(HotlistWindow),
     /// Durable favorite mutation result, including revision and bounded Undo.
     FavoriteMutation(FavoriteMutationResult),
+    FavoritesImportStarted(FavoritesImportStarted),
+    FavoritesImportPreview(Box<FavoritesImportPreviewWindow>),
+    FavoritesImportConnectionMatches(Box<FavoritesImportConnectionMatchesWindow>),
+    FavoritesImportApplied(FavoritesImportApplied),
+    FavoritesImportCancelled(FavoritesImportCancelled),
+    FavoritesExported(FavoritesExported),
     /// Answers [`Query::Locations`].
     Locations(Vec<LocationInfo>),
     NetworkShares(NetworkShares),
@@ -4845,6 +4894,10 @@ pub struct CommandInfo {
     /// unavailable. Suggestion commands carry this until a store is attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
+    /// Only the import preview command supplies these five platform checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 5))]
+    pub favorites_import_sources: Vec<FavoritesImportSourceAvailability>,
 }
 
 /// One named hotlist shortcut — answers part of [`Query::Hotlist`].
@@ -6276,6 +6329,9 @@ pub struct PresentedHostKey {
 /// every failure into one stringly-typed variant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ApiErrorKind {
+    FavoritesInterchange {
+        error: Box<FavoritesInterchangeError>,
+    },
     ProjectPlaceLinkRefused {
         segment: String,
     },
@@ -6759,6 +6815,7 @@ pub struct ApiError {
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
+    pub favorites_interchange: FavoritesInterchangeContracts,
     pub project_places_contracts: ProjectPlacesContracts,
     pub query_result_project_places: QueryResult,
     pub event_project_places: Event,
@@ -7484,6 +7541,7 @@ mod tests {
                 "properties": {"name": {"type": "string"}}
             }),
             unavailable_reason: None,
+            favorites_import_sources: Vec::new(),
         };
         let value = serde_json::to_value(&info).expect("CommandInfo should serialize");
         let round_tripped: CommandInfo =
@@ -7555,6 +7613,7 @@ mod tests {
                 binding_args_schema: None,
                 args_schema: json!({"type": "null"}),
                 unavailable_reason: None,
+                favorites_import_sources: Vec::new(),
             },
             // An unbound command: empty, not a one-element list holding an
             // empty string.
@@ -7572,6 +7631,7 @@ mod tests {
                     "properties": {"name": {"type": "string"}}
                 }),
                 unavailable_reason: None,
+                favorites_import_sources: Vec::new(),
             },
         ];
         let result = QueryResult::Commands(commands.clone());
@@ -7888,6 +7948,28 @@ mod tests {
             error: None,
         };
         let surface = PublicApiSurface {
+            favorites_interchange: FavoritesInterchangeContracts {
+                preview: FavoritesImportPreviewArgs {
+                    source: FavoritesImportSource::TotalCommander,
+                    path: Some("/imports/wincmd.ini".into()),
+                    options: FavoritesImportOptions::default(),
+                },
+                apply: FavoritesImportApplyArgs {
+                    preview: "preview-1".into(),
+                    expected_revision: "r1".into(),
+                    select: None,
+                    select_all: false,
+                    exclude: Vec::new(),
+                },
+                cancel: FavoritesImportCancelArgs {
+                    preview: "preview-1".into(),
+                },
+                export: FavoritesExportArgs {
+                    format: FavoritesExportFormat::Helm,
+                    path: "/exports/favorites.toml".into(),
+                    overwrite: false,
+                },
+            },
             query_result_project_places: QueryResult::ProjectPlaces(ProjectPlacesSnapshot {
                 state: ProjectPlacesState {
                     status: ProjectPlacesStatus::Active,
@@ -8568,6 +8650,7 @@ mod tests {
                 args_schema: serde_json::to_value(schemars::schema_for!(HotlistGoCommandArgs))
                     .expect("execution schema"),
                 unavailable_reason: None,
+            favorites_import_sources: Vec::new(),
             }]),
             query_result_hotlist: QueryResult::Hotlist(favorites_window(vec![{
                 let mut entry = favorite_entry("projects", "/home/me/projects");

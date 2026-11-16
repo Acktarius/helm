@@ -1,0 +1,12 @@
+{
+  "application": "Double Commander",
+  "version": "1.1.32 gamma build830",
+  "platform": "Windows 10 Pro N 22H2 build19045",
+  "method": "Actual application load/save roundtrip from a controlled seeded isolated profile. Closed through documented Alt+X command. Application rewrote full config; exact DirectoryHotList subtree and original root/header retained, unrelated settings removed. Not a UI-authored entry capture.",
+  "source": "https://github.com/doublecmd/doublecmd/releases/download/v1.1.32/doublecmd-1.1.32.x86_64-win64.zip",
+  "package_sha256": "37207dcd7c9ccd53fd3592720d3f6f89d885d554ee786b04dca6f8820d280036",
+  "full_application_output_sha256": "6b709c8fbaf1712f7c2998612ff535940295d810364c0ac12fcaa6eee37cd53c",
+  "fixture": "dc-1.1.32-windows.xml",
+  "fixture_sha256": "b443aa10f65c15077283b92db0bcf7d96cbd1a934ff5ac846575e6f859369544",
+  "captured_at": "2026-11-15T09:42:15.472858+00:00"
+}

@@ -310,6 +310,14 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.group_remove"), "Remove Favorite Group", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.group_reorder"), "Move Favorite Group", Category::Hotlist, None),
         CommandMeta::new::<helm_api::FavoriteMutationArgs>(CommandId::new("hotlist.undo"), "Undo Favorite Change", Category::Hotlist, None),
+        CommandMeta::new::<helm_api::FavoritesImportPreviewArgs>(CommandId::new("hotlist.import.preview"), "Import Favorites: Preview", Category::Hotlist, None)
+            .with_description("Import favorites, bookmarks or a hotlist from Total Commander, Double Commander, GTK, Helm or Windows Quick Access; review every candidate before adding it."),
+        CommandMeta::new::<helm_api::FavoritesImportApplyArgs>(CommandId::new("hotlist.import.apply"), "Import Favorites: Apply Selection", Category::Hotlist, None)
+            .with_description("Append selected favorites, bookmarks and hotlist folders from the ready import preview in one undoable transaction."),
+        CommandMeta::new::<helm_api::FavoritesImportCancelArgs>(CommandId::new("hotlist.import.cancel"), "Import Favorites: Cancel Preview", Category::Hotlist, None)
+            .with_description("Discard the current favorites, bookmarks or hotlist import preview without changing saved favorites."),
+        CommandMeta::new::<helm_api::FavoritesExportArgs>(CommandId::new("hotlist.export"), "Export Favorites", Category::Hotlist, None)
+            .with_description("Export favorites, bookmarks or a hotlist to a portable Helm file or GTK bookmarks, without credentials or machine-local identities."),
         // favorite-places (frozen in task 1.3; behavior in 3.2 and 3.5). No
         // default chord: Ctrl+Z stays file Undo and Ctrl+D the picker.
         CommandMeta::new::<helm_api::HotlistOpenGroupArgs>(CommandId::new("hotlist.open_group"), "Open Favorite Group as Tabs", Category::Hotlist, None)

@@ -10,6 +10,7 @@ import { FavoritesManagerController, groupMove, placeErrorPart, type DraftTarget
 import { FavoriteShortcutField } from "./FavoriteShortcutField";
 import { DynamicDraftDetail } from "./DynamicDraftDetail";
 import { dynamicError } from "./dynamicTarget";
+import { FavoritesInterchangeOverlay } from "./FavoritesInterchangeOverlay";
 import { recordedHealthLabel, recordedIdentityLabel } from "./favoriteObservations";
 
 export interface FavoritesManagerOverlayProps {
@@ -25,6 +26,10 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
   const [tick, setTick] = createSignal(0);
   const [filter, setFilter] = createSignal("");
   const [groupsOpen, setGroupsOpen] = createSignal(false);
+  const [interchange, setInterchange] = createSignal<"import" | "export" | null>(null);
+  let interchangeOrigin: HTMLElement | null = null;
+  function openInterchange(mode: "import" | "export", origin: HTMLElement) { interchangeOrigin = origin; setInterchange(mode); }
+  function closeInterchange() { setInterchange(null); queueMicrotask(() => interchangeOrigin?.focus()); }
   const [connections, setConnections] = createSignal<ConnectionInfo[]>([]);
   const [connectionError, setConnectionError] = createSignal<string | null>(null);
   const [compact, setCompact] = createSignal(false);
@@ -130,6 +135,8 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
           </div></Show>
           <button type="button" class="shell-overlay__btn" disabled={!editable()} onClick={() => void controller.addPath()}>Add path</button>
           <button type="button" class="favorites-picker__link" disabled={!editable() || state().dirty} onClick={() => setGroupsOpen(true)}>Manage groups</button>
+          <button type="button" class="shell-overlay__btn" disabled={!editable() || state().dirty} onClick={event => openInterchange("import", event.currentTarget)}>Import…</button>
+          <button type="button" class="shell-overlay__btn" disabled={state().busy || state().dirty} onClick={event => openInterchange("export", event.currentTarget)}>Export…</button>
         </aside>
         <form class="favorites-manager__editor" onSubmit={event => { event.preventDefault(); void controller.save(); }}>
           <Show when={state().original}>{entry => <div class="favorites-manager__help" role="group" aria-label="Recorded favorite observations">
@@ -201,6 +208,7 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
     </dialog>
     <Show when={groupsOpen()}><FavoriteGroupsOverlay groups={() => state().metadata?.groups ?? []} state={state} controller={controller}
       onClose={() => setGroupsOpen(false)} /></Show>
+    <Show when={interchange()}>{mode => <FavoritesInterchangeOverlay mode={mode()} manager={controller} onClose={closeInterchange} />}</Show>
   </>;
 }
 

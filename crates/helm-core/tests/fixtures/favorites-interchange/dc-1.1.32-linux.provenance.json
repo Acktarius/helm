@@ -1,0 +1,14 @@
+{
+  "application": "Double Commander",
+  "version": "1.1.32 gamma",
+  "platform": "Ubuntu 22.04.4 LTS in WSL2; x86_64 Linux GTK2 2.24.33",
+  "capture": "Actual application load/save roundtrip from controlled seed in an isolated profile and private Xvfb display. The exact-PID window received Alt+X before startup settled; that UI exit attempt timed out. Owned-process SIGTERM cleanup followed, and a full application-written config was retained and independently verified. No UI acceptance success is claimed. Original root/header and exact DirectoryHotList subtree retained, unrelated settings removed.",
+  "capture_attempt_exit": 1,
+  "independent_data_verification": "XML parses; controlled native paths, variable syntax and command entry retained; full output is distinct from the small seed.",
+  "source": "https://github.com/doublecmd/doublecmd/releases/download/v1.1.32/doublecmd-1.1.32.gtk2.x86_64.tar.xz",
+  "package_sha256": "0f775dd462ac5c7aea6b8c35d61efe9851d5ee19b0d05f07cf404c11dfb3e307",
+  "full_application_output_sha256": "72d7de660db146177f24147cd12aa0d8d003ecc5a7b549c0375a0294485cbad6",
+  "fixture": "dc-1.1.32-linux.xml",
+  "fixture_sha256": "ec637922547152cabab5edc6da031b09faa9a6699ed47ec9cebdf6ee24d948a8",
+  "verified_at": "2026-11-15T10:04:44.913900+00:00"
+}

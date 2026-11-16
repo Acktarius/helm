@@ -489,6 +489,44 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("hotlist.go"),
         |ws, args| ws.hotlist_go_args(args.into_fields()),
     )?;
+    registry.attach_handler::<helm_api::FavoritesImportPreviewArgs, _>(
+        CommandId::new("hotlist.import.preview"),
+        |ws, args| {
+            if let Some(error) =
+                super::favorites_interchange_commands::source_unavailable(args.source)
+            {
+                return Err(error.into());
+            }
+            ws.begin_favorites_import_preview(args)
+                .map(|_| ())
+                .map_err(Into::into)
+        },
+    )?;
+    registry.attach_handler::<helm_api::FavoritesImportApplyArgs, _>(
+        CommandId::new("hotlist.import.apply"),
+        |ws, args| {
+            let write = ws.prepare_favorites_import_apply(&args)?;
+            ws.finish_favorites_import_apply(write.perform())
+                .map(|_| ())
+                .map_err(Into::into)
+        },
+    )?;
+    registry.attach_handler::<helm_api::FavoritesImportCancelArgs, _>(
+        CommandId::new("hotlist.import.cancel"),
+        |ws, args| {
+            ws.cancel_favorites_import_preview(&args.preview)
+                .map(|_| ())
+                .map_err(Into::into)
+        },
+    )?;
+    registry.attach_handler::<helm_api::FavoritesExportArgs, _>(
+        CommandId::new("hotlist.export"),
+        |ws, args| {
+            let write = ws.prepare_favorites_export(args)?;
+            ws.finish_favorites_interchange_write(write.perform())
+                .map(|_| ())
+        },
+    )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("hotlist.quick_menu"), |_ws, NoArgs| {
         Err(CoreError::CommandNotWired("hotlist.quick_menu".into()))
     })?;

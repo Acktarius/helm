@@ -6,6 +6,11 @@ use thiserror::Error;
 /// Errors from helm-core operations (listing engine, …).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CoreError {
+    /// Safe typed favorites import/export failure from shared dispatch.
+    #[error("favorites import/export failed: {error:?}")]
+    FavoritesInterchange {
+        error: Box<helm_api::FavoritesInterchangeError>,
+    },
     /// A file-only action or query targeted a catalogue tab.
     #[error("this action requires a file route")]
     NotFileRoute,
@@ -870,6 +875,14 @@ pub type Result<T> = std::result::Result<T, CoreError>;
 /// local to `helm-core`, which is what the coherence check requires — the
 /// standard escape hatch for "a local error type converts into a foreign
 /// one".
+impl From<helm_api::FavoritesInterchangeError> for CoreError {
+    fn from(error: helm_api::FavoritesInterchangeError) -> Self {
+        Self::FavoritesInterchange {
+            error: Box::new(error),
+        }
+    }
+}
+
 impl From<CoreError> for helm_api::ApiError {
     fn from(err: CoreError) -> Self {
         let reason = sanitize_display_text(&err.to_string());
@@ -1489,6 +1502,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("repair or remove the listed entries, then open the group again"),
         ),
         CoreError::NothingToUndoOpen => (Kind::NothingToUndoOpen, None, None),
+        CoreError::FavoritesInterchange { error } => (
+            Kind::FavoritesInterchange { error: error.clone() },
+            None,
+            None,
+        ),
         CoreError::DynamicTarget { error } => (
             Kind::DynamicTarget {
                 error: error.clone(),

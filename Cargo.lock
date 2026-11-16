@@ -2302,6 +2302,7 @@ dependencies = [
  "helm-vfs",
  "insta",
  "proptest",
+ "quick-xml",
  "rand 0.10.2",
  "regex",
  "schemars 0.8.22",

@@ -46,4 +46,4 @@ After `workspace-favorites-navigation` (8b), a local favorite is still only a pa
 
 ## Decision record
 
-This change is recorded as [ADR-0136](../../../../docs/adr/0136-favorite-observations-live-in-a-machine-local-sidecar.md) (machine-local observations, amending ADR-0078) and [ADR-0137](../../../../docs/adr/0137-favorite-identity-is-an-explicit-confined-relocation-hint.md) (explicit, confined identity-based relocation).
+This change is recorded as [ADR-0138](../../../../docs/adr/0138-favorite-observations-live-in-a-machine-local-sidecar.md) (machine-local observations, amending ADR-0078) and [ADR-0139](../../../../docs/adr/0139-favorite-identity-is-an-explicit-confined-relocation-hint.md) (explicit, confined identity-based relocation).

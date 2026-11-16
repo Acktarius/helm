@@ -217,6 +217,12 @@ pub(super) fn dispatch(
                 .map(|r| Some(QueryResult::FavoriteRelocation(Box::new(r))))
                 .map_err(Into::into);
         }
+        if let Some(write) = ws.prepare_favorites_interchange_command(registry, id, args)? {
+            return ws
+                .finish_favorites_interchange_write(write.perform())
+                .map(Some)
+                .map_err(Into::into);
+        }
         if let Some(write) = ws.prepare_favorite_command(registry, id, args)? {
             return ws
                 .finish_favorite_write(write.perform())

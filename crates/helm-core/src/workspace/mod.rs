@@ -81,8 +81,17 @@ mod health_settings;
 pub use health_settings::{FavoriteHealthSettingsOutcome, PreparedFavoriteHealthSettings};
 mod favorite_relocation;
 pub use favorite_relocation::{FavoriteRelocationCompletion, FavoriteRelocationPreparation};
+mod favorites_import;
+pub(crate) mod favorites_interchange_commands;
+pub use favorites_interchange_commands::{
+    FavoritesInterchangeWrite, FavoritesInterchangeWriteOutcome,
+};
 mod file_properties;
 mod file_tools;
+pub use favorites_import::{
+    select_favorites_import_candidates, validate_favorites_import_bindings,
+    FavoritesImportSelection, FavoritesImportWrite, FavoritesImportWriteOutcome,
+};
 mod find;
 mod folder_identity_work;
 #[cfg(test)]
@@ -342,6 +351,7 @@ pub struct Workspace {
     hotlist: Hotlist,
     favorite_state: hotlist::FavoriteState,
     favorite_health: favorite_health::Runtime,
+    import_previews: favorites_import::ImportPreviews,
     folder_state: Arc<folders::FolderState>,
     folder_work: folder_navigation::FolderWork,
     /// The latest pair or group activation, for Undo open (favorite-places).
@@ -831,6 +841,7 @@ impl Workspace {
             hotlist: Hotlist::new(),
             favorite_state: hotlist::FavoriteState::default(),
             favorite_health: favorite_health::Runtime::default(),
+            import_previews: favorites_import::ImportPreviews::default(),
             folder_work: folder_navigation::FolderWork::default(),
             place_receipt: None,
             folder_state: Arc::new(folders::FolderState::new(

@@ -330,6 +330,29 @@ impl ShellState {
         if let Some(args) = helm_core::project_folder_open_args(&command) {
             return self.dispatch_project_folder_open(command, args);
         }
+        if let helm_api::Command::Execute {
+            id,
+            args,
+            binding_chord,
+        } = &command
+        {
+            if matches!(id.as_str(), "hotlist.import.apply" | "hotlist.export") {
+                helm_core::normalize_binding_chord(binding_chord.as_deref())
+                    .map_err(helm_api::ApiError::from)?;
+                let prepared = self.with_workspace(|ws, registry, _| {
+                    ws.prepare_favorites_interchange_command(registry, id, args)
+                        .map_err(helm_api::ApiError::from)
+                })?;
+                if let Some(write) = prepared {
+                    let outcome = write.perform();
+                    return self.with_workspace(|ws, _, _| {
+                        ws.finish_favorites_interchange_write(outcome)
+                            .map(Some)
+                            .map_err(helm_api::ApiError::from)
+                    });
+                }
+            }
+        }
         if let helm_api::Command::ConfirmTransfer {
             alias_expectation,
             capture,

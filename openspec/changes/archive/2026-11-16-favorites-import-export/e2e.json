@@ -1,0 +1,16 @@
+{
+  "change": "favorites-import-export",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "CLI preview, atomic apply, query, batch Undo, cancel and export/reimport assertions",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test favorites_interchange --test favorites_interchange_dispatch -- --test-threads=2",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "Real Windows desktop wizard: deselection, import records, Undo, export and forbidden-store destination",
+      "cmd": "node design/workspace-refresh/evidence/favorites-import-export/native-acceptance/drive-interchange-acceptance.cjs",
+      "timeoutMs": 300000
+    }
+  ]
+}

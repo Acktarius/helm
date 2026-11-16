@@ -1,0 +1,11 @@
+{
+  "application": "Total Commander",
+  "version": "10.52 x64",
+  "platform": "Windows 10 Pro N 22H2 build19045",
+  "capture": "Separate /N /I /F profile initialized as UTF-16LE. Added Unicode title and primary/secondary paths through the real directory-menu editor; saved with OK. Exact UTF-16LE DirMenu bytes retained with BOM, no lossy re-encoding.",
+  "source": "https://totalcommander.ch/1052/tcmd1052x64.exe",
+  "package_sha256": "3cfcbfe6dff0eb24726183595f771f2a8acb0534e2240bef75c0800546a575eb",
+  "fixture": "tc-10.52-utf16le.ini",
+  "fixture_sha256": "9b7a346f121da7b83b80230b3154e9ee617b9dfe39e817066be008f2d1fd6c8e",
+  "captured_at": "2026-11-15T09:48:59.570422+00:00"
+}

@@ -516,7 +516,20 @@ fn fresh_process_favorite_menu_binding_remove_undo_reset_lifecycle() {
     );
     assert!(undone.changed);
     let restored = cli.page();
-    assert_eq!(restored.entries, bound_expected.entries);
+    // The binding open above records machine-local health/identity
+    // asynchronously; Undo restores the favorite metadata, not observations.
+    let metadata = |entries: &[helm_api::HotlistEntry]| {
+        let mut entries = entries.to_vec();
+        for entry in &mut entries {
+            entry.health = None;
+            entry.identity = None;
+        }
+        entries
+    };
+    assert_eq!(
+        metadata(&restored.entries),
+        metadata(&bound_expected.entries)
+    );
     assert_eq!(restored.revision, undone.revision);
     cli.navigate(&f.root);
     cli.assert_listing(&f.root, "origin.txt");
@@ -541,6 +554,9 @@ fn fresh_process_favorite_menu_binding_remove_undo_reset_lifecycle() {
     assert!(!reset.contains(chord) && !reset.contains(&favorite.id));
     let mut restarted = f.workspace("reset");
     assert_eq!(restarted.resolve(chord), lower);
-    assert_eq!(restarted.page().entries, expected.entries);
+    assert_eq!(
+        metadata(&restarted.page().entries),
+        metadata(&expected.entries)
+    );
     restarted.finish();
 }

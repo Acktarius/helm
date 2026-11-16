@@ -1,0 +1,5 @@
+file:///home/fixture/My%20Projects Work stuff
+sftp://fixture@dev.example/var/log Server logs
+smb://nas.example/projects/src Shared source
+file:///home/fixture/unlabelled
+trash:/// Virtual trash

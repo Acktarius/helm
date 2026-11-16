@@ -87,6 +87,7 @@ mod alias_paths;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
 mod dynamic_cli;
+mod hotlist;
 mod project_places;
 mod suggestions;
 pub use suggestions::SuggestionsAction;
@@ -150,6 +151,8 @@ pub enum CliError {
     /// A typed refusal returned by the shared frontend API.
     #[error("{0}")]
     Api(#[from] CliApiError),
+    #[error(transparent)]
+    FavoritesInterchange(#[from] hotlist::Failure),
     /// A soak scenario (or `soak all`) reported SKIPPED: an unmet
     /// precondition (insufficient disk/inode headroom, an unavailable
     /// platform probe), never an assertion or budget violation — see
@@ -956,6 +959,11 @@ pub struct QueueLocation {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Import or export favorite folders through the shared core commands.
+    Hotlist {
+        #[command(subcommand)]
+        action: hotlist::HotlistAction,
+    },
     /// Local folder-suggestions tools.
     Suggestions {
         #[command(subcommand)]
@@ -1996,9 +2004,10 @@ pub fn run_main() -> Result<(), CliError> {
 
 #[inline(never)]
 fn run_main_inner() -> Result<(), CliError> {
-    let mut cli = Cli::parse();
+    let mut cli = hotlist::parse_cli()?;
     alias_paths::resolve_content_paths(&mut cli.command)?;
     match cli.command {
+        Commands::Hotlist { action } => hotlist::run(action),
         Commands::Suggestions { action } => suggestions::run(action),
         Commands::ProjectPlaces { action } => project_places::run(action),
         Commands::Ls {
@@ -5307,6 +5316,9 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                 serde_json::Value::Null
             } else {
                 serde_json::from_str(json_text).map_err(|e| {
+                    if matches!(id.as_str(), "hotlist.import.preview" | "hotlist.import.apply" | "hotlist.import.cancel" | "hotlist.export") {
+                        return CliError::Msg(format!("invalid JSON args for `{id}`: expected a valid JSON argument object"));
+                    }
                     CliError::Msg(format!(
                         "invalid JSON args for `{id}`: {e} (got `{json_text}`)"
                     ))
@@ -5945,6 +5957,22 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
         QueryResult::ContextScope(scope) => json_record("context-scope", scope),
         QueryResult::FavoriteMutation(result) => json_record("favorite-mutation", result),
         QueryResult::FavoriteRelocation(result) => json_record("favorite-relocation", result),
+        QueryResult::FavoritesImportStarted(result) => {
+            json_record("favorites-import-started", result)
+        }
+        QueryResult::FavoritesImportPreview(result) => {
+            json_record("favorites-import-preview", result)
+        }
+        QueryResult::FavoritesImportConnectionMatches(result) => {
+            json_record("favorites-import-connection-matches", result)
+        }
+        QueryResult::FavoritesImportApplied(result) => {
+            json_record("favorites-import-applied", result)
+        }
+        QueryResult::FavoritesImportCancelled(result) => {
+            json_record("favorites-import-cancelled", result)
+        }
+        QueryResult::FavoritesExported(result) => json_record("favorites-exported", result),
         QueryResult::FavoriteTargetResolution(result) => {
             json_record("favorite-target-resolution", result)
         }

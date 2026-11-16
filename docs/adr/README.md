@@ -139,5 +139,7 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0133 | Dynamic targets resolve only on open or explicit preview | Accepted | 2026-11-07 |
 | 0134 | Dynamic favorites raise the store to v4 | Accepted | 2026-11-07 |
 | 0135 | Project-local places are confined navigation data | Accepted | 2026-11-08 |
-| 0136 | Favorite observations live in a machine-local sidecar | Accepted | 2026-11-15 |
-| 0137 | Favorite identity is an explicit, confined relocation hint | Accepted | 2026-11-15 |
+| 0136 | Favorite imports accept bounded navigation data | Accepted | 2026-11-16 |
+| 0137 | Portable favorites use a separate public schema | Accepted | 2026-11-16 |
+| 0138 | Favorite observations live in a machine-local sidecar | Accepted | 2026-11-15 |
+| 0139 | Favorite identity is an explicit, confined relocation hint | Accepted | 2026-11-15 |
