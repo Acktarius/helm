@@ -85,6 +85,14 @@ const HANDS_ON: &str = "resolves a provider and hands it on";
 /// The reason each entry is here is on the line above it. A reason that has
 /// stopped being true is a bug in this list, not a detail.
 const ALLOWED: &[(&str, &str)] = &[
+    // Unit-test fixture: only converts a canonical temp path to a `VPath`
+    // for an alias store record. No provider is built or touched.
+    ("alias_paths_tests.rs::fixture", HANDS_ON),
+    // Dev-fixtures regression test: seeds and reads back `FakeVfs` files and
+    // hands that fake to the operation engine it is testing. No real disk.
+    ("answer_finalization_tests.rs::regression", CALLS),
+    // Its fixture: mounts the test's `FakeVfs` into a `Workspace`.
+    ("answer_finalization_tests.rs::workspace", HANDS_ON),
     // Dev-fixtures-only hidden F79 layer diagnostic: deliberately bypasses
     // the queue solely to isolate `LocalProvider`, never product
     // `run_copy_tree`. This is diagnosis/calibration, not a shipped
@@ -94,6 +102,23 @@ const ALLOWED: &[(&str, &str)] = &[
     // pair, asks `LocalProvider::fast_copy` which mechanism this host used
     // so the JSONL report can name FICLONE vs copy_file_range vs fallback.
     ("copy_tree.rs::probe_fast_copy_mechanism", CALLS),
+    // Dev-fixtures-only `dynamic-bench`: `Counted` wraps the native provider
+    // to count `list`/`metadata` calls, so the benchmark can assert the
+    // resolver's provider work. Not a shipped path; measures, never mutates.
+    ("dynamic_bench.rs::list", CALLS),
+    ("dynamic_bench.rs::metadata", CALLS),
+    // Mounts that counting provider and hands it to `ListingSession` and a
+    // `Workspace` for the timed passes, like `measure_bench_sample`.
+    ("dynamic_bench.rs::run", CALLS),
+    // Dev-fixtures unit test: mounts a `FakeVfs` into a `Workspace` so hotlist
+    // output can be checked against loaded health and identity.
+    (
+        "favorite_identity_output_tests.rs::hotlist_output_preserves_loaded_health_identity_and_absent_fields",
+        HANDS_ON,
+    ),
+    // `helm-cli hotlist import|export`: builds the platform mount table for
+    // an isolated `Workspace`; the interchange commands decide what is read.
+    ("hotlist.rs::open", HANDS_ON),
     // Slice 7 regression test: starts the embedded SFTP provider and hands
     // it to the real staged CLI workspace-open path. Production still
     // reaches the provider only through Workspace.
@@ -160,6 +185,10 @@ const ALLOWED: &[(&str, &str)] = &[
     // Absolute VPath for the wire (drive segment included), verified against
     // the mount table so the engine's `MountedProvider` can route it.
     ("lib.rs::wire_path", HANDS_ON),
+    // `helm-cli project-places list`: hands the local provider to core's
+    // read-only `discover_project`, the same discovery the pane query runs.
+    // No file operation; nothing is written.
+    ("project_places.rs::list", CALLS),
     // `soak remote-transfer`'s local<->SFTP cross-mount, built the same way
     // `crates/helm-ops/tests/sftp_cross_mount.rs`'s `cross_mount` helper
     // does: a `MountTable` handed to `MountedProvider`, then to
@@ -175,6 +204,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // and the `--- the operation queue ---` comment in src/lib.rs, which
     // this case extends.
     ("remote_transfer.rs::run_remote_transfer", CALLS),
+    // Only converts an absolute OS path to a `VPath` for a favorite target.
+    // No provider is built or touched.
+    ("suggestions.rs::local_target", HANDS_ON),
     // `soak watch-storm`'s up-front watcher probe: calls `provider.watch(path)`
     // itself, before `ListingSession::open_with_watch` exists to swallow the
     // same failure as a graceful no-op — see this module's doc comment
@@ -262,6 +294,10 @@ const PROVIDER_HANDOFF: &[&str] = &["VfsProvider", "MountTable", "MountedProvide
 /// Both directions, as everywhere in this file: a receiver that disappears
 /// leaves an entry claiming something untrue, and that is also a failure.
 const READ_WRITE_RECEIVERS: &[&str] = &[
+    // Not a real provider: the dev-fixtures regression test seeds and reads
+    // back files in its own `FakeVfs`.
+    "answer_finalization_tests.rs::regression — vfs.read(…)",
+    "answer_finalization_tests.rs::regression — vfs.write(…)",
     // Not a provider: `std::fs::OpenOptions` in a soak test, probing whether
     // a read-only fixture file is still writable (as root it is) on the host
     // disk.
@@ -281,6 +317,9 @@ const READ_WRITE_RECEIVERS: &[&str] = &[
     // the same layer, so a shell test of the provider's streaming contract
     // need not trust a second path.
     "lib.rs::run_read — provider.read(…)",
+    // Not a provider: the drive cache's lock (as in `run_drives`), hydrated
+    // once at workspace open when folder suggestions are learning.
+    "lib.rs::run_workspace_with_queue — drives().read(…)",
     // Not a provider: `std::io::Read` over stdin. This is where the bytes
     // come *from* — the source of the write, not a filesystem.
     "lib.rs::run_write — input.read(…)",
@@ -294,6 +333,10 @@ const READ_WRITE_RECEIVERS: &[&str] = &[
     // argument as `run_read`, extended in `--- the operation queue ---` in
     // src/lib.rs.
     "remote_transfer.rs::run_remote_transfer — vfs.read(…)",
+    // Not a provider: `std::fs::OpenOptions` in a unit test, opening the
+    // suggestions store's lock file to hold the real process lock.
+    "suggestions_cli_tests.rs::suggestions_cli_lock_and_exclusion_failures_are_distinct — read().write(…)",
+    "suggestions_cli_tests.rs::suggestions_cli_lock_and_exclusion_failures_are_distinct — std::fs::OpenOptions::new().read(…)",
 ];
 
 // ---------------------------------------------------------- the scanner ---
