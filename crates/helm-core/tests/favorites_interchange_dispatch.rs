@@ -46,6 +46,8 @@ impl Fixture {
             query,
         )
     }
+    // Unexpected result variants must fail this test-only extractor.
+    #[allow(clippy::panic)]
     fn start(&mut self, source: FavoritesImportSource, text: &str) -> String {
         let path = self.root.path().join("source");
         fs::write(&path, text).unwrap();
@@ -61,6 +63,8 @@ impl Fixture {
         assert_eq!(started.state, FavoritesImportState::Pending);
         started.preview
     }
+    // Unexpected result variants must fail this test-only extractor.
+    #[allow(clippy::panic)]
     fn ready(&mut self, preview: &str) -> FavoritesImportPreviewWindow {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

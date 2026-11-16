@@ -115,9 +115,8 @@ pairs are fixed, so Left always opens in the left pane. If you used a TC entry
 from the right panel, use **Open swapped** for the mirrored layout. **Open in
 current tabs** keeps the sides fixed and only reuses the existing tabs instead
 of adding new ones.
-A TC entry with no target is an ordinary favorite. Importing a TC hotlist is a
-separate F9 import feature, not part of pairs; today create a pair with **Add
-both panes as pair**. A pair also carries optional per-side view presets (sort,
+A TC entry with no target is an ordinary favorite. Import creates these pairs;
+**Add both panes as pair** also saves the current layout. A pair carries optional per-side view presets (sort,
 filter, hidden files, newest-file cursor), which TC's hotlist has no equivalent
 for. See [Favorite places](user-guide.md#favorite-places-pairs-group-tabs-and-view-presets).
 
@@ -131,6 +130,73 @@ Meta favorite chords are undeliverable with current TUI startup; Alt is not
 Meta, and no enhanced input protocol is enabled. macOS runtime has not been
 tested; Linux interception depends on the desktop/window manager. See the
 [native coverage and limits](../design/workspace-refresh/evidence/favorites-quick-access/native-coverage.md).
+
+## Bring your directory hotlist
+
+Open **Ctrl+D → Manage favorites → Import…**, choose **Total Commander**, enter
+the full source-file path (or **Use selected file**), then **Preview import**.
+Review the grouped statuses and checkboxes before **Import selected**. Nothing
+is saved by previewing. Encoding and missing-variable inputs appear when needed;
+changing them requires a new preview. **Close** cancels the preview.
+
+For a headless dry run, start in a folder containing a copy named `wincmd.ini`.
+This Windows PowerShell example uses separate Helm stores; replace the explicit
+`COMMANDER_PATH` value with the original TC installation folder:
+
+```powershell
+helm-cli hotlist import --from tc .\wincmd.ini --dry-run --store .\helm-hotlist.toml --connections-store .\helm-connections.toml --set-var 'COMMANDER_PATH=C:\totalcmd'
+```
+
+The command prints `import-summary:` and one `import-candidate:` JSON record per
+candidate. Dry run leaves favorites, backups and locks unchanged. Use the
+[complete isolated CLI example](running-helm.md#favorites-import-and-export)
+to select or exclude candidates and bind apply to the dry run's source digest
+and store revision. Removing `--dry-run` applies in that invocation; review the
+selection first. Import adds records without replacing existing favorites.
+
+- The outermost submenu becomes one group. Deeper names become label prefixes:
+  Work / Daily / Logs becomes group Work and label `Daily › Logs`. Separators
+  disappear. Existing group names match case-insensitively.
+- `&3 Logs` becomes `3 Logs`, keeping the digit. Slot 3 is assigned only if that
+  digit occurs once across the whole source and the slot is free. Other `&`
+  markers disappear; `&&` becomes a literal ampersand. Import does not create
+  workspace keyboard shortcuts.
+- Native paths recognize `%NAME%`. Helm does not guess application-specific
+  values such as `%COMMANDER_PATH%` or `%DC_CONFIG_PATH%`. A missing value is
+  reported. An explicit `--set-var NAME=VALUE` substitutes once as a fixed
+  literal fragment, which survives restart without that variable; percent text
+  and braces inside the value are never expanded recursively. Other supported
+  local environment references remain Dynamic `{env:NAME}` references and use
+  the environment when opened. Unsupported remote environment references fold
+  once at import; saved remote Dynamic targets support dates, not environment
+  tokens. URI percent escapes always follow URI syntax, including inside TC/DC:
+  `/%41%42` means `/AB`, while raw `%NAME%` in a URI is invalid URI syntax.
+- `cmdN=cd …` imports a folder. `pathN` supplies the pair's fixed Right side,
+  with `cmdN` on Left; use **Open swapped** if needed. TC has no Helm view
+  presets to import. Command entries, including `cm_…`, are reported and
+  skipped, never executed; reports omit their arguments.
+- Numbering starts at `menu1` and stops at the first missing `menuN`; later
+  numbered keys are reported as ignored. `RedirectSection` is reported but
+  never followed: select the redirected file itself. Relative, drive-relative,
+  shell-namespace and filesystem-plugin targets are unsupported. Windows UNC
+  imports are unsupported pending separate local VFS routing, even when a saved
+  SMB connection matches.
+
+TC decoding is strict: file-level UTF-8/UTF-16LE BOMs and per-value UTF-8
+signatures are honored. Auto uses UTF-8 when the whole unsigned file is valid
+UTF-8; otherwise Windows uses its system ANSI code page. Elsewhere that legacy
+fallback is unavailable, so choose an encoding rather than guessing ambiguous
+bytes. Choices are `utf-8`, `utf-16le`, `windows-1252` on every platform, and
+`codepage:N` on Windows. UTF-16BE is unsupported. A value that cannot decode
+becomes an unsupported candidate; no replacement characters are inserted.
+
+The desktop offers **Undo import** for the whole batch. It uses the favorites
+Undo receipt in that same running workspace, and refuses if another favorite
+edit has changed the collection; it does not erase intervening edits. A one-shot
+CLI process exits with its receipt, so a later process cannot undo that import.
+Use one `helm-cli workspace` session for scripted import and Undo. The terminal
+has no import wizard: use the CLI against the same store, then **Ctrl+R** in
+**Manage Favorites** to reload. See the [source, privacy and platform limits](user-guide.md#favorites-import-and-export).
 
 ## Deliberate deviations (§7.2)
 

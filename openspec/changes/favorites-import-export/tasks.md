@@ -80,14 +80,14 @@
 
 ## 6. Docs, examples and finish
 
-- [ ] 6.1 Update the docs:
+- [x] 6.1 Update the docs:
   - `docs/tc-migration.md`: a "Bring your directory hotlist" section with dry run, flattening, accelerators, variables, second-pane paths, commands, `RedirectSection`, encodings and Undo;
   - `docs/user-guide.md`: all sources, both export formats and platform limits, including that Finder is unsupported and Explorer pin state is unknown;
   - `docs/running-helm.md`: the CLI grammar;
   - `docs/AGENT-INDEX.md`: new rows if needed.
 
   Verify: every example command is run against the fixtures and its output is quoted in evidence.
-- [ ] 6.2 Run the scoped checks: `cargo test -p helm-core -p helm-platform -p helm-api -p helm-tui`, `cargo test -p helm-cli --lib` plus the affected non-soak CLI targets, scoped clippy with `-D warnings`, `cargo fmt --check`, and the frontend type, lint and test checks. Verify: all pass, and pre-existing failures are listed separately.
-- [ ] 6.3 Measure preview and apply for a 10,000-entry TC fixture on recorded reference hardware against the 500 ms and 1 s targets. These are not gates. Verify: results, hardware and the counted zero target I/O are recorded under `design/workspace-refresh/evidence/favorites-import-export/`.
-- [ ] 6.4 Record the evidence (CLI transcripts, native acceptance, Windows Explorer manual run, platform coverage), run code and security review of the parsers and fix the findings, update the FAVORITES.md roadmap status, and commit. Verify: the review findings are resolved or recorded, and the commit contains implementation, tests, snapshots and docs together.
+- [x] 6.2 Run the scoped checks: `cargo test -p helm-core -p helm-platform -p helm-api -p helm-tui`, `cargo test -p helm-cli --lib` plus the affected non-soak CLI targets, scoped clippy with `-D warnings`, `cargo fmt --check`, and the frontend type, lint and test checks. Verify: all pass, and pre-existing failures are listed separately.
+- [x] 6.3 Measure preview and apply for a 10,000-entry TC fixture on recorded reference hardware against the 500 ms and 1 s targets. These are not gates. Verify: results, hardware and the counted zero target I/O are recorded under `design/workspace-refresh/evidence/favorites-import-export/`.
+- [x] 6.4 Record the evidence (CLI transcripts, native acceptance, Windows Explorer manual run, platform coverage), run code and security review of the parsers and fix the findings, update the FAVORITES.md roadmap status, and commit. Verify: the review findings are resolved or recorded, and the commit contains implementation, tests, snapshots and docs together.
 - [ ] 6.5 Archive the change once all tasks pass and run the archive-to-adr judgment. That covers untrusted-import policy, the append-only import transaction and the portable favorites file format, which likely warrant a new ADR that references the favorites-store ADR 8b amends. Verify: the archive commit exists and `proposal.md` has a Decision record or a "No ADR" stamp.

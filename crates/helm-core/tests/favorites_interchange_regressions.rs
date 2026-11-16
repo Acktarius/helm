@@ -88,6 +88,8 @@ impl Fixture {
         )
     }
 
+    // Unexpected result variants must fail this test-only extractor.
+    #[allow(clippy::panic)]
     fn favorites(&mut self) -> HotlistWindow {
         match handle_query(
             Some(&mut self.workspace),
@@ -107,6 +109,8 @@ impl Fixture {
         }
     }
 
+    // Unexpected result variants must fail this test-only extractor.
+    #[allow(clippy::panic)]
     fn preview(
         &mut self,
         source: FavoritesImportSource,

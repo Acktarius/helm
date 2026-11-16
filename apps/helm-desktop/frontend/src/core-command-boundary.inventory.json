@@ -444,6 +444,20 @@
       "column": 10
     },
     {
+      "file": "overlays/favoritesInterchange.ts",
+      "imported": "coreCommands",
+      "local": "coreCommands",
+      "line": 2,
+      "column": 10
+    },
+    {
+      "file": "overlays/favoritesInterchange.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 2,
+      "column": 24
+    },
+    {
       "file": "overlays/favoritesManager.ts",
       "imported": "execute",
       "local": "execute",
@@ -943,38 +957,87 @@
       "column": 17
     },
     {
+      "file": "overlays/favoritesInterchange.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 111,
+      "column": 30
+    },
+    {
+      "file": "overlays/favoritesInterchange.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 114,
+      "column": 28
+    },
+    {
+      "file": "overlays/favoritesInterchange.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 143,
+      "column": 28
+    },
+    {
+      "file": "overlays/favoritesInterchange.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 213,
+      "column": 28
+    },
+    {
+      "file": "overlays/favoritesInterchange.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 245,
+      "column": 28
+    },
+    {
+      "file": "overlays/favoritesInterchange.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 62,
+      "column": 36
+    },
+    {
+      "file": "overlays/favoritesInterchange.ts",
+      "imported": "execute",
+      "local": "execute",
+      "line": 64,
+      "column": 88
+    },
+    {
       "file": "overlays/favoritesManager.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 226,
+      "line": 236,
       "column": 77
     },
     {
       "file": "overlays/favoritesManager.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 288,
+      "line": 298,
       "column": 28
     },
     {
       "file": "overlays/favoritesManager.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 313,
+      "line": 323,
       "column": 26
     },
     {
       "file": "overlays/favoritesManager.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 326,
+      "line": 336,
       "column": 17
     },
     {
       "file": "overlays/favoritesManager.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 385,
+      "line": 395,
       "column": 13
     },
     {
@@ -1657,6 +1720,13 @@
       "local": "dispatch",
       "line": 101,
       "column": 62
+    },
+    {
+      "file": "overlays/favoritesInterchange.ts",
+      "imported": "coreCommands",
+      "local": "coreCommands",
+      "line": 86,
+      "column": 26
     },
     {
       "file": "overlays/FileToolsOverlay.tsx",

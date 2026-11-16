@@ -169,6 +169,74 @@ Missing folders and stale captured tabs show a refusal and retain your query.
 **Escape**, Close or an outside click dismisses the picker; an outside click
 does not activate a file behind it.
 
+#### Favorites import and export
+
+In **Favorites & folders**, open **Manage favorites → Import…**. Choose a
+source, enter its full native file path or **Use selected file**, then choose
+**Preview import**. **Complete parent folder** offers local parent folders; it
+does not choose or read the source for you. The preview shows New, Already saved,
+Duplicate in source, Unsupported, Needs saved connection, Ambiguous connection,
+Unresolved variables, Skipped command and Over limit statuses. Only available
+rows have checkboxes. Review all pages; choices survive paging and filtering.
+**Import selected** adds the chosen rows in source order as one transaction.
+Preview and apply do not check whether target folders exist, list them or connect
+to remote servers.
+
+| Source | What to choose and what carries over |
+| --- | --- |
+| Total Commander | The INI containing `[DirMenu]`, usually `wincmd.ini`; see [Bring your directory hotlist](tc-migration.md#bring-your-directory-hotlist) for submenus, variables, accelerators, numbering, strict encodings and skipped commands. Redirected files must be selected directly. |
+| Double Commander | UTF-8 XML containing `DirectoryHotList/HotDir`: normally `doublecmd.xml` in 1.1, or `localconfig.xml` in 1.2. `Name` and `Path` are required; `Target` supplies a pair's second side. Menu/accelerator rules match TC. `cm_` commands are skipped and sort attributes are dropped with a note. DTDs and external entities are refused. |
+| Explorer Quick Access | Windows only; no source file. The explicit preview reads filesystem folders from Quick Access. Windows exposes no documented pinned/frequent distinction, so every row says pin state is unknown and starts unchecked. Select only folders you want; nothing imports without a selection. |
+| GTK bookmarks | A UTF-8 bookmarks file, normally `$XDG_CONFIG_HOME/gtk-3.0/bookmarks` (also GTK 4), with legacy `~/.gtk-bookmarks` as another explicitly selectable source. Each line contains a URI and optional label. `file://` paths decode percent escapes once; `sftp://` and `smb://` need saved connections. Virtual and other schemes are unsupported. |
+| Helm portable favorites | A separately exported `helm-favorites` version 1 TOML document. It preserves order, groups, aliases, quick-key slots, pairs, view presets, Dynamic targets and safe repair information. The current personal `hotlist.toml` store is not this sharing format. |
+
+Finder sidebar import is unsupported: its `.sfl2`/`.sfl3` archive is undocumented
+and the `LSSharedFileList` API is deprecated. Windows UNC imports are also
+unsupported, including with a matching saved SMB connection; local UNC routing
+needs a separate VFS change. Non-Windows UNC classification uses saved SMB
+matching, without claiming native Linux/macOS acceptance of this change.
+
+Remote matching requires exactly one existing saved connection with the same
+protocol, host (ASCII case-insensitive), effective port, exact username and exact
+SMB share. Nicknames do not select a match. An absolute SFTP path must fit the
+saved remote root. No match or multiple matches leaves the candidate unavailable;
+resolve the saved connections and preview again. Import never creates a
+connection, asks for credentials or connects. URI percent syntax stays separate
+from native `%NAME%` variables, even for TC/DC URI targets.
+
+File sources select available New rows by default; Explorer selects none.
+Already-saved and duplicate targets are reported without overwriting or merging
+records. CLI `--select` chooses explicit candidate IDs, `--select-all` chooses
+every available candidate and `--exclude` removes IDs last. Digest and favorites/
+connections revisions bind a preview to its inputs. If the source or collection
+changes, review a fresh preview and confirm again; stale choices cannot silently
+apply to different data. **Undo import** reverts the whole batch only in the same
+running workspace and refuses after an intervening favorites edit. One-shot CLI
+Undo receipts do not survive process exit; Ctrl+Z remains file-job Undo.
+
+Choose **Manage favorites → Export…**, a format and destination, then
+**Export favorites**. An existing file needs **Replace file** confirmation;
+**Keep existing file** leaves it alone. Favorites stores and their backups are
+forbidden destinations. Writes are atomic. **Helm portable favorites** is the
+sharing format above: machine-local favorite, group and connection IDs,
+revisions, usage history and keymap bindings are omitted. **GTK bookmarks** writes
+only representable literal single-folder targets; groups, aliases, quick keys,
+pairs, Dynamic and unresolved targets cannot all carry over. The result's
+**Not included** section gives the actual dropped counts; pairs and Dynamic
+targets are skipped rather than flattened or resolved. View presets have no
+GTK representation. Export includes paths, hostnames and connection usernames,
+but no credentials. Credential-bearing legacy rows are redacted into repair
+entries in portable output or omitted from GTK, rather than sharing their secrets.
+Review the file before sharing if folder or server names are private.
+
+The terminal has no import/export wizard. Use [the CLI](running-helm.md#favorites-import-and-export)
+against the same favorites path (`--store` there, `HELM_HOTLIST_FILE` in TUI),
+then **Ctrl+R** in **Manage Favorites**. Native acceptance for this change covers
+Windows 10 build 19045 desktop and TUI. Foreign Linux DC/GTK writer fixtures
+verify input bytes, not Linux Helm execution. Linux/macOS Helm, Windows 11 and
+release performance are not verified by that evidence. See [desktop](../design/workspace-refresh/evidence/favorites-import-export/native-acceptance/INDEX.md)
+and [TUI evidence](../design/workspace-refresh/evidence/favorites-import-export/tui-native/README.md).
+
 #### Dynamic favorites
 
 In **Manage favorites**, choose **Dynamic** as the target type to save a
