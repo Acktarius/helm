@@ -9,17 +9,18 @@
 //! as its own integration-test binary, never linked into the shipped
 //! `helm-cli` binary or library).
 //!
-//! # Why `--take 2` on a freshly-created, EMPTY temp directory
+//! # Why `--take 3` on a freshly-created, EMPTY temp directory
 //!
 //! Per the task brief: `ListingSession`'s events fire for enumeration
 //! batches too, not just watch-driven changes ("partial results are also
 //! listing updates" is the engine's documented design — see
 //! `helm_core::session`'s module docs). Enumerating an empty directory still
 //! lands exactly ONE `ListingUpdated` when the (immediately-exhausted)
-//! provider stream completes, so the two events this test's `--take 2`
+//! provider stream completes, so the listing events this test's `--take 3`
 //! deterministically waits for are (1) the initial (empty) enumeration
 //! completing, and (2) the debounced watch-patch for the file this test
-//! creates afterward.
+//! creates afterward. The third event is the folder's one
+//! `ProjectPlacesChanged` revision, which `watch` prints and counts too.
 //!
 //! # Race-free handshake (fix-round brief finding 1)
 //!
@@ -156,17 +157,44 @@ fn recv_line_or_kill(
     }
 }
 
+/// `watch` prints every event the workspace bus carries for the pane, and
+/// `--take` counts them all. Opening a folder also publishes one
+/// `ProjectPlacesChanged` for the pane (project places, 2026-11-07), so the
+/// bounded run is three events: the empty listing, that project-places
+/// revision, and the watch patch. Its position relative to the listings is
+/// not part of the contract, so it is set aside wherever it lands.
+const PROJECT_PLACES_PREFIX: &str = "ProjectPlacesChanged pane=left ";
+
+/// The next `ListingUpdated` line, setting project-places lines aside.
+fn next_listing_line(
+    child: &mut Child,
+    rx: &Receiver<String>,
+    deadline: Instant,
+    what: &str,
+    project_places: &mut Vec<String>,
+) -> String {
+    loop {
+        let line = recv_line_or_kill(child, rx, deadline, what);
+        if line.starts_with(PROJECT_PLACES_PREFIX) {
+            project_places.push(line);
+        } else {
+            return line;
+        }
+    }
+}
+
 #[test]
-fn watch_bounded_take_two_observes_create_and_exits_zero() {
+fn watch_bounded_take_three_observes_create_and_exits_zero() {
     let dir = tempfile::tempdir().expect("tempdir");
     let deadline = Instant::now() + Duration::from_secs(15);
+    let mut project_places = Vec::new();
 
     let mut child = helm_cli()
         .args([
             "watch",
             dir.path().to_str().expect("utf8 temp path"),
             "--take",
-            "2",
+            "3",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -180,11 +208,12 @@ fn watch_bounded_take_two_observes_create_and_exits_zero() {
     // `open_with_watch` (and therefore the real `notify` watcher's
     // `watch()` call) returned — see module docs. This line arriving IS
     // proof the watcher is armed; no sleep-based guess involved.
-    let first_line = recv_line_or_kill(
+    let first_line = next_listing_line(
         &mut child,
         &lines,
         deadline,
         "the first ListingUpdated line (empty-enumeration-complete)",
+        &mut project_places,
     );
     let first = parse_line(&first_line);
     assert_eq!(
@@ -196,20 +225,39 @@ fn watch_bounded_take_two_observes_create_and_exits_zero() {
     // the file created.
     fs::write(dir.path().join("new_file.txt"), b"hello").expect("create file must succeed");
 
-    let second_line = recv_line_or_kill(
+    let second_line = next_listing_line(
         &mut child,
         &lines,
         deadline,
         "the second ListingUpdated line (the watch patch)",
+        &mut project_places,
     );
     let second = parse_line(&second_line);
+    if project_places.is_empty() {
+        let line = recv_line_or_kill(
+            &mut child,
+            &lines,
+            deadline,
+            "the folder's ProjectPlacesChanged line",
+        );
+        assert!(
+            line.starts_with(PROJECT_PLACES_PREFIX),
+            "the third event must be the folder's project-places revision, got: {line}"
+        );
+        project_places.push(line);
+    }
+    assert_eq!(
+        project_places.len(),
+        1,
+        "opening one folder publishes exactly one project-places revision: {project_places:?}"
+    );
 
-    // `--take 2` must mean exactly 2: no further line should arrive (either
-    // a timeout waiting for a third line, or the channel disconnecting
+    // `--take 3` must mean exactly 3: no further line should arrive (either
+    // a timeout waiting for a fourth line, or the channel disconnecting
     // because the child's stdout closed after exit, are both the expected,
     // passing outcomes here).
     match lines.recv_timeout(Duration::from_millis(500)) {
-        Ok(extra) => panic!("expected exactly 2 lines, got a third: {extra}"),
+        Ok(extra) => panic!("expected exactly 3 lines, got a fourth: {extra}"),
         Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {}
     }
 
@@ -225,7 +273,7 @@ fn watch_bounded_take_two_observes_create_and_exits_zero() {
 
     let output = rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .expect("helm-cli watch --take 2 must exit within the 15s deadline")
+        .expect("helm-cli watch --take 3 must exit within the 15s deadline")
         .expect("waiting on the child process must succeed");
 
     assert!(
