@@ -199,8 +199,8 @@ fn query_destination_names_a_row_and_captures_its_identity() {
     );
     assert_eq!(
         row_destination["row"]["index"].as_u64(),
-        Some(0),
-        "child is the only row"
+        Some(1),
+        "child is the only content row, after the parent entry"
     );
     assert!(
         row_destination["row"]["generation"].is_u64(),

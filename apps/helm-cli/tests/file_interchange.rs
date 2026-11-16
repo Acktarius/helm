@@ -42,7 +42,9 @@ fn desktop_file_tools_cli_exports_imports_and_undoes_real_files() {
         let command = json!({"ImportFiles":{"destination":destination,"sources":[root.path().join("src/exact name.txt")],"intent":intent,"conflict":"Fail","error":"Stop"}});
         writeln!(
             input,
-            "command {command}\nexec nav.refresh\nexec cursor.first\nquery export left"
+            // `cursor.first` lands on the parent entry, which is never
+            // exported; the imported file is the next row.
+            "command {command}\nexec nav.refresh\nexec cursor.first\nexec cursor.down\nquery export left"
         )
         .unwrap();
         drop(input);

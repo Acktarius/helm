@@ -58,10 +58,11 @@ fn source_and_destination() -> tempfile::TempDir {
 /// dance `workspace_file_ops.rs::PANES_APART` performs, duplicated here
 /// rather than imported: this file owns its own fixtures, like every other
 /// integration test in this crate.
-const PANES_APART: &str = "exec cursor.to {\"index\":1}\n\
+/// Index 0 is the parent entry, so `inbox` is 1 and `outbox` is 2.
+const PANES_APART: &str = "exec cursor.to {\"index\":2}\n\
                            exec nav.enter\n\
                            exec panel.switch\n\
-                           exec cursor.to {\"index\":0}\n\
+                           exec cursor.to {\"index\":1}\n\
                            exec nav.enter\n";
 
 fn run_workspace_script(root: &Path, queue: &Path, script: &str) -> Output {

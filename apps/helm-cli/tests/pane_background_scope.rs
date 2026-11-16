@@ -119,11 +119,12 @@ fn fixture() -> tempfile::TempDir {
 }
 
 /// Row index under helm's default local listing (files only, name ascending),
-/// computed from the files this test wrote.
+/// computed from the files this test wrote. The temp directory is not a root,
+/// so the parent entry occupies index 0.
 fn index_of(name: &str) -> usize {
     let mut names: Vec<&str> = FIXTURE.iter().map(|(name, _)| *name).collect();
     names.sort_unstable();
-    names
+    1 + names
         .iter()
         .position(|candidate| *candidate == name)
         .unwrap_or_else(|| panic!("fixture row {name:?} must exist"))

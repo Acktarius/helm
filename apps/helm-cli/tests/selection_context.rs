@@ -106,8 +106,9 @@ fn index_of(order: &[&str], name: &str) -> usize {
 
 /// Visible order of this fixture under helm's default local listing (files,
 /// name-asc). Expected names come from the files we wrote, not the brief.
-fn fixture_order() -> [&'static str; 4] {
-    ["alpha.txt", "bravo.txt", "charlie.log", "echo.txt"]
+/// The temp directory is not a root, so the parent entry is index 0.
+fn fixture_order() -> [&'static str; 5] {
+    ["..", "alpha.txt", "bravo.txt", "charlie.log", "echo.txt"]
 }
 
 #[test]
@@ -150,7 +151,8 @@ fn exec_prepare_on_an_unmarked_row_replaces_hidden_marks() {
     let order = fixture_order();
     let alpha = index_of(&order, "alpha.txt");
     let charlie = index_of(&order, "charlie.log");
-    let filtered = ["alpha.txt", "bravo.txt", "echo.txt"];
+    // A quick filter keeps the pinned parent entry at index 0.
+    let filtered = ["..", "alpha.txt", "bravo.txt", "echo.txt"];
     let echo = index_of(&filtered, "echo.txt");
     let script = format!(
         "exec select.toggle_at {{\"index\":{alpha}}}\n\

@@ -50,7 +50,8 @@ impl Cli {
         }
     }
     fn prepare(&mut self, purpose: &str) -> u64 {
-        self.write("exec cursor.first\nquery export left");
+        // `cursor.first` lands on the parent entry, which is never exported.
+        self.write("exec cursor.first\nexec cursor.down\nquery export left");
         let export = self.read("export: ");
         self.write(&format!("command {}",json!({"PrepareFileTool":{"purpose":purpose,"source":{"source_id":export["source_id"],"pane":export["pane"],"tab":export["tab"],"generation":export["generation"],"fallback_index":null}}})));
         self.read("result: ")["FileToolStarted"]["request_id"]

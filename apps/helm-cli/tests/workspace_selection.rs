@@ -150,6 +150,7 @@ fn navigation_clears_selection_because_entry_ids_are_reassigned() {
         "exec select.all\n\
          query selection left\n\
          exec cursor.first\n\
+         exec cursor.down\n\
          exec nav.enter\n\
          query selection left\n",
     );
@@ -189,7 +190,7 @@ fn toggle_selects_the_cursor_entry_and_advances_the_cursor() {
     let dir = sample_dir();
     let output = run_workspace_script(
         dir.path(),
-        "exec cursor.first\nexec select.toggle\nquery selection left\nquery cursor left\n",
+        "exec cursor.first\nexec cursor.down\nexec select.toggle\nquery selection left\nquery cursor left\n",
     );
     assert!(
         output.status.success(),
@@ -201,7 +202,8 @@ fn toggle_selects_the_cursor_entry_and_advances_the_cursor() {
     assert_eq!(
         lines,
         vec!["selection: sub", "cursor: alpha.txt"],
-        "cursor.first lands on `sub` (dirs sort first); select.toggle must \
+        "cursor.first lands on the parent entry and the next row is `sub` (dirs sort \
+         first); select.toggle must \
          select it AND advance the cursor to the next row (alpha.txt)"
     );
 }
@@ -212,7 +214,8 @@ fn toggle_selects_the_cursor_entry_and_advances_the_cursor() {
 #[test]
 fn modifier_commands_report_exact_selected_basenames_and_cursor() {
     let dir = sample_dir();
-    let fixture_order = ["sub", "alpha.txt", "beta.txt", "gamma.log"];
+    // View index 0 of a non-root directory is the parent entry.
+    let fixture_order = ["..", "sub", "alpha.txt", "beta.txt", "gamma.log"];
     let index_of = |name: &str| {
         fixture_order
             .iter()
@@ -276,6 +279,7 @@ fn invert_flips_every_entry_in_the_active_view() {
     let snapshots = selection_snapshots(
         dir.path(),
         "exec cursor.first\n\
+         exec cursor.down\n\
          exec select.toggle\n\
          exec select.invert\n\
          query selection left\n",
