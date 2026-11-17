@@ -42,6 +42,19 @@ describe("transcribing a key event", () => {
     expect(chordFromEvent(press(key, mods))).toBe(expected);
   });
 
+  /**
+   * UX audit 2026-11-17 K1: a bare Escape in a pane reached core as "Escape",
+   * which core's grammar cannot parse, and the status bar showed "invalid key
+   * chord `Escape`". A key core has no name for is not a chord at all.
+   */
+  it.each(["Escape", "Esc", "ContextMenu", "F13", "Pause", "MediaPlayPause", "Unidentified", "Dead"])(
+    "%s has no core name and is not a chord",
+    (key) => {
+      expect(chordFromEvent(press(key))).toBeNull();
+      expect(chordFromEvent(press(key, { ctrlKey: true }))).toBeNull();
+    },
+  );
+
   it("names the numeric pad by physical code, not by character", () => {
     // `NumpadAdd` and the `+` above a QWERTY row produce the same `key`, and
     // core binds only the pad one (`select.pattern`).

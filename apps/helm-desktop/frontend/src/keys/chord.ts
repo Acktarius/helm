@@ -41,8 +41,23 @@ const DOM_KEY_RENAMES: Readonly<Record<string, string>> = {
   PageDown: "PgDn",
   " ": "Space",
   Spacebar: "Space", // older WebKit
-  Esc: "Escape", // older WebKit; core has no Escape binding, but the name should still be right
 };
+
+/**
+ * Named keys core's grammar parses under the DOM's own spelling. Any other
+ * multi-character `key` (Escape, ContextMenu, F13, media keys, …) has no name
+ * in core, so it is not a chord: sending it made core answer "invalid key
+ * chord" instead of "unbound" (UX audit 2026-11-17, K1).
+ */
+const CORE_NAMED_KEYS: ReadonlySet<string> = new Set([
+  "Tab",
+  "Enter",
+  "Backspace",
+  "Insert",
+  "Delete",
+  "Home",
+  "End",
+]);
 
 /** Numeric-pad keys, which are identified by physical code, not by `key`. */
 const NUMPAD_CODES: Readonly<Record<string, string>> = {
@@ -134,8 +149,7 @@ function keyName(event: KeyEventLike): string | null {
     return event.key.toUpperCase();
   }
 
-  // A named key core also knows (Enter, Tab, Home, …) passes through; one it
-  // does not know will simply fail to resolve, which is the correct outcome
-  // for an unbound key and needs no special case here.
-  return event.key;
+  // A named key core also knows (Enter, Tab, Home, …) passes through; any
+  // other is not something a keymap can bind.
+  return CORE_NAMED_KEYS.has(event.key) ? event.key : null;
 }
