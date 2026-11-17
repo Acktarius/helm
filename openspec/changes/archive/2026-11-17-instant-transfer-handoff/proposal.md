@@ -26,3 +26,7 @@ None.
 ## Impact
 
 Core transfer/session/reconciliation, VFS routing, operation submission/journal, desktop bridge and headless CLI consumers. The public API is unchanged. Journal format 7 adds compact shared-parent intents with a lazy, durable version declaration; existing formats remain readable and ordinary request shapes stay compatible. No dependency change. Engine throughput/progress, keyboard/cursor work and audit phases 3–6 remain separate.
+
+## Decision record
+
+This change is recorded as [ADR-0141](../../../../docs/adr/0141-accepted-transfers-commit-compact-intent.md): accepted transfers commit a compact intent before acknowledgement.

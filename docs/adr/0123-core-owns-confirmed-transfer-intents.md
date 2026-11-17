@@ -1,6 +1,6 @@
 # 0123. Core owns confirmed transfer intents
 
-- **Status**: Accepted; destination-route scope amended by [ADR-0124](0124-favorite-destinations-confirm-recorded-sources.md)
+- **Status**: Accepted; destination-route scope amended by [ADR-0124](0124-favorite-destinations-confirm-recorded-sources.md); scoped-preview reuse amended by [ADR-0141](0141-accepted-transfers-commit-compact-intent.md)
 - **Date**: 2026-10-16
 - **Area**: Core, frontend API and transfer presentation
 - **Related**: [ADR-0109](0109-single-rename-is-one-captured-inline-edit-intent.md), [ADR-0110](0110-pointer-scopes-cross-as-validated-captures.md), [ADR-0120](0120-core-owns-bounded-folder-navigation-and-captured-intents.md), [ADR-0122](0122-parked-answers-require-durable-identity-and-retry-proof.md)
@@ -38,6 +38,11 @@ containment requires positive comparable storage identity or canonical evidence;
 separate provider handles alone cannot establish disjoint storage. Only implicit
 destination invocations open the request; addressed drop/paste routes remain
 direct. Frontends present input and results while core owns interpretation.
+
+ADR-0141 narrows the fresh-confirmation rule above for a current scoped preview
+with proven shared-folder geometry. Recorded paths, exact targets, nested
+routing and unproven cross-provider storage retain fresh probes. It also records
+compact durable acceptance before acknowledgement and worker-side planning.
 
 ## Alternatives considered
 

@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change phase-0-bedrock. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: VPath round-trip
 `VPath` segments SHALL be `VfsName`s (OS-string backed). `VPath` MUST satisfy `parse(display(p)) == p` for all paths whose segments are valid UTF-8, and MUST support constructing paths with non-UTF-8 segments via `VPath::from_os_path` and `push`, preserving the exact OS bytes for provider operations.
 
@@ -34,11 +36,19 @@ The write-side methods SHALL carry **normative semantics** on the trait — atom
 - **THEN** each write-side method states its atomicity, its behaviour when the target exists, and which typed errors it returns — sufficient to implement a new provider without reading an existing one
 
 ### Requirement: VfsName exact round-trip with lossy display
-`helm-vfs` SHALL provide a `VfsName` type wrapping the platform-native name (`OsString`) with total ordering, exact `as_os_str()` round-trip for operations, and a cached-free `display()` producing lossy UTF-8 for presentation.
+`helm-vfs` SHALL provide a `VfsName` type retaining a platform-native name with total ordering, exact `as_os_str()` round-trip for operations, and a cached-free `display()` producing lossy UTF-8 for presentation. Native names SHALL be immutable shared values: cloning a captured name SHALL share its native storage instead of allocating another native string. Equality, ordering and hashing SHALL depend on the native value, and a clone SHALL retain that value after its original owner is dropped.
 
 #### Scenario: Exact bytes preserved
 - **WHEN** a `VfsName` is created from a non-UTF-8 `OsStr`
 - **THEN** `as_os_str()` returns the identical value and `display()` returns a lossy UTF-8 string
+
+#### Scenario: Captured names share storage
+- **WHEN** a listed native name is cloned into a large chosen set
+- **THEN** those clones share the native name storage and preserve the exact value after the listing's owner is dropped
+
+#### Scenario: Ownership does not affect value semantics
+- **WHEN** equal and distinct native names are constructed and cloned
+- **THEN** equality, total ordering and map-key hashing depend on their native values rather than storage addresses
 
 ### Requirement: MountTable prefix resolution
 `helm-vfs` SHALL provide a `MountTable` that resolves a `VPath` to `(provider, provider-relative VPath)` by longest mount-point prefix. Resolution of a path with no matching mount MUST return a typed error, not panic. The platform-local mount set SHALL be built from `helm-platform` drive enumeration rather than probed by `MountTable` itself, and MUST NOT perform filesystem probing on each resolution call.

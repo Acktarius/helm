@@ -126,7 +126,7 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0120 | Core owns bounded folder navigation and captured intents | Accepted | 2026-10-07 |
 | 0121 | The terminal workspace is a cell composition of the shared core | Accepted | 2026-10-11 |
 | 0122 | Parked answers require durable identity and positive retry proof | Accepted | 2026-10-16 |
-| 0123 | Core owns confirmed transfer intents | Accepted; amended by ADR-0124 | 2026-10-16 |
+| 0123 | Core owns confirmed transfer intents | Accepted; amended by ADR-0124, ADR-0141 | 2026-10-16 |
 | 0124 | Favorite destinations confirm recorded sources | Accepted | 2026-10-28 |
 | 0125 | Key bindings carry validated favorite arguments | Accepted | 2026-10-30 |
 | 0126 | The favorites store writes the lowest schema version its contents need | Accepted | 2026-11-01 |
@@ -144,3 +144,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0138 | Favorite observations live in a machine-local sidecar | Accepted | 2026-11-15 |
 | 0139 | Favorite identity is an explicit, confined relocation hint | Accepted | 2026-11-15 |
 | 0140 | A watch rescan reconciles the listing in place and keeps surviving ids | Accepted | 2026-11-17 |
+| 0141 | Accepted transfers commit a compact intent before acknowledgement | Accepted | 2026-11-17 |

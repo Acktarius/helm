@@ -1,0 +1,155 @@
+{
+  "change": "instant-transfer-handoff",
+  "notApplicable": null,
+  "outcome": "pass",
+  "sourceCommit": "23110e4ddcc3067f02f952b3e88c54072b55ef30",
+  "verification": "verification.md",
+  "technicalChecks": {
+    "core": {
+      "outcome": "pass",
+      "finalFocusedTests": 53,
+      "earlierDistinctTests": 102,
+      "targets": [
+        "transfer_validation",
+        "transfer_commands",
+        "favorite_alias_transfer",
+        "recorded_transfer_confirmation",
+        "operation_reconciliation"
+      ]
+    },
+    "ops": {
+      "outcome": "pass",
+      "earlierDistinctTests": 94,
+      "finalPreparedAdmissionTests": 6,
+      "targets": [
+        "lib",
+        "exact_transfer",
+        "journal",
+        "prepared_admission"
+      ],
+      "additionalEarlierChecks": [
+        "observation: 30",
+        "independence: 5"
+      ]
+    },
+    "vfs": {
+      "outcome": "pass",
+      "libraryTests": 192,
+      "notes": "Exact Windows native names, ordering/hashing and shared clone storage."
+    },
+    "cli": {
+      "outcome": "pass",
+      "finalTarget": "copy_move_dialog",
+      "finalTests": 10,
+      "earlierLibraryTests": 219,
+      "domainEffects": "Native compact directory Copy/Move via stdin capture, validate and confirm: exact destination bytes, Copy source retained, Move source removed, format-7 intent, preview journal unchanged."
+    },
+    "frontend": {
+      "outcome": "pass",
+      "relatedTests": 166,
+      "build": "Final npm run build after renderer refresh fix: original API schema, tsc --noEmit and Vite; existing bundle warnings only.",
+      "protocol": "unchanged"
+    },
+    "tui": {
+      "outcome": "pass",
+      "command": "cargo check -p helm-tui --jobs 2",
+      "notes": "Final blocking-work hint compiled; no native TUI interaction."
+    },
+    "lint": {
+      "outcome": "pass",
+      "command": "cargo clippy -p helm-core -p helm-ops -p helm-desktop --lib --jobs 2 -- -D warnings"
+    },
+    "format": {
+      "outcome": "pass",
+      "notes": "Touched Rust checked with rustfmt; git diff --check."
+    },
+    "openspec": {
+      "outcome": "pass",
+      "command": "openspec validate instant-transfer-handoff --strict"
+    },
+    "promotedSpecValidation": {
+      "outcome": "pre-existing-purpose-warnings",
+      "valid": [
+        "transfer-request"
+      ],
+      "preExistingUnchangedPurposeWarnings": [
+        "queue-persistence",
+        "vfs-provider",
+        "workspace-session"
+      ],
+      "notes": "Compared each Purpose with pre-archive HEAD; unchanged. Change itself passed strict validation and archive promoted all four deltas."
+    }
+  },
+  "native": {
+    "outcome": "pass",
+    "platform": "Windows 10 / WebView2 143 / VMware20,1 guest",
+    "referenceHardwareClaim": false,
+    "binarySha256": "F2D3096A2A4AD14A5D4676E7587B3506E1606B961AE525F4576BAD45415BCDEE",
+    "binaryBytes": 37644800,
+    "builtAtUtc": "2026-11-17T19:43:01.270892+00:00",
+    "buildCommand": "cargo build -p helm-desktop --release --jobs 2",
+    "method": "Fixed five-run sample of the actual release app, CDP keydown-to-DOM observations in one isolated profile, Cargo idle, warm disk cache, settled 135311-file choice. Observe the debounced session save before timing.",
+    "estimator": "minimum-of-5, with median and full range reported per docs/benchmarks.md; all five also pass strict individual limits",
+    "metricsMs": {
+      "copyUsableMs": {
+        "minimum": 92.2,
+        "median": 104,
+        "maximum": 122.7,
+        "targetBelow": 150
+      },
+      "enterToCloseMs": {
+        "minimum": 53.5,
+        "median": 59,
+        "maximum": 67.6,
+        "targetBelow": 100
+      },
+      "enterToPreparingMs": {
+        "minimum": 105.4,
+        "median": 117.1,
+        "maximum": 125.6,
+        "targetBelow": 200
+      }
+    },
+    "samples": [
+      "native-final-1.json",
+      "native-final-2.json",
+      "native-final-3.json",
+      "native-final-4.json",
+      "native-final-5.json"
+    ],
+    "samplesPassingAllTargets": 5,
+    "functionalGuardsPassed": 5,
+    "workspaceRefreshesDuringOpen": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "openingRegressionFailedFirst": "native-refresh-before.json: one Workspace query; final count is zero",
+    "driver": "docs/reports/ux-audit-2026-11-17-driver/phase2-open-work.js",
+    "earlyEnter": {
+      "outcome": "pass",
+      "receipt": "native-early-enter.json",
+      "delayMs": 0,
+      "newJobs": 1,
+      "finalState": "Cancelled",
+      "sourceLocationAndSelectionKept": true,
+      "notes": "Functional queued-Enter check; polling durations in its receipt are not D4 latency measurements."
+    },
+    "dataSafety": "Each own job cancelled in Preparing; existing source/destination fixture retained; no conflict overwrite or fixture cleanup."
+  },
+  "compatibility": {
+    "outcome": "pass",
+    "receipt": "old-reader-refusal.json",
+    "fixture": "old-reader-fixture.jsonl",
+    "readerSource": "a90b1799 / format 6",
+    "effect": "Actual old release refuses format 7, disables writes and leaves the journal unchanged."
+  },
+  "limits": [
+    "Native timing uses Windows 10 / WebView2 143, warm disk cache and a settled 135311-file choice.",
+    "No Linux/macOS execution, native TUI interaction, soak/stress or throughput claim.",
+    "A queue accepting a compact intent upgrades lazily to format 7 and requires the updated engine.",
+    "Audit phases 3-6 remain separate."
+  ]
+}
