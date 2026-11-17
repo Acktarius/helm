@@ -854,6 +854,73 @@ impl Serialize for RequestRef<'_> {
     }
 }
 
+/// Emit the existing Unicode child-path shape with its shared parent encoded
+/// once. Serde still escapes every native leaf, destination and policy value.
+/// Non-Unicode sources use the general encoder with its exact native overlays.
+fn encode_unicode_children(
+    job: JobId,
+    spec: &crate::JobSpec,
+) -> Option<serde_json::Result<Vec<u8>>> {
+    let JobRequest::TransferChildren {
+        operation,
+        parent,
+        names,
+        destination,
+    } = &spec.request
+    else {
+        return None;
+    };
+    let parent = parent
+        .segments()
+        .iter()
+        .map(|name| name.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()?;
+    let names = names
+        .iter()
+        .map(|name| name.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()?;
+    Some((|| {
+        let mut prefix = b"{\"segments\":".to_vec();
+        serde_json::to_writer(&mut prefix, &parent)?;
+        prefix.pop(); // Replace the shared array's closing bracket with a leaf.
+        if !parent.is_empty() {
+            prefix.push(b',');
+        }
+        let capacity = names.iter().map(|name| name.len()).sum::<usize>()
+            + names.len() * (prefix.len() + 18)
+            + 256;
+        let mut line = Vec::with_capacity(capacity);
+        line.extend_from_slice(b"{\"Submitted\":{\"deferred_scan\":true,\"job\":");
+        serde_json::to_writer(&mut line, &job.get())?;
+        line.extend_from_slice(match operation {
+            helm_api::TransferOperation::Copy => b",\"request\":{\"Copy\":{\"sources\":[",
+            helm_api::TransferOperation::Move => b",\"request\":{\"Move\":{\"sources\":[",
+        });
+        for (index, name) in names.iter().enumerate() {
+            if index != 0 {
+                line.push(b',');
+            }
+            line.extend_from_slice(&prefix);
+            serde_json::to_writer(&mut line, name)?;
+            line.extend_from_slice(b"],\"exact\":true}");
+        }
+        line.extend_from_slice(b"],\"destination\":");
+        serde_json::to_writer(
+            &mut line,
+            &PathParts {
+                parent: destination.segments(),
+                leaf: None,
+            },
+        )?;
+        line.extend_from_slice(b"}},\"conflict\":");
+        serde_json::to_writer(&mut line, &spec.conflict_policy)?;
+        line.extend_from_slice(b",\"error\":");
+        serde_json::to_writer(&mut line, &spec.error_policy)?;
+        line.extend_from_slice(b"}}");
+        Ok(line)
+    })())
+}
+
 /// An append-only journal file.
 pub struct Journal {
     file: File,
@@ -914,16 +981,19 @@ impl Journal {
                 error: ErrorPolicy,
             },
         }
-        let mut line = serde_json::to_vec(&Submission::Submitted {
-            deferred_scan: true,
-            job: job.get(),
-            request: RequestRef(&spec.request),
-            conflict: spec.conflict_policy,
-            error: spec.error_policy,
-        })
-        .map_err(|error| OpsError::Journal {
-            message: format!("cannot encode a journal record: {error}"),
-        })?;
+        let mut line = encode_unicode_children(job, spec)
+            .unwrap_or_else(|| {
+                serde_json::to_vec(&Submission::Submitted {
+                    deferred_scan: true,
+                    job: job.get(),
+                    request: RequestRef(&spec.request),
+                    conflict: spec.conflict_policy,
+                    error: spec.error_policy,
+                })
+            })
+            .map_err(|error| OpsError::Journal {
+                message: format!("cannot encode a journal record: {error}"),
+            })?;
         let needs_decision_format = spec.error_policy == ErrorPolicy::Ask
             || spec.request.has_exact_target()
             || crate::native_path::encoded_overlay(&line);
@@ -3221,6 +3291,45 @@ mod tests {
     use helm_vfs::VPath;
 
     #[test]
+    fn ux_d5_shared_parent_encoding_preserves_escaped_unicode_record_bytes() {
+        for operation in [
+            helm_api::TransferOperation::Copy,
+            helm_api::TransferOperation::Move,
+        ] {
+            for parent in ["/", "/src/deep", "/quote\"/snow雪"] {
+                for error in [ErrorPolicy::Ask, ErrorPolicy::Continue] {
+                    let spec = crate::JobSpec::new(
+                        JobRequest::TransferChildren {
+                            operation,
+                            parent: VPath::parse(parent).expect("parent"),
+                            names: ["plain", "quote\"tab\t", "back\\slash", "雪😀"]
+                                .into_iter()
+                                .map(helm_vfs::VfsName::from)
+                                .collect::<Vec<_>>()
+                                .into(),
+                            destination: VPath::parse("/target/quote\"").expect("destination"),
+                        },
+                        ConflictPolicy::Fail,
+                    )
+                    .with_error_policy(error);
+                    let expected = serde_json::to_vec(&Record::Submitted {
+                        deferred_scan: true,
+                        job: 17,
+                        request: RequestRecord::of(&spec.request),
+                        conflict: spec.conflict_policy,
+                        error,
+                    })
+                    .expect("existing format");
+                    let actual = encode_unicode_children(JobId::new(17), &spec)
+                        .expect("shared parent encoding")
+                        .expect("encode");
+                    assert_eq!(actual, expected, "{operation:?} {parent} {error:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn ux_d5_borrowed_children_keep_the_existing_journal_bytes_and_native_names() {
         #[cfg(windows)]
         let raw = {
@@ -3236,33 +3345,43 @@ mod tests {
             helm_api::TransferOperation::Copy,
             helm_api::TransferOperation::Move,
         ] {
-            let spec = crate::JobSpec::new(
-                JobRequest::TransferChildren {
-                    operation,
-                    parent: VPath::parse("/src/deep").expect("parent"),
-                    names: vec![
-                        helm_vfs::VfsName::from("ordinary"),
-                        helm_vfs::VfsName::from(raw.clone()),
-                    ]
-                    .into(),
-                    destination: VPath::parse("/out").expect("destination"),
-                },
-                ConflictPolicy::Ask,
-            )
-            .with_error_policy(ErrorPolicy::Ask);
-            let mut expected = serde_json::to_vec(&Record::Submitted {
-                deferred_scan: true,
-                job: 17,
-                request: RequestRecord::of(&spec.request),
-                conflict: spec.conflict_policy,
-                error: spec.error_policy,
-            })
-            .expect("ordinary format");
-            expected.push(b'\n');
-            let actual =
-                Journal::prepare_submission(JobId::new(17), &spec).expect("borrowed encoding");
-            assert_eq!(actual.line, expected);
-            assert!(actual.needs_decision_format);
+            for raw_location in 0..3 {
+                let mut parent = VPath::parse("/src/deep").expect("parent");
+                let mut names = vec![helm_vfs::VfsName::from("ordinary")];
+                let mut destination = VPath::parse("/out").expect("destination");
+                match raw_location {
+                    0 => names.push(helm_vfs::VfsName::from(raw.clone())),
+                    1 => parent.push(helm_vfs::VfsName::from(raw.clone())),
+                    _ => destination.push(helm_vfs::VfsName::from(raw.clone())),
+                }
+                let spec = crate::JobSpec::new(
+                    JobRequest::TransferChildren {
+                        operation,
+                        parent,
+                        names: names.into(),
+                        destination,
+                    },
+                    ConflictPolicy::Ask,
+                )
+                .with_error_policy(ErrorPolicy::Continue);
+                assert_eq!(
+                    encode_unicode_children(JobId::new(17), &spec).is_some(),
+                    raw_location == 2
+                );
+                let mut expected = serde_json::to_vec(&Record::Submitted {
+                    deferred_scan: true,
+                    job: 17,
+                    request: RequestRecord::of(&spec.request),
+                    conflict: spec.conflict_policy,
+                    error: spec.error_policy,
+                })
+                .expect("ordinary format");
+                expected.push(b'\n');
+                let actual =
+                    Journal::prepare_submission(JobId::new(17), &spec).expect("borrowed encoding");
+                assert_eq!(actual.line, expected);
+                assert!(actual.needs_decision_format);
+            }
         }
     }
 

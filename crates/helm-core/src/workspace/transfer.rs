@@ -388,7 +388,10 @@ impl Workspace {
         let file = self.column(scope.pane).active().file()?;
         let sources = match &scope.source {
             ChosenSource::Directory { .. } => {
-                let ids = file.selection().iter().copied().collect::<Vec<_>>();
+                let mut ids = file.selection().iter().copied().collect::<Vec<_>>();
+                // Gather the columnar table in slot order instead of random
+                // hash-set order; source intent is an unordered chosen set.
+                ids.sort_unstable_by_key(|id| id.index());
                 let mut names = Vec::with_capacity(ids.len().max(1));
                 let mut identities = Vec::with_capacity(ids.len().max(1));
                 let facts = file.session().resolve_captured_chosen_with(

@@ -218,11 +218,7 @@ fn ux_d4_large_move_keeps_cursor_continuity_outside_the_mark_capture_cap() {
     }
     ws.select_all().expect("marks");
     let file = ws.column(PaneSide::Left).active().file().expect("file");
-    let cursor = *file
-        .selection()
-        .iter()
-        .nth(4096)
-        .expect("outside the mark cap");
+    let cursor = *file.session().view_ids().last().expect("last chosen slot");
     let position = file.session().position_of(cursor).expect("listed");
     assert!(file.query_window(0, 1).has_parent_entry);
     ws.cursor_to(position + 1).expect("chosen moved cursor");
@@ -259,6 +255,15 @@ fn ux_d4_large_move_keeps_cursor_continuity_outside_the_mark_capture_cap() {
     let reports = ws.reconcile_completed_operations();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].cleared, 4096);
+    assert!(
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .selection()
+            .contains(&cursor),
+        "the cursor's source must be outside the retained mark cap"
+    );
     assert_eq!(
         reports[0].cursor_outcome,
         helm_core::CursorReconciliation::Waiting,

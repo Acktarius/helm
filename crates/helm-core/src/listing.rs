@@ -53,7 +53,7 @@ use crate::name_filter::NameMatcher;
 pub struct EntryId(u32);
 
 impl EntryId {
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self.0 as usize
     }
 }
