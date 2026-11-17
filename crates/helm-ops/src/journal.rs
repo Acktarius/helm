@@ -942,13 +942,33 @@ impl Journal {
                 error: ErrorPolicy,
             },
         }
-        let mut line = serde_json::to_vec(&Submission::Submitted {
-            deferred_scan: true,
-            job: job.get(),
-            request: RequestRef(&spec.request),
-            conflict: spec.conflict_policy,
-            error: spec.error_policy,
-        })
+        let capacity = match &spec.request {
+            JobRequest::TransferChildren {
+                parent,
+                names,
+                destination,
+                ..
+            } => {
+                512 + names
+                    .iter()
+                    .chain(parent.segments())
+                    .chain(destination.segments())
+                    .map(|name| name.as_os_str().len() + 3)
+                    .sum::<usize>()
+            }
+            _ => 128,
+        };
+        let mut line = Vec::with_capacity(capacity);
+        serde_json::to_writer(
+            &mut line,
+            &Submission::Submitted {
+                deferred_scan: true,
+                job: job.get(),
+                request: RequestRef(&spec.request),
+                conflict: spec.conflict_policy,
+                error: spec.error_policy,
+            },
+        )
         .map_err(|error| OpsError::Journal {
             message: format!("cannot encode a journal record: {error}"),
         })?;

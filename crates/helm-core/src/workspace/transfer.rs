@@ -33,8 +33,11 @@ struct SourceFacts {
 struct DirectorySources {
     parent: VPath,
     names: Arc<[VfsName]>,
-    facts: Arc<[SourceFacts]>,
-    identities: Arc<[(crate::listing::EntryId, u64)]>,
+    // Share the existing buffers without copying them into Arc slices.
+    facts: Arc<Vec<SourceFacts>>,
+    identities: Arc<Vec<(crate::listing::EntryId, u64)>>,
+    total_bytes: Option<u64>,
+    has_directory: bool,
 }
 
 #[derive(Clone)]
@@ -99,6 +102,9 @@ impl CapturedSources {
         }
     }
     fn total_bytes(&self) -> Option<u64> {
+        if let Self::Directory(directory) = self {
+            return directory.total_bytes;
+        }
         self.views().try_fold(0_u64, |total, source| {
             let facts = source.facts()?;
             (!facts.directory && !facts.symlink)
@@ -394,18 +400,28 @@ impl Workspace {
                 ids.sort_unstable_by_key(|id| id.index());
                 let mut names = Vec::with_capacity(ids.len().max(1));
                 let mut identities = Vec::with_capacity(ids.len().max(1));
-                let facts = file.session().resolve_captured_chosen_with(
+                let mut facts = Vec::with_capacity(ids.len().max(1));
+                let mut total_bytes = Some(0_u64);
+                let mut has_directory = false;
+                file.session().resolve_captured_chosen_with(
                     &scope.source,
                     &ids,
                     file.cursor(),
                     |entry, id| {
                         names.push(entry.name.clone());
                         identities.push((id, entry.stamp));
-                        SourceFacts {
+                        let source = SourceFacts {
                             directory: entry.flags.is_dir(),
                             symlink: entry.flags.is_symlink(),
                             size: entry.size,
-                        }
+                        };
+                        has_directory |= source.directory;
+                        total_bytes = total_bytes.and_then(|total| {
+                            (!source.directory && !source.symlink)
+                                .then_some(source.size)
+                                .and_then(|size| total.checked_add(size))
+                        });
+                        facts.push(source);
                     },
                 )?;
                 CapturedSources::Directory(DirectorySources {
@@ -413,6 +429,8 @@ impl Workspace {
                     names: names.into(),
                     facts: facts.into(),
                     identities: identities.into(),
+                    total_bytes,
+                    has_directory,
                 })
             }
             ChosenSource::Find { hit, .. } => {
@@ -1464,8 +1482,7 @@ fn validate_shared_folder(
         {
             return Some(Err(Refusal::UnsupportedSource));
         }
-        let has_directory = directory.facts.iter().any(|facts| facts.directory);
-        if !capabilities.write || (has_directory && !capabilities.mkdir) {
+        if !capabilities.write || (directory.has_directory && !capabilities.mkdir) {
             return Some(Err(Refusal::ReadOnly));
         }
     }

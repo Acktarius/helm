@@ -148,15 +148,20 @@ fn ux_d5_native_leaf_cannot_use_a_virtual_backslash_to_escape_its_parent() {
         }
     }
     let engine = Engine::new(Arc::new(NativeLike(fixture())), |_| {});
-    let mut request = spec();
-    if let JobRequest::TransferChildren { names, .. } = &mut request.request {
-        *names = vec![helm_vfs::VfsName::from(r"..\outside")].into();
+    for name in [r"..\outside", "C:", "C:outside"] {
+        let mut request = spec();
+        if let JobRequest::TransferChildren { names, .. } = &mut request.request {
+            *names = vec![helm_vfs::VfsName::from(name)].into();
+        }
+        assert!(
+            engine.prepare_deferred_submission(request.clone()).is_err(),
+            "native leaf {name:?}"
+        );
+        assert!(
+            engine.submit(request).is_err(),
+            "worker planning enforces the same boundary"
+        );
     }
-    assert!(engine.prepare_deferred_submission(request.clone()).is_err());
-    assert!(
-        engine.submit(request).is_err(),
-        "worker planning enforces the same boundary"
-    );
     assert!(engine.jobs().is_empty());
 }
 

@@ -36,7 +36,7 @@ pub(crate) fn validate_transfer_children(
     names: &[VfsName],
 ) -> Result<()> {
     #[cfg(windows)]
-    let mut native_separator = false;
+    let mut native_syntax = false;
     if names.is_empty() {
         return Err(OpsError::InvalidRequest {
             message: "captured sources must not be empty".into(),
@@ -50,18 +50,22 @@ pub(crate) fn validate_transfer_children(
         }
         #[cfg(windows)]
         {
-            native_separator |= name.as_os_str().as_encoded_bytes().contains(&b'\\');
+            native_syntax |= name
+                .as_os_str()
+                .as_encoded_bytes()
+                .iter()
+                .any(|byte| matches!(byte, b'\\' | b':'));
         }
     }
     #[cfg(windows)]
-    if native_separator
+    if native_syntax
         && !matches!(
             provider.project_os_path(parent),
             Err(helm_vfs::VfsError::Unsupported { .. })
         )
     {
         return Err(OpsError::InvalidRequest {
-            message: "native Windows child names cannot contain path separators".into(),
+            message: "native Windows child names cannot contain drive or path syntax".into(),
         });
     }
     #[cfg(not(windows))]
