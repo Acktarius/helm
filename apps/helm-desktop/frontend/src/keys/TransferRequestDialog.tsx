@@ -29,7 +29,10 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
   createEffect(on(() => [suggestions(), aliasCompletions()], () => setHighlight(-1)));
   const detach = props.requests.attachDialog(owner, () => closeShellDialog(dialog));
   onCleanup(() => { detach(); props.requests.cancelTarget(); });
-  onMount(() => dialog?.showModal());
+  // The field is focusable from the first frame (read-only until the
+  // selection is ready), so an early Enter lands on it and queues a
+  // confirmation instead of activating Cancel (UX audit 2026-11-17, D2).
+  onMount(() => { dialog?.showModal(); input?.focus(); });
   createEffect(() => {
     if (focused || !state()?.draft || state()?.owner !== owner) return;
     queueMicrotask(() => {
@@ -107,7 +110,7 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
           aria-expanded={!!state()?.suggestions || !!state()?.aliasCompletions?.rows?.length} aria-controls={state()?.suggestions || state()?.aliasCompletions?.rows?.length ? listId : undefined}
           aria-activedescendant={(state()?.suggestions || state()?.aliasCompletions) && highlight() >= 0 ? `${listId}-${highlight()}` : undefined}
           aria-busy={!!state()?.resolvingSuggestion}
-          aria-describedby="transfer-request-alias transfer-request-meaning transfer-request-refusal transfer-destination-results" value={state()?.destination ?? ""} disabled={!state()?.draft} readOnly={state()?.confirming}
+          aria-describedby="transfer-request-alias transfer-request-meaning transfer-request-refusal transfer-destination-results" value={state()?.destination ?? ""} readOnly={!state()?.draft || state()?.confirming}
           onInput={e => props.requests.edit(e.currentTarget.value)} autocomplete="off" spellcheck={false} />
       </label>
       <Show when={state()?.aliasCompletions?.rows?.length}><ul id={listId} class="transfer-request__suggestions" role="listbox" aria-label="Alias destinations">
@@ -140,7 +143,7 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
       <p id="transfer-request-meaning" class="shell-overlay__hint" aria-live="polite">{state()?.validation?.interpretation === "Directory"
         ? "Directory: items keep their original names."
         : state()?.validation?.interpretation === "ExactPath" ? "Exact path: use the last part as the item's new name."
-        : "Checking destination…"}</p>
+        : state()?.confirmQueued ? "Starting as soon as the destination is checked…" : "Checking destination…"}</p>
       <Show when={state()?.error}><p role="alert">{state()?.error}</p></Show>
       <p id="transfer-request-refusal" class="shell-overlay__error" role="status">{state()?.validation?.refusal ? transferRefusal(state()!.validation!.refusal!) : ""}</p>
       <div class="name-prompt__actions">

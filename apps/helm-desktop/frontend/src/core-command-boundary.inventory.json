@@ -939,7 +939,7 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 5621,
+      "line": 5632,
       "column": 23
     },
     {
@@ -1485,7 +1485,7 @@
       "file": "panel/filePanelSortOrchestrator.ts",
       "imported": "addressed",
       "local": "options.commandGateway.addressed",
-      "line": 169,
+      "line": 181,
       "column": 22
     },
     {
@@ -1578,14 +1578,21 @@
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 5539,
+      "line": 4937,
+      "column": 27
+    },
+    {
+      "file": "main.tsx",
+      "imported": "coreCommands",
+      "local": "coreCommands",
+      "line": 5550,
       "column": 19
     },
     {
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 5543,
+      "line": 5554,
       "column": 51
     },
     {

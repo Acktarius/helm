@@ -7,7 +7,7 @@ import {
 } from "../overlays/quickview";
 import { focusQuickFilter, registerQuickFilter } from "../panel/quickFilterFocus";
 import type { ChosenSetMark, ConfirmDeleteRequest } from "./confirmDelete";
-import { routeKeyDown, type KeyboardRouteDeps } from "./keyboardRoute";
+import { CommandKeyHold, routeKeyDown, type KeyboardRouteDeps } from "./keyboardRoute";
 import type { FeedOutcome } from "./resolver";
 
 /**
@@ -650,5 +650,65 @@ describe("claiming native defaults during dispatch", () => {
     await routeKeyDown(navEvent(h, "ArrowDown"), h.deps);
     expect(h.prevented).toBe(0);
     expect(h.fed).toEqual([]);
+  });
+});
+
+/**
+ * UX audit 2026-11-17 (D1): F5 opens the copy dialog only after core has
+ * resolved the chord; an Enter typed in that ~50 ms went to the pane, opened
+ * the row under the cursor and made the dialog's selection stale. Keys typed
+ * while a command key is still being resolved now wait for it, and go to the
+ * dialog it opened.
+ */
+describe("keys typed while a command key resolves", () => {
+  function held() {
+    let release!: () => void;
+    const gateOpen = new Promise<void>((resolve) => { release = resolve; });
+    const h = harness(async (fed) => {
+      if ((fed as { key: string }).key === "F5") {
+        await gateOpen;
+        return { kind: "executed", id: "file.copy" };
+      }
+      return { kind: "executed", id: "file.activate" };
+    });
+    const handed: string[] = [];
+    h.deps.hold = new CommandKeyHold();
+    h.deps.handOverToModal = (keyEvent) => handed.push(keyEvent.key);
+    return { h, handed, release };
+  }
+
+  it("hands an Enter typed before the dialog appears to the dialog, not the pane", async () => {
+    const { h, handed, release } = held();
+    const f5 = routeKeyDown({ ...event(h, "F5"), shiftKey: false }, h.deps);
+    const enter = routeKeyDown({ ...event(h, "Enter"), shiftKey: false }, h.deps);
+    // The dialog opens while F5 is being executed.
+    h.overlays.transferRequestOpen = true;
+    release();
+    await Promise.all([f5, enter]);
+
+    expect(h.fed.map((e) => (e as { key: string }).key)).toEqual(["F5"]);
+    expect(handed).toEqual(["Enter"]);
+  });
+
+  it("routes a held key normally when the command opened nothing", async () => {
+    const { h, handed, release } = held();
+    const f5 = routeKeyDown({ ...event(h, "F5"), shiftKey: false }, h.deps);
+    const enter = routeKeyDown({ ...event(h, "Enter"), shiftKey: false }, h.deps);
+    await Promise.resolve();
+    expect(h.fed.map((e) => (e as { key: string }).key)).toEqual(["F5"]);
+    release();
+    await Promise.all([f5, enter]);
+
+    expect(h.fed.map((e) => (e as { key: string }).key)).toEqual(["F5", "Enter"]);
+    expect(handed).toEqual([]);
+  });
+
+  it("does not hold cursor keys behind each other", async () => {
+    const h = harness(() => new Promise<FeedOutcome>(() => undefined));
+    h.deps.hold = new CommandKeyHold();
+    void routeKeyDown({ ...event(h, "ArrowDown"), shiftKey: false }, h.deps);
+    void routeKeyDown({ ...event(h, "ArrowDown"), shiftKey: false }, h.deps);
+    await Promise.resolve();
+    expect(h.fed).toHaveLength(2);
   });
 });

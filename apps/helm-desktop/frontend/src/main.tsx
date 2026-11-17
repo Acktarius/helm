@@ -80,7 +80,7 @@ import {
 } from "./intro/registry";
 import { ConfirmDeletePrompt } from "./keys/ConfirmDeletePrompt";
 import { ConfirmDeleteGate, type ConfirmDeleteRequest } from "./keys/confirmDelete";
-import { routeKeyDown } from "./keys/keyboardRoute";
+import { CommandKeyHold, routeKeyDown } from "./keys/keyboardRoute";
 import { NamePrompt } from "./keys/NamePromptDialog";
 import { TransferRequestDialog } from "./keys/TransferRequestDialog";
 import { confirmedNameArgs, requiresInlineRename } from "./keys/namePrompt";
@@ -4926,8 +4926,19 @@ function App(props: AppProps) {
     transferDetailsOpen: queue.detailsJobId() != null,
     transferRequestOpen: coreCommands.transfers.state() != null,
   });
+  const commandKeyHold = new CommandKeyHold();
   async function onKeyDown(event: KeyboardEvent) {
     await routeKeyDown(event, {
+      hold: commandKeyHold,
+      // A key typed before the copy/move dialog appeared belongs to it:
+      // Enter confirms (once checked), Escape cancels. Other dialogs drop
+      // held keys rather than guess.
+      handOverToModal: (keyEvent) => {
+        const transfers = coreCommands.transfers;
+        if (transfers.state() == null) return;
+        if (keyEvent.key === "Enter") void transfers.confirm();
+        else if (keyEvent.key === "Escape") transfers.dismiss();
+      },
       overlays: overlayChordState,
       activeTab: activeTabId,
       gate: confirmDeleteGate,

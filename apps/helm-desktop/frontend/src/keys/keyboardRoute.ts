@@ -93,6 +93,43 @@ export interface KeyboardRouteDeps {
   onRelocation?: (handoff: import("../overlays/favoriteRelocation").FavoriteRelocationHandoff) => void;
   onFailed: (message: string, pane?: ExecutedPane, error?: CoreError, favoriteArgs?: HotlistGoArgs) => void;
   onUnbound: () => void;
+  /** Keys typed while a command key resolves wait for it (see {@link CommandKeyHold}). */
+  hold?: CommandKeyHold;
+  /** A held key that finds modal chrome open once it may run is offered to it instead of being dropped. */
+  handOverToModal?: (event: RoutableKeyEvent) => void;
+}
+
+/**
+ * Keeps keys typed while a command key (F5, Enter, Ctrl+…) is still being
+ * resolved by core from overtaking it. Core opens a dialog only after the
+ * round trip, so an Enter typed ~50 ms after F5 used to reach the pane, open
+ * the row under the cursor and leave the dialog with a stale selection (UX
+ * audit 2026-11-17, D1). Cursor and selection keys neither wait nor make
+ * others wait: under key repeat each would add a round trip of lag.
+ */
+export class CommandKeyHold {
+  #busy: Promise<void> | null = null;
+
+  get busy(): Promise<void> | null {
+    return this.#busy;
+  }
+
+  track(work: Promise<void>): void {
+    // ponytail: a fixed cap, so a command core never answers cannot freeze
+    // every later key; make it adaptive only if real dialogs need longer.
+    const capped = new Promise<void>((resolve) => setTimeout(resolve, 1500));
+    const settled = Promise.race([work, capped]).then(() => undefined, () => undefined);
+    this.#busy = settled;
+    void settled.then(() => {
+      if (this.#busy === settled) this.#busy = null;
+    });
+  }
+}
+
+/** Keys that move the cursor or marks: they neither wait for nor hold others. */
+const UNHELD_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", " ", "Insert"]);
+function holdsOthers(event: KeyEventLike): boolean {
+  return !UNHELD_KEYS.has(event.key) || event.ctrlKey || event.altKey || event.metaKey === true;
 }
 
 /** Feed one key event to core and act on what comes back. */
@@ -109,6 +146,17 @@ export async function routeKeyDown(
   const allowedEditableTarget = editableTarget && deps.allowEditableTarget?.(event) === true;
   if (editableTarget && !allowedEditableTarget) {
     return;
+  }
+
+  const earlier = deps.hold?.busy;
+  if (earlier != null && holdsOthers(event)) {
+    // Claimed now: once it waits, its default can no longer be cancelled.
+    event.preventDefault();
+    await earlier;
+    if (shouldSuppressChords({ ...deps.overlays(), confirmDeleteOpen: deps.gate.pending() !== null })) {
+      deps.handOverToModal?.(event);
+      return;
+    }
   }
 
   // While any modal chrome owns focus, do not feed chords (Esc/Enter belong to
@@ -169,6 +217,17 @@ export async function routeKeyDown(
   // module's header, decision 1.
   const mark = deps.gate.mark(deps.activeTab());
 
+  const routed = feedAndAct(event, deps, mark, allowedEditableTarget);
+  if (holdsOthers(event)) deps.hold?.track(routed);
+  await routed;
+}
+
+async function feedAndAct(
+  event: RoutableKeyEvent,
+  deps: KeyboardRouteDeps,
+  mark: ChosenSetMark,
+  allowedEditableTarget: boolean,
+): Promise<void> {
   const outcome = await deps.feed(event);
   if (outcome.kind === "ignored") {
     return;

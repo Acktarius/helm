@@ -192,3 +192,45 @@ it.each([
   expect(f.queries.filter(q => typeof q !== "string" && "PrepareTransfer" in q)).toHaveLength(1);
   expect(f.gateway.transfers.state()).toBeNull();
 });
+
+/**
+ * UX audit 2026-11-17 (D2): with a large selection, the dialog opened while
+ * the selection was still being prepared, with the destination disabled and
+ * Copy disabled — Cancel was the only focusable control, so an Enter typed
+ * right after F5 cancelled the copy.
+ */
+it("an Enter typed while the selection is prepared lands on the destination and starts the copy once checked", async () => {
+  const prepared = deferred<void>();
+  const commands: Command[] = [];
+  const gateway = new CoreCommandGateway(async command => {
+    commands.push(command);
+    if (typeof command !== "string" && "ConfirmTransfer" in command) {
+      const c = command.ConfirmTransfer;
+      return { TransferConfirmation: { validation: valid(c.capture, c.destination), job: 1 } };
+    }
+    return null;
+  }, async q => {
+    if (typeof q !== "string" && "PrepareTransfer" in q) {
+      await prepared.promise;
+      return { TransferDraft: { capture: 7, operation: "Copy", count: 135311, total_bytes: 725668381, destination: "/S/Test", origin: { kind: "pane", pane: "left" } } };
+    }
+    if (typeof q !== "string" && "ValidateTransfer" in q) return { TransferValidation: valid(q.ValidateTransfer.capture, q.ValidateTransfer.destination) };
+    return { TransferReleased: { capture: 7 } };
+  });
+  const host = document.createElement("div"); document.body.append(host);
+  void gateway.execute("file.copy");
+  await flush();
+  dispose = render(() => TransferRequestDialog({ requests: gateway.transfers }), host);
+  await flush();
+  const input = host.querySelector("input")!;
+
+  expect(document.activeElement).toBe(input);
+  input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }));
+  await flush();
+  expect(host.querySelector("dialog")?.hasAttribute("open")).toBe(true);
+  expect(commands).toEqual([]);
+
+  prepared.resolve();
+  await flush();
+  expect(commands).toEqual([{ ConfirmTransfer: { capture: 7, destination: "/S/Test", interpretation: "Directory" } }]);
+});

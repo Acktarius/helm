@@ -17,6 +17,8 @@ export interface TransferRequestState {
   revision: number;
   validation?: TransferValidation;
   confirming: boolean;
+  /** Enter arrived before the selection or destination was checked; confirm when it is. */
+  confirmQueued?: boolean;
   error?: string;
   accepted: boolean;
   suggestions?: FolderSearchWindow;
@@ -131,7 +133,7 @@ export class TransferRequests {
     const s = this.state();
     if (!s?.draft || s.confirming || s.accepted) return;
     this.closeSuggestions();
-    this.#set({ ...s, destination, revision: s.revision + 1, validation: undefined, previewAlias: undefined, aliasFailure: undefined, dynamicFavorite: undefined, dynamicDetail: undefined, error: undefined, suggestions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
+    this.#set({ ...s, destination, revision: s.revision + 1, confirmQueued: false, validation: undefined, previewAlias: undefined, aliasFailure: undefined, dynamicFavorite: undefined, dynamicDetail: undefined, error: undefined, suggestions: undefined, suggestionsError: undefined, resolvingSuggestion: false });
     this.#dirty = true;
     void this.#validate();
     if (suggest && destination.trim()) void this.#searchDestinations();
@@ -261,10 +263,18 @@ export class TransferRequests {
 
   async confirm(): Promise<void> {
     const s = this.state();
+    if (!s || s.confirming || s.accepted) return;
+    // UX audit 2026-11-17 (D2/D3): an Enter before the selection and the
+    // destination have been checked is remembered, not dropped; the first
+    // passing check then confirms it (`#confirmIfQueued`).
+    if (!s.draft || this.#probe || this.#dirty || (!s.validation && !s.error)) {
+      if (!s.confirmQueued) this.#set({ ...s, confirmQueued: true });
+      return;
+    }
     // A changed meaning is acknowledged by another explicit, freshly checked confirmation.
-    if (!s?.draft || s.confirming || s.accepted || s.resolvingSuggestion || this.#probe || (s.validation?.refusal != null && s.validation.refusal !== "InterpretationChanged") || !s.validation?.interpretation) return;
+    if (s.resolvingSuggestion || (s.validation?.refusal != null && s.validation.refusal !== "InterpretationChanged") || !s.validation?.interpretation) return;
     this.#probe = true;
-    this.#set({ ...s, confirming: true, error: undefined });
+    this.#set({ ...s, confirming: true, confirmQueued: false, error: undefined });
     try {
       const result = await trackStarting(s.operation === "Copy" ? "file.copy" : "file.move", this.send({ ConfirmTransfer: {
         capture: s.draft.capture, destination: s.destination, interpretation: s.validation.interpretation,
@@ -307,7 +317,22 @@ export class TransferRequests {
       this.#probe = false;
       // Even an obsolete owner's completion must service the current dialog/input.
       if (this.#dirty) void this.#validate();
+      else this.#confirmIfQueued();
     }
+  }
+
+  /** Honour an early Enter once the current destination has been checked. */
+  #confirmIfQueued(): void {
+    const s = this.state();
+    if (!s?.confirmQueued) return;
+    const refusal = s.validation?.refusal;
+    // A refusal (including a changed meaning, which needs a fresh explicit
+    // confirmation) or an error is shown to the user instead of copying.
+    if (refusal != null || s.error || !s.validation?.interpretation) {
+      if (refusal !== "Busy") this.#set({ ...s, confirmQueued: false });
+      return;
+    }
+    void this.confirm();
   }
 
   #retryCurrent(): void {
