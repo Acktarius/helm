@@ -7,7 +7,7 @@ import { paneSortHeaders } from "./sortHeaders";
 const request = { offset: 4, len: 20 };
 const workspace = (tab = 3): WorkspaceSnapshot => ({ active_side: "left", left: { side: "left", active_tab: tab, tabs: [] }, right: { side: "right", active_tab: 4, tabs: [] } }) as WorkspaceSnapshot;
 const chrome = (key: SortKey): PaneChromeSnapshot => ({ breadcrumbs: [], path: "/fixture", provider_kind: "Virtual", provider_label: "Fixture", sort_key: key, sort_direction: "Asc" });
-const windowResult = (names: string[]): WindowResult => ({ complete: true, cursor_index: 0, enumeration_phase: "Complete", generation: 1, listing_error: null, total: names.length, rows: names.map((name) => ({ name, size: 1, modified_unix_ms: 0, is_dir: false, is_symlink: false, is_hidden: false, selected: false })) });
+const windowResult = (names: string[], total = names.length): WindowResult => ({ complete: true, cursor_index: 0, enumeration_phase: "Complete", generation: 1, listing_error: null, total, rows: names.map((name) => ({ name, size: 1, modified_unix_ms: 0, is_dir: false, is_symlink: false, is_hidden: false, selected: false })) });
 
 function projectionQuery(state: { key: SortKey; names: string[] }, seen: Query[]) {
   return async (query: Query): Promise<QueryResult> => {
@@ -150,7 +150,7 @@ describe("FilePanel production sort orchestrator", () => {
     const currentChrome = chrome("Name");
     const queryCore = async (value: Query): Promise<QueryResult> => {
       queries.push(value);
-      if (typeof value !== "string" && "ListWindow" in value) return { Window: windowResult(["row"]) };
+      if (typeof value !== "string" && "ListWindow" in value) return { Window: windowResult(["row"], 1000) };
       throw new Error("hot path issued a non-window query");
     };
     const failures: string[] = [];

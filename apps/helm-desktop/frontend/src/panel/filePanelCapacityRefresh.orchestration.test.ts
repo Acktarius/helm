@@ -26,7 +26,7 @@ const windowResult = (name: string): WindowResult => ({
   enumeration_phase: "Complete",
   generation: 1,
   listing_error: null,
-  total: 1,
+  total: 100,
   rows: [{ name, size: 1, mtime: 0, is_dir: false, is_symlink: false, is_hidden: false, selected: false }],
 });
 

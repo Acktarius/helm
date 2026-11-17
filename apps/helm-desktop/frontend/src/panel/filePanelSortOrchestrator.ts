@@ -140,11 +140,23 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       const tab = options.tab();
       const started = now();
       try {
-        const result = await fetchPanelWindow(options.queryCore, tab, request);
+        let result = await fetchPanelWindow(options.queryCore, tab, request);
+        let held = request;
+        // A listing that shrank under the view (a delete in this folder)
+        // answers a window that starts past its new last page. Publishing it
+        // left the pane blank until the clamped scroll position fetched
+        // again, so ask for the last full page first. Bounded: the listing
+        // can keep shrinking between asks.
+        for (let retry = 0; retry < 2; retry += 1) {
+          const lastPage = Math.max(0, result.window.total - held.len);
+          if (held.offset <= lastPage || seq !== windowSequence) break;
+          held = { offset: lastPage, len: held.len };
+          result = await fetchPanelWindow(options.queryCore, tab, held);
+        }
         options.recordRoundtrip?.(now() - started);
         const chrome = options.chrome?.();
         if (seq === windowSequence && tab === options.tab() && result.tab === options.tab() && chrome != null) {
-          options.publish({ tab: result.tab, chrome, window: result.window }, request, false);
+          options.publish({ tab: result.tab, chrome, window: result.window }, held, false);
         }
       } catch (error) { failWindow(seq, tab, error); }
     },
