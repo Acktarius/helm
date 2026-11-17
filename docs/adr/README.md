@@ -14,7 +14,7 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0008 | Benchmark budgets gate CI at budget × runner multiplier | Accepted | 2026-07-26 |
 | 0009 | Commands are string-identified; the registry snapshot makes P3 a CI gate | Accepted | 2026-07-26 |
 | 0010 | The frontend API is tab-addressed and transport-neutral | Accepted | 2026-07-26 |
-| 0011 | `EntryId` stability is scoped to one enumeration; holders reconcile by epoch | Accepted | 2026-07-26 |
+| 0011 | `EntryId` stability is scoped to one enumeration; holders reconcile by epoch | Accepted (amended by 0140) | 2026-07-26 |
 | 0012 | Atomic publish is a provider obligation, never an engine recipe | Accepted | 2026-07-27 |
 | 0013 | A failed chunk is terminal for publication, enforced at the handle | Accepted | 2026-07-27 |
 | 0014 | `LocalProvider` stages beside the destination and hides staging from its own surface | Accepted | 2026-07-27 |
@@ -143,3 +143,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0137 | Portable favorites use a separate public schema | Accepted | 2026-11-16 |
 | 0138 | Favorite observations live in a machine-local sidecar | Accepted | 2026-11-15 |
 | 0139 | Favorite identity is an explicit, confined relocation hint | Accepted | 2026-11-15 |
+| 0140 | A watch rescan reconciles the listing in place and keeps surviving ids | Accepted | 2026-11-17 |

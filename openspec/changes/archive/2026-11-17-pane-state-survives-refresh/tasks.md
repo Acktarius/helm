@@ -23,5 +23,5 @@
 ## 4. Specs, docs and product loop
 
 - [x] 4.1 Update the delta specs (this change) and the audit report status.
-- [ ] 4.2 Desktop product loop: copy 135k files into the folder shown in a pane, mark 5 entries and page down during the copy. Marks and scroll position must hold to the end, and no rescan may happen (epoch unchanged). Record the outcome in `e2e.json`.
+- [x] 4.2 Desktop product loop: copy 135k files into the folder shown in a pane, mark 5 entries and page down during the copy. Marks and scroll position must hold to the end, and no rescan may happen (epoch unchanged). Record the outcome in `e2e.json`.
 - [x] 4.3 `cargo clippy -p helm-core -p helm-vfs --all-targets -- -D warnings` and `cargo fmt --check`.

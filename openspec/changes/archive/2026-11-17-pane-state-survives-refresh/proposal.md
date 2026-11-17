@@ -53,3 +53,7 @@ Total Commander keeps marks and the cursor through a re-read. Users expect the s
 - Keeping the id of an entry whose `Modified` event re-stats it. That path still removes and re-inserts. It is a separate, smaller change to the patch path.
 - Removing the dormant epoch machinery.
 - Faster patching of very large `Deleted` batches (finding T4's per-event linear scans).
+
+## Decision record
+
+This change is recorded as [ADR-0140](../../../../docs/adr/0140-a-rescan-reconciles-the-listing-in-place.md), which amends ADR-0011.

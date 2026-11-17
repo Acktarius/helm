@@ -4,6 +4,7 @@
 - **Date**: 2026-07-26
 - **Area**: helm-core / listing engine, workspace
 - **Related**: openspec/changes/archive/2026-07-26-phase-2a-core-ui-state/, ADR-0007
+- **Amended by**: [ADR-0140](0140-a-rescan-reconciles-the-listing-in-place.md) — a watch `Rescan` no longer reassigns ids; the epoch guards below remain as dormant defence
 
 ## Context
 

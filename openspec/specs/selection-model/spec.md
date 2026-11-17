@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change phase-2a-core-ui-state. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Selection is a set of stable entry ids
 Each tab SHALL own a selection as a set of `EntryId`s. Because `EntryId`s are stable across sort and filter changes, selection MUST survive re-sorting and filtering without membership changing.
 
@@ -13,66 +15,6 @@ Each tab SHALL own a selection as a set of `EntryId`s. Because `EntryId`s are st
 #### Scenario: Selection survives filtering
 - **WHEN** entries are selected and a filter is applied that hides some of them
 - **THEN** the hidden entries remain in the selection set and reappear as selected when the filter is cleared
-
-### Requirement: Selection resets when entry ids are reassigned
-
-Selection and cursor MUST be cleared when a tab navigates to a different
-path, and when a listing is re-enumerated by a `Rescan`, because `EntryId`s
-are only stable within one enumeration of one directory.
-
-The reset MUST hold for **every** reader of a tab's cursor and selection, not
-only for readers that take the mutable path. A reader that resolves cursor or
-selection while the tab's enumeration epoch differs from its listing
-session's MUST treat them as absent rather than resolving ids that belong to
-the superseded enumeration. `EntryId` carries no generation tag, so a
-superseded id does not fail on its own — it silently names whatever entry now
-occupies that numeric slot, which is why the epoch, and not the id, is what a
-reader must check (ADR-0011).
-
-Clearing the state MAY remain lazy — performed on the next access that can
-mutate the tab — provided that no reader in the meantime can resolve a
-superseded id. The bounded list-window query SHALL be such a reconciling
-access: before answering, it reconciles the queried tab against its session's
-enumeration epoch exactly as the command path does (clearing superseded
-state, rebinding the cursor onto the entry carrying its recorded basename
-when one exists, and cancelling any directory-size job captured against the
-superseded enumeration), so the panels' poll answers with the reconciled
-cursor rather than reporting an absent cursor and selection until the next
-command.
-
-#### Scenario: Navigation clears selection
-
-- **WHEN** a tab with a non-empty selection navigates to another directory
-- **THEN** the selection is empty
-
-#### Scenario: Rescan clears selection
-
-- **WHEN** a watch `Rescan` re-enumerates the tab's directory
-- **THEN** the selection is empty rather than referring to reassigned ids
-
-#### Scenario: A superseded id is not resolvable between the rescan and the next cursor command
-
-- **WHEN** a watch `Rescan` re-enumerates the tab's directory and the tab's
-  cursor and selection are read before any cursor, selection or navigation
-  command has run against that tab
-- **THEN** they resolve to nothing, rather than to the entries now occupying
-  the slots the superseded ids name
-
-#### Scenario: A superseded cursor or selection is not persisted by basename
-
-- **WHEN** the session is captured while the tab's enumeration epoch differs
-  from its listing session's
-- **THEN** the snapshot records no cursor name and no selected names, rather
-  than the basenames of the entries now occupying those slots
-
-#### Scenario: The bounded window query reconciles like a command
-
-- **WHEN** a watch `Rescan` re-enumerates the tab's directory and the tab's
-  bounded list window is queried before any command has run against that tab
-- **THEN** the query reconciles the tab first and answers with the cursor
-  rebound to the entry carrying its recorded basename (when that name still
-  exists in the new enumeration), an empty selection, and no id resolved from
-  the superseded enumeration — instead of a window with no cursor at all
 
 ### Requirement: Insert toggles selection and advances the cursor
 The selection command bound to `Insert` SHALL toggle the selection state of the entry under the cursor and then move the cursor to the next entry in the active view. At the last entry the cursor MUST stay in place after toggling.
@@ -210,7 +152,7 @@ Core SHALL return exact selected and hidden-selected counts, known selected byte
 
 ### Requirement: Keyboard ranges use a core-owned persistent anchor
 
-Core SHALL support inclusive anchored Shift+Up/Down/PageUp/PageDown/Home/End ranges in current visible order. Reversal SHALL contract the range around its original anchor; Ctrl+Shift SHALL add the range to the selection captured before the gesture. Non-additive ranges SHALL replace visible marks while preserving hidden marks. Plain cursor movement, pointer selection, or sort/filter/session changes SHALL end the range session. Page steps SHALL use current viewport capacity, clamp at boundaries and omit synthetic parent rows from marks. Source/epoch resolution SHALL be atomic and stale intent SHALL mutate nothing.
+Core SHALL support inclusive anchored Shift+Up/Down/PageUp/PageDown/Home/End ranges in current visible order. Reversal SHALL contract the range around its original anchor; Ctrl+Shift SHALL add the range to the selection captured before the gesture. Non-additive ranges SHALL replace visible marks while preserving hidden marks. Plain cursor movement, pointer selection, or sort/filter/session changes SHALL end the range session; a watch `Rescan` SHALL NOT, since it keeps the anchor's id. Page steps SHALL use current viewport capacity, clamp at boundaries and omit synthetic parent rows from marks. Source/epoch resolution SHALL be atomic and stale intent SHALL mutate nothing.
 
 #### Scenario: Extend and reverse offscreen
 - **WHEN** Shift+Down is followed by Shift+PageDown and then Shift+PageUp
@@ -221,8 +163,12 @@ Core SHALL support inclusive anchored Shift+Up/Down/PageUp/PageDown/Home/End ran
 - **THEN** the inclusive range is added to the pre-gesture marks and reversing does not erase those marks
 
 #### Scenario: Empty or changed view refuses stale indices
-- **WHEN** the view is empty or a sort/filter/rescan invalidates a pending range intent
+- **WHEN** the view is empty or a sort or filter change invalidates a pending range intent
 - **THEN** no unrelated entry is selected and the next valid gesture establishes a fresh anchor
+
+#### Scenario: A rescan does not end the range
+- **WHEN** Shift+Down has marked two entries, a watch `Rescan` lands, and Shift+Down is pressed again
+- **THEN** three entries are marked, including the two marked before the rescan
 
 ### Requirement: Context selection matches the pointed target
 
@@ -279,3 +225,44 @@ Core SHALL retain at most one previous completed-copy selection per tab and expo
 #### Scenario: Latest Copy has no surviving restore sources
 - **WHEN** a later Copy's proven sources no longer have valid original identities at completion reconciliation
 - **THEN** its empty restore snapshot replaces any older Copy snapshot, so Restore cannot resurrect an unrelated earlier set
+
+### Requirement: Selection resets on navigation and survives a rescan
+
+Selection and cursor MUST be cleared when a tab navigates to a different
+path, because `EntryId`s are only stable within one directory's listing
+session. A watch `Rescan` does not reassign the ids of surviving entries (see
+`listing-engine`), so it MUST NOT clear the selection or the cursor: marks on
+entries that still exist stay marked, the cursor stays on its entry, and only
+marks on entries the rescan found gone drop out, exactly as they do for an
+in-place `Deleted` patch.
+
+The enumeration-epoch guard stays as a defence for any future path that does
+reassign ids. A reader that resolves cursor or selection while the tab's
+enumeration epoch differs from its listing session's MUST treat them as absent
+rather than resolving ids that belong to the superseded enumeration. `EntryId`
+carries no generation tag, so a superseded id does not fail on its own — it
+silently names whatever entry now occupies that numeric slot, which is why the
+epoch, and not the id, is what a reader must check (ADR-0011). The bounded
+list-window query SHALL reconcile the queried tab against its session's
+enumeration epoch exactly as the command path does before answering.
+
+#### Scenario: Navigation clears selection
+
+- **WHEN** a tab with a non-empty selection navigates to another directory
+- **THEN** the selection is empty
+
+#### Scenario: Rescan keeps the selection of surviving entries
+
+- **WHEN** three entries are selected, the cursor is on a fourth, and a watch
+  `Rescan` re-enumerates the tab's directory in which one of the selected
+  entries is gone
+- **THEN** the two surviving selected entries are still selected, the cursor
+  is still on the fourth entry, and the gone entry is not selected
+
+#### Scenario: A relative move after a rescan starts from the cursor
+
+- **WHEN** the cursor is on view row 40, a watch `Rescan` re-enumerates the
+  tab's directory without removing that entry, and `cursor.down` runs before
+  any other command
+- **THEN** the cursor lands on the row after the one it was on, not on the
+  first row or the parent entry

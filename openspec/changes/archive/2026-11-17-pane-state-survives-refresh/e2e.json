@@ -1,0 +1,23 @@
+{
+  "change": "pane-state-survives-refresh",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Workspace and integration loops: rescan keeps marks, cursor, ranges; commands after a rescan act on the chosen entries",
+      "cmd": "cargo test -p helm-core --jobs 2 --tests -- --test-threads=2",
+      "timeoutMs": 3000000
+    },
+    {
+      "name": "CLI consumer: library and pane reconciliation loop",
+      "cmd": "cargo test -p helm-cli --jobs 2 --lib --test pane_operation_reconciliation -- --test-threads=2",
+      "timeoutMs": 1800000
+    }
+  ],
+  "native": {
+    "date": "2026-11-17",
+    "platform": "Windows 10, WebView2 143, release build of fe2b8215",
+    "method": "CDP drive of an isolated instance (see docs/reports/ux-audit-2026-11-17.md section 1)",
+    "outcome": "pass",
+    "observed": "During a 135,311-file copy into the right pane: 9 marks, cursor and scrollTop unchanged over 74 samples in 20 s; Shift+Down range grew 4 -> 5 while files arrived."
+  }
+}

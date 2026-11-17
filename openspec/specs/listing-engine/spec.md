@@ -13,8 +13,8 @@ TBD - created by archiving change phase-0-bedrock. Update Purpose after archive.
 - **THEN** returned rows are a contiguous subset of the active view in view order and `rows.len() ≤ len`
 
 #### Scenario: Stable IDs survive mutation
-- **WHEN** entries are added and removed via watch patches
-- **THEN** surviving entries keep their `EntryId`s. This holds for in-place patching only: a `Rescan` event re-enumerates the directory from scratch and reassigns every `EntryId`, which is the documented exception — consumers holding ids across a `Rescan` must re-resolve them.
+- **WHEN** entries are added and removed via watch patches, or the directory is re-enumerated by a `Rescan`
+- **THEN** surviving entries keep their `EntryId`s. An entry survives a `Rescan` when its name is still present and it is still the same object: its object identity, where both sides report one, is unchanged and it has not changed between file and directory. An entry that fails either test is treated as removed, and the new object under that name gets a new `EntryId`.
 
 #### Scenario: Table emits selection-neutral rows
 - **WHEN** `query_window` is called directly on the listing table
@@ -73,7 +73,7 @@ Enumeration SHALL run on a worker thread that obtains the provider's `ListingStr
 - **THEN** `query_window` on the session still returns promptly (empty or partial) without waiting for that delay to end
 
 ### Requirement: Watch-driven in-place patching
-The engine SHALL consume the provider's `WatchStream` on a worker thread, debounce (~50 ms) under an injected `Clock` (a deterministic stepped clock in tests, `SystemClock` in production) with a maximum batch age backstop so sustained traffic cannot starve delivery, and patch the table in place — per-event binary-search insert/remove/update against the sort key, with a full re-sort fallback past a pending-changes threshold. Each applied patch batch bumps the generation and emits a minimal `ListingUpdated` event; consumers MUST NOT receive a re-listing. A `Rescan` event triggers re-enumeration of the affected directory. Memory attributable to watch-driven patching — including entry-identity bookkeeping such as superseded-`EntryId` tracking — SHALL be bounded by the live listing state and the set of ids still reachable from live views, queries, or persisted cursors, not by cumulative event count; identity guarantees (stale ids refused with their typed error, never recycled onto a different entry; cursor follows its entry across patches) hold unchanged for retired entries.
+The engine SHALL consume the provider's `WatchStream` on a worker thread, debounce (~50 ms) under an injected `Clock` (a deterministic stepped clock in tests, `SystemClock` in production) with a maximum batch age backstop so sustained traffic cannot starve delivery, and patch the table in place — per-event binary-search insert/remove/update against the sort key, with a full re-sort fallback past a pending-changes threshold. Each applied patch batch bumps the generation and emits a minimal `ListingUpdated` event; consumers MUST NOT receive a re-listing. When the re-stat of a `Created` or `Modified` name reports that the path no longer exists, the engine SHALL remove that name and apply the rest of the batch, rather than re-enumerating the directory. A `Rescan` event triggers re-enumeration of the affected directory, and the engine SHALL reconcile the result into the existing table by name — refreshing survivors in place, removing names that are gone and inserting new ones — rather than replacing the table. A `Rescan` SHALL NOT advance the session's enumeration epoch. Memory attributable to watch-driven patching — including entry-identity bookkeeping such as superseded-`EntryId` tracking — SHALL be bounded by the live listing state and the set of ids still reachable from live views, queries, or persisted cursors, not by cumulative event count; identity guarantees (stale ids refused with their typed error, never recycled onto a different entry; cursor follows its entry across patches) hold unchanged for retired entries.
 
 #### Scenario: Created file appears in place
 - **WHEN** a watched directory gains a file while sorted by name
@@ -90,6 +90,14 @@ The engine SHALL consume the provider's `WatchStream` on a worker thread, deboun
 #### Scenario: Retired superseded ids are still refused
 - **WHEN** a command targets an `EntryId` whose bookkeeping entry was retired by the boundedness mechanism
 - **THEN** the command is refused with the same typed stale-id error, and the id is never reused for a different entry
+
+#### Scenario: A path gone before its re-stat is removed without a rescan
+- **WHEN** a batch holds a `Created` event for a name whose re-stat reports not found, together with other events
+- **THEN** that name is absent from the listing, the other events are applied, and the enumeration epoch is unchanged
+
+#### Scenario: A rescan keeps surviving entries
+- **WHEN** a `Rescan` re-enumerates a directory in which some entries were added, some removed and the rest unchanged
+- **THEN** the unchanged entries keep their `EntryId`s, the removed names are gone, the added names are present in sorted position, sort, filter and hidden visibility are unchanged, and the enumeration epoch is unchanged
 
 ### Requirement: Hidden entries are governed by a predicate that composes with the filter
 
@@ -194,5 +202,5 @@ cursor and selection decoration.
 - **THEN** `WindowResult::total` reports nine and the window's rows include the parent entry in addition to them
 
 #### Scenario: Watch patching and rescan leave it alone
-- **WHEN** entries are added and removed via watch patches, and then a `Rescan` reassigns every `EntryId`
+- **WHEN** entries are added and removed via watch patches, and then a `Rescan` re-enumerates the directory
 - **THEN** the parent entry is still present at view index 0 and no `EntryId` was allocated for it

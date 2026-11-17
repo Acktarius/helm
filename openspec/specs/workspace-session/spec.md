@@ -199,23 +199,6 @@ The previous shape returned a borrowed, non-`Sync`, non-cloneable receiver, whic
 - **WHEN** an operation job changes state while a listing update also occurs
 - **THEN** both reach the same subscription, in one ordered stream
 
-### Requirement: Tabs observe filesystem changes
-Tabs SHALL open their listing sessions with watching enabled, so a tab reflects changes made outside Helm rather than going stale until a manual refresh. Providers that do not advertise the watch capability degrade to non-watching behaviour rather than failing.
-
-This is what makes the `Rescan` reset above reachable: a re-enumeration that clears selection and cursor cannot occur at all if no tab is watching, leaving that safety mechanism as dead code that reads as protection it does not provide.
-
-#### Scenario: An external change reaches the tab
-- **WHEN** a file is created in a watched tab's directory by something other than Helm
-- **THEN** the workspace bus emits a listing event tagged with that tab, without a manual refresh
-
-#### Scenario: Rescan through a live tab clears selection
-- **WHEN** a watch `Rescan` re-enumerates a live workspace tab that has entries selected
-- **THEN** that tab's selection and cursor are cleared, exercised through the workspace rather than only at the session level
-
-#### Scenario: Non-watching providers still open
-- **WHEN** a tab opens against a provider that does not support watching
-- **THEN** the tab opens successfully and behaves as an unwatched listing
-
 ### Requirement: Directory hotlist
 The workspace SHALL maintain an ordered collection of stable-ID directory favorites loaded from an attached `HotlistStore`. `Query::Hotlist` SHALL expose paged ordered entries and store revision. Commands SHALL persist a captured folder immediately and navigate an explicitly addressed pane/tab to a favorite by ID. Omitted capture arguments SHALL resolve the active tab once at dispatch. Labels SHALL NOT be identity: adding the same name at another target SHALL retain both records; adding an existing typed target SHALL reveal its existing record without replacement. Legacy name-based `hotlist.go` SHALL work only for an unambiguous label and SHALL report ambiguity otherwise. `hotlist.add` MUST report success only after durable success; without a store or on failure it MUST leave the live list unchanged and return a typed error. Non-folder routes without durable identity SHALL refuse new favorites rather than saving stale underlying paths.
 
@@ -587,3 +570,18 @@ When an activation reapplies the preset in place, the landing SHALL run against 
 #### Scenario: Failed listing leaves no stale landing
 - **WHEN** a remote arrival listing fails, and the tab is later navigated to another folder
 - **THEN** no newest-file landing is applied to either listing
+
+### Requirement: Tabs observe filesystem changes and keep their state
+Tabs SHALL open their listing sessions with watching enabled, so a tab reflects changes made outside Helm rather than going stale until a manual refresh. Providers that do not advertise the watch capability degrade to non-watching behaviour rather than failing. A watch `Rescan` SHALL keep a live tab's cursor and the selection of every entry that still exists.
+
+#### Scenario: An external change reaches the tab
+- **WHEN** a file is created in a watched tab's directory by something other than Helm
+- **THEN** the workspace bus emits a listing event tagged with that tab, without a manual refresh
+
+#### Scenario: Rescan through a live tab keeps the selection
+- **WHEN** a watch `Rescan` re-enumerates a live workspace tab that has entries selected, all of which still exist
+- **THEN** that tab's selection and cursor are unchanged, exercised through the workspace rather than only at the session level
+
+#### Scenario: Non-watching providers still open
+- **WHEN** a tab opens against a provider that does not support watching
+- **THEN** the tab opens successfully and behaves as an unwatched listing
