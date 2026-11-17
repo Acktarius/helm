@@ -156,6 +156,40 @@ pub struct PreparedTransferValidation {
     alias_expectation: Option<helm_api::AliasPathExpectation>,
     engine: Option<Arc<helm_ops::Engine>>,
     cached: Option<TransferValidationOutcome>,
+    confirmation: bool,
+}
+
+enum TransferSubmission {
+    Intent {
+        engine: Arc<helm_ops::Engine>,
+        spec: helm_ops::JobSpec,
+    },
+    Prepared(helm_ops::PreparedDeferredSubmission),
+}
+
+impl TransferSubmission {
+    fn request(&self) -> &helm_ops::JobRequest {
+        match self {
+            Self::Intent { spec, .. } => &spec.request,
+            Self::Prepared(submission) => submission.request(),
+        }
+    }
+    fn prepare(self) -> helm_ops::Result<Self> {
+        match self {
+            Self::Intent { engine, spec } => {
+                engine.prepare_deferred_submission(spec).map(Self::Prepared)
+            }
+            prepared => Ok(prepared),
+        }
+    }
+    fn into_prepared(self) -> helm_ops::Result<helm_ops::PreparedDeferredSubmission> {
+        match self {
+            Self::Prepared(submission) => Ok(submission),
+            Self::Intent { .. } => Err(helm_ops::OpsError::InvalidRequest {
+                message: "confirmation must prepare its request off-lock before finishing".into(),
+            }),
+        }
+    }
 }
 
 pub struct TransferValidationOutcome {
@@ -164,12 +198,18 @@ pub struct TransferValidationOutcome {
     revision: u64,
     destination: Option<VPath>,
     alias_expectation: Option<helm_api::AliasPathExpectation>,
-    submission: Option<helm_ops::Result<helm_ops::PreparedDeferredSubmission>>,
+    submission: Option<helm_ops::Result<TransferSubmission>>,
     reconciliation: Option<super::reconcile::PendingCapture>,
     reusable: bool,
 }
 
 impl TransferValidationOutcome {
+    fn prepare_submission(&mut self) {
+        self.submission = self
+            .submission
+            .take()
+            .map(|submission| submission.and_then(TransferSubmission::prepare));
+    }
     pub fn capture(&self) -> u64 {
         self.result.capture
     }
@@ -245,6 +285,7 @@ impl Workspace {
                 destination: None,
                 alias_expectation: None,
                 engine: None,
+                confirmation: true,
                 cached: cached.map(|mut outcome| {
                     outcome.alias_expectation = expectation;
                     outcome
@@ -254,6 +295,7 @@ impl Workspace {
         let mut prepared =
             self.prepare_transfer_preview(capture, destination, expectation.as_ref())?;
         prepared.alias_expectation = expectation;
+        prepared.confirmation = true;
         Ok(prepared)
     }
     /// Classify editable text through the shared alias snapshot before any
@@ -288,6 +330,7 @@ impl Workspace {
             .map(|alias| self.transfer_alias_destination(alias))
             .transpose()?;
         let mut prepared = self.prepare_transfer_validation(capture, destination);
+        prepared.confirmation = false;
         if let Some(path) = concrete {
             let directory = alias.as_ref().is_some_and(|a| a.bare || a.directory_intent);
             prepared.destination = Some((path, directory));
@@ -799,6 +842,7 @@ impl Workspace {
             alias_expectation: None,
             engine: self.engine().cloned(),
             cached: None,
+            confirmation: true,
         }
     }
 
@@ -952,6 +996,7 @@ impl Workspace {
         }
         let submission = submission
             .ok_or(CoreError::NoEngine)?
+            .and_then(TransferSubmission::into_prepared)
             .map_err(crate::dispatch::from_ops)?;
         let reconciliation = reconciliation
             .or_else(|| self.plan_transfer_reconciliation(&capture, submission.request()));
@@ -997,10 +1042,15 @@ impl PreparedTransferValidation {
     pub fn requires_provider_work(&self) -> bool {
         self.permit.is_some()
     }
+    /// Confirmation encoding also belongs on a worker, even with a reused probe.
+    pub fn requires_blocking_work(&self) -> bool {
+        self.requires_provider_work() || (self.confirmation && self.cached.is_some())
+    }
     /// Read-only provider/native work. Dropping an unperformed preparation also
     /// returns its permit; cancelling a UI does not admit another blocked syscall.
     pub fn perform(mut self) -> TransferValidationOutcome {
-        if let Some(cached) = self.cached.take() {
+        if let Some(mut cached) = self.cached.take() {
+            cached.prepare_submission();
             return cached;
         }
         let destination = self
@@ -1031,20 +1081,19 @@ impl PreparedTransferValidation {
                 .zip(destination.as_ref())
                 .zip(self.result.interpretation)
                 .map(|(((engine, capture), (destination, _)), interpretation)| {
-                    transfer_request(capture, destination.clone(), interpretation).and_then(
-                        |request| {
-                            engine.prepare_deferred_submission(
-                                helm_ops::JobSpec::new(request, helm_api::ConflictPolicy::Ask)
-                                    .with_error_policy(helm_api::ErrorPolicy::Ask),
-                            )
-                        },
-                    )
+                    transfer_request(capture, destination.clone(), interpretation).map(|request| {
+                        TransferSubmission::Intent {
+                            engine: engine.clone(),
+                            spec: helm_ops::JobSpec::new(request, helm_api::ConflictPolicy::Ask)
+                                .with_error_policy(helm_api::ErrorPolicy::Ask),
+                        }
+                    })
                 })
         } else {
             None
         };
         drop(self.permit.take());
-        TransferValidationOutcome {
+        let mut outcome = TransferValidationOutcome {
             capture: self.capture,
             result: self.result,
             revision: self.revision,
@@ -1053,7 +1102,11 @@ impl PreparedTransferValidation {
             submission,
             reconciliation: None,
             reusable,
+        };
+        if self.confirmation {
+            outcome.prepare_submission();
         }
+        outcome
     }
 }
 

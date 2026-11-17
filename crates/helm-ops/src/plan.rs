@@ -50,11 +50,8 @@ pub(crate) fn validate_transfer_children(
         }
         #[cfg(windows)]
         {
-            native_syntax |= name
-                .as_os_str()
-                .as_encoded_bytes()
-                .iter()
-                .any(|byte| matches!(byte, b'\\' | b':'));
+            let bytes = name.as_os_str().as_encoded_bytes();
+            native_syntax |= bytes.contains(&b'\\') || bytes.contains(&b':');
         }
     }
     #[cfg(windows)]

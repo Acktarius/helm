@@ -231,11 +231,12 @@ activation cannot submit twice. `Query::ReleaseTransfer { capture }` abandons
 it without submitting. Exact targets use `JobSubmission::CopyTo { source,
 target }` / `MoveTo { source, target }`; legacy Copy/Move remain directory-based.
 
-The preview worker prepares journal encoding from shared native child names,
-without expanding the complete set into full paths. Finishing a successful
-preview retains bounded reconciliation facts and expands only that bounded set.
-Confirmation durably writes the already encoded request before returning the
-job id; full-path expansion, scanning and plan journaling happen in the Preparing worker. The job
+The preview worker retains an immutable request using shared native child names,
+without expanding the complete set into full paths or preparing queue admission.
+Finishing a successful preview retains bounded reconciliation facts and expands
+only that bounded set. Confirmation encodes the request on an off-lock worker,
+then durably writes it before returning the job id. Full-path expansion, scanning
+and plan journaling happen in the Preparing worker. The job
 record shares its immutable request with that worker instead of cloning the
 full source set under the queue lock. Preview observations grant no mutation
 authority: storage changes still reach live planning, collision and error checks.
@@ -246,9 +247,12 @@ request, so older engines refuse the upgraded queue safely. Existing journals
 and ordinary Copy/Move records remain readable. Replay and worker planning
 validate the leaves; provider-specific syntax stays with the owning provider.
 
-Lock-owning adapters use `prepare_transfer_validation` under the workspace lock,
+Lock-owning adapters use `prepare_transfer_preview` or
+`prepare_transfer_confirmation` under the workspace lock,
 `PreparedTransferValidation::perform` outside it, then
-`finish_transfer_validation` or `finish_transfer_confirmation` under it. Desktop
+`finish_transfer_validation` or `finish_transfer_confirmation` under it.
+`requires_blocking_work` includes confirmation encoding even when the provider
+probe is reused. Desktop
 and TUI schedule admitted provider work away from their UI loop. One permit per
 workspace bounds outstanding probes, including a blocked syscall after dialog
 cancellation; another probe returns `Busy`. Input revisions reject obsolete

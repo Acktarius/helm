@@ -205,16 +205,22 @@ fn ux_d4_confirm_reuses_only_the_current_successful_preview() {
     let (mut ws, _, engine, _temp) = fixture(false);
     let d = draft(&mut ws);
     let token = d["capture"].as_u64().expect("capture");
-    assert_eq!(
-        validate(&mut ws, &d["capture"], "/out")["refusal"],
-        Value::Null
-    );
+    for _ in 0..3 {
+        assert_eq!(
+            validate(&mut ws, &d["capture"], "/out")["refusal"],
+            Value::Null
+        );
+    }
     let prepared = ws
         .prepare_transfer_confirmation(token, "/out".into(), None)
         .expect("confirmation");
     assert!(
         !prepared.requires_provider_work(),
         "UX D4: Enter must not repeat the preview's provider work"
+    );
+    assert!(
+        prepared.requires_blocking_work(),
+        "UX D5: queue encoding must stay off the frontend thread"
     );
     let confirmed = ws
         .finish_transfer_confirmation(
@@ -223,6 +229,11 @@ fn ux_d4_confirm_reuses_only_the_current_successful_preview() {
         )
         .expect("accepted");
     let job = confirmed.job.expect("one job");
+    assert_eq!(
+        job,
+        helm_api::JobId::new(1),
+        "UX D5: repeated previews must leave queue admission work until confirmation"
+    );
     assert_eq!(engine.wait(job), Some(helm_api::JobState::Completed));
     assert_eq!(engine.jobs().len(), 1);
     let consumed = ws

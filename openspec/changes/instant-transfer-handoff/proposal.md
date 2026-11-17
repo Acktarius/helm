@@ -6,7 +6,7 @@ The November 17 desktop audit found that a 135k-file transfer spends 1.5 seconds
 
 - Keep transfer captures valid across unrelated listing updates, while refusing changed selections, cursor identities, tabs, folders and mount routing.
 - Validate shared source/destination folder evidence once, retaining conservative checks for nested mounts, aliases and cross-provider transfers.
-- Reuse the current successful destination validation at confirmation; prepare request encoding and bounded reconciliation before confirmation.
+- Reuse the current successful destination validation at confirmation; retain immutable request intent and bounded reconciliation before confirmation, then encode off-lock on confirmation.
 - Accept a durable request promptly, then scan and journal its execution plan in the existing job worker, visible as Preparing.
 - Measure dialog readiness and Enter-to-close/job visibility in the real Windows release app with 135k selected files.
 
