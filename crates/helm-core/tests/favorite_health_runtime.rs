@@ -266,7 +266,7 @@ fn mixed_reuse_pair_waits_for_other_side_and_route_change_cancels_it() {
                 .file()
                 .expect("left")
                 .session();
-            let before = session.enumeration_epoch();
+            let before = session.generation();
             provider
                 .watch_script(&path("/left"))
                 .emit(helm_vfs::WatchEvent {
@@ -274,7 +274,7 @@ fn mixed_reuse_pair_waits_for_other_side_and_route_change_cancels_it() {
                     kind: helm_vfs::WatchEventKind::Rescan,
                 });
             let until = Instant::now() + Duration::from_secs(5);
-            while session.enumeration_epoch() == before {
+            while session.generation() == before {
                 assert!(Instant::now() < until, "real rescan must finish");
                 std::thread::yield_now();
             }
@@ -361,7 +361,10 @@ fn mixed_reuse_pair_waits_for_other_side_and_route_change_cancels_it() {
                 .iter()
                 .any(|r| r.id == "mixed"
                     && r.health.as_ref().is_some_and(|h| h.last_success.is_some())),
-            !replace_reused_side && rescan_phase != "during"
+            // A rescan keeps the reused side's listing (UX audit 2026-11-17
+            // reconcile), so only replacing that side's route cancels the pair.
+            !replace_reused_side,
+            "replace={replace_reused_side} rescan={rescan_phase}"
         );
     }
 }

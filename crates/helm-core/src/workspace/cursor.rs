@@ -756,6 +756,8 @@ mod tests {
     /// resolved after the commit.
     #[test]
     fn a_landed_cursor_survives_a_rescan_committing_inside_its_resolution() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/")

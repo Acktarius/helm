@@ -1212,6 +1212,8 @@ mod tests {
 
     #[test]
     fn list_window_query_reconciles_rescanned_active_and_background_tabs() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/")
@@ -1386,6 +1388,8 @@ mod tests {
 
     #[test]
     fn list_window_query_reconciles_an_inactive_tab_within_a_tab_strip() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/")
@@ -1569,6 +1573,8 @@ mod tests {
     /// directory selections depend on simply does not apply here.
     #[test]
     fn feed_to_listbox_is_unaffected_by_a_rescan_of_the_underlying_listing() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/")
@@ -1667,6 +1673,8 @@ mod tests {
     /// rather than skipped.
     #[test]
     fn find_jump_leaves_the_cursor_usable_when_a_rescan_lands_during_its_wait() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/")

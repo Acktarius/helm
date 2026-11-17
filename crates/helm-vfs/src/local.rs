@@ -2903,6 +2903,12 @@ fn emit_for_paths(
         return;
     }
     for event_path in paths {
+        // Staging files are this provider's own in-flight writes, hidden from
+        // `list` (ADR-0014) and refused by `resolve`. Reporting them made the
+        // listing re-stat a name `metadata` cannot see and rescan the folder.
+        if event_path.file_name().is_some_and(is_staging_name) {
+            continue;
+        }
         match child_vpath(resolved_dir, base, event_path) {
             Some(child) => sender.send(Ok(WatchEvent { path: child, kind })),
             // Couldn't map this OS path back to a VPath under the watched
@@ -4600,6 +4606,46 @@ mod notify_mapping_tests {
             path: base.clone(),
             kind: WatchEventKind::Rescan,
         }]
+    }
+
+    /// UX audit 2026-11-17 (T1): a Helm copy into a watched folder wrote
+    /// staging files beside the destination; their events reached the
+    /// listing, whose re-stat answered `NotFound` for the hidden name and
+    /// escalated to a full rescan about once a second.
+    #[test]
+    fn staging_names_are_never_reported_and_their_rename_reports_the_final_name() {
+        let base = vp("/base");
+        let staging = watched_dir().join(format!("{}1234.5", crate::local_write::STAGING_PREFIX));
+        let finished = watched_dir().join("report.txt");
+
+        for kind in [
+            EventKind::Create(CreateKind::File),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Remove(RemoveKind::File),
+        ] {
+            assert_eq!(
+                mapped(&base, raw(kind, std::slice::from_ref(&staging))),
+                Vec::new(),
+                "{kind:?} on a staging name"
+            );
+        }
+
+        assert_eq!(
+            mapped(
+                &base,
+                raw(
+                    EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                    &[staging, finished],
+                ),
+            ),
+            vec![WatchEvent {
+                path: vp("/base/report.txt"),
+                kind: WatchEventKind::Created,
+            }]
+        );
     }
 
     #[test]

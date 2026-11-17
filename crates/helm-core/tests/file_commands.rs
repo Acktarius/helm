@@ -2167,7 +2167,7 @@ impl Panel {
             .file()
             .expect("file fixture")
             .session()
-            .enumeration_epoch();
+            .generation();
         self.vfs.watch_script(&vp(LEFT)).emit(helm_vfs::WatchEvent {
             path: vp(LEFT),
             kind: helm_vfs::WatchEventKind::Rescan,
@@ -2179,7 +2179,7 @@ impl Panel {
                 .file()
                 .expect("file fixture")
                 .session()
-                .enumeration_epoch()
+                .generation()
                 != before_epoch
         });
         assert!(
@@ -2198,52 +2198,41 @@ impl Panel {
     }
 }
 
-/// command-registry spec, "A permanent delete after a rescan is refused
-/// rather than deleting an aliased entry" — the blocker (F60).
+/// command-registry, "A permanent delete after a rescan acts on the chosen
+/// entry" (UX audit 2026-11-17 reconcile). A rescan used to reassign every
+/// id, so the cursor's id could name a different file; deletes were refused
+/// to avoid deleting it (F60). The rescan now keeps ids by name, so the
+/// delete removes exactly the file the cursor is on and leaves the entry an
+/// old-style reassignment would have aliased.
 ///
-/// `confirmed: true` on purpose: an unconfirmed call would be refused by the
-/// `confirm_permanent_delete` guard instead, and this test would pass
-/// without ever reaching target resolution. Confirmation is granted so the
-/// ONLY thing that can stop the delete is the staleness check.
+/// `confirmed: true` so the only thing deciding the target is resolution.
 #[test]
-fn a_permanent_delete_after_a_rescan_refuses_and_leaves_the_aliased_file_on_disk() {
+fn a_permanent_delete_after_a_rescan_deletes_the_entry_the_cursor_is_on() {
     let mut panel = Panel::open();
     panel.focus(PaneSide::Left, "gamma.log");
     let before = enumeration_order(&panel.vfs, LEFT);
 
-    // Behind the workspace's back, and sorting first, so every later id in
-    // the rebuilt table shifts down by one.
+    // Sorting first, so an id reassignment would shift every later slot.
     panel
         .vfs
         .mkdir(&vp("/left/aaa"))
         .expect("mkdir must succeed");
     panel.rescan_left("aaa");
-
     let after = enumeration_order(&panel.vfs, LEFT);
     let aliased = discriminating_alias(&before, &after, "gamma.log");
 
-    let outcome = panel.exec("file.delete_permanent", json!({ "confirmed": true }));
-
-    // Filesystem first: this is the assertion the bug fails. A refusal that
-    // still submitted would leave `aliased` deleted here while the error
-    // below looked perfectly correct.
-    let jobs = panel.settle();
-    assert_eq!(
-        names(&panel.vfs, LEFT),
-        set(&["aaa", "alpha.txt", "beta.txt", "gamma.log", NESTED]),
-        "a permanent delete resolved from a superseded enumeration must \
-         remove nothing — `{aliased}` is the entry the stale cursor id now \
-         names, and the user never chose it"
+    panel
+        .exec("file.delete_permanent", json!({ "confirmed": true }))
+        .expect("the cursor entry survived the rescan and is chosen");
+    panel.one_completed_job("delete");
+    let remaining = names(&panel.vfs, LEFT);
+    assert!(
+        !remaining.contains("gamma.log"),
+        "the cursor's file is deleted"
     );
     assert!(
-        jobs.is_empty(),
-        "the refusal must submit no job at all, got {jobs:?}"
-    );
-    let err = outcome.expect_err("the command must be refused, not merely job-less");
-    assert_eq!(
-        err.kind,
-        ApiErrorKind::NothingChosen,
-        "the refusal must be the existing typed `nothing chosen` error, got {err:?}"
+        remaining.contains(&aliased),
+        "`{aliased}`, which an id reassignment would have aliased, must remain"
     );
 }
 
@@ -2294,12 +2283,10 @@ fn a_list_window_after_a_rescan_rebinds_before_a_file_command_resolves() {
     );
 }
 
-/// command-registry spec, "A copy after a rescan resolves no sources": the
-/// same guard, reached from a SELECTION rather than a cursor, and from a
-/// non-destructive command — so the defect is shown to live in the shared
-/// resolver (`Workspace::chosen_paths`) rather than in one handler.
+/// command-registry, "A copy after a rescan copies the selection": marks made
+/// before a rescan still name the same files afterwards.
 #[test]
-fn a_copy_after_a_rescan_resolves_no_sources_and_submits_no_job() {
+fn a_copy_after_a_rescan_copies_the_selection_made_before_it() {
     let mut panel = Panel::open();
     panel.select("*.txt");
     let before = enumeration_order(&panel.vfs, LEFT);
@@ -2309,111 +2296,41 @@ fn a_copy_after_a_rescan_resolves_no_sources_and_submits_no_job() {
         .mkdir(&vp("/left/aaa"))
         .expect("mkdir must succeed");
     panel.rescan_left("aaa");
-
     let after = enumeration_order(&panel.vfs, LEFT);
-    // Both selected ids alias something else: the fixture discriminates for
-    // the whole selection, not just for one member of it.
     for chosen in ["alpha.txt", "beta.txt"] {
         discriminating_alias(&before, &after, chosen);
     }
 
-    let outcome = panel.exec("file.copy", Value::Null);
-
-    let jobs = panel.settle();
-    assert_eq!(
-        names(&panel.vfs, RIGHT),
-        set(&["delta.dat"]),
-        "a copy resolved from a superseded selection must land nothing in \
-         the other pane"
-    );
-    assert!(
-        jobs.is_empty(),
-        "the refusal must submit no job at all, got {jobs:?}"
-    );
-    let err = outcome.expect_err("the command must be refused, not merely job-less");
-    assert_eq!(err.kind, ApiErrorKind::NothingChosen, "got {err:?}");
-}
-
-/// command-registry spec, "The cursor path query reports absence rather than
-/// an aliased path": the read path and the command path must agree, because
-/// they share one computation (`dispatch::cursor_path_snapshot` resolves
-/// through the same `Workspace::cursor_path` that `file.copy_path` calls).
-#[test]
-fn the_cursor_path_query_reports_absence_after_a_rescan_and_agrees_with_copy_path() {
-    let mut panel = Panel::open();
-    panel.focus(PaneSide::Left, "gamma.log");
-    let before = enumeration_order(&panel.vfs, LEFT);
-    assert_eq!(
-        panel.cursor_path_query(),
-        Some(format!("{LEFT}/gamma.log")),
-        "fixture assumption: the query names the cursor entry before the rescan"
-    );
-
-    panel
-        .vfs
-        .mkdir(&vp("/left/aaa"))
-        .expect("mkdir must succeed");
-    panel.rescan_left("aaa");
-    let after = enumeration_order(&panel.vfs, LEFT);
-    let aliased = discriminating_alias(&before, &after, "gamma.log");
-
-    assert_eq!(
-        panel.cursor_path_query(),
-        None,
-        "the query must report absence rather than `{LEFT}/{aliased}`, the \
-         entry the superseded id now names"
-    );
-    let err = panel
-        .exec("file.copy_path", Value::Null)
-        .expect_err("the command must refuse under exactly the same condition");
-    assert_eq!(
-        err.kind,
-        ApiErrorKind::NothingChosen,
-        "the query and the command must agree about which entry the cursor \
-         is on — they share one computation; got {err:?}"
-    );
-}
-
-/// command-registry spec, "A moved cursor makes the pane usable again": the
-/// refusal is transient. A pane that stayed refused until the user navigated
-/// away would be a worse defect than the one being fixed.
-#[test]
-fn a_cursor_command_after_a_rescan_makes_the_pane_usable_again() {
-    let mut panel = Panel::open();
-    panel.focus(PaneSide::Left, "gamma.log");
-
-    panel
-        .vfs
-        .mkdir(&vp("/left/aaa"))
-        .expect("mkdir must succeed");
-    panel.rescan_left("aaa");
-    panel
-        .exec("file.copy_path", Value::Null)
-        // Half the subject, not a mere precondition: "the refusal is
-        // transient" claims nothing unless the refusal happened, and this is
-        // the line that fails if the guard is removed — recovery itself
-        // passes trivially when nothing ever refused.
-        .expect_err(
-            "the guard must engage before recovery means anything — a passing \
-             recovery with no refusal proves nothing",
-        );
-
-    // A cursor command takes the mutable path, which reconciles the tab, and
-    // then lands the cursor on a live id of the CURRENT enumeration.
-    panel.focus(PaneSide::Left, "gamma.log");
-
-    assert_eq!(
-        panel.cursor_path_query(),
-        Some(format!("{LEFT}/gamma.log")),
-        "once the cursor has moved, the query must name the entry again"
-    );
     panel
         .exec("file.copy", Value::Null)
-        .expect("a file command after a cursor command must resolve normally");
+        .expect("the selection survived the rescan");
     panel.one_completed_job("copy");
     assert_eq!(
         names(&panel.vfs, RIGHT),
-        set(&["delta.dat", "gamma.log"]),
-        "and it must act on the entry the cursor is actually on"
+        set(&["alpha.txt", "beta.txt", "delta.dat"]),
+        "exactly the marked files are copied"
     );
+}
+
+/// command-registry, "The cursor path query and copy_path agree after a
+/// rescan": both name the entry the cursor is on.
+#[test]
+fn the_cursor_path_query_names_the_cursor_entry_after_a_rescan_and_agrees_with_copy_path() {
+    let mut panel = Panel::open();
+    panel.focus(PaneSide::Left, "gamma.log");
+
+    panel
+        .vfs
+        .mkdir(&vp("/left/aaa"))
+        .expect("mkdir must succeed");
+    panel.rescan_left("aaa");
+
+    assert_eq!(
+        panel.cursor_path_query(),
+        Some(format!("{LEFT}/gamma.log")),
+        "the query names the cursor's own entry after the rescan"
+    );
+    panel
+        .exec("file.copy_path", Value::Null)
+        .expect("the command resolves the same entry");
 }

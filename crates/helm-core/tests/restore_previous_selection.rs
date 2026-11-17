@@ -442,11 +442,11 @@ fn a_generic_refresh_drops_the_snapshot() {
     assert!(wire.marked_now().is_empty());
 }
 
-/// A rescan between the copy and the restore attempt re-enumerates the tab:
-/// every captured `EntryId` now names a superseded epoch and must never be
-/// re-applied — restore refuses rather than resolving by name.
+/// A rescan between the copy and the restore attempt keeps every surviving
+/// entry's id (UX audit 2026-11-17 reconcile), so the snapshot is still
+/// valid and restore re-marks the copied file.
 #[test]
-fn a_rescan_between_the_copy_and_the_restore_refuses_rather_than_reusing_old_ids() {
+fn a_rescan_between_the_copy_and_the_restore_keeps_the_snapshot_usable() {
     let all = ["a.txt", "b.txt"];
     let vfs = tree(&all);
     let mut wire = Wire::plain(&vfs);
@@ -455,14 +455,14 @@ fn a_rescan_between_the_copy_and_the_restore_refuses_rather_than_reusing_old_ids
     wire.copy_and_reconcile(&["a.txt"]);
 
     let script = vfs.watch_script(&vp(SOURCE_DIR));
-    let epoch_before = wire
+    let generation_before = wire
         .ws
         .column(PaneSide::Left)
         .active()
         .file()
         .expect("file fixture")
         .session()
-        .enumeration_epoch();
+        .generation();
     script.emit(helm_vfs::WatchEvent {
         path: vp(SOURCE_DIR),
         kind: helm_vfs::WatchEventKind::Rescan,
@@ -474,18 +474,13 @@ fn a_rescan_between_the_copy_and_the_restore_refuses_rather_than_reusing_old_ids
             .file()
             .expect("file fixture")
             .session()
-            .enumeration_epoch()
-            > epoch_before
+            .generation()
+            > generation_before
     });
 
-    let err = wire
-        .restore()
-        .expect_err("a rescan must invalidate the old-epoch snapshot");
-    assert!(!err.reason.is_empty());
-    assert!(
-        wire.marked_now().is_empty(),
-        "a rescan-superseded snapshot must never be re-applied"
-    );
+    wire.restore()
+        .expect("a rescan keeps ids, so the snapshot still applies");
+    assert_eq!(wire.marked_now(), vec!["a.txt".to_owned()]);
 }
 
 /// The load-bearing identity trap: within the SAME epoch, a captured source
@@ -505,7 +500,7 @@ fn a_same_name_replacement_is_not_restored_but_a_surviving_sibling_still_is() {
     }
     wire.copy_and_reconcile(&["a.txt", "b.txt"]);
 
-    let epoch_before = wire
+    let generation_before = wire
         .ws
         .column(PaneSide::Left)
         .active()
@@ -581,7 +576,7 @@ fn a_same_name_replacement_is_not_restored_but_a_surviving_sibling_still_is() {
             .expect("file fixture")
             .session()
             .enumeration_epoch(),
-        epoch_before,
+        generation_before,
         "the fixture must reach the replacement without a rescan"
     );
 
@@ -650,7 +645,7 @@ fn a_same_name_replacement_with_identical_metadata_is_not_restored() {
     }
     wire.copy_and_reconcile(&["a.txt", "b.txt"]);
 
-    let epoch_before = wire
+    let generation_before = wire
         .ws
         .column(PaneSide::Left)
         .active()
@@ -723,7 +718,7 @@ fn a_same_name_replacement_with_identical_metadata_is_not_restored() {
             .expect("file fixture")
             .session()
             .enumeration_epoch(),
-        epoch_before,
+        generation_before,
         "the fixture must reach the replacement without a rescan"
     );
     // The trap, stated as a fact of the fixture rather than assumed: apart from

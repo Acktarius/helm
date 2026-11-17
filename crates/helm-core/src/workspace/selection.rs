@@ -1129,6 +1129,8 @@ mod tests {
 
     #[test]
     fn toggle_at_survives_a_rescan_committing_inside_target_resolution() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/")
@@ -1437,6 +1439,8 @@ mod tests {
 
     #[test]
     fn range_to_rejects_an_aliased_stale_cursor_when_rescan_commits_inside_resolution() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let old_names = ["f1.txt", "f2.txt", "f3.txt"];
         let added = "newdir";
         let vfs = Arc::new(
@@ -2163,118 +2167,97 @@ mod tests {
         clock.advance(Duration::from_millis(100));
     }
 
-    /// The property already proved at the `Tab`/`ListingSession` level
-    /// (`workspace::tab::tests::sync_enumeration_epoch_clears_cursor_and_selection_after_a_rescan`),
-    /// now through a REAL `Workspace` — this is what makes the mechanism
-    /// live rather than merely reachable in isolation: before this
-    /// follow-up, `Workspace::open_session` never enabled watch at all, so
-    /// a `Rescan` could not reach a workspace tab in the shipped product.
+    /// UX audit 2026-11-17 (T1/T2), through a REAL `Workspace` whose tab is
+    /// watched: a `Rescan` keeps the tab's marks and cursor on the entries
+    /// that still exist, keeps their ids, starts no new enumeration epoch,
+    /// and a relative move afterwards starts from the cursor, not from the
+    /// first row. Before, the rescan cleared every mark and a `cursor.down`
+    /// read before reconciliation landed on the first row.
     ///
-    /// Also confirms the bus tags a WATCH-DRIVEN update correctly, not only
-    /// an enumeration batch — the rescan's `ListingUpdated` flows through
-    /// the exact same pump `Workspace::new_with_clock` spawned at tab-open
-    /// time, so it must carry that pump's `(side, tab)` tag.
+    /// Also confirms the bus tags the watch-driven update with this tab, as
+    /// it tags an enumeration batch.
     #[test]
-    fn rescan_against_a_live_workspace_tab_clears_selection_and_rebinds_cursor() {
-        let vfs = FakeVfs::builder().dir("/a").file("/a/f.txt", 1).build();
+    fn rescan_against_a_live_workspace_tab_keeps_selection_and_cursor() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/f.txt", 1)
+            .file("/a/g.txt", 1)
+            .file("/a/h.txt", 1)
+            .build();
         let script = vfs.watch_script(&vp("/a"));
         let clock = LocalTestClock::new();
         let mut ws = workspace_with_clock(vfs, "/a", "/a", clock.clone());
-
         let left_tab_id = ws.column(PaneSide::Left).active().id();
         cursor_to_name(&mut ws, "f.txt");
-        ws.toggle_selection().expect("select f.txt");
-        assert!(!selected_names(&ws).is_empty());
-        assert!(ws
+        ws.toggle_selection()
+            .expect("select f.txt, cursor moves to g.txt");
+        ws.toggle_selection()
+            .expect("select g.txt, cursor moves to h.txt");
+        ws.cursor_up().expect("cursor back on g.txt");
+        let cursor_before = ws
             .column(PaneSide::Left)
             .active()
             .file()
             .expect("file fixture")
-            .cursor()
-            .is_some());
+            .cursor();
+        let selected_before = selected_names(&ws);
+        assert_eq!(selected_before.len(), 2);
+        let bus = ws.subscribe();
 
         script.emit(helm_vfs::WatchEvent {
             path: vp("/a"),
             kind: helm_vfs::WatchEventKind::Rescan,
         });
         settle_then_advance_past_debounce(&clock);
-
-        assert!(
-            wait_for(
-                || ws
-                    .column(PaneSide::Left)
-                    .active()
-                    .file()
-                    .expect("file fixture")
-                    .session()
-                    .enumeration_epoch()
-                    > 0,
-                Duration::from_secs(5)
-            ),
-            "the rescan never landed"
-        );
-
-        // The rescan's own `ListingUpdated` must have reached the bus,
-        // tagged with the LEFT tab — proof the pump spawned for this tab's
-        // session forwards a watch-driven update the same way it forwards
-        // an enumeration batch, not just at tab-open time.
-        //
-        // This is the original hand-written bounded-retry loop
-        // `events::test_support::poll_for_tagged_event` generalizes —
-        // calling that shared helper here instead of keeping this as a
-        // second copy of the same shape.
-        poll_for_tagged_event(
-            &ws.subscribe(),
-            Duration::from_secs(5),
-            POLL_TICK,
-            |tagged| {
-                matches!(
-                    tagged,
-                    TaggedEvent::Listing { side, tab, .. }
-                        if *side == PaneSide::Left && *tab == left_tab_id
-                )
-            },
-        )
+        poll_for_tagged_event(&bus, Duration::from_secs(5), POLL_TICK, |tagged| {
+            matches!(
+                tagged,
+                TaggedEvent::Listing { side, tab, .. }
+                    if *side == PaneSide::Left && *tab == left_tab_id
+            )
+        })
         .unwrap_or_else(|| {
             panic!("the rescan's update must arrive on the bus tagged with the left tab")
         });
 
-        // Reconciliation is lazy (see `cursor::Workspace::active_tab_mut`) —
-        // it runs on the NEXT command that touches this tab. A pattern that
-        // matches nothing is a neutral trigger: it reconciles (rebinding the
-        // cursor by basename, clearing the selection) without touching the
-        // cursor and without re-adding anything to the now-empty selection,
-        // so the assertions below are clean evidence of reconciliation, not
-        // a side effect of the trigger command itself.
+        // A pattern that matches nothing is a neutral command: it runs the
+        // tab's reconciliation without moving the cursor or adding marks.
         ws.select_by_pattern("no-such-pattern-zzz")
             .expect("neutral trigger");
-
-        let restored = ws
+        let tab = ws
             .column(PaneSide::Left)
             .active()
             .file()
-            .expect("file fixture")
-            .cursor();
-        assert_ne!(
-            restored, None,
-            "the cursor must survive a rescan by rebinding onto its basename"
+            .expect("file fixture");
+        assert_eq!(
+            tab.session().enumeration_epoch(),
+            0,
+            "a rescan starts no new epoch"
         );
         assert_eq!(
-            restored
-                .and_then(|id| ws
-                    .column(PaneSide::Left)
-                    .active()
-                    .file()
-                    .expect("file fixture")
-                    .session()
-                    .entry(id))
-                .map(|row| row.name),
-            Some("f.txt".to_owned()),
-            "the restored cursor must name the same file under the fresh id space"
+            tab.cursor(),
+            cursor_before,
+            "the cursor keeps its entry and id"
         );
-        assert!(
-            selected_names(&ws).is_empty(),
-            "selection must be cleared once the live tab reconciles after a rescan"
+        assert_eq!(
+            selected_names(&ws),
+            selected_before,
+            "marks survive the rescan"
+        );
+
+        ws.cursor_down().expect("cursor.down after the rescan");
+        let landed = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture");
+        assert_eq!(
+            landed
+                .cursor()
+                .and_then(|id| landed.session().entry(id))
+                .map(|row| row.name),
+            Some("h.txt".to_owned()),
+            "a relative move after a rescan starts from the cursor"
         );
     }
 
@@ -2303,6 +2286,8 @@ mod tests {
     /// window was exercised, not skipped.
     #[test]
     fn select_all_survives_a_rescan_committing_inside_its_resolution() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/")
@@ -2455,6 +2440,8 @@ mod tests {
     /// is therefore visible in `chosen_paths` instead of hidden by an overlap.
     #[test]
     fn select_by_pattern_survives_a_rescan_committing_inside_its_resolution() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/")
@@ -2557,6 +2544,8 @@ mod tests {
     /// this — this test proves the bookkeeping, not that gap's absence.
     #[test]
     fn rescan_reconciliation_cancels_an_outstanding_size_job() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = FakeVfs::builder()
             .dir("/a")
             .dir("/a/big")

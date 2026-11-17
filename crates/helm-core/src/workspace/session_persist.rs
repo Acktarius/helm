@@ -2688,6 +2688,8 @@ mod tests {
     /// on the aliased name specifically, not merely on "something changed".
     #[test]
     fn a_session_snapshot_after_a_rescan_persists_no_aliased_names() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/a")

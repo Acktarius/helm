@@ -468,7 +468,7 @@ fn watch_and_rescan_keep_parent_without_an_entry_id() {
         .file()
         .expect("file tab")
         .session()
-        .enumeration_epoch();
+        .generation();
     script.emit(WatchEvent {
         path: vp(DOCS),
         kind: WatchEventKind::Rescan,
@@ -483,7 +483,7 @@ fn watch_and_rescan_keep_parent_without_an_entry_id() {
                 .file()
                 .expect("file tab")
                 .session()
-                .enumeration_epoch()
+                .generation()
                 != epoch
         },
         "rescan to change the enumeration epoch",

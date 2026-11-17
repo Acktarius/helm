@@ -1724,6 +1724,8 @@ mod tests {
     /// cursor on the file it was on rather than teleporting to row 0.
     #[test]
     fn sync_enumeration_epoch_rebinds_the_cursor_by_basename_after_a_rescan() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = FakeVfs::builder().dir("/a").file("/a/f.txt", 1).build();
         let path = vp("/a");
         let script = vfs.watch_script(&path);
@@ -1831,6 +1833,8 @@ mod tests {
     /// picked.
     #[test]
     fn stale_cursor_and_selection_do_not_alias_between_rescan_and_reconcile() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let path = vp("/a");
         let initial = FakeVfs::builder().dir("/a").file("/a/f_old.txt", 1).build();
         let current = FakeVfs::builder().dir("/a").file("/a/zzz.txt", 1).build();
@@ -1911,6 +1915,8 @@ mod tests {
     /// does. (ADR-0011; group-02 review finding 3.)
     #[test]
     fn a_stale_pending_cut_set_does_not_alias_between_rescan_and_reconcile() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let path = vp("/a");
         let initial = FakeVfs::builder().dir("/a").file("/a/f_old.txt", 1).build();
         let current = FakeVfs::builder().dir("/a").file("/a/zzz.txt", 1).build();
@@ -2015,6 +2021,8 @@ mod tests {
     /// shift every later row down.
     #[test]
     fn sync_enumeration_epoch_restores_the_cursor_onto_its_new_position() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let path = vp("/a");
         let initial = FakeVfs::builder()
             .dir("/a")

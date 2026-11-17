@@ -1112,11 +1112,12 @@ fn a_completed_delete_clears_the_mark_of_the_entry_it_removed() {
     );
 }
 
-/// A rescan between capture and completion kills the captured ids. Normal
-/// epoch clearing still happens; reconciliation adds nothing back, so a
-/// same-name replacement is never silently re-marked.
+/// A rescan between capture and completion keeps the captured ids (UX audit
+/// 2026-11-17 reconcile: survivors keep their ids), so reconciliation applies
+/// exactly as without the rescan. A same-name replacement would get a new id
+/// (listing-engine) and so is never re-marked.
 #[test]
-fn a_rescan_between_capture_and_completion_leaves_the_replacement_unmarked() {
+fn a_rescan_between_capture_and_completion_still_reconciles_the_marks() {
     let all = ["a.txt", "b.txt"];
     let vfs = tree(&all);
     let gate = Gate::new(0);
@@ -1130,14 +1131,14 @@ fn a_rescan_between_capture_and_completion_leaves_the_replacement_unmarked() {
     let job = wire.copy(&all, ConflictPolicy::Fail);
     until("the job to start running", || gate.arrivals() >= 1);
 
-    let epoch_before = wire
+    let generation_before = wire
         .ws
         .column(PaneSide::Left)
         .active()
         .file()
         .expect("file fixture")
         .session()
-        .enumeration_epoch();
+        .generation();
     script.emit(helm_vfs::WatchEvent {
         path: vp(SOURCE_DIR),
         kind: helm_vfs::WatchEventKind::Rescan,
@@ -1149,23 +1150,19 @@ fn a_rescan_between_capture_and_completion_leaves_the_replacement_unmarked() {
             .file()
             .expect("file fixture")
             .session()
-            .enumeration_epoch()
-            > epoch_before
+            .generation()
+            > generation_before
     });
 
     gate.open();
     assert_eq!(wire.wait_terminal(job), JobState::Completed);
 
     let report = only(wire.reconcile());
-    assert_eq!(
-        report.outcome,
-        ReconciliationOutcome::SupersededByEpoch,
-        "captured EntryIds from a superseded enumeration must never be reused"
-    );
-    assert_eq!(report.cleared, 0);
+    assert_eq!(report.outcome, ReconciliationOutcome::Applied);
+    assert_eq!(report.cleared, all.len() as u64);
     assert!(
         wire.marked_after_poll().is_empty(),
-        "the rescan cleared the marks and reconciliation must not invent new ones"
+        "the copied sources are unmarked as after any successful copy"
     );
 }
 
@@ -2095,12 +2092,12 @@ fn reconciling_a_background_tab_moves_no_pane_or_tab_focus() {
     );
 }
 
-/// Epoch safety is unchanged: a `Rescan` between submission and completion
-/// kills every captured id, and reconciliation must never reapply one. The
-/// rescan's own basename rebind — Total Commander's reread keeping the cursor
-/// on the file it was on — still behaves exactly as it does today.
+/// A `Rescan` between submission and completion keeps the captured ids (UX
+/// audit 2026-11-17 reconcile), so the cursor stays on its file through the
+/// rescan and reconciliation applies; once the move lands, the cursor leaves
+/// the moved row for a surviving one.
 #[test]
-fn a_rescan_between_submission_and_completion_never_reapplies_an_old_epoch_cursor() {
+fn a_rescan_between_submission_and_completion_keeps_the_capture_usable() {
     let all = ["a.txt", "b.txt", "c.txt"];
     let vfs = tree(&all);
     let script = vfs.watch_script(&vp(SOURCE_DIR));
@@ -2113,14 +2110,14 @@ fn a_rescan_between_submission_and_completion_never_reapplies_an_old_epoch_curso
     let job = wire.move_out(&[&removed]);
     until("the job to start running", || gate.arrivals() >= 1);
 
-    let epoch_before = wire
+    let generation_before = wire
         .ws
         .column(PaneSide::Left)
         .active()
         .file()
         .expect("file fixture")
         .session()
-        .enumeration_epoch();
+        .generation();
     script.emit(helm_vfs::WatchEvent {
         path: vp(SOURCE_DIR),
         kind: helm_vfs::WatchEventKind::Rescan,
@@ -2132,35 +2129,31 @@ fn a_rescan_between_submission_and_completion_never_reapplies_an_old_epoch_curso
             .file()
             .expect("file fixture")
             .session()
-            .enumeration_epoch()
-            > epoch_before
+            .generation()
+            > generation_before
     });
 
-    // The shipped rescan behaviour, untouched: the cursor rebinds onto its
-    // own basename under the fresh enumeration.
     wire.poll();
     assert_eq!(
         wire.cursor_name().as_deref(),
         Some(removed.as_str()),
-        "the existing basename rebind must still keep the cursor on its file"
+        "the cursor stays on its file through the rescan"
     );
 
     gate.open();
     assert_eq!(wire.wait_terminal(job), JobState::Completed);
     assert_eq!(
         only(wire.reconcile()).outcome,
-        ReconciliationOutcome::SupersededByEpoch,
-        "captured ids from a superseded enumeration must never be reused"
+        ReconciliationOutcome::Applied,
+        "a rescan keeps ids, so the capture still applies"
     );
 
     wire.watch_removed(&script, &removed);
-    let window = wire.poll();
-    assert_eq!(
-        wire.cursor_name(),
-        None,
-        "a rescan-superseded capture must not place a cursor of its own"
-    );
-    assert_eq!(window.cursor_index, None);
+    wire.poll();
+    let cursor = wire
+        .cursor_name()
+        .expect("the cursor lands on a surviving row");
+    assert_ne!(cursor, removed, "the cursor leaves the moved row");
 }
 
 /// Fresh verified identity, not a resolvable id: an `EntryId` whose slot was

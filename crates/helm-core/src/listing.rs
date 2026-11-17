@@ -35,6 +35,7 @@
 //! whose membership just changed.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use helm_api::{EnumerationPhase, Row, WindowResult};
 use helm_vfs::{DirEntry, FileType, ListOptions, Metadata, VPath, VfsName, VfsProvider};
@@ -1055,6 +1056,89 @@ impl ListingTable {
             self.push_entry(entry);
         }
         self.rebuild_view();
+    }
+
+    /// Bring the table in line with a fresh enumeration of its directory
+    /// without replacing it — what a watch `Rescan` does (UX audit
+    /// 2026-11-17, T1).
+    ///
+    /// Matching is by raw name. A survivor keeps its [`EntryId`] and stamp
+    /// and takes the fresh size, mtime, flags and object identity, so every
+    /// holder of that id (selection, cursor, size jobs, captures) keeps
+    /// pointing at the same file, exactly as across an in-place patch. A
+    /// directory keeps a recursive size `set_size` computed: enumeration
+    /// reports none. A name whose object changed — object identities known
+    /// on both sides and different, or file/directory kind flipped — is a
+    /// different file: the new entry is pushed BEFORE the old slot is freed,
+    /// so it cannot be handed that same slot. Names absent from `fresh` are
+    /// removed. The view is rebuilt once.
+    pub(crate) fn reconcile(&mut self, fresh: impl IntoIterator<Item = DirEntry>) {
+        let mut existing: HashMap<VfsName, EntryId> = self
+            .columns
+            .raw_names
+            .iter()
+            .zip(&self.columns.occupied)
+            .enumerate()
+            .filter(|(_, (_, occupied))| **occupied)
+            .map(|(i, (name, _))| (name.clone(), EntryId(i as u32)))
+            .collect();
+        for entry in fresh {
+            match existing.remove(&entry.name) {
+                Some(id) if self.same_object(id, &entry.metadata) => {
+                    self.refresh_slot(id, &entry.metadata)
+                }
+                Some(id) => {
+                    self.push_entry(entry);
+                    self.remove_at(id);
+                }
+                None => {
+                    self.push_entry(entry);
+                }
+            }
+        }
+        for id in existing.into_values() {
+            self.remove_at(id);
+        }
+        self.rebuild_view();
+    }
+
+    fn same_object(&self, id: EntryId, metadata: &Metadata) -> bool {
+        let i = id.index();
+        let kind_kept = self
+            .columns
+            .flags
+            .get(i)
+            .is_some_and(|f| f.is_dir() == metadata.is_dir());
+        let identity_kept = match (
+            self.columns.object_identities.get(i).copied().flatten(),
+            metadata.object_identity,
+        ) {
+            (Some(old), Some(new)) => old == new,
+            _ => true,
+        };
+        kind_kept && identity_kept
+    }
+
+    fn refresh_slot(&mut self, id: EntryId, metadata: &Metadata) {
+        let i = id.index();
+        let flags = EntryFlags::from(metadata);
+        if !flags.is_dir() {
+            if let Some(v) = self.columns.sizes.get_mut(i) {
+                *v = metadata.size;
+            }
+        }
+        if let Some(v) = self.columns.mtimes.get_mut(i) {
+            *v = metadata.mtime;
+        }
+        if let Some(v) = self.columns.flags.get_mut(i) {
+            *v = flags;
+        }
+        if let (Some(v), Some(identity)) = (
+            self.columns.object_identities.get_mut(i),
+            metadata.object_identity,
+        ) {
+            *v = Some(identity);
+        }
     }
 
     /// Overwrite the `size` column for `id` in place — e.g. a directory
@@ -3232,6 +3316,118 @@ mod tests {
             .find(|r| r.name == "gamma")
             .expect("gamma present");
         assert_eq!(batch_row.size, 99);
+    }
+
+    // -- UX audit 2026-11-17 (T1): a rescan reconciles in place -----------
+
+    fn live_id_of(table: &ListingTable, name: &str) -> Option<EntryId> {
+        let name = VfsName::from(name);
+        table
+            .columns
+            .raw_names
+            .iter()
+            .zip(&table.columns.occupied)
+            .position(|(n, occupied)| *occupied && *n == name)
+            .map(|i| EntryId(i as u32))
+    }
+
+    fn with_identity(mut entry: DirEntry, identity: u64) -> DirEntry {
+        entry.metadata.object_identity = Some(helm_vfs::ObjectIdentity([identity, 0, 0, 0]));
+        entry
+    }
+
+    #[test]
+    fn reconcile_keeps_surviving_ids_and_refreshes_their_metadata() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        for entry in [
+            file_entry_with_mtime("keep.txt", 1, Some(10)),
+            file_entry_with_mtime("grow.txt", 1, Some(10)),
+            file_entry_with_mtime("gone.txt", 1, Some(10)),
+        ] {
+            table.insert(entry);
+        }
+        let keep = live_id_of(&table, "keep.txt");
+        let grow = live_id_of(&table, "grow.txt");
+        let stamp_before = keep.and_then(|id| table.slot_stamp(id));
+
+        table.reconcile(vec![
+            file_entry_with_mtime("added.txt", 3, Some(30)),
+            file_entry_with_mtime("grow.txt", 500, Some(20)),
+            file_entry_with_mtime("keep.txt", 1, Some(10)),
+        ]);
+
+        assert_eq!(
+            names_in_window(&table),
+            vec!["added.txt", "grow.txt", "keep.txt"]
+        );
+        assert_eq!(live_id_of(&table, "keep.txt"), keep);
+        assert_eq!(live_id_of(&table, "grow.txt"), grow);
+        assert_eq!(
+            keep.and_then(|id| table.slot_stamp(id)),
+            stamp_before,
+            "same object, same stamp"
+        );
+        let grown = grow.and_then(|id| table.get(id)).expect("grow.txt live");
+        assert_eq!((grown.size(), grown.mtime()), (500, Some(20)));
+        assert_eq!(live_id_of(&table, "gone.txt"), None);
+        assert_eq!(table.len(), 3);
+    }
+
+    #[test]
+    fn reconcile_gives_a_different_object_under_the_same_name_a_new_id() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(with_identity(dir_entry("swapped.txt", 1, false, false), 1));
+        table.insert(dir_entry("became_dir", 0, false, false));
+        let swapped = live_id_of(&table, "swapped.txt");
+        let became_dir = live_id_of(&table, "became_dir");
+
+        table.reconcile(vec![
+            with_identity(dir_entry("swapped.txt", 1, false, false), 2),
+            dir_entry("became_dir", 0, true, false),
+        ]);
+
+        let (new_swapped, new_became_dir) = (
+            live_id_of(&table, "swapped.txt"),
+            live_id_of(&table, "became_dir"),
+        );
+        assert!(new_swapped.is_some() && new_became_dir.is_some());
+        assert_ne!(
+            new_swapped, swapped,
+            "a replaced object must not inherit the old id"
+        );
+        assert_ne!(
+            new_became_dir, became_dir,
+            "a file that became a directory gets a new id"
+        );
+        assert!(live_id_of(&table, "became_dir")
+            .and_then(|id| table.get(id))
+            .is_some_and(|r| r.is_dir()));
+    }
+
+    #[test]
+    fn reconcile_keeps_a_computed_directory_size_and_the_view_settings() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        table.insert(dir_entry("photos", 0, true, false));
+        table.insert(dir_entry("match.txt", 1, false, false));
+        table.insert(dir_entry(".hidden_match.txt", 1, false, true));
+        table.insert(dir_entry("other.log", 1, false, false));
+        let photos = live_id_of(&table, "photos").expect("photos");
+        assert!(table.set_size(photos, 4096));
+        table.set_sort(SortKey::Name, SortDirection::Desc);
+        table.set_filter("match");
+
+        table.reconcile(vec![
+            dir_entry("photos", 0, true, false),
+            dir_entry("match.txt", 1, false, false),
+            dir_entry(".hidden_match.txt", 1, false, true),
+            dir_entry("other.log", 1, false, false),
+            dir_entry("new_match.txt", 1, false, false),
+        ]);
+
+        let row = table.get(photos).expect("photos survives");
+        assert_eq!((row.size(), row.size_cached()), (4096, true));
+        assert_eq!(names_in_window(&table), vec!["new_match.txt", "match.txt"]);
+        assert_eq!(table.sort(), (SortKey::Name, SortDirection::Desc));
     }
 
     // -- Task 5.1: hidden-entry visibility predicate ---------------------

@@ -4471,6 +4471,8 @@ mod tests {
     /// the rest of this test into a tautology.
     #[test]
     fn target_resolution_refuses_ids_from_a_superseded_enumeration() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/a")
@@ -4583,6 +4585,8 @@ mod tests {
     /// resolving the stale id would succeed.
     #[test]
     fn nav_enter_refuses_a_cursor_id_from_a_superseded_enumeration() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/a")
@@ -4667,6 +4671,8 @@ mod tests {
     /// that is NOT active.
     #[test]
     fn nav_open_in_other_pane_refuses_a_superseded_cursor_in_the_inactive_pane() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/a")
@@ -4735,6 +4741,8 @@ mod tests {
     /// a worse bug than the one being fixed.
     #[test]
     fn resolution_recovers_once_a_cursor_command_reconciles_the_tab() {
+        // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+        crate::session::use_superseding_rescans_on_this_thread();
         let vfs = Arc::new(
             FakeVfs::builder()
                 .dir("/a")

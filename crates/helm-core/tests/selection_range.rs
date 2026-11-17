@@ -576,10 +576,12 @@ fn range_boundaries_clamp_and_page_args_default_to_one_row() {
     );
 }
 
-/// A rescan that lands before the next range command ends the session so
-/// the next gesture cannot mark a slot that now names a different file.
+/// UX audit 2026-11-17 (T1): a rescan keeps every surviving entry's id, so a
+/// keyboard range survives it — Shift+Down after the rescan extends the same
+/// range by one row instead of restarting it (which is how Shift+Down during
+/// a copy into the pane never got past two marks).
 #[test]
-fn rescan_ends_the_range_session_before_the_next_gesture() {
+fn a_keyboard_range_continues_across_a_rescan() {
     let vfs = Arc::new(
         FakeVfs::builder()
             .dir("/")
@@ -613,6 +615,13 @@ fn rescan_ends_the_range_session_before_the_next_gesture() {
         json!({ "additive": false }),
     );
     let before = selected_names(&workspace);
+    let generation_before = workspace
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file fixture")
+        .session()
+        .generation();
 
     vfs.mkdir(&path("/left/aaa-newdir")).expect("mkdir");
     script.emit(WatchEvent {
@@ -628,8 +637,8 @@ fn rescan_ends_the_range_session_before_the_next_gesture() {
         .file()
         .expect("file fixture")
         .session()
-        .enumeration_epoch()
-        == 0
+        .generation()
+        == generation_before
     {
         assert!(Instant::now() < deadline, "rescan never landed");
         std::thread::yield_now();
@@ -642,18 +651,18 @@ fn rescan_ends_the_range_session_before_the_next_gesture() {
         json!({ "additive": false }),
     );
     let after = selected_names(&workspace);
-    let cursor = cursor_name(&workspace).expect("cursor after rescan range");
     assert!(
-        after.contains(&cursor),
-        "the fresh gesture must mark the row it landed on"
+        before.is_subset(&after),
+        "the range keeps its pre-rescan marks: {before:?} -> {after:?}"
+    );
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "and grows by exactly one row"
     );
     assert!(
-        !after.contains("aaa-newdir") || after.len() <= 2,
-        "a stale keyboard extent must not swallow the post-rescan directory as part of the old range"
-    );
-    assert_ne!(
-        after, before,
-        "the post-rescan gesture must not silently keep the pre-rescan extent under recycled ids"
+        !after.contains("aaa-newdir"),
+        "the new directory is not swallowed into the range"
     );
 }
 

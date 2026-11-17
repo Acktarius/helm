@@ -246,7 +246,7 @@ impl Panel {
             .file()
             .expect("file fixture")
             .session()
-            .enumeration_epoch();
+            .generation();
         self.watch_script().emit(helm_vfs::WatchEvent {
             path: vp(LEFT),
             kind: helm_vfs::WatchEventKind::Rescan,
@@ -258,7 +258,7 @@ impl Panel {
                 .file()
                 .expect("file fixture")
                 .session()
-                .enumeration_epoch()
+                .generation()
                 != before
         });
     }

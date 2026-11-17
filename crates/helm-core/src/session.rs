@@ -540,6 +540,14 @@ struct Shared {
     #[cfg(test)]
     test_watch_events_received: std::sync::atomic::AtomicUsize,
 
+    /// Test-only: make this session's rescans replace the table and start a
+    /// new enumeration epoch, as every rescan did before the 2026-11-17
+    /// reconcile change. Nothing in production supersedes an enumeration any
+    /// more; the tab-level epoch guards stay until a follow-up removes them,
+    /// and their tests use this to reach the state they guard against.
+    #[cfg(test)]
+    test_superseding_rescans: AtomicBool,
+
     /// F77 diagnosis (group 1): high-water mark of `watch_worker_loop`'s
     /// local `pending: Vec<WatchEvent>` (the per-debounce-window
     /// accumulation) across this session's lifetime. `#[cfg(feature =
@@ -746,6 +754,8 @@ fn new_shared() -> Arc<Shared> {
         project_watch: Mutex::new(None),
         #[cfg(test)]
         test_watch_events_received: std::sync::atomic::AtomicUsize::new(0),
+        #[cfg(test)]
+        test_superseding_rescans: AtomicBool::new(SUPERSEDING_RESCANS.with(std::cell::Cell::get)),
         #[cfg(feature = "soak-diag")]
         diag_pending_peak: AtomicUsize::new(0),
         #[cfg(feature = "soak-diag")]
@@ -2758,8 +2768,8 @@ fn notify_project_watch(shared: &Shared, events: &[WatchEvent]) {
 ///   removal, not a resurrected row.
 /// - `Created`/`Modified` fold to a `provider.metadata` call (outside the
 ///   lock — I/O); a `NotFound` result is the documented race (the path is
-///   already gone again by the time it's stat'd) and escalates to the same
-///   full [`rescan`] a `Rescan` event triggers. Any other metadata error is
+///   already gone again by the time it's stat'd) and folds to a removal of
+///   that name. Any other metadata error is
 ///   recorded like a stream error, and that name is simply skipped for this
 ///   batch (a later event will retry it).
 /// - `Deleted` folds straight to a removal, no I/O needed.
@@ -2810,13 +2820,12 @@ fn apply_watch_batch(
             WatchEventKind::Created | WatchEventKind::Modified => {
                 match provider.metadata(&event.path) {
                     Ok(metadata) => upserts.push(DirEntry { name, metadata }),
-                    Err(VfsError::NotFound { .. }) => {
-                        // Race: the path is gone again already. Escalate to
-                        // a full rescan, which supersedes every other
-                        // folded action in this batch too.
-                        rescan(shared, provider, watched_path);
-                        return;
-                    }
+                    // Race: the path is gone again already, so it is a
+                    // removal. Its `Deleted` either folded away under this
+                    // name or is still coming; a re-creation brings its own
+                    // `Created`. (A full rescan here ran about once a second
+                    // during a Helm copy — UX audit 2026-11-17, T1.)
+                    Err(VfsError::NotFound { .. }) => removals.push(name),
                     Err(other) => {
                         lock_or_recover(&shared.errors).record(CoreError::from(other));
                     }
@@ -2850,51 +2859,78 @@ fn apply_watch_batch(
     }
 }
 
-/// Re-enumerate `watched_path` from scratch and replace the table's
-/// contents — the escape hatch for a [`WatchEventKind::Rescan`] event
-/// (provider lost the watch) or a `NotFound` race on a `Created`/`Modified`
-/// path.
+/// Re-enumerate `watched_path` and reconcile the table with the result — the
+/// escape hatch for a [`WatchEventKind::Rescan`] event (the provider lost
+/// the watch, or a backend overflow).
 ///
-/// The current VIEW STATE is preserved across the swap — a rescan shouldn't
-/// silently reset a session's active view. That is the whole of what the
-/// user can set on a [`ListingTable`]: its sort, its filter, and its
-/// hidden-entry visibility predicate (`show_hidden`). Everything else the
-/// struct holds is either entry storage (`columns`/`free_list`/`live_count`,
-/// re-read by definition here) or derived from those three
-/// (`view`/`filtered`, rebuilt by the setters below). **Anything added to
-/// that view state later must be carried here too** — a fresh table starts
-/// at each field's default, so an omission does not fail loudly; it silently
-/// reverts a user's setting on the next overflow-recovery `Rescan`. Missing
-/// `show_hidden` here is exactly the bug an independent review caught.
+/// The table is NOT replaced: [`ListingTable::reconcile`] matches the fresh
+/// entries by name, so survivors keep their [`EntryId`]s and the session's
+/// sort, filter and hidden visibility are untouched by construction. The
+/// enumeration epoch does not move, so tabs keep their cursor and selection
+/// for every entry that still exists (UX audit 2026-11-17, T1/T2). Before
+/// this, a rescan swapped in a fresh table, reassigned every id and made
+/// every tab drop its marks — about once a second during a Helm copy.
 ///
-/// [`EntryId`]s are NOT preserved, however:
-/// a fresh table is built via [`ListingTable::enumerate`],
-/// so every entry (even ones that survived unchanged) gets a new id. This is
-/// the documented exception to the stable-id guarantee: only per-event
-/// PATCHES ([`apply_watch_batch`]'s targeted/fallback paths) are required to
-/// keep surviving entries' ids stable; `Rescan` is explicitly the "give up
-/// on incremental tracking, just re-read everything" path.
-///
-/// Enumeration errors are recorded like any other stream error rather than
-/// propagated — a watch worker has no caller to hand a `Result` back to.
-/// Either way (success or recorded error), bumps the generation and emits a
-/// [`ListingUpdated`].
+/// The enumeration runs before the table lock is taken. Enumeration errors
+/// are recorded like any other stream error rather than propagated — a watch
+/// worker has no caller to hand a `Result` back to — and leave the table as
+/// it was. Either way, bumps the generation and emits a [`ListingUpdated`].
 ///
 /// [`EntryId`]: crate::EntryId
 fn rescan(shared: &Arc<Shared>, provider: &(dyn VfsProvider + Send + Sync), watched_path: &VPath) {
+    #[cfg(test)]
+    if shared.test_superseding_rescans.load(Ordering::SeqCst) {
+        superseding_rescan(shared, provider, watched_path);
+        return;
+    }
+    let fresh = provider
+        .list(watched_path, ListOptions::default())
+        .map_err(CoreError::from)
+        .and_then(|stream| {
+            stream
+                .map(|entry| entry.map_err(CoreError::from))
+                .collect::<Result<Vec<_>>>()
+        });
+    match fresh {
+        Ok(entries) => {
+            let mut table = lock_or_recover(&shared.table);
+            table.reconcile(entries);
+            shared.bump_and_emit_locked(&table);
+        }
+        Err(err) => {
+            lock_or_recover(&shared.errors).record(err);
+            shared.bump_and_emit();
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SUPERSEDING_RESCANS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test-only: every listing session opened on this thread from now on
+/// rescans the old way. See `Shared::test_superseding_rescans`.
+#[cfg(test)]
+pub(crate) fn use_superseding_rescans_on_this_thread() {
+    SUPERSEDING_RESCANS.with(|flag| flag.set(true));
+}
+
+/// Test-only: the pre-2026-11-17 rescan — replace the table with a fresh
+/// enumeration and start a new enumeration epoch, reassigning every id. See
+/// `Shared::test_superseding_rescans`.
+#[cfg(test)]
+fn superseding_rescan(
+    shared: &Arc<Shared>,
+    provider: &(dyn VfsProvider + Send + Sync),
+    watched_path: &VPath,
+) {
     match ListingTable::enumerate(provider, watched_path) {
         Ok(mut fresh) => {
             let mut table = lock_or_recover(&shared.table);
             let (key, direction) = table.sort();
             let filter = table.filter().map(str::to_owned);
-            let show_hidden = table.show_hidden();
-            // Order matters only in one direction: `set_show_hidden` and
-            // `set_sort` each run a full `ListingTable::rebuild_view`, which
-            // ends by re-deriving `filtered` from the fresh `view`, so
-            // applying the filter LAST is the one arrangement that needs no
-            // argument about what a rebuild does to an already-computed
-            // `filtered`.
-            fresh.set_show_hidden(show_hidden);
+            fresh.set_show_hidden(table.show_hidden());
             fresh.set_sort(key, direction);
             if let Some(pattern) = filter {
                 fresh.set_filter(&pattern);
@@ -4491,6 +4527,8 @@ mod tests {
         /// simply always returned `None` would pass.
         #[test]
         fn rows_within_epoch_refuses_ids_from_a_superseded_enumeration() {
+            // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+            crate::session::use_superseding_rescans_on_this_thread();
             let path = VPath::parse("/docs").expect("path");
             let initial = FakeVfs::builder()
                 .dir("/docs")
@@ -4616,6 +4654,104 @@ mod tests {
                 session.sort(),
                 (SortKey::Name, SortDirection::Desc),
                 "rescan must preserve the session's active sort"
+            );
+        }
+
+        /// UX audit 2026-11-17 (T1): a `Created`/`Modified` name that is gone
+        /// again by its re-stat used to escalate to a full re-enumeration,
+        /// which during a Helm copy (staging files) happened about once a
+        /// second and wiped the pane's selection. It is a removal now.
+        /// `only_on_rescan.txt` exists only in the second listing, so it
+        /// appearing would prove a re-enumeration ran.
+        #[test]
+        fn a_name_gone_before_its_restat_is_removed_without_a_rescan() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/flash.txt", 1)
+                .file("/docs/keep.txt", 1)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/keep.txt", 1)
+                .file("/docs/new.txt", 2)
+                .file("/docs/only_on_rescan.txt", 3)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+            assert_eq!(names_in(&session), vec!["flash.txt", "keep.txt"]);
+
+            script.emit(WatchEvent {
+                path: VPath::parse("/docs/flash.txt").expect("path"),
+                kind: WatchEventKind::Modified,
+            });
+            script.emit(WatchEvent {
+                path: VPath::parse("/docs/new.txt").expect("path"),
+                kind: WatchEventKind::Created,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 2);
+
+            assert!(
+                wait_for(
+                    || names_in(&session) == vec!["keep.txt", "new.txt"],
+                    POLL_TIMEOUT
+                ),
+                "expected flash.txt removed and new.txt added, got {:?}",
+                names_in(&session)
+            );
+            assert_eq!(session.enumeration_epoch(), 0);
+        }
+
+        /// UX audit 2026-11-17 (T1/T2): a rescan used to build a new table,
+        /// giving every entry a new id, so tabs dropped every mark. It now
+        /// reconciles by name: survivors keep their ids and get fresh
+        /// metadata, gone names leave, new names arrive in sorted place.
+        #[test]
+        fn a_rescan_reconciles_in_place_and_keeps_surviving_ids() {
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/a.txt", 1)
+                .file("/docs/b.txt", 1)
+                .file("/docs/gone.txt", 1)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/docs")
+                .file("/docs/a.txt", 1)
+                .file("/docs/b.txt", 1)
+                .file("/docs/z_added.txt", 1)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+            let (before, _) = session.resolve_basenames(&["a.txt", "b.txt"]);
+
+            script.emit(WatchEvent {
+                path: path.clone(),
+                kind: WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 1);
+
+            assert!(
+                wait_for(
+                    || names_in(&session) == vec!["a.txt", "b.txt", "z_added.txt"],
+                    POLL_TIMEOUT
+                ),
+                "rescan never landed, got {:?}",
+                names_in(&session)
+            );
+            let (after, epoch) = session.resolve_basenames(&["a.txt", "b.txt"]);
+            assert_eq!(after, before, "surviving entries keep their ids");
+            assert_eq!(
+                epoch, 0,
+                "a rescan no longer starts a new enumeration epoch"
             );
         }
 
@@ -4748,6 +4884,8 @@ mod tests {
         /// size on `keep.txt`.
         #[test]
         fn apply_after_a_rescan_does_not_alias_an_unrelated_entry() {
+            // Guards the epoch path a rescan no longer takes (2026-11-17 reconcile).
+            crate::session::use_superseding_rescans_on_this_thread();
             let path = VPath::parse("/docs").expect("path");
             let initial = FakeVfs::builder()
                 .dir("/docs")
