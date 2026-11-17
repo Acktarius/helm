@@ -22,21 +22,21 @@ const chrome: PaneChromeSnapshot = {
   sort_direction: "Asc",
 };
 
-function listingOf(total: number) {
+function listingOf(total: number, hasParent = false) {
   const queries: WindowRequest[] = [];
   const queryCore = async (query: Query): Promise<QueryResult> => {
     if (typeof query === "string" || !("ListWindow" in query)) throw new Error(`unexpected query: ${JSON.stringify(query)}`);
     const { offset, len } = query.ListWindow;
     queries.push({ offset, len });
     const rows = Array.from({ length: Math.max(0, Math.min(offset + len, total) - offset) }, (_, i) => ({ name: `f${offset + i}` }) as unknown as Row);
-    const window: WindowResult = { complete: true, cursor_index: null, enumeration_phase: "Complete", generation: 7, listing_error: null, rows, total };
+    const window: WindowResult = { complete: true, cursor_index: null, enumeration_phase: "Complete", generation: 7, listing_error: null, rows, total, ...(hasParent ? { has_parent_entry: true } : {}) };
     return { Window: window };
   };
   return { queries, queryCore };
 }
 
-function orchestratorOver(total: number) {
-  const listing = listingOf(total);
+function orchestratorOver(total: number, hasParent = false) {
+  const listing = listingOf(total, hasParent);
   const published: { held: WindowRequest; window: WindowResult }[] = [];
   const orchestrator = createFilePanelSortOrchestrator({
     queryCore: listing.queryCore,
@@ -79,6 +79,23 @@ describe("filePanelSortOrchestrator.fetchWindow when the listing shrank", () => 
 
     expect(queries).toEqual([{ offset: 20, len: 40 }]);
     expect(published[0]?.held).toEqual({ offset: 20, len: 40 });
+  });
+
+  /**
+   * Regression (found re-checking the T5 fix in the real app): the pane's
+   * view counts the `..` row, so its last page starts one row later than the
+   * content total suggests. Clamping to the content total pulled every
+   * bottom-of-list window back by one row, the window never covered the
+   * screen, and the pane refetched until the WebView renderer died (End or
+   * Shift+End in any non-root folder).
+   */
+  it("treats the parent row as part of the view when finding the last page", async () => {
+    const { orchestrator, published, queries } = orchestratorOver(100, true);
+
+    await orchestrator.fetchWindow({ offset: 61, len: 40 });
+
+    expect(queries).toEqual([{ offset: 61, len: 40 }]);
+    expect(published[0]?.held).toEqual({ offset: 61, len: 40 });
   });
 
   it("keeps a short listing at offset 0", async () => {

@@ -1,6 +1,7 @@
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import type { PaneChromeSnapshot, PaneSide, SortKey, WindowResult, WorkspaceSnapshot } from "../generated/api";
 import { cancelPaneListing, fetchPaneChrome, fetchPanelProjection, fetchPanelWindow, historyBackPane, navigatePaneBreadcrumb, refreshPane, sortPaneByHeader, type CoreQuery, type PaneChromeActionIntent } from "./paneChromeController";
+import { viewLength } from "./parentEntry";
 import type { WindowRequest } from "./window";
 
 export interface PanelProjection {
@@ -148,7 +149,8 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
         // again, so ask for the last full page first. Bounded: the listing
         // can keep shrinking between asks.
         for (let retry = 0; retry < 2; retry += 1) {
-          const lastPage = Math.max(0, result.window.total - held.len);
+          // The view counts the `..` row; the content total does not.
+          const lastPage = Math.max(0, viewLength(result.window, 0) - held.len);
           if (held.offset <= lastPage || seq !== windowSequence) break;
           held = { offset: lastPage, len: held.len };
           result = await fetchPanelWindow(options.queryCore, tab, held);
