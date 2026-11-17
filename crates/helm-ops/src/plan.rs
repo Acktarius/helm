@@ -56,6 +56,40 @@ pub fn scan_until(
     let mut errors = Vec::new();
 
     match &spec.request {
+        JobRequest::TransferChildren {
+            operation,
+            parent,
+            names,
+            destination,
+        } => {
+            let sources = names
+                .iter()
+                .map(|name| {
+                    let mut path = parent.clone();
+                    path.push(name.clone());
+                    path
+                })
+                .collect();
+            let request = match operation {
+                helm_api::TransferOperation::Copy => JobRequest::Copy {
+                    sources,
+                    destination: destination.clone(),
+                },
+                helm_api::TransferOperation::Move => JobRequest::Move {
+                    sources,
+                    destination: destination.clone(),
+                },
+            };
+            return scan_until(
+                provider,
+                &JobSpec {
+                    request,
+                    conflict_policy: spec.conflict_policy,
+                    error_policy: spec.error_policy,
+                },
+                stop,
+            );
+        }
         JobRequest::Copy {
             sources,
             destination,

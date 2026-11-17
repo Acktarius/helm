@@ -8,7 +8,7 @@
 use helm_api::{ConflictPolicy, ErrorPolicy, JobId, JobState};
 
 use crate::engine::WorkTotal;
-use helm_vfs::{FileType, VPath};
+use helm_vfs::{FileType, VPath, VfsName};
 use serde::{Deserialize, Serialize};
 
 /// What the user asked for, before anything looked at the filesystem.
@@ -19,6 +19,15 @@ use serde::{Deserialize, Serialize};
 /// the two would force every caller to synthesize the difference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobRequest {
+    /// Captured children of one directory. Names are shared with the capture;
+    /// full paths and execution order are prepared on the job worker. Journal
+    /// writers encode this as an ordinary Copy/Move request for compatibility.
+    TransferChildren {
+        operation: helm_api::TransferOperation,
+        parent: VPath,
+        names: std::sync::Arc<[VfsName]>,
+        destination: VPath,
+    },
     /// Copy each source into `destination`, which must be a directory.
     Copy {
         sources: Vec<VPath>,
@@ -91,6 +100,14 @@ impl JobRequest {
     /// A short, stable label for logs, journal records and error messages.
     pub fn verb(&self) -> &'static str {
         match self {
+            Self::TransferChildren {
+                operation: helm_api::TransferOperation::Copy,
+                ..
+            } => "copy",
+            Self::TransferChildren {
+                operation: helm_api::TransferOperation::Move,
+                ..
+            } => "move",
             Self::Copy { .. } | Self::CopyTo { .. } => "copy",
             Self::Move { .. } | Self::MoveTo { .. } => "move",
             Self::Delete { .. } => "delete",

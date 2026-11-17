@@ -497,6 +497,32 @@ impl RequestRecord {
     fn of(request: &JobRequest) -> Self {
         let many = |paths: &[helm_vfs::VPath]| paths.iter().map(PathRecord::of).collect();
         match request {
+            JobRequest::TransferChildren {
+                operation,
+                parent,
+                names,
+                destination,
+            } => {
+                let sources = names
+                    .iter()
+                    .map(|name| {
+                        let mut path = parent.clone();
+                        path.push(name.clone());
+                        PathRecord::of(&path)
+                    })
+                    .collect();
+                let destination = PathRecord::of(destination);
+                match operation {
+                    helm_api::TransferOperation::Copy => Self::Copy {
+                        sources,
+                        destination,
+                    },
+                    helm_api::TransferOperation::Move => Self::Move {
+                        sources,
+                        destination,
+                    },
+                }
+            }
             JobRequest::CopyTo { source, target } => Self::CopyTo {
                 source: PathRecord::of(source),
                 target: PathRecord::of(target),
@@ -706,6 +732,128 @@ impl RequestRecord {
     }
 }
 
+/// Encoded off the admission path. The bytes are an ordinary Submitted
+/// record, not a new journal format; no I/O occurs until acceptance.
+pub(crate) struct PreparedSubmissionRecord {
+    line: Vec<u8>,
+    needs_decision_format: bool,
+}
+
+// Borrowed journal encoding avoids building an owned path/string tree merely
+// to serialize it. The resulting bytes retain the existing Copy/Move format.
+#[derive(Clone, Copy)]
+struct PathParts<'a> {
+    parent: &'a [helm_vfs::VfsName],
+    leaf: Option<&'a helm_vfs::VfsName>,
+}
+impl PathParts<'_> {
+    fn names(&self) -> impl Iterator<Item = &helm_vfs::VfsName> {
+        self.parent.iter().chain(self.leaf)
+    }
+}
+impl Serialize for PathParts<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        struct Names<'a>(PathParts<'a>);
+        impl Serialize for Names<'_> {
+            fn serialize<S: serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                use serde::ser::SerializeSeq;
+                let mut sequence = serializer.serialize_seq(Some(
+                    self.0.parent.len() + usize::from(self.0.leaf.is_some()),
+                ))?;
+                for name in self.0.names() {
+                    match name.as_os_str().to_str() {
+                        Some(text) => sequence.serialize_element(text)?,
+                        None => sequence.serialize_element(&name.display())?,
+                    }
+                }
+                sequence.end()
+            }
+        }
+        let native = crate::native_path::encode_iter(self.names());
+        let mut path =
+            serializer.serialize_struct("PathRecord", if native.is_empty() { 2 } else { 3 })?;
+        path.serialize_field("segments", &Names(*self))?;
+        path.serialize_field("exact", &true)?;
+        if !native.is_empty() {
+            path.serialize_field("native_segments", &native)?;
+        }
+        path.end()
+    }
+}
+struct ChildPaths<'a> {
+    parent: &'a helm_vfs::VPath,
+    names: &'a [helm_vfs::VfsName],
+}
+impl Serialize for ChildPaths<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut paths = serializer.serialize_seq(Some(self.names.len()))?;
+        for name in self.names {
+            paths.serialize_element(&PathParts {
+                parent: self.parent.segments(),
+                leaf: Some(name),
+            })?;
+        }
+        paths.end()
+    }
+}
+struct RequestRef<'a>(&'a JobRequest);
+impl Serialize for RequestRef<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        enum Transfer<'a> {
+            Copy {
+                sources: ChildPaths<'a>,
+                destination: PathParts<'a>,
+            },
+            Move {
+                sources: ChildPaths<'a>,
+                destination: PathParts<'a>,
+            },
+        }
+        match self.0 {
+            JobRequest::TransferChildren {
+                operation,
+                parent,
+                names,
+                destination,
+            } => {
+                let sources = ChildPaths { parent, names };
+                let destination = PathParts {
+                    parent: destination.segments(),
+                    leaf: None,
+                };
+                match operation {
+                    helm_api::TransferOperation::Copy => Transfer::Copy {
+                        sources,
+                        destination,
+                    }
+                    .serialize(serializer),
+                    helm_api::TransferOperation::Move => Transfer::Move {
+                        sources,
+                        destination,
+                    }
+                    .serialize(serializer),
+                }
+            }
+            request => RequestRecord::of(request).serialize(serializer),
+        }
+    }
+}
+
 /// An append-only journal file.
 pub struct Journal {
     file: File,
@@ -752,6 +900,51 @@ impl std::fmt::Debug for Journal {
 }
 
 impl Journal {
+    pub(crate) fn prepare_submission(
+        job: JobId,
+        spec: &crate::JobSpec,
+    ) -> Result<PreparedSubmissionRecord> {
+        #[derive(Serialize)]
+        enum Submission<'a> {
+            Submitted {
+                deferred_scan: bool,
+                job: u64,
+                request: RequestRef<'a>,
+                conflict: ConflictPolicy,
+                error: ErrorPolicy,
+            },
+        }
+        let mut line = serde_json::to_vec(&Submission::Submitted {
+            deferred_scan: true,
+            job: job.get(),
+            request: RequestRef(&spec.request),
+            conflict: spec.conflict_policy,
+            error: spec.error_policy,
+        })
+        .map_err(|error| OpsError::Journal {
+            message: format!("cannot encode a journal record: {error}"),
+        })?;
+        let needs_decision_format = spec.error_policy == ErrorPolicy::Ask
+            || spec.request.has_exact_target()
+            || crate::native_path::encoded_overlay(&line);
+        line.push(b'\n');
+        Ok(PreparedSubmissionRecord {
+            line,
+            needs_decision_format,
+        })
+    }
+
+    pub(crate) fn submit_prepared(&mut self, prepared: PreparedSubmissionRecord) -> Result<()> {
+        if prepared.needs_decision_format && self.format < DECISION_FORMAT_VERSION {
+            self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
+            self.format = DECISION_FORMAT_VERSION;
+        }
+        self.file
+            .write_all(&prepared.line)
+            .map_err(|error| Self::io(&self.path, "write to", &error))?;
+        self.sync()
+    }
+
     #[cfg(test)]
     pub(crate) fn make_read_only_for_test(&mut self) {
         self.file = File::open(&self.path).expect("reopen journal read-only");
@@ -3026,6 +3219,52 @@ mod tests {
 
     use super::*;
     use helm_vfs::VPath;
+
+    #[test]
+    fn ux_d5_borrowed_children_keep_the_existing_journal_bytes_and_native_names() {
+        #[cfg(windows)]
+        let raw = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[b'a' as u16, 0xd800])
+        };
+        #[cfg(unix)]
+        let raw = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![b'a', 0xff])
+        };
+        for operation in [
+            helm_api::TransferOperation::Copy,
+            helm_api::TransferOperation::Move,
+        ] {
+            let spec = crate::JobSpec::new(
+                JobRequest::TransferChildren {
+                    operation,
+                    parent: VPath::parse("/src/deep").expect("parent"),
+                    names: vec![
+                        helm_vfs::VfsName::from("ordinary"),
+                        helm_vfs::VfsName::from(raw.clone()),
+                    ]
+                    .into(),
+                    destination: VPath::parse("/out").expect("destination"),
+                },
+                ConflictPolicy::Ask,
+            )
+            .with_error_policy(ErrorPolicy::Ask);
+            let mut expected = serde_json::to_vec(&Record::Submitted {
+                deferred_scan: true,
+                job: 17,
+                request: RequestRecord::of(&spec.request),
+                conflict: spec.conflict_policy,
+                error: spec.error_policy,
+            })
+            .expect("ordinary format");
+            expected.push(b'\n');
+            let actual =
+                Journal::prepare_submission(JobId::new(17), &spec).expect("borrowed encoding");
+            assert_eq!(actual.line, expected);
+            assert!(actual.needs_decision_format);
+        }
+    }
 
     fn copy_of(names: &[String]) -> (JobRequest, Vec<PlanItem>) {
         let path = |p: &str| VPath::parse(p).expect("path");

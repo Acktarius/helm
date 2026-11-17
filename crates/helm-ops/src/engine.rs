@@ -891,7 +891,7 @@ impl JobUndoFacts {
 struct JobRecord {
     pending_failures: BTreeMap<FailureIdentity, PendingFailure>,
     needs_scan: bool,
-    spec: JobSpec,
+    spec: Arc<JobSpec>,
     items: Vec<PlanItem>,
     /// Index of the next item to attempt: the lowest one not yet complete.
     cursor: usize,
@@ -1629,6 +1629,25 @@ fn source_summary(paths: &[helm_vfs::VPath]) -> SourceSummary {
 /// explicit arm on purpose.
 fn route_summary(request: &JobRequest) -> RouteSummary {
     match request {
+        JobRequest::TransferChildren {
+            parent,
+            names,
+            destination,
+            ..
+        } => RouteSummary::Transfer {
+            sources: SourceSummary {
+                count: names.len() as u64,
+                representative: names
+                    .first()
+                    .map(|name| {
+                        let mut path = parent.clone();
+                        path.push(name.clone());
+                        path.display()
+                    })
+                    .unwrap_or_default(),
+            },
+            destination: destination.display(),
+        },
         JobRequest::Copy {
             sources,
             destination,
@@ -1704,7 +1723,8 @@ fn with_source_count(mut route: RouteSummary, count: Option<u64>) -> RouteSummar
 /// an oversight.
 fn work_unit(request: &JobRequest) -> WorkUnit {
     match request {
-        JobRequest::Copy { .. }
+        JobRequest::TransferChildren { .. }
+        | JobRequest::Copy { .. }
         | JobRequest::Move { .. }
         | JobRequest::CopyTo { .. }
         | JobRequest::MoveTo { .. }
@@ -1837,11 +1857,11 @@ impl JobRecord {
         Self {
             pending_failures: job.pending_failures.clone(),
             needs_scan: job.deferred_scan,
-            spec: JobSpec {
+            spec: Arc::new(JobSpec {
                 request: job.request,
                 conflict_policy: job.conflict,
                 error_policy: job.error,
-            },
+            }),
             items: job.items,
             cursor: job.cursor,
             finished_ahead: job.finished_beyond_cursor,
@@ -2256,6 +2276,14 @@ struct UndoCandidate {
 
 fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
     match request {
+        JobRequest::TransferChildren {
+            operation: helm_api::TransferOperation::Copy,
+            ..
+        } => Some(UndoOrigin::Copy),
+        JobRequest::TransferChildren {
+            operation: helm_api::TransferOperation::Move,
+            ..
+        } => Some(UndoOrigin::Move),
         crate::JobRequest::Copy { .. } | crate::JobRequest::CopyTo { .. } => Some(UndoOrigin::Copy),
         crate::JobRequest::Move { .. } | crate::JobRequest::MoveTo { .. } => Some(UndoOrigin::Move),
         crate::JobRequest::Delete { .. } => Some(UndoOrigin::PermanentDelete),
@@ -2399,13 +2427,15 @@ fn reverse_job_record(
 ) -> JobRecord {
     JobRecord {
         needs_scan: false,
-        spec: JobSpec::new(
-            JobRequest::Undo {
-                source_job_id: receipt.source_job_id(),
-            },
-            ConflictPolicy::Fail,
-        )
-        .with_error_policy(helm_api::ErrorPolicy::Stop),
+        spec: Arc::new(
+            JobSpec::new(
+                JobRequest::Undo {
+                    source_job_id: receipt.source_job_id(),
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_error_policy(helm_api::ErrorPolicy::Stop),
+        ),
         items: Vec::new(),
         cursor: 0,
         finished_ahead: BTreeSet::new(),
@@ -2664,6 +2694,60 @@ impl Shared {
 /// The operation queue.
 pub struct Engine {
     shared: Arc<Shared>,
+}
+
+/// A single-use, engine-owned request with its durable encoding already built.
+/// Preparing reserves an id, but publishes no job and performs no journal I/O.
+pub struct PreparedDeferredSubmission {
+    owner: std::sync::Weak<Shared>,
+    id: JobId,
+    spec: JobSpec,
+    encoded: crate::journal::PreparedSubmissionRecord,
+}
+
+impl PreparedDeferredSubmission {
+    /// Core may capture bounded reconciliation facts before admission.
+    pub fn request(&self) -> &JobRequest {
+        &self.spec.request
+    }
+}
+
+#[cfg(test)]
+mod prepared_admission_tests {
+    use super::*;
+    use helm_testkit::FakeVfs;
+    use helm_vfs::VPath;
+
+    #[test]
+    fn ux_d4_failed_durable_admission_publishes_no_job_or_mutation() {
+        let vfs = Arc::new(FakeVfs::builder().file("/a", 7).dir("/out").build());
+        let dir = tempfile::tempdir().expect("queue");
+        let engine = Engine::open_with_provider_identity(
+            vfs.clone(),
+            ProviderIdentity::new("fake:admission"),
+            Journal::open(dir.path().join("queue.jsonl")).expect("journal"),
+            |_| {},
+        )
+        .expect("engine");
+        let prepared = engine
+            .prepare_deferred_submission(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![VPath::parse("/a").expect("source")],
+                    destination: VPath::parse("/out").expect("destination"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("prepared");
+        lock(&engine.shared.journal)
+            .as_mut()
+            .expect("journal")
+            .make_read_only_for_test();
+        assert!(engine.submit_prepared_deferred(prepared).is_err());
+        assert!(engine.jobs().is_empty());
+        assert!(vfs
+            .metadata(&VPath::parse("/out/a").expect("target"))
+            .is_err());
+    }
 }
 
 /// One obsolete backup whose last cleanup attempt was refused.
@@ -3337,14 +3421,34 @@ impl Engine {
     /// [`OpsError::InvalidRequest`] if the request cannot mean anything. The
     /// job is not queued and nothing was touched.
     pub fn submit(&self, spec: JobSpec) -> Result<JobId> {
-        self.submit_inner(spec, false)
+        self.submit_inner(spec, false, None)
     }
 
     /// Accept explicit copy/move/delete/trash or mkdir intent without probing storage.
     /// Planning uses the same bounded worker admission as execution; failures
     /// become job state.
     pub fn submit_deferred(&self, spec: JobSpec) -> Result<JobId> {
-        if !spec.request.has_exact_target()
+        self.submit_prepared_deferred(self.prepare_deferred_submission(spec)?)
+    }
+
+    /// Prepare native projection and journal encoding on an off-lock caller.
+    pub fn prepare_deferred_submission(&self, spec: JobSpec) -> Result<PreparedDeferredSubmission> {
+        if let JobRequest::TransferChildren { names, .. } = &spec.request {
+            if names.iter().any(|name| {
+                let raw = name.as_os_str();
+                raw.is_empty()
+                    || raw == "."
+                    || raw == ".."
+                    || raw.as_encoded_bytes().contains(&b'/')
+                    || (cfg!(windows) && raw.as_encoded_bytes().contains(&b'\\'))
+            }) {
+                return Err(OpsError::InvalidRequest {
+                    message: "captured sources must be individual native entry names".into(),
+                });
+            }
+        }
+        if !matches!(&spec.request, JobRequest::TransferChildren { names, .. } if !names.is_empty())
+            && !spec.request.has_exact_target()
             && !matches!(&spec.request, JobRequest::Mkdir { .. })
             && !matches!(
                 &spec.request,
@@ -3361,13 +3465,42 @@ impl Engine {
                         .into(),
             });
         }
-        self.submit_inner(spec, true)
-    }
-
-    fn submit_inner(&self, spec: JobSpec, needs_scan: bool) -> Result<JobId> {
         if let JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } = &spec.request
         {
             crate::plan::validate_projection(&*self.shared.provider, target)?;
+        }
+        let id = JobId::new(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
+        let encoded = Journal::prepare_submission(id, &spec)?;
+        Ok(PreparedDeferredSubmission {
+            owner: Arc::downgrade(&self.shared),
+            id,
+            spec,
+            encoded,
+        })
+    }
+
+    /// Durably accept a prepared intent before publishing its Preparing job.
+    pub fn submit_prepared_deferred(&self, prepared: PreparedDeferredSubmission) -> Result<JobId> {
+        if !std::sync::Weak::ptr_eq(&prepared.owner, &Arc::downgrade(&self.shared)) {
+            return Err(OpsError::InvalidRequest {
+                message: "prepared request belongs to another engine".into(),
+            });
+        }
+        self.submit_inner(prepared.spec, true, Some((prepared.id, prepared.encoded)))
+    }
+
+    fn submit_inner(
+        &self,
+        spec: JobSpec,
+        needs_scan: bool,
+        prepared: Option<(JobId, crate::journal::PreparedSubmissionRecord)>,
+    ) -> Result<JobId> {
+        if prepared.is_none() {
+            if let JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } =
+                &spec.request
+            {
+                crate::plan::validate_projection(&*self.shared.provider, target)?;
+            }
         }
         let _submission = lock(&self.shared.submission_lock);
         let plan = if needs_scan {
@@ -3375,7 +3508,10 @@ impl Engine {
         } else {
             crate::plan::scan(&*self.shared.provider, &spec)?
         };
-        let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = prepared.as_ref().map_or_else(
+            || self.shared.next_id.fetch_add(1, Ordering::Relaxed),
+            |(id, _)| id.get(),
+        );
 
         let record = JobRecord {
             pending_failures: scan_pending_failures(&plan, spec.error_policy),
@@ -3399,7 +3535,7 @@ impl Engine {
                 })
                 .collect(),
             items: plan.items().to_vec(),
-            spec,
+            spec: Arc::new(spec),
             cursor: 0,
             finished_ahead: BTreeSet::new(),
             recovered_in_flight: BTreeSet::new(),
@@ -3439,6 +3575,9 @@ impl Engine {
         };
 
         journal_write(&self.shared, |journal| {
+            if let Some((_, encoded)) = prepared {
+                return journal.submit_prepared(encoded);
+            }
             if needs_scan {
                 return journal.submitted_deferred(JobId::new(id), &record.spec, None);
             }
@@ -3743,7 +3882,7 @@ impl Engine {
                 }
             }
             if decision == FailureDecision::SkipAll {
-                record.spec.error_policy = helm_api::ErrorPolicy::Continue;
+                Arc::make_mut(&mut record.spec).error_policy = helm_api::ErrorPolicy::Continue;
             }
             record.state = if decision == FailureDecision::Abort {
                 record.control.cancel();
@@ -4072,6 +4211,19 @@ impl Engine {
                 return None;
             }
             let request_uses = match &record.spec.request {
+                JobRequest::TransferChildren {
+                    parent,
+                    names,
+                    destination,
+                    ..
+                } => {
+                    uses(destination)
+                        || names.iter().any(|name| {
+                            let mut path = parent.clone();
+                            path.push(name.clone());
+                            overlaps(&path)
+                        })
+                }
                 JobRequest::Copy {
                     sources,
                     destination,
@@ -4653,7 +4805,7 @@ fn finalize_pending_failure(
         FailureIdentity::Item { index, end } => {
             let members = record.items[index..end].to_vec();
             let policy = record.spec.error_policy;
-            record.spec.error_policy = helm_api::ErrorPolicy::Continue;
+            Arc::make_mut(&mut record.spec).error_policy = helm_api::ErrorPolicy::Continue;
             settle_failure(
                 shared,
                 record,
@@ -4666,7 +4818,7 @@ fn finalize_pending_failure(
                 &mut Settled::default(),
                 true,
             );
-            record.spec.error_policy = policy;
+            Arc::make_mut(&mut record.spec).error_policy = policy;
         }
     }
 }
@@ -6984,7 +7136,7 @@ mod mount_use_tests {
             {
                 let mut jobs = lock(&engine.shared.jobs);
                 let record = jobs.get_mut(&id.get()).expect("job");
-                record.spec.request = request;
+                Arc::make_mut(&mut record.spec).request = request;
                 record.state = JobState::Queued;
                 record.items.clear();
             }
@@ -6994,7 +7146,7 @@ mod mount_use_tests {
         {
             let mut jobs = lock(&engine.shared.jobs);
             let record = jobs.get_mut(&id.get()).expect("job");
-            record.spec.request = JobRequest::Undo {
+            Arc::make_mut(&mut record.spec).request = JobRequest::Undo {
                 source_job_id: JobId::new(900),
             };
             record.reverse_items = Some(vec![crate::ReversePlanItem::Relocate {

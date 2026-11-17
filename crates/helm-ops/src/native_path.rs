@@ -12,8 +12,11 @@ pub(crate) struct NativeSegment {
 }
 
 pub(crate) fn encode(names: &[VfsName]) -> Vec<NativeSegment> {
+    encode_iter(names.iter())
+}
+
+pub(crate) fn encode_iter<'a>(names: impl Iterator<Item = &'a VfsName>) -> Vec<NativeSegment> {
     names
-        .iter()
         .enumerate()
         .filter_map(|(index, name)| {
             if name.as_os_str().to_str().is_some() {
