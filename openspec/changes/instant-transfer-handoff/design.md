@@ -13,8 +13,15 @@ Targets on the audit host: F5 to usable Copy below 150 ms, valid Enter to dialog
 3. A successful preview retains a workspace-owned, revision-fenced prepared submission. Confirmation reuses it only with a scoped source and proven shared-folder geometry; recorded paths can change kind without a scope fence, and exact targets, nested routing and unproven cross-provider geometry keep fresh confirmation checks. Reuse checks the same destination/alias, current scope and mount revision, then consumes the prepared result once. Headless callers that confirm without preview still perform the preflight. Destination changes cannot reuse an old result. Engine planning still checks live storage; preview grants no overwrite authority.
 4. Keep a scoped directory capture as shared native names, listed facts and `(EntryId, stamp)` pairs beside one parent. The engine's internal `TransferChildren` request shares those names through admission. A borrowed serializer encodes exactly the existing Copy/Move journal representation without constructing a second path/string tree. Confirmation durably writes those bytes before returning its job id; full-path expansion, scanning and plan journaling run after acceptance. Replying before any durable intent exists would silently lose accepted jobs on a crash and is rejected. Keep the existing journal format/readers and exact native-name encoding.
 5. Bound reconciliation work at its input, retaining its existing 4096-source contract. Build paths and Rows only for those retained identities, plus a moved cursor outside the mark cap. Avoid cloning, indexing or traversing full path pairs merely to retain a bounded subset.
+6. Native names are immutable values backed by shared `OsStr` storage. Cloning a listing name or path component increments ownership rather than copying its native bytes. Preserve value equality, ordering, hashing and exact non-Unicode round-tripping. This removes the remaining per-name string allocations when freezing a large choice, without retaining a mutable listing table as operation intent.
 
 The first native measurement of an implementation that prepared full paths before Enter was 1139 ms to usable Copy, 118 ms Enter-to-close and 191 ms Enter-to-Preparing. A release-library harness isolated roughly 100 ms capture, 725 ms preview work and 80 ms reconciliation. This falsified the assumption that moving full-path encoding into preview alone would meet readiness; it motivated the shared-name request and borrowed encoding above.
+
+The compact request then measured 224–248 ms readiness, 66–76 ms close and
+98–153 ms Preparing. The same boundary harness isolated 63–75 ms capture,
+70–83 ms preview and 19–42 ms reconciliation. A storage-sharing assertion failed
+on native-name clones, motivating decision 6 rather than moving more incomplete
+preparation behind an enabled button.
 
 ## Risks / Trade-offs
 

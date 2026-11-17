@@ -3,14 +3,15 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt::{self, Debug};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
-/// Platform-native entry name (`OsString`-backed) with total ordering.
+/// Immutable platform-native entry name with total ordering and cheap clones.
 ///
 /// Provides exact round-trip for operations via [`as_os_str()`](Self::as_os_str)
 /// and lossy UTF-8 display via [`display()`](Self::display).
 #[derive(Clone)]
 pub struct VfsName {
-    inner: OsString,
+    inner: Arc<OsStr>,
 }
 
 impl VfsName {
@@ -28,21 +29,23 @@ impl VfsName {
 impl From<&OsStr> for VfsName {
     fn from(s: &OsStr) -> Self {
         Self {
-            inner: s.to_owned(),
+            inner: Arc::from(s),
         }
     }
 }
 
 impl From<OsString> for VfsName {
     fn from(s: OsString) -> Self {
-        Self { inner: s }
+        Self {
+            inner: Arc::from(s),
+        }
     }
 }
 
 impl From<&str> for VfsName {
     fn from(s: &str) -> Self {
         Self {
-            inner: OsString::from(s),
+            inner: Arc::from(OsStr::new(s)),
         }
     }
 }
@@ -50,7 +53,7 @@ impl From<&str> for VfsName {
 impl From<String> for VfsName {
     fn from(s: String) -> Self {
         Self {
-            inner: OsString::from(s),
+            inner: Arc::from(OsString::from(s)),
         }
     }
 }
@@ -93,6 +96,31 @@ impl Hash for VfsName {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn ux_d5_name_clones_share_native_storage() {
+        let name = VfsName::from("captured-native-name.txt");
+        let clones = (0..2000).map(|_| name.clone()).collect::<Vec<_>>();
+        assert!(
+            clones
+                .iter()
+                .all(|cloned| std::ptr::eq(name.as_os_str(), cloned.as_os_str())),
+            "capturing a chosen name must not allocate another native string"
+        );
+        drop(name);
+        assert_eq!(clones[0].display(), "captured-native-name.txt");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ux_d5_shared_name_keeps_unpaired_utf16_units() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let units = [b'a' as u16, 0xd800, b'b' as u16];
+        let name = VfsName::from(OsString::from_wide(&units));
+        let clone = name.clone();
+        drop(name);
+        assert_eq!(clone.as_os_str().encode_wide().collect::<Vec<_>>(), units);
+    }
 
     #[test]
     fn from_str_creates_name() {
