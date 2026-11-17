@@ -359,6 +359,12 @@ export class ChordResolver {
         this.#ordinaryBarrierGeneration > held.generation &&
         this.#ordinaryBarrierGeneration < generation
       ) {
+        // Drop the stale hold before retrying. A hold stored after the
+        // barrier was raised (its press waited behind an earlier movement
+        // delivery) survives `#clearHeldThrough`; retrying with it kept
+        // meeting this same condition, an endless chain of resolved awaits
+        // that starved the page until the renderer died (UX audit R1).
+        if (this.#heldMovement.get(holdKey) === held) this.#heldMovement.delete(holdKey);
         return await this.#resolveAndExecute(chord, generation, holdKey, delivery, shellAction);
       }
       const outcome = this.#queueOrExecuteMovement({ ...movement, bindingChord }, delivery?.repeat === true);

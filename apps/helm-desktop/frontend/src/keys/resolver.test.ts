@@ -819,6 +819,37 @@ describe("resolving one command per physical movement-key hold", () => {
   });
 });
 
+/**
+ * Regression (R1, 2026-11-17): the WebView renderer died after Shift+End
+ * while a large listing streamed, then Home/Down/Shift+End again. A Down
+ * press that waited behind an earlier movement delivery stored its held
+ * answer AFTER a Shift+End had already raised the ordinary barrier and
+ * cleared older holds. The next Down reused that stale hold, met the
+ * "barrier moved since this hold" retry, and retried with the very same
+ * stale hold forever — an endless chain of already-resolved awaits that
+ * starved the page until the renderer ran out of memory.
+ */
+it("a stale hold stored after an ordinary barrier is re-resolved once, not forever", async () => {
+  let landUp!: (value: unknown) => void;
+  const slowUp = { promise: new Promise<unknown>((land) => { landUp = land; }), resolve: (value: unknown) => landUp(value) };
+  queryMock
+    .mockImplementationOnce(() => slowUp.promise)
+    .mockResolvedValueOnce({ ChordResolution: { Command: { id: "select.range_last", args: {} } } })
+    .mockResolvedValue({ ChordResolution: { Command: { id: "cursor.down", args: {} } } });
+  const resolver = new ChordResolver();
+  const up = heldPress("ArrowUp", "ArrowUp");
+  const down = heldPress("ArrowDown", "ArrowDown");
+
+  const upFeed = resolver.feed(up);
+  const waitingDown = resolver.feed(down);
+  await resolver.feed({ ...press("End", { shiftKey: true }), code: "End" });
+  slowUp.resolve({ ChordResolution: { Command: { id: "cursor.up", args: {} } } });
+  await upFeed;
+  await waitingDown;
+
+  await expect(resolver.feed(down)).resolves.toMatchObject({ kind: "executed" });
+});
+
 describe("coalescing delivered movement while a dispatch is in flight", () => {
   function parkedDispatches() {
     const landings: Array<() => void> = [];
