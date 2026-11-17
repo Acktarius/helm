@@ -197,6 +197,40 @@ fn ux_d4_cursor_only_transfer_does_not_invent_captured_marks() {
 }
 
 #[test]
+fn ux_d4_bounded_copy_capture_reconciles_a_root_destination() {
+    let (mut ws, vfs, engine, _tmp) = fixture(false);
+    ws.navigate(PaneSide::Right, path("/"))
+        .expect("inactive root");
+    let draft = ws
+        .prepare_transfer(helm_api::TransferOperation::Copy)
+        .expect("capture");
+    let outcome = ws
+        .prepare_transfer_validation(draft.capture, "/".into())
+        .perform();
+    assert!(ws.finish_transfer_validation(outcome).refusal.is_none());
+    let prepared = ws
+        .prepare_transfer_confirmation(draft.capture, "/".into(), None)
+        .expect("confirmation");
+    let job = ws
+        .finish_transfer_confirmation(
+            prepared.perform(),
+            helm_api::TransferInterpretation::Directory,
+        )
+        .expect("accepted")
+        .job
+        .expect("job");
+    assert_eq!(engine.wait(job), Some(helm_api::JobState::Completed));
+    assert_eq!(
+        vfs.read(&path("/a"))
+            .expect("target")
+            .read_to_end()
+            .expect("bytes"),
+        b"actual bytes"
+    );
+    assert_eq!(ws.reconcile_completed_operations()[0].cleared, 1);
+}
+
+#[test]
 fn ux_d4_large_move_keeps_cursor_continuity_outside_the_mark_capture_cap() {
     let mut builder = FakeVfs::builder().dir("/src").dir("/out");
     for index in 0..4097 {

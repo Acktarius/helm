@@ -1382,7 +1382,7 @@ impl ListingSession {
         ids: &[EntryId],
         cursor: Option<EntryId>,
     ) -> Result<Vec<VfsName>> {
-        self.resolve_captured_chosen_with(capture, ids, cursor, |name, _, _| name.clone())
+        self.resolve_captured_chosen_with(capture, ids, cursor, |entry, _| entry.name.clone())
     }
 
     /// Project native identities and only the facts a consumer needs under
@@ -1392,7 +1392,7 @@ impl ListingSession {
         capture: &helm_api::ChosenSource,
         ids: &[EntryId],
         cursor: Option<EntryId>,
-        mut project: impl FnMut(&VfsName, crate::listing::RowRef<'_>, (EntryId, u64)) -> T,
+        mut project: impl FnMut(crate::listing::ChosenEntryRef<'_>, EntryId) -> T,
     ) -> Result<Vec<T>> {
         self.run_view_resolve_interleave();
         let table = lock_or_recover(&self.shared.table);
@@ -1427,23 +1427,15 @@ impl ListingSession {
                 return Err(CoreError::ContextScopeStale);
             }
             return table
-                .raw_name(id)
-                .zip(table.get(id))
-                .zip(table.slot_stamp(id))
-                .map(|((name, row), stamp)| vec![project(name, row, (id, stamp))])
+                .chosen_entry(id)
+                .map(|entry| vec![project(entry, id)])
                 .ok_or(CoreError::ContextScopeStale);
         }
         if cursor_token.is_some() {
             return Err(CoreError::ContextScopeStale);
         }
         ids.iter()
-            .map(|id| {
-                table
-                    .raw_name(*id)
-                    .zip(table.get(*id))
-                    .zip(table.slot_stamp(*id))
-                    .map(|((name, row), stamp)| project(name, row, (*id, stamp)))
-            })
+            .map(|id| table.chosen_entry(*id).map(|entry| project(entry, *id)))
             .collect::<Option<Vec<_>>>()
             .ok_or(CoreError::ContextScopeStale)
     }

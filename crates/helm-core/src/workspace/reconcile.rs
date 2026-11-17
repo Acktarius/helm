@@ -698,6 +698,51 @@ impl Workspace {
             destination,
         } = request
         {
+            if *operation == helm_api::TransferOperation::Copy {
+                let tab = self.tab_showing(parent)?.file().ok()?;
+                let chosen = identities
+                    .iter()
+                    .zip(names.iter())
+                    .take(MAX_CAPTURED_SOURCES)
+                    .filter(|((id, _), _)| tab.selection().contains(id))
+                    .collect::<Vec<_>>();
+                let ids = chosen.iter().map(|((id, _), _)| *id).collect::<Vec<_>>();
+                let rows = tab
+                    .session()
+                    .ids_and_rows_within_epoch(tab.enumeration_epoch(), &ids)?;
+                let prefix = destination.display();
+                let prefix = prefix.trim_end_matches('/');
+                let sources = rows
+                    .into_iter()
+                    .zip(chosen)
+                    .filter_map(|((entry, row, stamp), ((_, expected), name))| {
+                        if stamp != *expected {
+                            return None;
+                        }
+                        Some(CapturedSource {
+                            entry,
+                            row,
+                            stamp,
+                            destination: format!("{prefix}/{}", name.display()),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if sources.is_empty() {
+                    return None;
+                }
+                return Some(PendingCapture {
+                    tab: tab.id(),
+                    epoch: tab.enumeration_epoch(),
+                    selection_revision: tab.selection_revision(),
+                    context_revision: tab.context_revision(),
+                    cursor_index: tab.cursor_view_index(),
+                    is_copy: true,
+                    sources,
+                    cursor: None,
+                    cut_offer: None,
+                    cut_sources: Vec::new(),
+                });
+            }
             let path = |name: &VfsName| {
                 let mut path = parent.clone();
                 path.push(name.clone());

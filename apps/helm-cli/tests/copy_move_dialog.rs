@@ -344,6 +344,54 @@ impl Drop for LiveCli {
 }
 
 #[test]
+fn ux_d4_compact_directory_copy_and_move_publish_native_bytes_through_stdin() {
+    use serde_json::json;
+    for operation in ["Copy", "Move"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        let queue = tmp.path().join("queue");
+        for directory in [&src, &dst, &queue] {
+            fs::create_dir(directory).unwrap();
+        }
+        let payload = b"compact intent exact bytes";
+        fs::write(src.join("selected"), payload).unwrap();
+        let mut cli = LiveCli::open(&src, &queue, false);
+        let workspace = cli.query(json!("Workspace"))["Workspace"].clone();
+        let left = &workspace["left"]["active_tab"];
+        let right = &workspace["right"]["active_tab"];
+        for command in [
+            json!({"Execute":{"id":"tab.activate","args":{"tab":right}}}),
+            json!({"Navigate":{"path":helm_vfs::VPath::from_os_path(&dst).unwrap().display()}}),
+        ] {
+            cli.command(command);
+            cli.query(json!("Workspace"));
+        }
+        cli.send("wait");
+        cli.command(json!({"Execute":{"id":"tab.activate","args":{"tab":left}}}));
+        cli.query(json!("Workspace"));
+        let before = fs::read(queue.join("queue.jsonl")).unwrap();
+        let draft =
+            cli.query(json!({"PrepareTransfer":{"operation":operation}}))["TransferDraft"].clone();
+        let validation = cli.query(json!({"ValidateTransfer":{"capture":draft["capture"],"destination":draft["destination"]}}))["TransferValidation"].clone();
+        assert_eq!(validation["interpretation"], "Directory");
+        assert!(validation["refusal"].is_null(), "{validation}");
+        assert_eq!(fs::read(queue.join("queue.jsonl")).unwrap(), before);
+        assert!(!dst.join("selected").exists());
+        cli.command(json!({"ConfirmTransfer":{"capture":draft["capture"],"destination":draft["destination"],"interpretation":"Directory"}}));
+        let result = cli.result()["TransferConfirmation"].clone();
+        assert!(result["validation"]["refusal"].is_null(), "{result}");
+        assert_eq!(cli.settled(&result["job"])["state"], "Completed");
+        assert_eq!(fs::read(dst.join("selected")).unwrap(), payload);
+        assert_eq!(src.join("selected").exists(), operation == "Copy");
+        let text = fs::read_to_string(queue.join("queue.jsonl")).unwrap();
+        assert!(text.contains("{\"Version\":7}"));
+        assert!(text.contains("\"TransferChildren\""));
+        cli.finish();
+    }
+}
+
+#[test]
 fn stdin_capture_validate_confirm_copy_and_move_publish_displayed_exact_path() {
     use serde_json::json;
     for operation in ["Copy", "Move"] {

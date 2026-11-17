@@ -116,6 +116,14 @@ pub struct RowRef<'a> {
     flags: EntryFlags,
 }
 
+/// Native identity and operation facts, without presentation columns.
+pub(crate) struct ChosenEntryRef<'a> {
+    pub name: &'a VfsName,
+    pub size: u64,
+    pub flags: EntryFlags,
+    pub stamp: u64,
+}
+
 impl<'a> RowRef<'a> {
     /// Cached lossy display name (see [`VfsName::display`]).
     pub fn name(&self) -> &str {
@@ -574,6 +582,19 @@ impl ListingTable {
             .copied()
             .filter(|live| *live)?;
         self.columns.raw_names.get(id.index())
+    }
+
+    pub(crate) fn chosen_entry(&self, id: EntryId) -> Option<ChosenEntryRef<'_>> {
+        let index = id.index();
+        if !*self.columns.occupied.get(index)? {
+            return None;
+        }
+        Some(ChosenEntryRef {
+            name: self.columns.raw_names.get(index)?,
+            size: *self.columns.sizes.get(index)?,
+            flags: *self.columns.flags.get(index)?,
+            stamp: *self.columns.stamps.get(index)?,
+        })
     }
 
     /// Borrow one live entry's data, or `None` if `id` is stale/out-of-range.

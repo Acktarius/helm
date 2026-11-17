@@ -398,13 +398,13 @@ impl Workspace {
                     &scope.source,
                     &ids,
                     file.cursor(),
-                    |name, row, identity| {
-                        names.push(name.clone());
-                        identities.push(identity);
+                    |entry, id| {
+                        names.push(entry.name.clone());
+                        identities.push((id, entry.stamp));
                         SourceFacts {
-                            directory: row.is_dir(),
-                            symlink: row.is_symlink(),
-                            size: row.size(),
+                            directory: entry.flags.is_dir(),
+                            symlink: entry.flags.is_symlink(),
+                            size: entry.size,
                         }
                     },
                 )?;
